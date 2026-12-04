@@ -37,3 +37,15 @@ pub fn open_rex_for_host(rex_host: Option<&str>, ssh_host: &str) {
     let _ = rex_host;
     open_ssh_in_terminal(ssh_host);
 }
+
+/// Post a macOS notification through `osascript`.
+/// This needs no bundle entitlement or permission prompt; the banner is attributed to Script Editor.
+pub fn notify_user(title: &str, body: &str) {
+    let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ");
+    let script = format!(
+        "display notification \"{}\" with title \"{}\"",
+        esc(body),
+        esc(title)
+    );
+    let _ = Command::new("osascript").args(["-e", &script]).spawn();
+}

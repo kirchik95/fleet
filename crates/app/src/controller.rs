@@ -3,7 +3,7 @@ use fleet_core::{
     RunTaskRequest, ThemePreference, format_menu_bar_summary,
 };
 use fleet_macos::{
-    StatusBarController, load_language, load_theme_preference, save_language,
+    StatusBarController, load_language, load_theme_preference, notify_user, save_language,
     save_theme_preference,
 };
 use gpui_kit::{Context, EventEmitter};
@@ -11,6 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
+
+/// A finished job is announced (toast + system notification) only when it ran at least this long.
+const NOTIFY_MIN_DURATION_S: u64 = 20;
+/// The live log view keeps at most this much text.
+const LOG_VIEW_MAX_BYTES: usize = 96 * 1024;
+const LOG_TAIL_LINES: usize = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockTab {
@@ -63,9 +69,19 @@ pub struct FleetController {
     pub active_log_pinned: bool,
     pub active_log_text: String,
     pub active_log_loading: bool,
+    /// Job whose log is being streamed with `fleet logs -f`.
+    log_stream_key: Option<(String, String)>,
+    /// Bumped to cancel the current stream; a stream stops when its generation is stale.
+    log_stream_gen: u64,
+    /// Finished job whose final log is already in `active_log_text` (no refetch on each poll).
+    log_loaded_key: Option<(String, String)>,
 
-    // History cache
+    // History cache (arrives with every status poll)
     pub history: Vec<HistoryJob>,
+    /// `host:job_id` of finished jobs already seen, so each one is announced once.
+    seen_finished: HashSet<String>,
+    /// Hosts whose history was seen at least once; their older jobs are never announced.
+    history_primed_hosts: HashSet<String>,
 
     // Hygiene / Clean cache
     pub clean_audit: CleanAuditResponse,
@@ -106,7 +122,12 @@ impl FleetController {
             active_log_pinned: false,
             active_log_text: String::new(),
             active_log_loading: false,
+            log_stream_key: None,
+            log_stream_gen: 0,
+            log_loaded_key: None,
             history: Vec::new(),
+            seen_finished: HashSet::new(),
+            history_primed_hosts: HashSet::new(),
             clean_audit: CleanAuditResponse::default(),
             clean_selected: HashSet::new(),
             clean_confirm_delete: false,
@@ -128,7 +149,6 @@ impl FleetController {
         self.poll_started = true;
 
         self.refresh_status(cx);
-        self.refresh_history(cx);
         self.refresh_clean_audit(cx);
 
         let rt = self.runtime.clone();
@@ -168,9 +188,6 @@ impl FleetController {
                             // Responsive 3s polling while jobs run or modal is open;
                             // include Rex blocks every 3rd tick (9s) to reduce overhead.
                             ctrl.refresh_status_opts(!tick.is_multiple_of(3), cx);
-                            if tick.is_multiple_of(5) {
-                                ctrl.refresh_history(cx);
-                            }
                             if tick.is_multiple_of(10) {
                                 ctrl.refresh_clean_audit(cx);
                             }
@@ -178,9 +195,6 @@ impl FleetController {
                             // Idle backoff: poll every 15s (every 5th tick), full Rex check every 45s.
                             if tick.is_multiple_of(5) {
                                 ctrl.refresh_status_opts(!tick.is_multiple_of(15), cx);
-                            }
-                            if tick.is_multiple_of(15) {
-                                ctrl.refresh_history(cx);
                             }
                             if tick.is_multiple_of(20) {
                                 ctrl.refresh_clean_audit(cx);
@@ -242,7 +256,9 @@ impl FleetController {
     pub fn select_host(&mut self, name: String, cx: &mut Context<Self>) {
         if self.selected_host != name {
             self.selected_host = name;
+            self.stop_log_stream();
             self.active_log_key = None;
+            self.log_loaded_key = None;
             self.active_log_pinned = false;
             self.active_log_text.clear();
             self.show_protected_containers = false;
@@ -255,7 +271,7 @@ impl FleetController {
         self.dock_tab = tab;
         match tab {
             DockTab::LiveLog => self.refresh_selected_log(cx),
-            DockTab::History => self.refresh_history(cx),
+            DockTab::History => self.refresh_status(cx),
             DockTab::RexTabs => {}
         }
         cx.notify();
@@ -344,6 +360,7 @@ impl FleetController {
                 match result {
                     Ok(snap) => {
                         ctrl.probe_ms = snap.elapsed_ms;
+                        let history = snap.history();
                         let mut next_hosts = snap.response.hosts;
                         if no_rex {
                             // Preserve previously known Rex blocks during lightweight polls
@@ -361,6 +378,8 @@ impl FleetController {
                             }
                         }
                         ctrl.hosts = next_hosts;
+                        ctrl.announce_finished_jobs(&history, cx);
+                        ctrl.history = history;
                         ctrl.last_error = None;
                         if !ctrl.hosts.iter().any(|h| h.name == ctrl.selected_host)
                             && let Some(first) = ctrl.hosts.first()
@@ -385,45 +404,56 @@ impl FleetController {
         .detach();
     }
 
-    pub fn refresh_history(&mut self, cx: &mut Context<Self>) {
-        let client = self.client.clone();
-        let rt = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let result = rt
-                .spawn(async move { client.fetch_history(12).await })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
-
-            if let Ok(items) = result {
-                let _ = this.update(cx, |ctrl, cx| {
-                    ctrl.history = items;
-                    cx.notify();
-                });
+    /// Announces jobs that finished since the previous poll and ran long enough to matter.
+    fn announce_finished_jobs(&mut self, history: &[HistoryJob], cx: &mut Context<Self>) {
+        let reachable: Vec<String> = self
+            .hosts
+            .iter()
+            .filter(|h| h.reachable)
+            .map(|h| h.name.clone())
+            .collect();
+        let mut last: Option<(String, bool)> = None;
+        // Oldest first, so the toast shows the most recent result.
+        for job in history.iter().rev() {
+            let is_new = self.seen_finished.insert(format!("{}:{}", job.host, job.id));
+            let primed = self.history_primed_hosts.contains(&job.host);
+            if !is_new || !primed || job.duration_s < NOTIFY_MIN_DURATION_S {
+                continue;
             }
-        })
-        .detach();
+            let name = if job.label.is_empty() {
+                job.id.as_str()
+            } else {
+                job.label.as_str()
+            };
+            let text =
+                L10n::job_finished(self.language, name, &job.host, job.duration_s, job.exit_code);
+            notify_user("Fleet", &text);
+            last = Some((text, job.exit_code != 0));
+        }
+        self.history_primed_hosts.extend(reachable);
+        if let Some((text, is_error)) = last {
+            self.set_toast(text, is_error, cx);
+        }
     }
 
-    pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
-        if self.active_log_pinned {
-            let Some((pinned_host, pinned_job)) = self.active_log_key.clone() else {
-                self.active_log_pinned = false;
-                return;
-            };
-            let is_still_running = self
-                .hosts
-                .iter()
-                .find(|h| h.name == pinned_host)
-                .is_some_and(|h| h.jobs.iter().any(|j| j.id == pinned_job));
-            if !is_still_running {
-                // Keep inspected historical/finished log intact across polls
-                return;
-            }
-            self.fetch_log_into_view(pinned_host, pinned_job, 80, cx);
-            return;
-        }
+    fn is_job_running(&self, host: &str, job_id: &str) -> bool {
+        self.hosts
+            .iter()
+            .find(|h| h.name == host)
+            .is_some_and(|h| h.jobs.iter().any(|j| j.id == job_id))
+    }
 
-        let target = if let Some(host) = self.selected_host_data() {
+    fn stop_log_stream(&mut self) {
+        self.log_stream_gen = self.log_stream_gen.wrapping_add(1);
+        self.log_stream_key = None;
+    }
+
+    /// Keeps the log view in step with the selected job.
+    /// A running job is streamed once; a finished job is fetched once.
+    pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
+        let target = if self.active_log_pinned {
+            self.active_log_key.clone()
+        } else if let Some(host) = self.selected_host_data() {
             if let Some(job) = host.jobs.first() {
                 Some((host.name.clone(), job.id.clone()))
             } else {
@@ -436,51 +466,123 @@ impl FleetController {
             None
         };
 
-        let Some((host_name, job_id)) = target else {
+        let Some(key) = target else {
+            self.stop_log_stream();
+            self.active_log_pinned = false;
             self.active_log_key = None;
+            self.log_loaded_key = None;
             self.active_log_text.clear();
+            self.active_log_loading = false;
             return;
         };
 
-        self.active_log_key = Some((host_name.clone(), job_id.clone()));
-        self.fetch_log_into_view(host_name, job_id, 60, cx);
+        if self.active_log_key.as_ref() != Some(&key) {
+            self.active_log_text.clear();
+            self.log_loaded_key = None;
+        }
+        self.active_log_key = Some(key.clone());
+
+        if self.log_stream_key.as_ref() == Some(&key) {
+            // The stream is already delivering this log.
+            return;
+        }
+        if self.is_job_running(&key.0, &key.1) {
+            self.start_log_stream(key, cx);
+        } else if self.log_loaded_key.as_ref() != Some(&key) {
+            self.stop_log_stream();
+            self.fetch_log_once(key, cx);
+        }
     }
 
-    fn fetch_log_into_view(
-        &mut self,
-        host_name: String,
-        job_id: String,
-        lines: usize,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_log_stream(&mut self, key: (String, String), cx: &mut Context<Self>) {
+        self.stop_log_stream();
+        let generation = self.log_stream_gen;
+        self.log_stream_key = Some(key.clone());
+        self.log_loaded_key = None;
+        self.active_log_loading = self.active_log_text.is_empty();
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(32);
+        let client = self.client.clone();
+        let (host, job_id) = key;
+        self.runtime.spawn(async move {
+            let _ = client
+                .stream_logs(&host, &job_id, LOG_TAIL_LINES, tx)
+                .await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            // The first chunk replaces what the view shows; later chunks are appended.
+            let mut first = true;
+            while let Some(chunk) = rx.recv().await {
+                let keep = this
+                    .update(cx, |ctrl, cx| {
+                        if ctrl.log_stream_gen != generation {
+                            return false;
+                        }
+                        if first {
+                            ctrl.active_log_text.clear();
+                        }
+                        ctrl.active_log_text.push_str(&chunk);
+                        trim_log_head(&mut ctrl.active_log_text, LOG_VIEW_MAX_BYTES);
+                        ctrl.active_log_loading = false;
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    // Dropping `rx` closes the channel, which stops `fleet logs -f`.
+                    return;
+                }
+                first = false;
+            }
+            // The stream ended: the job finished or the connection broke.
+            // The next status poll decides: stream again, or fetch the final log once.
+            let _ = this.update(cx, |ctrl, cx| {
+                if ctrl.log_stream_gen == generation {
+                    ctrl.log_stream_key = None;
+                    ctrl.active_log_loading = false;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn fetch_log_once(&mut self, key: (String, String), cx: &mut Context<Self>) {
         self.active_log_loading = true;
+        // Marked before the request so that polls during the fetch do not start a second one.
+        self.log_loaded_key = Some(key.clone());
 
         let client = self.client.clone();
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
-            let h_clone = host_name.clone();
-            let j_clone = job_id.clone();
+            let (host, job_id) = key.clone();
             let result = rt
-                .spawn(async move { client.fetch_logs(&h_clone, &j_clone, lines).await })
+                .spawn(async move { client.fetch_logs(&host, &job_id, LOG_TAIL_LINES).await })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
 
             let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.active_log_key.as_ref() == Some(&(host_name, job_id)) {
-                    ctrl.active_log_loading = false;
-                    match result {
-                        Ok(text) => ctrl.active_log_text = text,
-                        Err(err) => {
-                            if ctrl.active_log_text.is_empty() {
-                                ctrl.active_log_text = match ctrl.language {
-                                    Language::Ru => format!("(лог недоступен: {err})"),
-                                    Language::En => format!("(log unavailable: {err})"),
-                                };
-                            }
+                if ctrl.active_log_key.as_ref() != Some(&key) {
+                    return;
+                }
+                ctrl.active_log_loading = false;
+                match result {
+                    Ok(text) => ctrl.active_log_text = text,
+                    Err(err) => {
+                        // Retry on the next poll unless the user pinned this log.
+                        if !ctrl.active_log_pinned {
+                            ctrl.log_loaded_key = None;
+                        }
+                        if ctrl.active_log_text.is_empty() {
+                            ctrl.active_log_text = match ctrl.language {
+                                Language::Ru => format!("(лог недоступен: {err})"),
+                                Language::En => format!("(log unavailable: {err})"),
+                            };
                         }
                     }
-                    cx.notify();
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -488,37 +590,13 @@ impl FleetController {
 
     pub fn inspect_job_log(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {
         self.dock_tab = DockTab::LiveLog;
-        self.active_log_key = Some((host.clone(), job_id.clone()));
+        self.stop_log_stream();
+        self.active_log_key = Some((host, job_id));
         self.active_log_pinned = true;
+        self.log_loaded_key = None;
         self.active_log_text.clear();
-        self.active_log_loading = true;
+        self.refresh_selected_log(cx);
         cx.notify();
-
-        let client = self.client.clone();
-        let rt = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let h_clone = host.clone();
-            let j_clone = job_id.clone();
-            let result = rt
-                .spawn(async move { client.fetch_logs(&h_clone, &j_clone, 80).await })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
-
-            let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.active_log_key.as_ref() == Some(&(host, job_id)) {
-                    ctrl.active_log_loading = false;
-                    ctrl.active_log_text = match result {
-                        Ok(t) => t,
-                        Err(e) => match ctrl.language {
-                            Language::Ru => format!("Ошибка чтения лога: {e}"),
-                            Language::En => format!("Failed to read log: {e}"),
-                        },
-                    };
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn refresh_clean_audit(&mut self, cx: &mut Context<Self>) {
@@ -671,6 +749,7 @@ impl FleetController {
         let client = self.client.clone();
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
+            let host_label = host_ssh.clone();
             let result = rt
                 .spawn(async move { client.remove_containers(&host_ssh, &names).await })
                 .await
@@ -679,7 +758,8 @@ impl FleetController {
             let _ = this.update(cx, |ctrl, cx| {
                 ctrl.busy_action = false;
                 match result {
-                    Ok(msg) => {
+                    Ok(n) => {
+                        let msg = L10n::containers_removed(ctrl.language, n, &host_label);
                         ctrl.set_toast(msg, false, cx);
                         ctrl.refresh_status(cx);
                     }
@@ -700,6 +780,7 @@ impl FleetController {
         let client = self.client.clone();
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
+            let (host_label, job_label) = (host.clone(), job_id.clone());
             let result = rt
                 .spawn(async move { client.kill_job(&host, &job_id).await })
                 .await
@@ -708,10 +789,10 @@ impl FleetController {
             let _ = this.update(cx, |ctrl, cx| {
                 ctrl.busy_action = false;
                 match result {
-                    Ok(msg) => {
+                    Ok(()) => {
+                        let msg = L10n::job_stopped(ctrl.language, &job_label, &host_label);
                         ctrl.set_toast(msg, false, cx);
                         ctrl.refresh_status(cx);
-                        ctrl.refresh_history(cx);
                     }
                     Err(err) => ctrl.set_toast(err.to_string(), true, cx),
                 }
@@ -763,6 +844,8 @@ impl FleetController {
                     Ok(resp) => {
                         ctrl.active_modal = ActiveModal::None;
                         ctrl.active_log_pinned = false;
+                        ctrl.stop_log_stream();
+                        ctrl.active_log_key = None;
                         if !resp.host.is_empty() {
                             ctrl.selected_host = resp.host.clone();
                         }
@@ -784,5 +867,37 @@ impl FleetController {
 
     pub fn request_open_main_window(&mut self, cx: &mut Context<Self>) {
         cx.emit(AppEvent::OpenMainWindow);
+    }
+}
+
+/// Drops the oldest lines so that `text` is at most `max_bytes` long.
+fn trim_log_head(text: &mut String, max_bytes: usize) {
+    if text.len() <= max_bytes {
+        return;
+    }
+    let mut cut = text.len() - max_bytes;
+    while !text.is_char_boundary(cut) {
+        cut += 1;
+    }
+    // Prefer to cut on a line boundary.
+    if let Some(nl) = text[cut..].find('\n') {
+        cut += nl + 1;
+    }
+    text.drain(..cut);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::trim_log_head;
+
+    #[test]
+    fn trim_log_head_keeps_whole_trailing_lines() {
+        let mut text = "первая\nвторая\nтретья\n".to_string();
+        trim_log_head(&mut text, 20);
+        assert_eq!(text, "третья\n");
+
+        let mut short = "ok\n".to_string();
+        trim_log_head(&mut short, 20);
+        assert_eq!(short, "ok\n");
     }
 }

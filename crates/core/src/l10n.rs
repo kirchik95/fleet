@@ -204,6 +204,41 @@ impl L10n {
         }
     }
 
+    /// One-line result of a finished job, used for the toast and the system notification.
+    pub fn job_finished(
+        lang: Language,
+        name: &str,
+        host: &str,
+        duration_s: u64,
+        exit_code: i32,
+    ) -> String {
+        let took = crate::format::format_duration(duration_s);
+        match (lang, exit_code == 0) {
+            (Language::Ru, true) => format!("Готово: {name} на {host} · {took}"),
+            (Language::Ru, false) => {
+                format!("Ошибка (код {exit_code}): {name} на {host} · {took}")
+            }
+            (Language::En, true) => format!("Done: {name} on {host} · {took}"),
+            (Language::En, false) => {
+                format!("Failed (exit {exit_code}): {name} on {host} · {took}")
+            }
+        }
+    }
+
+    pub fn job_stopped(lang: Language, job_id: &str, host: &str) -> String {
+        match lang {
+            Language::Ru => format!("Остановлена задача {job_id} на {host}"),
+            Language::En => format!("Stopped job {job_id} on {host}"),
+        }
+    }
+
+    pub fn containers_removed(lang: Language, n: usize, host: &str) -> String {
+        match lang {
+            Language::Ru => format!("Удалено контейнеров на {host}: {n}"),
+            Language::En => format!("Removed {n} container(s) on {host}"),
+        }
+    }
+
     pub fn protected_toggle(lang: Language, showing: bool, count: usize) -> String {
         match (lang, showing) {
             (Language::Ru, true) => format!("Скрыть защищённые ({count})"),
@@ -229,6 +264,18 @@ fn ru_plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn job_finished_names_result_host_and_duration() {
+        assert_eq!(
+            L10n::job_finished(Language::En, "rspec", "homepc", 125, 0),
+            "Done: rspec on homepc · 2m 05s"
+        );
+        assert_eq!(
+            L10n::job_finished(Language::Ru, "rspec", "homepc", 30, 1),
+            "Ошибка (код 1): rspec на homepc · 30s"
+        );
+    }
 
     #[test]
     fn language_roundtrip_and_toggle() {

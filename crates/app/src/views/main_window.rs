@@ -2239,7 +2239,6 @@ impl Render for MainWindowView {
             .on_action(cx.listener(|this, _: &RefreshNow, _, cx| {
                 this.controller.update(cx, |c, cx| {
                     c.refresh_status(cx);
-                    c.refresh_history(cx);
                     c.refresh_clean_audit(cx);
                 });
             }))
