@@ -1,0 +1,14 @@
+gpui_kit::actions!(
+    fleet,
+    [
+        Quit,
+        OpenMainWindow,
+        RefreshNow,
+        OpenCleanSheet,
+        OpenRunTaskSheet,
+        CloseModal,
+        CycleTheme,
+        ToggleLanguage,
+        ToggleAutoRefresh,
+    ]
+);

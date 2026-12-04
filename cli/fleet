@@ -1,0 +1,2947 @@
+#!/usr/bin/env python3
+"""fleet — lightweight CLI for inspecting and offloading heavy operations to remote worker machines.
+
+Uses existing transports (ssh, rsync, rex) with zero background daemons.
+"""
+
+from __future__ import annotations
+
+import argparse
+import concurrent.futures
+import datetime
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+# ---------- Host catalog ----------
+
+EXAMPLE_HOSTS: list[dict[str, Any]] = [
+    {
+        "name": "linux-box",
+        "short_name": "LNX",
+        "primary": True,
+        "aliases": ["linux", "pc"],
+        "ssh": "linux-box",
+        "rex": "",
+        "os": "linux",
+        "arch": "x86_64",
+        "cpu_model": "16c",
+        "docker": "native",
+        "role": "Primary Docker / heavy builds / tests / benchmarks",
+        "capabilities": ["linux", "x86_64", "docker", "heavy-ram"],
+        "protected_containers": ["dev-postgres", "dev-redis"],
+        "protected_services": [],
+        "max_jobs": 4,
+        "busy_cpu_pct": 700.0,
+        "min_free_ram_gb": 4.0,
+        "min_free_disk_gb": 15.0,
+        "overflow_priority": 10,
+    },
+    {
+        "name": "mac-worker",
+        "short_name": "M1",
+        "primary": False,
+        "aliases": ["mini1", "mac"],
+        "ssh": "mac-worker",
+        "rex": "",
+        "os": "macos",
+        "arch": "arm64",
+        "cpu_model": "Apple Silicon",
+        "docker": "colima",
+        "role": "Fast single-core overflow / native macOS checks",
+        "capabilities": ["macos", "arm64", "docker", "fast-single-core"],
+        "protected_containers": [],
+        "protected_services": [],
+        "max_jobs": 2,
+        "busy_cpu_pct": 400.0,
+        "min_free_ram_gb": 2.5,
+        "min_free_disk_gb": 15.0,
+        "overflow_priority": 1,
+    },
+]
+
+
+def get_config_path() -> Path:
+    env_cfg = os.environ.get("FLEET_CONFIG", "").strip()
+    if env_cfg:
+        return Path(env_cfg).expanduser()
+    return Path.home() / ".config" / "fleet" / "hosts.json"
+
+SYSTEM_NOISE_RE = re.compile(
+    r"(^/System/Library/|^/usr/libexec/|^/Library/Apple/|"
+    r"WallpaperAerials|WindowServer|VTDecoderXPC|SkyLight|mds_stores|mdworker|"
+    r"corespotlightd|mediaanalysisd|mobileassetd|launchd|kernel_task|logd|dasd|"
+    r"opendirectoryd|notifyd|coreaudiod|DriverKit|distnoted|cfprefsd|UserEventAgent|"
+    r"syspolicyd|trustd|softwareupdated|PerfPowerServices|locationd|configd|Spotlight|"
+    r"Finder\.app|Safari\.app|Docker Desktop|limactl|"
+    r"mutagen-agent|com\.docker\.backend|"
+    r"VirtualMachine\.xpc|sshd|hc |herdr|rex-server|rex |weed |postgres:|redis-server|"
+    r"Google Chrome --no-startup-window|ps -eo|sh -c|containerd|dockerd)",
+    re.I,
+)
+
+WORKLOAD_RE = re.compile(
+    r"\b(ruby|rspec|rubocop|rails|bundle|vitest|jest|tsc|vite|node|bun|yarn|npm|pnpm|"
+    r"playwright|chromium|pytest|python3?|uv|cargo|rustc|nextest|dotnet|msbuild|"
+    r"xcodebuild|swift|make|cmake|ffmpeg|docker build|docker compose build|stress-ng)\b",
+    re.I,
+)
+
+SECRET_SYNC_EXCLUDES = [
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+]
+
+DEFAULT_SYNC_EXCLUDES = [
+    ".git",
+    "node_modules/",
+    ".venv/",
+    "__pycache__/",
+    ".pytest_cache/",
+    ".mypy_cache/",
+    ".ruff_cache/",
+    "/tmp/",
+    "/log/",
+    "/coverage/",
+    "/target/",
+    ".next/",
+    "/dist/",
+    "/build/",
+    ".DS_Store",
+    *SECRET_SYNC_EXCLUDES,
+]
+
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def validate_job_id(job_id: str, json_mode: bool = False) -> str:
+    if not JOB_ID_RE.match(job_id):
+        die(
+            f"Invalid job_id: {job_id!r}. Allowed: [A-Za-z0-9._-], max 128 chars.",
+            json_mode=json_mode,
+        )
+    return job_id
+
+
+def derive_label_from_cmd(cmd_str: str) -> str:
+    cleaned = cmd_str.strip()
+    cleaned = re.sub(r"^(?:(?:sh|bash|zsh)\s+-[a-z]*c\s+['\"]?)", "", cleaned)
+    cleaned = re.sub(r"^(?:cd\s+[^;&|]+&&\s*)", "", cleaned)
+    cleaned = re.sub(r"^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+", "", cleaned)
+    tokens = re.findall(r"[A-Za-z0-9_.-]+", cleaned)
+    skip = {"bundle", "exec", "uv", "run", "npx", "yarn", "pnpm", "npm", "python3", "python", "env", "bash", "sh"}
+    picked = [t for t in tokens if t not in skip][:2] or tokens[:2]
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", "-".join(picked)).strip("-")[:24]
+    return slug or "job"
+
+
+def load_hosts(json_mode: bool = False) -> list[dict[str, Any]]:
+    cfg = get_config_path()
+    if not cfg.exists():
+        die(
+            f"No hosts config found at {cfg}. Run `fleet init` to create a starter config.",
+            json_mode=json_mode,
+        )
+    try:
+        data = json.loads(cfg.read_text(encoding="utf-8"))
+    except Exception as exc:
+        die(f"Failed to parse {cfg}: {exc}", json_mode=json_mode)
+    if not isinstance(data, list) or not data:
+        die(f"Config {cfg} must be a non-empty JSON array of host objects.", json_mode=json_mode)
+    return data
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    cfg = get_config_path()
+    if cfg.exists() and not args.force:
+        die(
+            f"Config already exists at {cfg}. Pass --force to overwrite.",
+            json_mode=args.json,
+        )
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(cfg.parent, 0o700)
+    except OSError:
+        pass
+    cfg.write_text(json.dumps(EXAMPLE_HOSTS, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        os.chmod(cfg, 0o600)
+    except OSError:
+        pass
+    if args.json:
+        print(json.dumps({"ok": True, "config": str(cfg), "hosts": len(EXAMPLE_HOSTS)}, ensure_ascii=False))
+    else:
+        print(f"Created starter config at {cfg} ({len(EXAMPLE_HOSTS)} example hosts)")
+        print("Edit it to match your ~/.ssh/config aliases, then run: fleet status")
+    return 0
+
+
+def resolve_host(hosts: list[dict[str, Any]], token: str) -> dict[str, Any] | None:
+    low = token.strip().lower()
+    for h in hosts:
+        if h["name"].lower() == low:
+            return h
+        if (h.get("ssh") or "").lower() == low or (h.get("rex") or "").lower() == low:
+            return h
+        if any(a.lower() == low for a in h.get("aliases", [])):
+            return h
+    return None
+
+
+def resolve_hosts_arg(hosts: list[dict[str, Any]], names: list[str] | None) -> list[dict[str, Any]]:
+    if not names:
+        return hosts
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for n in names:
+        h = resolve_host(hosts, n)
+        if not h:
+            die(f"Unknown host: {n}. Known: {', '.join(x['name'] for x in hosts)}")
+        if h["name"] not in seen:
+            out.append(h)
+            seen.add(h["name"])
+    return out
+
+
+def die(msg: str, json_mode: bool = False, code: int = 1, extra: dict[str, Any] | None = None) -> None:
+    if json_mode:
+        payload = {"ok": False, "error": msg}
+        if extra:
+            payload.update(extra)
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        print(f"fleet: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------- Transport helpers ----------
+
+REX_BIN = shutil.which("rex")
+SSH_BIN = shutil.which("ssh") or "/usr/bin/ssh"
+RSYNC_BIN = shutil.which("rsync") or "/usr/bin/rsync"
+MUTAGEN_BIN = shutil.which("mutagen")
+
+
+SANDBOX_ERR_MARKERS = (
+    "operation not permitted",
+    "permission denied",
+    "nodename nor servname",
+    "could not resolve hostname",
+)
+
+
+def remote_exec(
+    host: dict[str, Any],
+    script: str,
+    timeout: int = 8,
+) -> tuple[int, str, str, str]:
+    """Run a shell snippet on host via SSH (reusing ControlMaster when configured).
+
+    Returns (rc, stdout, stderr, transport).
+    """
+    cmd = [
+        SSH_BIN,
+        "-o", "BatchMode=yes",
+        "-o", f"ConnectTimeout={min(timeout, 5)}",
+        "-o", "ServerAliveInterval=15",
+        host["ssh"],
+        f"sh -c {shlex.quote(script)}",
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3, stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            ssh_low = r.stderr.lower()
+            if any(m in ssh_low for m in SANDBOX_ERR_MARKERS) and (
+                "connect" in ssh_low or "resolve" in ssh_low or "socket" in ssh_low or "control" in ssh_low or "operation not permitted" in ssh_low
+            ):
+                msg = (
+                    "sandbox blocked ssh transport: retry outside sandbox / with escalation "
+                    f"(ssh: {r.stderr.strip()[:140]})"
+                )
+                return r.returncode, r.stdout, msg, "ssh"
+        return r.returncode, r.stdout, r.stderr, "ssh"
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout", "ssh"
+    except OSError as exc:
+        if getattr(exc, "errno", None) in (1, 13):
+            return 127, "", f"sandbox blocked ssh transport: retry outside sandbox ({exc})", "ssh"
+        return 127, "", str(exc), "ssh"
+
+
+# ---------- Remote probe ----------
+
+PROBE_SCRIPT = r'''
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+echo "===META==="
+OS="$(uname -s)"
+echo "OS=$OS"
+echo "HOSTNAME=$(hostname -s)"
+echo "NOW=$(date +%s)"
+echo "CPU_SUM=$(LC_ALL=C ps -Ao pcpu= 2>/dev/null | awk '{s+=$1} END {printf "%.1f", s+0}')"
+if [ "$OS" = "Linux" ]; then
+  echo "CORES=$(nproc)"
+  echo "LOAD=$(cut -d' ' -f1-3 /proc/loadavg)"
+  awk '/^MemTotal:|^MemAvailable:/ {print $1, $2}' /proc/meminfo
+  df -kP / | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+else
+  echo "CORES=$(sysctl -n hw.ncpu)"
+  echo "LOAD=$(sysctl -n vm.loadavg | tr -d '{}')"
+  echo "MEMTOTAL=$(sysctl -n hw.memsize)"
+  vm_stat
+  if [ -d /System/Volumes/Data ]; then
+    df -kP /System/Volumes/Data | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+  else
+    df -kP / | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+  fi
+fi
+
+echo "===JOBS==="
+JDIR="$HOME/.local/state/fleet/jobs"
+LDIR="$HOME/.local/state/fleet/exclusive.lock"
+PROBE_NOW="$(date +%s)"
+if [ -d "$LDIR" ]; then
+  LPID="$(cat "$LDIR/pid" 2>/dev/null || true)"
+  LPTS="$(cat "$LDIR/pending_ts" 2>/dev/null || true)"
+  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo "$LPID")"
+  elif [ -n "$LPTS" ] && [ $((PROBE_NOW - LPTS)) -lt 30 ]; then
+    echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo '{"pending":true}')"
+  fi
+fi
+START_CNT=0
+if [ -d "$JDIR" ]; then
+  for sf in "$JDIR"/*.starting; do
+    [ -f "$sf" ] || continue
+    BASE_SF="${sf%.starting}"
+    [ -f "${BASE_SF}.json" ] && continue
+    STS="$(cat "$sf" 2>/dev/null || echo 0)"
+    if [ $((PROBE_NOW - STS)) -lt 30 ]; then
+      START_CNT=$((START_CNT + 1))
+    fi
+  done
+  for f in "$JDIR"/*.json; do
+    [ -f "$f" ] || continue
+    JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+    if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+      printf 'JOB='
+      tr -d '\n' < "$f"
+      printf '\n'
+    fi
+  done
+fi
+echo "STARTING_COUNT=$START_CNT"
+
+echo "===DOCKER==="
+if command -v docker >/dev/null 2>&1; then
+  docker ps --format '{{.Names}}|{{.Status}}|{{.RunningFor}}|{{.Image}}' 2>/dev/null || true
+fi
+
+echo "===PROCS==="
+ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null | sort -k2 -nr | head -n 35
+'''
+
+
+def parse_fixed_table(text: str) -> list[dict[str, str]]:
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 2:
+        return []
+    header = lines[0]
+    cols = [(m.group(0), m.start()) for m in re.finditer(r"\S+", header)]
+    rows: list[dict[str, str]] = []
+    for line in lines[1:]:
+        row: dict[str, str] = {}
+        for idx, (col, start) in enumerate(cols):
+            end = cols[idx + 1][1] if idx + 1 < len(cols) else len(line)
+            row[col.lower()] = line[start:end].strip()
+        rows.append(row)
+    return rows
+
+
+def probe_rex_blocks(host: dict[str, Any], timeout: int = 4) -> list[dict[str, str]]:
+    if not REX_BIN or not host.get("rex"):
+        return []
+    try:
+        r = subprocess.run(
+            [REX_BIN, "-S", host["rex"], "--timeout", f"{timeout}s", "block", "list"],
+            capture_output=True,
+            text=True,
+            timeout=timeout + 2,
+        )
+        if r.returncode != 0:
+            return []
+        rows = parse_fixed_table(r.stdout)
+        active: list[dict[str, str]] = []
+        for row in rows:
+            label = row.get("label", "")
+            sess = row.get("session", "")
+            # Filter out unnamed default shell tabs
+            if label == "shell":
+                continue
+            active.append({
+                "session": sess,
+                "window": row.get("window", ""),
+                "id": row.get("id", ""),
+                "label": label,
+            })
+        return active
+    except Exception:
+        return []
+
+
+def _parse_age_fragment_hours(fragment: str) -> float | None:
+    text = fragment.lower()
+    if "less than a second" in text:
+        return 1 / 3600
+    if "about a minute" in text:
+        return 1 / 60
+    if "about an hour" in text:
+        return 1.0
+    m = re.search(r"(\d+)\s*(second|minute|hour|day|week|month|year)", text)
+    if not m:
+        return None
+    val = int(m.group(1))
+    unit = m.group(2)
+    mult = {
+        "second": 1 / 3600,
+        "minute": 1 / 60,
+        "hour": 1.0,
+        "day": 24.0,
+        "week": 168.0,
+        "month": 720.0,
+        "year": 8760.0,
+    }[unit]
+    return val * mult
+
+
+def parse_container_age_hours(status: str, running_for: str) -> float:
+    # Prefer live uptime from `status` (e.g. "Up About an hour (healthy)") so
+    # restarted containers don't inherit old creation time from `running_for`.
+    parsed = _parse_age_fragment_hours(status)
+    if parsed is not None:
+        return parsed
+    parsed = _parse_age_fragment_hours(running_for)
+    return parsed if parsed is not None else 0.0
+
+
+def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6) -> dict[str, Any]:
+    t0 = time.monotonic()
+    rc, out, err, transport = remote_exec(host, PROBE_SCRIPT, timeout=timeout)
+    probe_ms = int((time.monotonic() - t0) * 1000)
+
+    result: dict[str, Any] = {
+        "name": host["name"],
+        "short_name": host.get("short_name", ""),
+        "primary": bool(host.get("primary", False)),
+        "overflow_priority": int(host.get("overflow_priority", 5)),
+        "ssh": host["ssh"],
+        "rex": host.get("rex") or None,
+        "os": host["os"],
+        "arch": host["arch"],
+        "cpu_model": host.get("cpu_model", ""),
+        "docker_mode": host.get("docker", ""),
+        "capabilities": host.get("capabilities", []),
+        "role": host.get("role", ""),
+        "reachable": rc == 0 and "===META===" in out,
+        "transport": transport,
+        "probe_ms": probe_ms,
+        "error": None if rc == 0 else (err.strip() or f"exit {rc}"),
+        "cores": 0,
+        "cpu_pct": 0.0,
+        "load": [0.0, 0.0, 0.0],
+        "ram_used_gb": 0.0,
+        "ram_total_gb": 0.0,
+        "ram_avail_gb": 0.0,
+        "disk_free_gb": 0.0,
+        "disk_total_gb": 0.0,
+        "disk_used_pct": 0,
+        "max_jobs": max(1, int(host.get("max_jobs", 2))),
+        "min_free_disk_gb": float(host.get("min_free_disk_gb", 15.0)),
+        "exclusive_lock": None,
+        "jobs": [],
+        "containers": [],
+        "stale_containers": [],
+        "active_procs": [],
+        "rex_blocks": [],
+        "state": "offline",
+    }
+
+    if not result["reachable"]:
+        return result
+
+    sections: dict[str, list[str]] = {"META": [], "JOBS": [], "DOCKER": [], "PROCS": []}
+    cur = None
+    for line in out.splitlines():
+        if line in ("===META===", "===JOBS===", "===DOCKER===", "===PROCS==="):
+            cur = line.strip("=")
+            continue
+        if cur:
+            sections[cur].append(line)
+
+    # Parse META
+    vm_pages: dict[str, int] = {}
+    page_size = 16384
+    mem_total_kb = 0
+    mem_avail_kb = 0
+    mem_total_bytes = 0
+    cpu_sum_pct = 0.0
+    now_ts = int(time.time())
+
+    for line in sections["META"]:
+        if line.startswith("CORES="):
+            result["cores"] = int(line.split("=", 1)[1].strip() or 0)
+        elif line.startswith("CPU_SUM="):
+            try:
+                cpu_sum_pct = float(line.split("=", 1)[1].strip().replace(",", "."))
+            except ValueError:
+                pass
+        elif line.startswith("NOW="):
+            try:
+                now_ts = int(line.split("=", 1)[1].strip())
+            except ValueError:
+                pass
+        elif line.startswith("LOAD="):
+            parts = line.split("=", 1)[1].replace(",", ".").split()
+            result["load"] = [round(float(x), 2) for x in parts[:3]]
+        elif line.startswith("MemTotal:"):
+            mem_total_kb = int(line.split()[1])
+        elif line.startswith("MemAvailable:"):
+            mem_avail_kb = int(line.split()[1])
+        elif line.startswith("MEMTOTAL="):
+            mem_total_bytes = int(line.split("=", 1)[1].strip() or 0)
+        elif "page size of" in line:
+            m = re.search(r"page size of (\d+)", line)
+            if m:
+                page_size = int(m.group(1))
+        elif ":" in line and line.rstrip().endswith("."):
+            k, v = line.split(":", 1)
+            digits = re.sub(r"[^\d]", "", v)
+            if digits:
+                vm_pages[k.strip().lower()] = int(digits)
+        elif line.startswith("DISK="):
+            parts = line.split("=", 1)[1].split()
+            if len(parts) >= 4:
+                result["disk_total_gb"] = round(int(parts[0]) / (1024 * 1024), 1)
+                result["disk_free_gb"] = round(int(parts[2]) / (1024 * 1024), 1)
+                result["disk_used_pct"] = int(parts[3].rstrip("%"))
+
+    if mem_total_kb > 0:
+        total_gb = mem_total_kb / (1024 * 1024)
+        avail_gb = mem_avail_kb / (1024 * 1024)
+        result["ram_total_gb"] = round(total_gb, 1)
+        result["ram_avail_gb"] = round(avail_gb, 1)
+        result["ram_used_gb"] = round(max(0.0, total_gb - avail_gb), 1)
+    elif mem_total_bytes > 0:
+        total_gb = mem_total_bytes / (1024 ** 3)
+        anon = vm_pages.get("anonymous pages", vm_pages.get("pages active", 0))
+        purge = vm_pages.get("pages purgeable", 0)
+        wired = vm_pages.get("pages wired down", 0)
+        comp = vm_pages.get("pages occupied by compressor", 0)
+        used_bytes = max(0, anon - purge + wired + comp) * page_size
+        used_gb = used_bytes / (1024 ** 3)
+        result["ram_total_gb"] = round(total_gb, 1)
+        result["ram_used_gb"] = round(used_gb, 1)
+        result["ram_avail_gb"] = round(max(0.0, total_gb - used_gb), 1)
+
+    # Parse JOBS
+    starting_count = 0
+    for line in sections["JOBS"]:
+        if line.startswith("EXCL_LOCK="):
+            raw = line.split("=", 1)[1].strip()
+            try:
+                result["exclusive_lock"] = json.loads(raw)
+            except Exception:
+                result["exclusive_lock"] = {"raw": raw}
+        elif line.startswith("STARTING_COUNT="):
+            try:
+                starting_count = int(line.split("=", 1)[1].strip() or 0)
+            except ValueError:
+                pass
+        elif line.startswith("JOB="):
+            raw = line.split("=", 1)[1].strip()
+            try:
+                job = json.loads(raw)
+                started = int(job.get("started_at", now_ts))
+                job["elapsed_s"] = max(0, now_ts - started)
+                result["jobs"].append(job)
+            except Exception:
+                pass
+    result["starting_jobs"] = starting_count
+
+    # Parse DOCKER
+    protected_c = set(host.get("protected_containers", []))
+    for line in sections["DOCKER"]:
+        if "|" not in line:
+            continue
+        parts = line.split("|")
+        if len(parts) < 3:
+            continue
+        cname, status, rfor = parts[0], parts[1], parts[2]
+        image = parts[3] if len(parts) > 3 else ""
+        is_prot = cname in protected_c
+        age_h = parse_container_age_hours(status, rfor)
+        is_stale = (not is_prot) and age_h >= 24.0
+        entry = {
+            "name": cname,
+            "status": status,
+            "running_for": rfor,
+            "image": image,
+            "protected": is_prot,
+            "stale": is_stale,
+            "age_hours": round(age_h, 1),
+        }
+        result["containers"].append(entry)
+        if is_stale:
+            result["stale_containers"].append(entry)
+
+    # Parse PROCS
+    for line in sections["PROCS"]:
+        parts = line.strip().split(None, 5)
+        if len(parts) < 5:
+            continue
+        try:
+            pid = int(parts[0])
+            pcpu = float(parts[1].replace(",", "."))
+            pmem = float(parts[2].replace(",", "."))
+        except ValueError:
+            continue
+        etime = parts[3]
+        comm = parts[4]
+        args = parts[5] if len(parts) > 5 else comm
+        full = f"{comm} {args}"
+        if SYSTEM_NOISE_RE.search(args) or SYSTEM_NOISE_RE.search(comm):
+            continue
+        is_workload = bool(WORKLOAD_RE.search(full))
+        if pcpu >= 15.0 or (is_workload and (pcpu >= 2.0 or pmem >= 1.5)):
+            first_arg = args.split()[0] if args.strip() else comm
+            proc_name = Path(first_arg).name if "/" in first_arg else Path(comm).name
+            result["active_procs"].append({
+                "pid": pid,
+                "pcpu": round(pcpu, 1),
+                "pmem": round(pmem, 1),
+                "etime": etime,
+                "comm": proc_name,
+                "args": args[:160],
+            })
+
+    if include_rex:
+        result["rex_blocks"] = probe_rex_blocks(host)
+
+    # Compute verdict using per-host limits
+    total_workload_cpu = sum(p["pcpu"] for p in result["active_procs"])
+    load1 = result["load"][0] if result["load"] else 0.0
+    cores = max(1, result["cores"])
+    result["cpu_pct"] = round(min(100.0, max(0.0, cpu_sum_pct / cores)), 1)
+    max_jobs = result["max_jobs"]
+    active_slots = len(result["jobs"]) + int(result.get("starting_jobs", 0))
+    busy_cpu_pct = float(host.get("busy_cpu_pct", cores * 40.0))
+    min_free_ram_gb = float(host.get("min_free_ram_gb", 2.5))
+
+    if result["exclusive_lock"] or any(j.get("exclusive") for j in result["jobs"]):
+        result["state"] = "exclusive"
+    elif (
+        active_slots >= max_jobs
+        or total_workload_cpu >= busy_cpu_pct
+        or load1 >= cores * 0.65
+        or result["ram_avail_gb"] < min_free_ram_gb
+    ):
+        result["state"] = "busy"
+    elif active_slots > 0 or result["active_procs"]:
+        result["state"] = "light"
+    else:
+        result["state"] = "idle"
+
+    return result
+
+
+def probe_all(hosts: list[dict[str, Any]], include_rex: bool = True, timeout: int = 6) -> list[dict[str, Any]]:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts) or 1) as ex:
+        futs = [ex.submit(probe_host, h, include_rex, timeout) for h in hosts]
+        return [f.result() for f in futs]
+
+
+# ---------- Formatting helpers ----------
+
+def fmt_duration(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    h = seconds // 3600
+    m = (seconds % 3600) // 60
+    return f"{h}h{m:02d}m"
+
+
+def supports_color() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def colorize(text: str, state: str) -> str:
+    if not supports_color():
+        return text
+    codes = {
+        "idle": "\033[32m",
+        "light": "\033[36m",
+        "busy": "\033[33m",
+        "exclusive": "\033[31;1m",
+        "offline": "\033[90m",
+        "dim": "\033[90m",
+        "bold": "\033[1m",
+    }
+    c = codes.get(state, "")
+    return f"{c}{text}\033[0m" if c else text
+
+
+def render_status_table(results: list[dict[str, Any]]) -> str:
+    lines: list[str] = []
+    now_str = datetime.datetime.now().strftime("%H:%M:%S")
+    lines.append(colorize(f"FLEET STATUS  ({now_str})", "bold"))
+    lines.append("")
+    header = f"{'HOST':<8} {'STATE':<10} {'SLOTS':<6} {'LOAD':<11} {'RAM':<13} {'DISK FREE':<11} {'DOCKER':<10} {'WORKLOAD'}"
+    lines.append(header)
+    lines.append("-" * len(header))
+
+    for r in results:
+        name = r["name"]
+        st = r["state"]
+        if not r["reachable"]:
+            off_pad = colorize(f"{'offline':<10}", "offline")
+            lines.append(f"{name:<8} {off_pad} {'-':<6} {'-':<11} {'-':<13} {'-':<11} {'-':<10} {r.get('error') or 'unreachable'}")
+            continue
+
+        active_slots = len(r["jobs"]) + int(r.get("starting_jobs", 0))
+        slots_s = "LOCK" if st == "exclusive" else f"{active_slots}/{r.get('max_jobs', 2)}"
+        load_s = f"{r['load'][0]:.2f}/{r['cores']}c"
+        ram_s = f"{r['ram_used_gb']:.1f}/{r['ram_total_gb']:.0f}G"
+        disk_s = f"{r['disk_free_gb']:.0f}G ({r['disk_used_pct']}%)"
+        n_c = len(r["containers"])
+        n_stale = len(r["stale_containers"])
+        dock_s = f"{n_c} up" + (f" ({n_stale}!)" if n_stale else "")
+
+        summary_parts: list[str] = []
+        for j in r["jobs"]:
+            tag = "EXCL " if j.get("exclusive") else ""
+            caller = j.get("caller", "?")
+            proj = j.get("project", "")
+            lbl = j.get("label", j.get("id", ""))
+            summary_parts.append(f"[{tag}{caller}] {proj}/{lbl} ({fmt_duration(j.get('elapsed_s', 0))})")
+        if not r["jobs"] and r["active_procs"]:
+            top_p = r["active_procs"][0]
+            summary_parts.append(f"untracked: {top_p['comm']} {top_p['pcpu']:.0f}% ({top_p['etime']})")
+        if not summary_parts:
+            summary_parts.append("idle")
+
+        st_pad = f"{st:<10}"
+        lines.append(
+            f"{name:<8} {colorize(st_pad, st)} {slots_s:<6} {load_s:<11} {ram_s:<13} {disk_s:<11} {dock_s:<10} {'; '.join(summary_parts)}"
+        )
+
+        # Extra details indented beneath active hosts
+        for j in r["jobs"]:
+            cmd_short = re.sub(r"^/(home|Users)/[^/]+/", "~/", str(j.get("cmd", "")))
+            cmd_short = re.sub(r" /(home|Users)/[^/]+/", " ~/", cmd_short)
+            meta_bits = [f"pid={j.get('pid')}"]
+            if j.get("branch"):
+                meta_bits.append(f"branch={j['branch']}")
+            if j.get("cwd"):
+                meta_bits.append(f"cwd={j['cwd']}")
+            lines.append(f"         job  {j.get('id')}  {'  '.join(meta_bits)}")
+            lines.append(f"              cmd: {cmd_short[:100]}")
+        for p in r["active_procs"][:3]:
+            lines.append(f"         proc pid={p['pid']} cpu={p['pcpu']}% mem={p['pmem']}% {p['comm']}: {p['args'][:90]}")
+        active_temp = [c for c in r["containers"] if not c["protected"] and not c["stale"]]
+        if active_temp:
+            temp_str = ", ".join(f"{c['name']} ({c['status']})" for c in active_temp[:6])
+            lines.append(f"         temp docker: {temp_str}")
+        if r["rex_blocks"]:
+            blk_str = ", ".join(f"{b['session']}:{b['label']}" for b in r["rex_blocks"][:5])
+            lines.append(f"         rex  {blk_str}")
+        if n_stale:
+            stale_names = ", ".join(c["name"] for c in r["stale_containers"][:5])
+            lines.append(f"         stale docker (>24h): {stale_names}")
+
+    return "\n".join(lines)
+
+
+def render_swiftbar(results: list[dict[str, Any]]) -> str:
+    state_icon = {"idle": "🟢", "light": "🔵", "busy": "🟠", "exclusive": "🔴", "offline": "⚫"}
+
+    title_parts = []
+    for r in results:
+        sn = r.get("short_name") or r["name"][:4].upper()
+        if not r["reachable"]:
+            title_parts.append(f"{sn}:off")
+        elif r["state"] == "exclusive":
+            title_parts.append(f"{sn}:EXCL")
+        else:
+            top_cpu = int(sum(p["pcpu"] for p in r["active_procs"]))
+            if r["jobs"]:
+                title_parts.append(f"{sn}:{len(r['jobs'])}j")
+            elif top_cpu >= 15:
+                title_parts.append(f"{sn}:{top_cpu}%")
+            else:
+                title_parts.append(f"{sn}:ok")
+
+    out = [" ".join(title_parts), "---"]
+    for r in results:
+        ic = state_icon.get(r["state"], "⚪")
+        if not r["reachable"]:
+            out.append(f"{ic} {r['name']} — offline")
+            continue
+        out.append(
+            f"{ic} {r['name']} ({r['state']}) — load {r['load'][0]:.2f}/{r['cores']}c · "
+            f"RAM {r['ram_used_gb']:.1f}/{r['ram_total_gb']:.0f}G · disk {r['disk_free_gb']:.0f}G free"
+        )
+        for j in r["jobs"]:
+            ex = " [EXCL]" if j.get("exclusive") else ""
+            out.append(f"-- [{j.get('caller')}] {j.get('project')}/{j.get('label')}{ex} ({fmt_duration(j.get('elapsed_s', 0))})")
+        for p in r["active_procs"][:4]:
+            out.append(f"-- proc: {p['comm']} {p['pcpu']:.0f}% CPU ({p['etime']})")
+        if r["containers"]:
+            out.append(f"-- Docker ({len(r['containers'])} up, {len(r['stale_containers'])} stale)")
+            for c in r["containers"][:12]:
+                mark = " ⚠️ stale" if c["stale"] else ""
+                out.append(f"---- {c['name']}: {c['status']}{mark}")
+    out.append("---")
+    out.append("Refresh | refresh=true")
+    return "\n".join(out)
+
+
+# ---------- Host selection ----------
+
+def pick_best_host(
+    hosts: list[dict[str, Any]],
+    needs: list[str],
+    min_ram_gb: float = 0.0,
+    prefer_fast_single: bool = False,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
+    results = probe_all(hosts, include_rex=False)
+    by_name = {h["name"]: h for h in hosts}
+    scored: list[tuple[float, dict[str, Any]]] = []
+    rejections: list[str] = []
+
+    needs_set = {n.strip().lower() for n in needs if n.strip()}
+
+    for r in results:
+        h = by_name[r["name"]]
+        max_jobs = max(1, int(r.get("max_jobs", h.get("max_jobs", 2))))
+        min_free_disk_gb = float(r.get("min_free_disk_gb", h.get("min_free_disk_gb", 15.0)))
+        if not r["reachable"]:
+            rejections.append(f"{r['name']}: offline")
+            continue
+        if r["state"] == "exclusive":
+            rejections.append(f"{r['name']}: exclusive lock active")
+            continue
+        active_slots = len(r["jobs"]) + int(r.get("starting_jobs", 0))
+        if active_slots >= max_jobs:
+            rejections.append(f"{r['name']}: slots full ({active_slots}/{max_jobs})")
+            continue
+        if r["disk_free_gb"] < min_free_disk_gb:
+            rejections.append(f"{r['name']}: low disk {r['disk_free_gb']}G < {min_free_disk_gb}G")
+            continue
+        caps = {c.lower() for c in h.get("capabilities", [])}
+        missing = needs_set - caps
+        if missing:
+            rejections.append(f"{r['name']}: missing {','.join(sorted(missing))}")
+            continue
+        if min_ram_gb > 0 and r["ram_avail_gb"] < min_ram_gb:
+            rejections.append(f"{r['name']}: avail RAM {r['ram_avail_gb']}G < {min_ram_gb}G")
+            continue
+
+        # Lower score = better
+        cores = max(1, r["cores"])
+        load_ratio = r["load"][0] / cores
+        state_pen = {"idle": 0.0, "light": 2.0, "busy": 10.0}.get(r["state"], 50.0)
+        job_pen = (active_slots / max_jobs) * 4.0
+        proc_pen = sum(p["pcpu"] for p in r["active_procs"]) / (cores * 25.0)
+        pref_pen = 0.0
+        is_primary = bool(h.get("primary", False))
+        if prefer_fast_single and "fast-single-core" in caps:
+            pref_pen -= 1.5
+        elif ("docker" in needs_set or "heavy-ram" in needs_set) and (is_primary or "heavy-ram" in caps):
+            pref_pen -= 2.5
+        elif not needs_set and is_primary:
+            pref_pen -= 1.0
+        prio_pen = h.get("overflow_priority", 5) * 0.05
+
+        score = state_pen + load_ratio * 2.0 + job_pen + proc_pen + pref_pen + prio_pen
+        scored.append((score, r))
+
+    if not scored:
+        return None, results, "; ".join(rejections) or "no available hosts"
+
+    scored.sort(key=lambda x: x[0])
+    winner = scored[0][1]
+    winner_slots = len(winner["jobs"]) + int(winner.get("starting_jobs", 0))
+    reason = (
+        f"state={winner['state']}, slots={winner_slots}/{winner.get('max_jobs', 2)}, "
+        f"load={winner['load'][0]:.2f}/{winner['cores']}c, avail_ram={winner['ram_avail_gb']}G, "
+        f"disk_free={winner['disk_free_gb']}G"
+    )
+    return winner, results, reason
+
+
+# ---------- Context detection ----------
+
+def detect_caller() -> str:
+    env = os.environ
+    explicit = env.get("FLEET_CALLER", "").strip()
+    if explicit:
+        return explicit
+    if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_ENTRYPOINT"):
+        return "claude"
+    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SANDBOX") or env.get("CODEX_CI"):
+        return "codex"
+    if (
+        env.get("ANTIGRAVITY_AGENT")
+        or env.get("ANTIGRAVITY_CONVERSATION_ID")
+        or env.get("ANTIGRAVITY_TRAJECTORY_ID")
+        or env.get("ANTIGRAVITY_CLI")
+        or env.get("AGY_SESSION")
+    ):
+        return "agy"
+    if env.get("PI_SESSION"):
+        return "pi"
+    if env.get("CURSOR_AGENT"):
+        return "cursor"
+    return "user"
+
+
+def detect_git_branch() -> str:
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if r.returncode == 0:
+            return r.stdout.strip()
+    except Exception:
+        pass
+    return ""
+
+
+# ---------- Remote wrapper script for `fleet run` ----------
+
+def build_remote_wrapper(
+    job_id: str,
+    label: str,
+    project: str,
+    branch: str,
+    caller: str,
+    cwd: str,
+    cmd_str: str,
+    exclusive: bool,
+    force: bool,
+    bg_mode: bool,
+) -> str:
+    """POSIX sh wrapper preserving exact exit code, log file, lock, and job registry."""
+    meta_template = json.dumps(
+        {
+            "id": job_id,
+            "label": label,
+            "project": project,
+            "branch": branch,
+            "caller": caller,
+            "cwd": cwd,
+            "cmd": cmd_str[:300],
+            "exclusive": exclusive,
+            "bg": bg_mode,
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    excl_flag = "1" if exclusive else "0"
+    force_flag = "1" if force else "0"
+    q_cwd = shlex.quote(cwd)
+    q_job_id = shlex.quote(job_id)
+    q_meta = shlex.quote(meta_template)
+    q_cmd = shlex.quote(cmd_str)
+
+    return f'''#!/bin/sh
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"
+STATE="$HOME/.local/state/fleet"
+JDIR="$STATE/jobs"
+LDIR="$STATE/logs"
+RES_DIR="$STATE/results"
+EXCL="$STATE/exclusive.lock"
+HIST="$STATE/history.jsonl"
+
+JOB_ID={q_job_id}
+OUT_DIR="$STATE/out/$JOB_ID"
+mkdir -p "$JDIR" "$LDIR" "$RES_DIR" "$OUT_DIR"
+chmod 700 "$STATE" "$JDIR" "$LDIR" "$RES_DIR" "$OUT_DIR" 2>/dev/null || true
+
+export FLEET_JOB_ID="$JOB_ID"
+export FLEET_OUT="$OUT_DIR"
+LOG_FILE="$LDIR/$JOB_ID.log"
+RES_FILE="$RES_DIR/$JOB_ID.json"
+JOB_FILE="$JDIR/$JOB_ID.json"
+PGID_FILE="$JDIR/$JOB_ID.pgid"
+START_MARKER="$JDIR/$JOB_ID.starting"
+RC_FILE="$LDIR/$JOB_ID.rc"
+RUNNER_FILE="$LDIR/$JOB_ID.run.sh"
+EXCL_REQ={excl_flag}
+FORCE={force_flag}
+START_TS="$(date +%s)"
+BASE_META={q_meta}
+PREFIX="$(printf '%s' "$BASE_META" | sed 's/}}$//')"
+LOCK_OWNED=0
+CLEANED=0
+
+if [ -d "$EXCL" ]; then
+  LOCK_JOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
+  if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_JOB" = "$JOB_ID" ]; then
+    printf '%s' "$$" > "$EXCL/pid"
+    printf '%s' "$BASE_META" > "$EXCL/meta"
+    rm -f "$EXCL/pending_ts" 2>/dev/null || true
+    LOCK_OWNED=1
+  elif [ "$FORCE" != "1" ]; then
+    LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+    LPTS="$(cat "$EXCL/pending_ts" 2>/dev/null || true)"
+    NOW_CHK="$(date +%s)"
+    if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+      echo "FLEET_LOCKED: host has active exclusive lock (pid=$LPID)" >&2
+      rm -f "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+      exit 75
+    elif [ -n "$LPTS" ] && [ $((NOW_CHK - LPTS)) -lt 30 ]; then
+      echo "FLEET_LOCKED: host has pending exclusive lock" >&2
+      rm -f "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+      exit 75
+    else
+      rm -rf "$EXCL" 2>/dev/null || true
+    fi
+  fi
+fi
+
+if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
+  if [ "$FORCE" != "1" ]; then
+    for f in "$JDIR"/*.json; do
+      [ -f "$f" ] || continue
+      OPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$f" | head -n 1)"
+      if [ -n "$OPID" ] && kill -0 "$OPID" 2>/dev/null; then
+        echo "FLEET_BUSY: job $(basename "$f" .json) (pid=$OPID) is active" >&2
+        rm -f "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+        exit 75
+      else
+        rm -f "$f" "${{f%.json}}.pgid" 2>/dev/null || true
+      fi
+    done
+  fi
+  if ! mkdir "$EXCL" 2>/dev/null; then
+    if [ "$FORCE" != "1" ]; then
+      echo "FLEET_LOCKED: could not acquire exclusive lock" >&2
+      rm -f "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+      exit 75
+    fi
+  fi
+  printf '%s' "$$" > "$EXCL/pid"
+  printf '%s' "$JOB_ID" > "$EXCL/job_id"
+  printf '%s' "$BASE_META" > "$EXCL/meta"
+  rm -f "$EXCL/pending_ts" 2>/dev/null || true
+  LOCK_OWNED=1
+fi
+
+printf '%s,"pid":%s,"started_at":%s,"log":"%s","out_dir":"%s"}}\\n' "$PREFIX" "$$" "$START_TS" "$LOG_FILE" "$OUT_DIR" > "$JOB_FILE"
+chmod 600 "$JOB_FILE" 2>/dev/null || true
+rm -f "$START_MARKER" 2>/dev/null || true
+
+cleanup() {{
+  SIG_RC=$?
+  [ "$CLEANED" = "1" ] && return
+  CLEANED=1
+  if [ ! -f "$RC_FILE" ]; then
+    if [ -f "$PGID_FILE" ]; then
+      CPGID="$(cat "$PGID_FILE" 2>/dev/null || true)"
+      if [ -n "$CPGID" ]; then
+        kill -TERM "-$CPGID" 2>/dev/null || true
+      fi
+    fi
+    if command -v docker >/dev/null 2>&1; then
+      DCIDS="$(docker ps -q --filter "label=fleet.job=$JOB_ID" 2>/dev/null || true)"
+      if [ -n "$DCIDS" ]; then
+        docker rm -f $DCIDS >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  FINAL_RC="$SIG_RC"
+  if [ -f "$RC_FILE" ]; then
+    FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo "$SIG_RC")"
+    rm -f "$RC_FILE" 2>/dev/null || true
+  fi
+  END_TS="$(date +%s)"
+  DUR=$((END_TS - START_TS))
+  RES_WRITTEN=0
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 - "$RES_FILE" "$OUT_DIR" "$BASE_META" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" <<'__FLEET_RES_PY__'
+import hashlib, json, os, sys
+res_file, out_dir, base_meta, pid_s, start_s, end_s, dur_s, rc_s, log_file = sys.argv[1:10]
+meta = json.loads(base_meta)
+artifacts = []
+if os.path.isdir(out_dir):
+    for root, dirnames, filenames in os.walk(out_dir, followlinks=False):
+        dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(root, d)))
+        for fn in sorted(filenames):
+            full = os.path.join(root, fn)
+            if os.path.islink(full) or not os.path.isfile(full):
+                continue
+            rel = os.path.relpath(full, out_dir).replace(os.sep, "/")
+            h = hashlib.sha256()
+            size = 0
+            with open(full, "rb") as fp:
+                while True:
+                    chunk = fp.read(65536)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    size += len(chunk)
+            artifacts.append({{"path": rel, "size": size, "sha256": h.hexdigest()}})
+meta.update({{
+    "schema_version": 1,
+    "pid": int(pid_s),
+    "started_at": int(start_s),
+    "finished_at": int(end_s),
+    "duration_s": int(dur_s),
+    "exit_code": int(rc_s),
+    "log": log_file,
+    "out_dir": out_dir,
+    "result": res_file,
+    "artifacts": artifacts,
+}})
+tmp_file = res_file + ".tmp." + str(os.getpid())
+with open(tmp_file, "w", encoding="utf-8") as f:
+    print(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), file=f)
+os.chmod(tmp_file, 0o600)
+os.replace(tmp_file, res_file)
+__FLEET_RES_PY__
+    then
+      RES_WRITTEN=1
+    fi
+  fi
+  if [ "$RES_WRITTEN" != "1" ]; then
+    RES_TMP="$RES_FILE.tmp.$$"
+    printf '%s,"schema_version":1,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s","artifacts":[]}}\\n' \
+      "$PREFIX" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" > "$RES_TMP"
+    chmod 600 "$RES_TMP" 2>/dev/null || true
+    mv -f "$RES_TMP" "$RES_FILE" 2>/dev/null || true
+  fi
+  printf '%s,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s"}}\\n' \
+    "$PREFIX" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" >> "$HIST"
+  rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+  if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
+    LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+    LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
+    if [ "$LPID" = "$$" ] || [ "$LJOB" = "$JOB_ID" ] || [ -z "$LPID" ]; then
+      rm -rf "$EXCL" 2>/dev/null || true
+    fi
+  fi
+  exit "$FINAL_RC"
+}}
+trap cleanup EXIT INT TERM
+
+TARGET_CWD={q_cwd}
+if [ -n "$TARGET_CWD" ]; then
+  case "$TARGET_CWD" in
+    "~") TARGET_CWD="$HOME" ;;
+    "~/"*) TARGET_CWD="$HOME/${{TARGET_CWD#~/}}" ;;
+  esac
+  cd "$TARGET_CWD" || {{ echo "FLEET_ERROR: cannot cd to $TARGET_CWD" >&2; exit 2; }}
+fi
+
+rm -f "$RC_FILE" "$PGID_FILE"
+(
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c '
+import os, signal, subprocess, sys
+pgid_file, cmd = sys.argv[1], sys.argv[2]
+proc = subprocess.Popen(["/bin/sh", "-c", cmd], start_new_session=True)
+with open(pgid_file, "w") as f:
+    f.write(str(proc.pid))
+def _fwd(signum, _frame):
+    try:
+        os.killpg(proc.pid, signum)
+    except ProcessLookupError:
+        pass
+signal.signal(signal.SIGTERM, _fwd)
+signal.signal(signal.SIGINT, _fwd)
+rc = proc.wait()
+sys.exit(128 - rc if rc < 0 else rc)
+' "$PGID_FILE" {q_cmd}
+  else
+    sh -c {q_cmd}
+  fi
+  printf '%s' "$?" > "$RC_FILE"
+) 2>&1 | (umask 077; tee "$LOG_FILE")
+
+FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo 1)"
+exit "$FINAL_RC"
+'''
+
+
+def ensure_rex_fleet_session(host: dict[str, Any]) -> str | None:
+    if not REX_BIN or not host.get("rex"):
+        return None
+    try:
+        r = subprocess.run(
+            [REX_BIN, "-S", host["rex"], "--timeout", "5s", "session", "ls", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=7,
+        )
+        if r.returncode == 0:
+            data = json.loads(r.stdout)
+            for s in data.get("sessions", []):
+                if s.get("label") == "fleet":
+                    return s["session_id"]
+        c = subprocess.run(
+            [REX_BIN, "-S", host["rex"], "--timeout", "5s", "session", "new", "fleet", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=7,
+        )
+        if c.returncode == 0:
+            data = json.loads(c.stdout)
+            return data.get("session_id") or data.get("id") or "fleet"
+    except Exception:
+        return None
+    return None
+
+
+# ---------- Subcommand handlers ----------
+
+def cmd_status(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    results = probe_all(selected, include_rex=not args.no_rex, timeout=args.timeout)
+    if args.json:
+        if getattr(args, "compact", False):
+            compact_hosts = []
+            for r in results:
+                active_slots = len(r["jobs"]) + int(r.get("starting_jobs", 0))
+                compact_hosts.append({
+                    "name": r["name"],
+                    "reachable": r["reachable"],
+                    "state": r["state"],
+                    "slots": f"{active_slots}/{r.get('max_jobs', 2)}" if r["reachable"] else "-",
+                    "max_jobs": r.get("max_jobs", 2),
+                    "load1": r["load"][0] if r["load"] else 0.0,
+                    "cores": r["cores"],
+                    "cpu_pct": r["cpu_pct"],
+                    "ram_avail_gb": r["ram_avail_gb"],
+                    "ram_total_gb": r["ram_total_gb"],
+                    "disk_free_gb": r["disk_free_gb"],
+                    "disk_used_pct": r["disk_used_pct"],
+                    "capabilities": r.get("capabilities", []),
+                    "jobs": [
+                        {
+                            "id": j.get("id"),
+                            "label": j.get("label"),
+                            "caller": j.get("caller"),
+                            "exclusive": bool(j.get("exclusive")),
+                            "elapsed_s": j.get("elapsed_s", 0),
+                        }
+                        for j in r["jobs"]
+                    ],
+                    "stale_containers": len(r["stale_containers"]),
+                })
+            print(
+                json.dumps(
+                    {"ok": True, "timestamp": int(time.time()), "hosts": compact_hosts},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                )
+            )
+        else:
+            print(json.dumps({"ok": True, "timestamp": int(time.time()), "hosts": results}, ensure_ascii=False, indent=2))
+    elif args.swiftbar:
+        print(render_swiftbar(results))
+    else:
+        print(render_status_table(results))
+    return 0
+
+
+def cmd_top(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    interval = max(1.0, float(args.interval))
+    running = True
+
+    def _stop(_sig: int, _frame: Any) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    try:
+        while running:
+            results = probe_all(selected, include_rex=not args.no_rex, timeout=args.timeout)
+            rendered = render_status_table(results)
+            sys.stdout.write("\033[2J\033[H")
+            sys.stdout.write(rendered + "\n\n")
+            sys.stdout.write(colorize(f"Refreshing every {interval:.0f}s — press Ctrl-C to exit", "dim") + "\n")
+            sys.stdout.flush()
+            deadline = time.monotonic() + interval
+            while running and time.monotonic() < deadline:
+                time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def cmd_pick(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    winner, results, reason = pick_best_host(
+        hosts,
+        needs=args.need or [],
+        min_ram_gb=args.min_ram_gb,
+        prefer_fast_single=args.fast_single,
+    )
+    if not winner:
+        die(f"No suitable host available ({reason})", json_mode=args.json, extra={"hosts": results})
+    if args.json:
+        print(json.dumps({
+            "ok": True,
+            "host": winner["name"],
+            "ssh": winner["ssh"],
+            "rex": winner["rex"],
+            "reason": reason,
+            "state": winner["state"],
+        }, ensure_ascii=False))
+    else:
+        print(f"{winner['name']}  ({reason})")
+    return 0
+
+
+def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    raw_cmd = args.cmd
+    if raw_cmd and raw_cmd[0] == "--":
+        raw_cmd = raw_cmd[1:]
+    if not raw_cmd:
+        die("Command is required after `--`", json_mode=args.json)
+
+    cmd_str = raw_cmd[0] if len(raw_cmd) == 1 else " ".join(shlex.quote(x) for x in raw_cmd)
+    label = (args.label or "").strip() or derive_label_from_cmd(cmd_str)
+    project = args.project or Path.cwd().name
+    branch = args.branch or detect_git_branch()
+    caller = args.caller or detect_caller()
+    cwd = args.cwd or ""
+
+    explicit_host: dict[str, Any] | None = None
+    if args.host.lower() != "auto":
+        explicit_host = resolve_host(hosts, args.host)
+        if not explicit_host:
+            die(f"Unknown host: {args.host}", json_mode=args.json)
+
+    wait_lock_sec = max(0, int(getattr(args, "wait_lock", 0) or 0))
+    wait_deadline = time.monotonic() + wait_lock_sec if wait_lock_sec > 0 else None
+    warned_linux_path = False
+    announced_wait = False
+
+    host: dict[str, Any]
+    job_id: str
+    remote_runner: str
+    remote_starting: str
+    remote_out: str
+
+    while True:
+        if explicit_host is None:
+            winner, _, reason = pick_best_host(
+                hosts,
+                needs=args.need or [],
+                min_ram_gb=args.min_ram_gb,
+                prefer_fast_single=args.fast_single,
+            )
+            if not winner:
+                if wait_deadline is not None and time.monotonic() < wait_deadline:
+                    if not args.quiet and not args.json and not announced_wait:
+                        print(
+                            colorize(f"[fleet] waiting for available host (up to {wait_lock_sec}s): {reason}", "dim"),
+                            file=sys.stderr,
+                        )
+                        announced_wait = True
+                    time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
+                    continue
+                die(
+                    f"No suitable host available ({reason})",
+                    json_mode=args.json,
+                    code=75 if wait_lock_sec > 0 else 1,
+                    extra={"status": "busy"},
+                )
+            resolved = resolve_host(hosts, winner["name"])
+            assert resolved is not None
+            host = resolved
+        else:
+            host = explicit_host
+
+        if (
+            host.get("os") == "linux"
+            and not warned_linux_path
+            and not args.quiet
+            and not args.json
+            and re.search(r"(^|[\s'\"=])/Users/[^/\s]+/", cmd_str)
+        ):
+            print(
+                f"fleet: warning: command references /Users/... on Linux host {host['name']} (use ~ or $HOME)",
+                file=sys.stderr,
+            )
+            warned_linux_path = True
+
+        # Check untracked heavy CPU processes before acquiring an --exclusive lock
+        if args.exclusive and not args.force:
+            st = probe_host(host, include_rex=False, timeout=5)
+            if not st["reachable"]:
+                die(f"Host {host['name']} is unreachable: {st.get('error')}", json_mode=args.json)
+            if any(p["pcpu"] >= 35.0 for p in st["active_procs"]):
+                if wait_deadline is not None and time.monotonic() < wait_deadline:
+                    if not args.quiet and not args.json and not announced_wait:
+                        print(
+                            colorize(f"[fleet] waiting for {host['name']} to become idle (up to {wait_lock_sec}s)...", "dim"),
+                            file=sys.stderr,
+                        )
+                        announced_wait = True
+                    time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
+                    continue
+                die(
+                    f"Host {host['name']} has active heavy processes (cannot start --exclusive job). Pass --force to override.",
+                    json_mode=args.json,
+                    code=75,
+                    extra={"host": host["name"], "status": "busy", "active_procs": st["active_procs"]},
+                )
+
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:28] or "job"
+        job_id = f"{datetime.datetime.now().strftime('%H%M%S')}-{slug}-{secrets.token_hex(2)}"
+
+        wrapper = build_remote_wrapper(
+            job_id=job_id,
+            label=label,
+            project=project,
+            branch=branch,
+            caller=caller,
+            cwd=cwd,
+            cmd_str=cmd_str,
+            exclusive=args.exclusive,
+            force=args.force,
+            bg_mode=args.bg,
+        )
+
+        # Atomically check slots/exclusive lock inside a short-lived worker-side
+        # admission lock, then reserve .starting (+ exclusive.lock) and write runner.
+        remote_runner = f"$HOME/.local/state/fleet/logs/{job_id}.run.sh"
+        remote_starting = f"$HOME/.local/state/fleet/jobs/{job_id}.starting"
+        remote_out = f"$HOME/.local/state/fleet/out/{job_id}"
+        eof_tok = f"__FLEET_EOF_{secrets.token_hex(6)}__"
+        reserve_meta = json.dumps(
+            {
+                "id": job_id,
+                "label": label,
+                "project": project,
+                "branch": branch,
+                "caller": caller,
+                "cwd": cwd,
+                "cmd": cmd_str[:300],
+                "exclusive": args.exclusive,
+                "bg": args.bg,
+                "pending": True,
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        max_jobs = max(1, int(host.get("max_jobs", 2)))
+        excl_flag = "1" if args.exclusive else "0"
+        force_flag = "1" if args.force else "0"
+
+        upload_script = f'''STATE="$HOME/.local/state/fleet"
+JDIR="$STATE/jobs"
+LDIR="$STATE/logs"
+RES_DIR="$STATE/results"
+EXCL="$STATE/exclusive.lock"
+ADMIT="$STATE/admit.lock"
+mkdir -p "$JDIR" "$LDIR" "$RES_DIR"
+chmod 700 "$STATE" "$JDIR" "$LDIR" "$RES_DIR" 2>/dev/null || true
+
+ADMIT_TRY=0
+ADMIT_GOT=0
+while [ "$ADMIT_TRY" -lt 50 ]; do
+  if mkdir "$ADMIT" 2>/dev/null; then
+    printf '%s' "$(date +%s)" > "$ADMIT/ts"
+    ADMIT_GOT=1
+    break
+  fi
+  ATS="$(cat "$ADMIT/ts" 2>/dev/null || true)"
+  NOW_A="$(date +%s)"
+  if [ -n "$ATS" ] && [ $((NOW_A - ATS)) -ge 15 ]; then
+    rm -rf "$ADMIT" 2>/dev/null || true
+  fi
+  sleep 0.1
+  ADMIT_TRY=$((ADMIT_TRY + 1))
+done
+if [ "$ADMIT_GOT" != "1" ]; then
+  echo "FLEET_BUSY: admission lock timeout" >&2
+  exit 75
+fi
+release_admit() {{ rm -rf "$ADMIT" 2>/dev/null || true; }}
+trap release_admit EXIT INT TERM
+
+NOW_S="$(date +%s)"
+ACTIVE_JOBS=0
+for f in "$JDIR"/*.json; do
+  [ -f "$f" ] || continue
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$f" | head -n 1)"
+  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+  else
+    rm -f "$f" "${{f%.json}}.pgid" 2>/dev/null || true
+  fi
+done
+for sf in "$JDIR"/*.starting; do
+  [ -f "$sf" ] || continue
+  STS="$(cat "$sf" 2>/dev/null || true)"
+  if [ -n "$STS" ] && [ $((NOW_S - STS)) -lt 30 ]; then
+    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+  else
+    rm -f "$sf" 2>/dev/null || true
+  fi
+done
+if [ -d "$EXCL" ]; then
+  LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+  LPTS="$(cat "$EXCL/pending_ts" 2>/dev/null || true)"
+  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    if [ "{force_flag}" != "1" ]; then
+      echo "FLEET_LOCKED: active exclusive lock (pid=$LPID)" >&2
+      exit 75
+    fi
+  elif [ -n "$LPTS" ] && [ $((NOW_S - LPTS)) -lt 30 ]; then
+    if [ "{force_flag}" != "1" ]; then
+      echo "FLEET_LOCKED: another exclusive job is starting" >&2
+      exit 75
+    fi
+  else
+    rm -rf "$EXCL" 2>/dev/null || true
+  fi
+fi
+
+if [ "{force_flag}" != "1" ]; then
+  if [ "{excl_flag}" = "1" ]; then
+    if [ "$ACTIVE_JOBS" -gt 0 ]; then
+      echo "FLEET_BUSY: $ACTIVE_JOBS active job(s), cannot start --exclusive" >&2
+      exit 75
+    fi
+  else
+    if [ "$ACTIVE_JOBS" -ge {max_jobs} ]; then
+      echo "FLEET_BUSY: slots full ($ACTIVE_JOBS/{max_jobs})" >&2
+      exit 75
+    fi
+  fi
+fi
+
+if [ "{excl_flag}" = "1" ]; then
+  mkdir -p "$EXCL"
+  printf '%s' {shlex.quote(job_id)} > "$EXCL/job_id"
+  printf '%s' "$NOW_S" > "$EXCL/pending_ts"
+  printf '%s' {shlex.quote(reserve_meta)} > "$EXCL/meta"
+fi
+mkdir -p {remote_out}
+chmod 700 {remote_out} 2>/dev/null || true
+printf '%s' "$NOW_S" > {remote_starting}
+cat > {remote_runner} <<'{eof_tok}'
+{wrapper}
+{eof_tok}
+chmod 700 {remote_runner}'''
+
+        rc, _, err, _ = remote_exec(host, upload_script, timeout=10)
+        if rc == 75:
+            if wait_deadline is not None and time.monotonic() < wait_deadline:
+                if not args.quiet and not args.json and not announced_wait:
+                    print(
+                        colorize(
+                            f"[fleet] waiting for slot/lock on {host['name']} (up to {wait_lock_sec}s): {err.strip()}",
+                            "dim",
+                        ),
+                        file=sys.stderr,
+                    )
+                    announced_wait = True
+                time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
+                continue
+            die(
+                f"Host {host['name']} is busy or locked ({err.strip()}). Wait, use --wait-lock, or pass --force.",
+                json_mode=args.json,
+                code=75,
+                extra={"host": host["name"], "status": "busy", "detail": err.strip()},
+            )
+        if rc != 0:
+            die(f"Failed to stage job runner on {host['name']}: {err.strip()}", json_mode=args.json)
+        break
+
+    def rollback_stage() -> None:
+        rb = f'rm -f {remote_runner} {remote_starting} 2>/dev/null || true; rmdir {remote_out} 2>/dev/null || true'
+        if args.exclusive:
+            rb += (
+                f'; EXCL="$HOME/.local/state/fleet/exclusive.lock"'
+                f'; if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = {shlex.quote(job_id)} ]; then'
+                ' rm -rf "$EXCL" 2>/dev/null || true; fi'
+            )
+        remote_exec(host, rb, timeout=5)
+
+    if args.bg:
+        rex_block = None
+        rex_session = None
+        launched_via = "nohup"
+
+        if not args.no_rex:
+            sid = ensure_rex_fleet_session(host)
+            if sid:
+                rex_cmd = [
+                    REX_BIN, "-S", host["rex"], "--timeout", "8s",
+                    "run", "-s", "fleet", "--focus=false",
+                    "--label", f"{label} ({job_id[:6]})",
+                    "--json",
+                    "--", "sh", "-c", f"exec {remote_runner}",
+                ]
+                rr = subprocess.run(rex_cmd, capture_output=True, text=True, timeout=12)
+                if rr.returncode == 0:
+                    launched_via = "rex"
+                    rex_session = "fleet"
+                    try:
+                        rdata = json.loads(rr.stdout)
+                        b_ids = rdata.get("block_ids") or []
+                        rex_block = b_ids[0] if b_ids else (rdata.get("block_id") or rdata.get("id"))
+                    except Exception:
+                        pass
+
+        if launched_via != "rex":
+            # Detached fallback over SSH
+            launch_sh = f"nohup {remote_runner} >/dev/null 2>&1 </dev/null &"
+            rc2, _, err2, _ = remote_exec(host, launch_sh, timeout=8)
+            if rc2 != 0:
+                rollback_stage()
+                die(f"Failed to launch background job on {host['name']}: {err2.strip()}", json_mode=args.json)
+
+        payload = {
+            "ok": True,
+            "host": host["name"],
+            "job_id": job_id,
+            "label": label,
+            "project": project,
+            "caller": caller,
+            "exclusive": args.exclusive,
+            "launched_via": launched_via,
+            "rex_session": rex_session,
+            "rex_block": rex_block,
+            "log": f"~/.local/state/fleet/logs/{job_id}.log",
+            "out_dir": f"~/.local/state/fleet/out/{job_id}",
+            "result": f"~/.local/state/fleet/results/{job_id}.json",
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False))
+        else:
+            where = f"Rex {host['rex']} / fleet" if launched_via == "rex" else "detached"
+            print(f"Started {job_id} on {host['name']} ({where})")
+            print(f"  logs: fleet logs {host['name']} {job_id}")
+            print(f"  wait: fleet wait {host['name']} {job_id}")
+            print(f"  pull: fleet pull {host['name']} {job_id}")
+        return 0
+
+    # Foreground streaming execution via SSH (no 600s cap, real-time output, Ctrl-C propagates)
+    ssh_cmd = [
+        SSH_BIN,
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=15",
+        host["ssh"],
+        f"exec {remote_runner}",
+    ]
+    if not args.quiet and not args.json:
+        print(colorize(f"[fleet] {host['name']} ← {label} ({job_id})", "dim"), file=sys.stderr)
+    p = subprocess.run(ssh_cmd)
+    # Clean up runner script (and any orphaned pending lock if ssh failed before wrapper ran)
+    rollback_stage()
+    return p.returncode
+
+
+def cmd_jobs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    hist_n = args.history
+
+    def fetch(h: dict[str, Any]) -> dict[str, Any]:
+        st = probe_host(h, include_rex=False, timeout=5)
+        history: list[dict[str, Any]] = []
+        if hist_n > 0 and st["reachable"]:
+            rc, out, _, _ = remote_exec(
+                h,
+                f"tail -n {int(hist_n)} \"$HOME/.local/state/fleet/history.jsonl\" 2>/dev/null || true",
+                timeout=5,
+            )
+            if rc == 0:
+                for line in out.splitlines():
+                    try:
+                        history.append(json.loads(line))
+                    except Exception:
+                        pass
+        return {"host": h["name"], "reachable": st["reachable"], "jobs": st["jobs"], "history": history}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
+        rows = list(ex.map(fetch, selected))
+
+    if args.json:
+        print(json.dumps({"ok": True, "hosts": rows}, ensure_ascii=False, indent=2))
+        return 0
+
+    if getattr(args, "id_only", False):
+        multi = len(selected) > 1
+        for row in rows:
+            for j in row["jobs"]:
+                jid = j.get("id", "")
+                if jid:
+                    print(f"{row['host']} {jid}" if multi else jid)
+        return 0
+
+    any_active = False
+    for row in rows:
+        for j in row["jobs"]:
+            any_active = True
+            ex_tag = " [EXCL]" if j.get("exclusive") else ""
+            print(
+                f"{row['host']:<8} {j.get('id'):<26} {j.get('caller', '?'):<7} "
+                f"{fmt_duration(j.get('elapsed_s', 0)):<8} {j.get('project')}/{j.get('label')}{ex_tag}"
+            )
+    if not any_active:
+        print("No active fleet jobs.")
+
+    if hist_n > 0:
+        print("\nRecent completed jobs:")
+        for row in rows:
+            for j in row["history"][-hist_n:]:
+                rc = j.get("exit_code", "?")
+                dur = fmt_duration(int(j.get("duration_s", 0)))
+                print(
+                    f"{row['host']:<8} {j.get('id'):<26} rc={str(rc):<4} {dur:<8} "
+                    f"[{j.get('caller', '?')}] {j.get('project')}/{j.get('label')}"
+                )
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host = resolve_host(hosts, args.host)
+    if not host:
+        die(f"Unknown host: {args.host}")
+    validate_job_id(args.job_id)
+    log_path = f"$HOME/.local/state/fleet/logs/{shlex.quote(args.job_id)}.log"
+    if args.follow:
+        p = subprocess.run([
+            SSH_BIN, "-o", "BatchMode=yes", host["ssh"],
+            f"tail -n {int(args.lines)} -F {log_path}",
+        ])
+        return p.returncode
+    rc, out, err, _ = remote_exec(host, f"tail -n {int(args.lines)} {log_path}", timeout=8)
+    if rc != 0:
+        die(err.strip() or f"Log not found for {args.job_id} on {host['name']}")
+    sys.stdout.write(out)
+    return 0
+
+
+def cmd_wait(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host = resolve_host(hosts, args.host)
+    if not host:
+        die(f"Unknown host: {args.host}", json_mode=args.json)
+    validate_job_id(args.job_id, json_mode=args.json)
+
+    deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
+    q_jid = shlex.quote(args.job_id)
+    check_sh = f'''
+STATE="$HOME/.local/state/fleet"
+JF="$STATE/jobs/{q_jid}.json"
+SF="$STATE/jobs/{q_jid}.starting"
+RF="$STATE/logs/{q_jid}.run.sh"
+RESF="$STATE/results/{q_jid}.json"
+HF="$STATE/history.jsonl"
+LF="$STATE/logs/{q_jid}.log"
+if [ -f "$JF" ]; then
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$JF" | head -n 1)"
+  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    echo "RUNNING"
+    exit 0
+  fi
+fi
+if [ -f "$RESF" ]; then
+  echo "DONE=$(tr -d '\\n' < "$RESF")"
+  echo "===TAIL==="
+  tail -n 20 "$LF" 2>/dev/null || true
+  exit 0
+fi
+MATCH="$(grep -F '"{args.job_id}"' "$HF" 2>/dev/null | tail -n 1 || true)"
+if [ -n "$MATCH" ]; then
+  echo "DONE=$MATCH"
+  echo "===TAIL==="
+  tail -n 20 "$LF" 2>/dev/null || true
+elif [ -f "$SF" ] || [ -f "$RF" ]; then
+  echo "STARTING"
+else
+  echo "UNKNOWN"
+fi
+'''
+
+    starting_since: float | None = None
+    unknown_since: float | None = None
+
+    while True:
+        rc, out, err, _ = remote_exec(host, check_sh, timeout=8)
+        sleep_s = max(1.0, float(args.interval))
+        if rc == 0:
+            lines = out.splitlines()
+            first = lines[0].strip() if lines else ""
+            if first == "RUNNING":
+                starting_since = None
+                unknown_since = None
+            elif first.startswith("DONE="):
+                meta = json.loads(first.split("=", 1)[1])
+                tail_text = "\n".join(lines[2:]) if len(lines) > 2 else ""
+                exit_code = int(meta.get("exit_code", 0))
+                artifacts = meta.get("artifacts") if isinstance(meta.get("artifacts"), list) else []
+                artifacts_count = len(artifacts)
+                out_dir = meta.get("out_dir") or f"~/.local/state/fleet/out/{args.job_id}"
+                if args.json:
+                    print(json.dumps({
+                        "ok": exit_code == 0,
+                        "status": "finished",
+                        "host": host["name"],
+                        "job": meta,
+                        "artifacts_count": artifacts_count,
+                        "out_dir": out_dir,
+                        "tail": tail_text,
+                    }, ensure_ascii=False))
+                else:
+                    print(f"Finished {args.job_id} on {host['name']}: exit={exit_code}, duration={fmt_duration(int(meta.get('duration_s', 0)))}")
+                    if artifacts_count > 0:
+                        print(f"Artifacts: {artifacts_count} file(s) -> fleet pull {host['name']} {args.job_id}")
+                    if tail_text:
+                        print("--- tail ---")
+                        print(tail_text)
+                return exit_code
+            elif first == "STARTING":
+                unknown_since = None
+                now_m = time.monotonic()
+                if starting_since is None:
+                    starting_since = now_m
+                elif now_m - starting_since >= 20.0:
+                    die(
+                        f"Job {args.job_id} remained in starting state >20s on {host['name']} (failed to launch)",
+                        json_mode=args.json,
+                    )
+                sleep_s = min(1.0, sleep_s)
+            elif first == "UNKNOWN":
+                now_m = time.monotonic()
+                if unknown_since is None:
+                    unknown_since = now_m
+                elif now_m - unknown_since >= 5.0:
+                    die(
+                        f"Job {args.job_id} not found (neither running nor in history) on {host['name']}",
+                        json_mode=args.json,
+                    )
+                sleep_s = min(1.0, sleep_s)
+
+        if deadline is not None and time.monotonic() >= deadline:
+            if args.json:
+                print(json.dumps({"ok": True, "status": "timeout", "host": host["name"], "job_id": args.job_id}, ensure_ascii=False))
+            else:
+                print(f"Timeout waiting for {args.job_id} on {host['name']} (still running)")
+            return 124
+        time.sleep(sleep_s)
+
+
+def cmd_kill(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host = resolve_host(hosts, args.host)
+    if not host:
+        die(f"Unknown host: {args.host}", json_mode=args.json)
+    validate_job_id(args.job_id, json_mode=args.json)
+
+    q_jid = shlex.quote(args.job_id)
+    kill_sh = f'''
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+STATE="$HOME/.local/state/fleet"
+JOB_ID={q_jid}
+JF="$STATE/jobs/$JOB_ID.json"
+PF="$STATE/jobs/$JOB_ID.pgid"
+SF="$STATE/jobs/$JOB_ID.starting"
+RF="$STATE/logs/$JOB_ID.run.sh"
+RESF="$STATE/results/$JOB_ID.json"
+OUTD="$STATE/out/$JOB_ID"
+EXCL="$STATE/exclusive.lock"
+HIST="$STATE/history.jsonl"
+
+FOUND=0
+[ -f "$JF" ] && FOUND=1
+[ -f "$SF" ] && FOUND=1
+if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = "$JOB_ID" ]; then
+  FOUND=1
+fi
+if [ "$FOUND" != "1" ]; then
+  echo "NOT_FOUND"
+  exit 1
+fi
+
+JOB_SNAPSHOT=""
+JPID=""
+if [ -f "$JF" ]; then
+  JOB_SNAPSHOT="$(tr -d '\\n' < "$JF" 2>/dev/null || true)"
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$JF" | head -n 1)"
+fi
+CPGID="$(cat "$PF" 2>/dev/null || true)"
+
+DOCKER_REMOVED=0
+if command -v docker >/dev/null 2>&1; then
+  DCIDS="$(docker ps -q --filter "label=fleet.job=$JOB_ID" 2>/dev/null || true)"
+  if [ -n "$DCIDS" ]; then
+    docker rm -f $DCIDS >/dev/null 2>&1 || true
+    DOCKER_REMOVED="$(printf '%s\\n' "$DCIDS" | wc -l | tr -d ' ')"
+  fi
+fi
+
+if [ -n "$CPGID" ]; then
+  kill -TERM "-$CPGID" 2>/dev/null || true
+fi
+if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+  pkill -TERM -P "$JPID" 2>/dev/null || true
+  kill -TERM "$JPID" 2>/dev/null || true
+fi
+
+WAIT_I=0
+while [ "$WAIT_I" -lt 10 ]; do
+  ALIVE=0
+  [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null && ALIVE=1
+  [ -n "$CPGID" ] && kill -0 "-$CPGID" 2>/dev/null && ALIVE=1
+  [ "$ALIVE" = "0" ] && break
+  sleep 0.2
+  WAIT_I=$((WAIT_I + 1))
+done
+
+if [ -n "$CPGID" ] && kill -0 "-$CPGID" 2>/dev/null; then
+  kill -KILL "-$CPGID" 2>/dev/null || true
+fi
+if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+  pkill -KILL -P "$JPID" 2>/dev/null || true
+  kill -KILL "$JPID" 2>/dev/null || true
+fi
+
+if [ -d "$EXCL" ]; then
+  LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+  LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
+  if [ "$LJOB" = "$JOB_ID" ] || {{ [ -n "$JPID" ] && [ "$LPID" = "$JPID" ]; }} || {{ [ -n "$LPID" ] && ! kill -0 "$LPID" 2>/dev/null; }}; then
+    rm -rf "$EXCL" 2>/dev/null || true
+  fi
+fi
+
+END_TS="$(date +%s)"
+if [ -n "$JOB_SNAPSHOT" ]; then
+  ST_TS="$(printf '%s' "$JOB_SNAPSHOT" | sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' | head -n 1)"
+  [ -z "$ST_TS" ] && ST_TS="$END_TS"
+  DUR=$((END_TS - ST_TS))
+  if [ ! -f "$RESF" ]; then
+    mkdir -p "$STATE/results"
+    chmod 700 "$STATE/results" 2>/dev/null || true
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$RESF" "$JOB_SNAPSHOT" "$END_TS" "$DUR" "$OUTD" <<'__FLEET_KILL_RES__' || true
+import json, os, sys
+resf, snap, end_s, dur_s, outd = sys.argv[1:6]
+meta = json.loads(snap)
+meta.update({{
+    "schema_version": 1,
+    "finished_at": int(end_s),
+    "duration_s": int(dur_s),
+    "exit_code": 137,
+    "out_dir": outd,
+    "result": resf,
+    "artifacts": [],
+}})
+tmp = resf + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    print(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), file=f)
+os.chmod(tmp, 0o600)
+os.replace(tmp, resf)
+__FLEET_KILL_RES__
+    fi
+  fi
+  if ! grep -Fq "\\"$JOB_ID\\"" "$HIST" 2>/dev/null; then
+    SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}}$//')"
+    printf '%s,"finished_at":%s,"duration_s":%s,"exit_code":137}}\\n' "$SNAP_PRE" "$END_TS" "$DUR" >> "$HIST"
+  fi
+fi
+
+rm -f "$JF" "$PF" "$SF" "$RF" 2>/dev/null || true
+echo "KILLED=pid:${{JPID:-none}},pgid:${{CPGID:-none}},docker:${{DOCKER_REMOVED}}"
+'''
+    rc, out, err, _ = remote_exec(host, kill_sh, timeout=12)
+    if rc != 0:
+        die(f"Job {args.job_id} not found on {host['name']}", json_mode=args.json)
+    if args.json:
+        print(json.dumps({"ok": True, "host": host["name"], "job_id": args.job_id, "detail": out.strip()}, ensure_ascii=False))
+    else:
+        print(f"Killed {args.job_id} on {host['name']} ({out.strip()})")
+    return 0
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        while True:
+            chunk = fp.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _verify_pull_dir(target: Path, artifacts: list[dict[str, Any]]) -> tuple[bool, str]:
+    root_resolved = target.resolve()
+    for art in artifacts:
+        rel = str(art.get("path", ""))
+        fp = target / rel
+        if fp.is_symlink():
+            return False, f"symlink found at {rel}"
+        if not fp.is_file():
+            return False, f"missing file {rel}"
+        try:
+            fp.resolve().relative_to(root_resolved)
+        except ValueError:
+            return False, f"path escapes target: {rel}"
+        exp_size = art.get("size")
+        if exp_size is not None and fp.stat().st_size != int(exp_size):
+            return False, f"size mismatch for {rel}"
+        exp_sha = art.get("sha256")
+        if exp_sha and _sha256_file(fp) != str(exp_sha):
+            return False, f"sha256 mismatch for {rel}"
+    return True, ""
+
+
+def cmd_pull(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host = resolve_host(hosts, args.host)
+    if not host:
+        die(f"Unknown host: {args.host}", json_mode=args.json)
+    validate_job_id(args.job_id, json_mode=args.json)
+
+    q_jid = shlex.quote(args.job_id)
+    fetch_sh = f'''STATE="$HOME/.local/state/fleet"
+JOB_ID={q_jid}
+RESF="$STATE/results/$JOB_ID.json"
+OUTD="$STATE/out/$JOB_ID"
+if [ -f "$RESF" ]; then
+  cat "$RESF"
+  exit 0
+fi
+if [ -d "$OUTD" ]; then
+  python3 - "$JOB_ID" "$OUTD" <<'__FLEET_PULL_SCAN__'
+import hashlib, json, os, sys
+job_id, out_dir = sys.argv[1], sys.argv[2]
+artifacts = []
+for root, dirnames, filenames in os.walk(out_dir, followlinks=False):
+    dirnames[:] = sorted(d for d in dirnames if not os.path.islink(os.path.join(root, d)))
+    for fn in sorted(filenames):
+        full = os.path.join(root, fn)
+        if os.path.islink(full) or not os.path.isfile(full):
+            continue
+        rel = os.path.relpath(full, out_dir).replace(os.sep, "/")
+        h = hashlib.sha256()
+        size = 0
+        with open(full, "rb") as fp:
+            while True:
+                chunk = fp.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+        artifacts.append({{"path": rel, "size": size, "sha256": h.hexdigest()}})
+print(json.dumps({{"schema_version": 1, "id": job_id, "out_dir": out_dir, "artifacts": artifacts}}, ensure_ascii=False))
+__FLEET_PULL_SCAN__
+  exit 0
+fi
+echo "NOT_FOUND" >&2
+exit 2'''
+
+    rc, out, err, _ = remote_exec(host, fetch_sh, timeout=12)
+    if rc != 0:
+        die(
+            f"No result manifest or artifact directory found for {args.job_id} on {host['name']} ({err.strip() or 'not found'})",
+            json_mode=args.json,
+        )
+    try:
+        manifest = json.loads(out.strip())
+    except Exception as exc:
+        die(f"Invalid result manifest for {args.job_id} on {host['name']}: {exc}", json_mode=args.json)
+
+    raw_artifacts = manifest.get("artifacts")
+    if not isinstance(raw_artifacts, list):
+        raw_artifacts = []
+
+    artifacts: list[dict[str, Any]] = []
+    total_bytes = 0
+    artifact_paths_set: set[str] = set()
+    for item in raw_artifacts:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get("path", "")).strip()
+        if (
+            not rel
+            or rel in (".", "..")
+            or rel.startswith("/")
+            or rel.startswith("~")
+            or "\x00" in rel
+            or "\\" in rel
+        ):
+            die(f"Unsafe artifact path rejected: {rel!r}", json_mode=args.json)
+        parts = PurePosixPath(rel).parts
+        if any(p in ("..", "", "/") for p in parts):
+            die(f"Unsafe artifact traversal path rejected: {rel!r}", json_mode=args.json)
+        size = int(item.get("size", 0))
+        total_bytes += max(0, size)
+        artifact_paths_set.add(rel)
+        artifacts.append({
+            "path": rel,
+            "size": size,
+            "sha256": str(item.get("sha256", "")),
+        })
+
+    max_mb = int(args.max_mb)
+    if max_mb > 0 and total_bytes > max_mb * 1024 * 1024:
+        die(
+            f"Total artifact size {total_bytes / (1024 * 1024):.1f} MB exceeds --max-mb {max_mb} (pass --max-mb 0 to disable limit)",
+            json_mode=args.json,
+        )
+
+    base = Path(args.dest or "fleet-out").expanduser().resolve()
+    dest_dir = base / host["name"] / args.job_id
+    manifest_name = "fleet-result.json" if "result.json" in artifact_paths_set else "result.json"
+
+    if dest_dir.exists():
+        ok_match, reason = _verify_pull_dir(dest_dir, artifacts)
+        has_manifest = (dest_dir / manifest_name).is_file() or (dest_dir / "result.json").is_file()
+        if ok_match and (artifacts or has_manifest) and not args.overwrite:
+            payload = {
+                "ok": True,
+                "host": host["name"],
+                "job_id": args.job_id,
+                "dest": str(dest_dir),
+                "files": len(artifacts),
+                "bytes": total_bytes,
+                "reused": True,
+                "manifest": str(dest_dir / manifest_name),
+            }
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                print(f"Already up to date (verified SHA-256): {dest_dir} ({len(artifacts)} file(s))")
+            return 0
+        if not args.overwrite:
+            die(
+                f"Destination already exists and differs ({reason or 'existing files'}): {dest_dir}. Preserved existing copy; pass --overwrite to replace.",
+                json_mode=args.json,
+            )
+
+    dest_dir.parent.mkdir(parents=True, exist_ok=True)
+    staging_dir = dest_dir.parent / f".{args.job_id}.tmp.{os.getpid()}.{secrets.token_hex(2)}"
+    staging_dir.mkdir(parents=True, exist_ok=False)
+    try:
+        if artifacts:
+            nul_payload = b"\x00".join(a["path"].encode("utf-8") for a in artifacts) + b"\x00"
+            rsync_cmd = [
+                RSYNC_BIN,
+                "-az",
+                "--no-links",
+                "--files-from=-",
+                "--from0",
+                "-e",
+                f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5",
+                f"{host['ssh']}:.local/state/fleet/out/{args.job_id}/",
+                f"{staging_dir}/",
+            ]
+            rr = subprocess.run(rsync_cmd, input=nul_payload, capture_output=True)
+            if rr.returncode != 0:
+                err_msg = (rr.stderr or rr.stdout).decode("utf-8", errors="replace").strip()[:400]
+                raise RuntimeError(f"rsync pull failed: {err_msg}")
+            ok_v, v_reason = _verify_pull_dir(staging_dir, artifacts)
+            if not ok_v:
+                raise RuntimeError(f"SHA-256 verification failed after pull: {v_reason}")
+
+        (staging_dir / manifest_name).write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        if dest_dir.exists():
+            backup_dir = dest_dir.parent / f".{args.job_id}.old.{os.getpid()}.{secrets.token_hex(2)}"
+            dest_dir.rename(backup_dir)
+            try:
+                staging_dir.rename(dest_dir)
+            except Exception:
+                backup_dir.rename(dest_dir)
+                raise
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        else:
+            staging_dir.rename(dest_dir)
+    except Exception as exc:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        die(str(exc), json_mode=args.json)
+
+    payload = {
+        "ok": True,
+        "host": host["name"],
+        "job_id": args.job_id,
+        "dest": str(dest_dir),
+        "files": len(artifacts),
+        "bytes": total_bytes,
+        "reused": False,
+        "manifest": str(dest_dir / manifest_name),
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        size_s = f"{total_bytes / (1024 * 1024):.2f} MB" if total_bytes >= 1024 * 1024 else f"{total_bytes / 1024:.1f} KB"
+        print(f"Pulled {len(artifacts)} file(s) ({size_s}) from {host['name']}:{args.job_id} -> {dest_dir}")
+    return 0
+
+
+def _matches_sync_pattern(rel_path: str, patterns: list[str]) -> bool:
+    parts = PurePosixPath(rel_path).parts
+    base = parts[-1] if parts else rel_path
+    for raw in patterns:
+        pat = raw.rstrip("/")
+        if not pat:
+            continue
+        anchored = pat.startswith("/")
+        pat_clean = pat.lstrip("/")
+        if anchored:
+            if fnmatch.fnmatch(rel_path, pat_clean) or fnmatch.fnmatch(rel_path, f"{pat_clean}/*"):
+                return True
+        else:
+            if fnmatch.fnmatch(base, pat_clean) or fnmatch.fnmatch(rel_path, pat_clean):
+                return True
+            if any(fnmatch.fnmatch(p, pat_clean) for p in parts):
+                return True
+    return False
+
+
+def _is_broad_remote_path(remote_dir: str) -> bool:
+    norm = remote_dir.strip().rstrip("/") or "/"
+    if norm in {"/", "~", "$HOME", "~/fleet-work", ".", ".."}:
+        return True
+    if norm.startswith(("/home/", "/Users/")):
+        parts = [p for p in norm.split("/") if p]
+        if len(parts) <= 2:
+            return True
+        if len(parts) == 3 and parts[2] == "fleet-work":
+            return True
+    return False
+
+
+def cmd_sync(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    local = Path(args.local_dir).expanduser().resolve()
+    if not local.is_dir():
+        die(f"Local directory does not exist: {local}", json_mode=args.json)
+
+    if args.git and args.ref:
+        die("Cannot combine --git and --ref", json_mode=args.json)
+    if args.git and args.delete:
+        die("Cannot combine --git with --delete (use --isolated or standard sync --delete)", json_mode=args.json)
+
+    if ":" in args.target:
+        host_tok, remote_dir = args.target.split(":", 1)
+    else:
+        host_tok = args.target
+        remote_dir = f"~/fleet-work/{local.name}"
+
+    host = resolve_host(hosts, host_tok)
+    if not host:
+        die(f"Unknown host: {host_tok}", json_mode=args.json)
+
+    if args.isolated:
+        suffix = f"{datetime.datetime.now().strftime('%H%M%S')}-{secrets.token_hex(2)}"
+        remote_dir = f"{remote_dir.rstrip('/')}-{suffix}"
+
+    if args.delete:
+        if _is_broad_remote_path(remote_dir):
+            die(f"Refusing --delete on broad remote path: {remote_dir}", json_mode=args.json)
+        if not args.isolated and not args.force:
+            st = probe_host(host, include_rex=False, timeout=5)
+            if st["reachable"] and st["state"] == "exclusive":
+                die(
+                    f"Host {host['name']} has an active exclusive lock; refusing --delete on shared dir {remote_dir}. Use --isolated or --force.",
+                    json_mode=args.json,
+                )
+
+    # Honest --dry-run: do not create remote directories during a dry run
+    if not args.dry_run:
+        q_rdir = shlex.quote(remote_dir)
+        mk_cmd = (
+            f'RDIR={q_rdir}; '
+            'case "$RDIR" in "~") RDIR="$HOME";; "~/"*) RDIR="$HOME/${RDIR#~/}";; esac; '
+            'mkdir -p "$RDIR"'
+        )
+        if args.init_cache:
+            mk_cmd += ' && mkdir -p "$HOME/fleet-cache/bundle" "$HOME/fleet-cache/npm" "$HOME/fleet-cache/uv"'
+        rc, _, err, _ = remote_exec(host, mk_cmd, timeout=8)
+        if rc != 0:
+            die(f"Failed to prepare remote dir {remote_dir} on {host['name']}: {err.strip()}", json_mode=args.json)
+
+    # Expand leading ~/ for rsync path
+    rsync_remote = remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
+
+    excludes: list[str] = []
+    if not args.no_default_excludes:
+        base_excl = SECRET_SYNC_EXCLUDES if (args.git or args.ref) else DEFAULT_SYNC_EXCLUDES
+        for pat in base_excl:
+            if args.include_env and pat.startswith(".env"):
+                continue
+            excludes.append(pat)
+    for pat in (args.exclude or []):
+        excludes.append(pat)
+
+    t0 = time.monotonic()
+    sync_mode = "ref" if args.ref else ("git" if args.git else "rsync")
+    ref_sha = ""
+    transferred = ""
+
+    if args.ref:
+        rev = subprocess.run(
+            ["git", "-C", str(local), "rev-parse", "--verify", f"{args.ref}^{{commit}}"],
+            capture_output=True,
+            text=True,
+        )
+        if rev.returncode != 0:
+            die(f"Invalid git ref {args.ref!r} in {local}: {(rev.stderr or rev.stdout).strip()}", json_mode=args.json)
+        ref_sha = rev.stdout.strip()
+
+        with tempfile.TemporaryDirectory(prefix="fleet-ref-") as tmpdir:
+            arch = subprocess.Popen(
+                ["git", "-C", str(local), "archive", "--format=tar", ref_sha],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            tar_p = subprocess.Popen(
+                ["tar", "-xf", "-", "-C", tmpdir],
+                stdin=arch.stdout,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            assert arch.stdout is not None
+            arch.stdout.close()
+            _, tar_err = tar_p.communicate()
+            arch_err = arch.stderr.read() if arch.stderr else b""
+            arch_rc = arch.wait()
+            if arch_rc != 0 or tar_p.returncode != 0:
+                msg = (arch_err + tar_err).decode("utf-8", errors="replace").strip()
+                die(f"git archive failed for {args.ref}: {msg}", json_mode=args.json)
+
+            cmd = [RSYNC_BIN, "-az", "--stats"]
+            if args.delete:
+                cmd.append("--delete")
+            if args.dry_run:
+                cmd.append("--dry-run")
+            for pat in [".git", *excludes]:
+                cmd.extend(["--exclude", pat])
+            cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+            cmd.extend([f"{tmpdir}/", f"{host['ssh']}:{rsync_remote}/"])
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            if r.returncode != 0:
+                die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=args.json)
+            for line in r.stdout.splitlines():
+                if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
+                    transferred += line.strip() + "; "
+    elif args.git:
+        chk = subprocess.run(
+            ["git", "-C", str(local), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True,
+            text=True,
+        )
+        if chk.returncode != 0:
+            die(f"--git requires a git repository: {local}", json_mode=args.json)
+        ls = subprocess.run(
+            ["git", "-C", str(local), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            capture_output=True,
+        )
+        if ls.returncode != 0:
+            die(f"git ls-files failed: {ls.stderr.decode('utf-8', errors='replace').strip()}", json_mode=args.json)
+        filter_pats = [".git", *excludes]
+        selected_files: list[bytes] = []
+        for raw_entry in ls.stdout.split(b"\x00"):
+            if not raw_entry:
+                continue
+            rel = raw_entry.decode("utf-8", errors="surrogateescape")
+            if rel == ".git" or rel.startswith(".git/"):
+                continue
+            if _matches_sync_pattern(rel, filter_pats):
+                continue
+            full_p = local / rel
+            if not (full_p.exists() or full_p.is_symlink()):
+                continue
+            selected_files.append(raw_entry)
+
+        if selected_files:
+            cmd = [RSYNC_BIN, "-az", "--stats", "--files-from=-", "--from0"]
+            if args.dry_run:
+                cmd.append("--dry-run")
+            cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+            cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
+            r = subprocess.run(cmd, input=b"\x00".join(selected_files) + b"\x00", capture_output=True)
+            stdout_t = r.stdout.decode("utf-8", errors="replace")
+            stderr_t = r.stderr.decode("utf-8", errors="replace")
+            if r.returncode != 0:
+                die(f"rsync --git failed: {(stderr_t or stdout_t).strip()[:400]}", json_mode=args.json)
+            for line in stdout_t.splitlines():
+                if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
+                    transferred += line.strip() + "; "
+        else:
+            transferred = "Number of regular files transferred: 0"
+    else:
+        cmd = [RSYNC_BIN, "-az", "--stats"]
+        if args.delete:
+            cmd.append("--delete")
+        if args.dry_run:
+            cmd.append("--dry-run")
+        for pat in excludes:
+            cmd.extend(["--exclude", pat])
+        cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+        cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=args.json)
+        for line in r.stdout.splitlines():
+            if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
+                transferred += line.strip() + "; "
+
+    dur = round(time.monotonic() - t0, 2)
+
+    if args.json:
+        payload: dict[str, Any] = {
+            "ok": True,
+            "host": host["name"],
+            "local": str(local),
+            "remote": remote_dir,
+            "mode": sync_mode,
+            "isolated": bool(args.isolated),
+            "duration_s": dur,
+            "dry_run": args.dry_run,
+            "stats": transferred.strip("; "),
+        }
+        if ref_sha:
+            payload["ref_sha"] = ref_sha
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        mode_bits = [sync_mode]
+        if args.isolated:
+            mode_bits.append("isolated")
+        if args.dry_run:
+            mode_bits.append("dry-run")
+        if ref_sha:
+            mode_bits.append(ref_sha[:8])
+        print(f"Synced {local} -> {host['name']}:{remote_dir} in {dur}s ({', '.join(mode_bits)})")
+        if transferred:
+            print(f"  {transferred.strip('; ')}")
+    return 0
+
+
+def scan_mutagen() -> list[dict[str, Any]]:
+    if not MUTAGEN_BIN:
+        return []
+    try:
+        r = subprocess.run([MUTAGEN_BIN, "sync", "list"], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return []
+        sessions: list[dict[str, Any]] = []
+        cur: dict[str, Any] = {}
+        for line in r.stdout.splitlines():
+            s = line.strip()
+            if s.startswith("Name:"):
+                if cur:
+                    sessions.append(cur)
+                cur = {"name": s.split(":", 1)[1].strip(), "conflicts": 0, "status": "", "connected": True}
+            elif s.startswith("Conflicts:") and cur:
+                try:
+                    cur["conflicts"] = int(s.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif s.startswith("Status:") and cur:
+                cur["status"] = s.split(":", 1)[1].strip()
+            elif s.startswith("Connected: No") and cur:
+                cur["connected"] = False
+        if cur:
+            sessions.append(cur)
+        return sessions
+    except Exception:
+        return []
+
+
+def _audit_host_storage(host: dict[str, Any], timeout: int = 6) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    script = r'''STATE="$HOME/.local/state/fleet"
+WORK="$HOME/fleet-work"
+echo "===STATE_DU==="
+if [ -d "$STATE" ]; then
+  du -sk "$STATE" 2>/dev/null | awk '{print "total\t"$1}' || true
+  [ -d "$STATE/logs" ] && du -sk "$STATE/logs" 2>/dev/null | awk '{print "logs\t"$1}' || true
+  [ -d "$STATE/out" ] && du -sk "$STATE/out" 2>/dev/null | awk '{print "out\t"$1}' || true
+fi
+echo "===WORK_DU==="
+if [ -d "$WORK" ]; then
+  for d in "$WORK"/*; do
+    [ -e "$d" ] || continue
+    du -sk "$d" 2>/dev/null || true
+  done | sort -rn | head -n 10
+fi'''
+    rc, out, _, _ = remote_exec(host, script, timeout=timeout)
+    if rc != 0:
+        return None, []
+    sec = ""
+    state_kb: dict[str, int] = {}
+    work_dirs: list[dict[str, Any]] = []
+    for line in out.splitlines():
+        s = line.strip()
+        if s == "===STATE_DU===":
+            sec = "STATE"
+            continue
+        if s == "===WORK_DU===":
+            sec = "WORK"
+            continue
+        if not s:
+            continue
+        parts = s.split(None, 1)
+        if len(parts) != 2:
+            continue
+        if sec == "STATE":
+            try:
+                state_kb[parts[0]] = int(parts[1])
+            except ValueError:
+                pass
+        elif sec == "WORK":
+            try:
+                kb = int(parts[0])
+                p_name = Path(parts[1]).name
+                work_dirs.append({
+                    "host": host["name"],
+                    "path": f"~/fleet-work/{p_name}",
+                    "size_mb": round(kb / 1024.0, 1),
+                })
+            except ValueError:
+                pass
+    state_entry = None
+    if state_kb:
+        state_entry = {
+            "host": host["name"],
+            "total_mb": round(state_kb.get("total", 0) / 1024.0, 1),
+            "logs_mb": round(state_kb.get("logs", 0) / 1024.0, 1),
+            "out_mb": round(state_kb.get("out", 0) / 1024.0, 1),
+        }
+    return state_entry, work_dirs
+
+
+def cmd_clean(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    results = probe_all(selected, include_rex=False, timeout=args.timeout)
+    mutagen_sessions = scan_mutagen()
+    mutagen_issues = [m for m in mutagen_sessions if m["conflicts"] > 0 or not m["connected"]]
+
+    reachable_hosts = [
+        h for h in selected
+        if any(r["name"] == h["name"] and r["reachable"] for r in results)
+    ]
+    state_usage: list[dict[str, Any]] = []
+    work_dirs: list[dict[str, Any]] = []
+    if reachable_hosts:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(reachable_hosts)) as ex:
+            futs = [ex.submit(_audit_host_storage, h, args.timeout) for h in reachable_hosts]
+            for f in futs:
+                se, wds = f.result()
+                if se:
+                    state_usage.append(se)
+                work_dirs.extend(wds)
+
+    findings: dict[str, Any] = {
+        "ok": True,
+        "stale_containers": [],
+        "disk_warnings": [],
+        "mutagen_issues": mutagen_issues,
+        "state_usage": state_usage,
+        "work_dirs": work_dirs,
+    }
+    for r in results:
+        if not r["reachable"]:
+            continue
+        for c in r["stale_containers"]:
+            docker_cmd = (
+                f"PATH=/opt/homebrew/bin:/usr/local/bin:$PATH docker rm -f {shlex.quote(c['name'])}"
+                if r["os"] == "macos"
+                else f"docker rm -f {shlex.quote(c['name'])}"
+            )
+            findings["stale_containers"].append({
+                "host": r["name"],
+                "name": c["name"],
+                "status": c["status"],
+                "age_hours": c["age_hours"],
+                "suggested_cmd": f"ssh {r['ssh']} '{docker_cmd}'",
+            })
+        if r["disk_free_gb"] < 25.0:
+            findings["disk_warnings"].append({
+                "host": r["name"],
+                "disk_free_gb": r["disk_free_gb"],
+                "disk_used_pct": r["disk_used_pct"],
+            })
+
+    if args.json:
+        print(json.dumps(findings, ensure_ascii=False, indent=2))
+        return 0
+
+    print(colorize("FLEET HYGIENE AUDIT (read-only)", "bold"))
+    print()
+
+    if findings["stale_containers"]:
+        print("Stale non-protected Docker containers (>24h):")
+        for c in findings["stale_containers"]:
+            print(f"  {c['host']:<8} {c['name']:<30} {c['status']}")
+            print(f"           -> {c['suggested_cmd']}")
+    else:
+        print("Stale Docker containers: none")
+
+    print()
+    if mutagen_issues:
+        print("Mutagen sync issues (local MacBook):")
+        for m in mutagen_issues:
+            print(f"  {m['name']:<28} conflicts={m['conflicts']} connected={m['connected']} status={m['status']}")
+    else:
+        print("Mutagen sync issues: none")
+
+    if findings["disk_warnings"]:
+        print()
+        print("Low disk space (<25 GB free):")
+        for d in findings["disk_warnings"]:
+            print(f"  {d['host']:<8} {d['disk_free_gb']}G free ({d['disk_used_pct']}% used)")
+
+    if state_usage:
+        print()
+        print("Fleet state usage (~/.local/state/fleet):")
+        for s in state_usage:
+            print(f"  {s['host']:<8} total={s['total_mb']:.1f}MB (logs={s['logs_mb']:.1f}MB, out={s['out_mb']:.1f}MB)")
+
+    if work_dirs:
+        print()
+        print("Workspace directories (~/fleet-work):")
+        for w in sorted(work_dirs, key=lambda x: (-x["size_mb"], x["host"]))[:15]:
+            print(f"  {w['host']:<8} {w['size_mb']:>7.1f}MB  {w['path']}")
+
+    return 0
+
+
+DOCTOR_TOOLS: list[tuple[str, str]] = [
+    ("node", "node -v"),
+    ("yarn", "yarn -v"),
+    ("pnpm", "pnpm -v"),
+    ("bun", "bun --version"),
+    ("python3", "python3 --version"),
+    ("uv", "uv --version"),
+    ("ruby", "ruby -v"),
+    ("bundle", "bundle -v"),
+    ("cargo", "cargo --version"),
+    ("rg", "rg --version"),
+    ("jq", "jq --version"),
+    ("git", "git --version"),
+    ("docker", "docker --version"),
+    ("psql", "psql --version"),
+    ("redis-cli", "redis-cli --version"),
+    ("gh", "gh --version"),
+    ("glab", "glab --version"),
+]
+
+
+def _extract_version_short(raw: str) -> str:
+    m = re.search(r"v?(\d+\.\d+(?:\.\d+)?)", raw)
+    return m.group(1) if m else (raw.strip().split()[0][:14] if raw.strip() else "ok")
+
+
+def _doctor_probe_host(host: dict[str, Any], timeout: int = 8) -> dict[str, Any]:
+    lines = [
+        'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"',
+    ]
+    for name, cmd in DOCTOR_TOOLS:
+        bin_name = cmd.split()[0]
+        lines.append(
+            f'if command -v {bin_name} >/dev/null 2>&1; then '
+            f'V="$({cmd} 2>&1 | head -n 1 | tr "\\n" " ")"; '
+            f'printf "%s=%s\\n" "{name}" "$V"; '
+            f'else printf "%s=__MISSING__\\n" "{name}"; fi'
+        )
+    lines.append(
+        'if command -v docker >/dev/null 2>&1; then '
+        'docker info >/dev/null 2>&1 && echo "docker_daemon=up" || echo "docker_daemon=down"; '
+        'else echo "docker_daemon=none"; fi'
+    )
+    script = "\n".join(lines)
+    rc, out, err, _ = remote_exec(host, script, timeout=timeout)
+    if rc != 0:
+        return {"name": host["name"], "reachable": False, "error": err.strip() or f"exit {rc}", "tools": {}}
+
+    raw_map: dict[str, str] = {}
+    for line in out.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        raw_map[k.strip()] = v.strip()
+
+    tools_out: dict[str, dict[str, Any]] = {}
+    docker_daemon = raw_map.get("docker_daemon", "none")
+    for name, _ in DOCTOR_TOOLS:
+        val = raw_map.get(name, "__MISSING__")
+        if val == "__MISSING__" or not val:
+            tools_out[name] = {"installed": False, "version": None, "raw": ""}
+        else:
+            ver = _extract_version_short(val)
+            entry: dict[str, Any] = {"installed": True, "version": ver, "raw": val}
+            if name == "docker":
+                entry["daemon"] = docker_daemon
+            tools_out[name] = entry
+    return {"name": host["name"], "reachable": True, "error": None, "tools": tools_out, "docker_daemon": docker_daemon}
+
+
+def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
+        futs = [ex.submit(_doctor_probe_host, h, args.timeout) for h in selected]
+        rows = [f.result() for f in futs]
+
+    reachable = [r for r in rows if r["reachable"]]
+    tool_names = [t[0] for t in DOCTOR_TOOLS]
+
+    missing_by_host: dict[str, list[str]] = {}
+    for r in reachable:
+        miss = [t for t in tool_names if not r["tools"].get(t, {}).get("installed")]
+        if miss:
+            missing_by_host[r["name"]] = miss
+
+    drift: dict[str, dict[str, str]] = {}
+    for t in tool_names:
+        vers_mm: set[str] = set()
+        per_host: dict[str, str] = {}
+        for r in reachable:
+            info = r["tools"].get(t, {})
+            if info.get("installed") and info.get("version"):
+                v = str(info["version"])
+                per_host[r["name"]] = v
+                mm = ".".join(v.split(".")[:2])
+                vers_mm.add(mm)
+        if len(vers_mm) > 1:
+            drift[t] = per_host
+
+    if args.json:
+        print(json.dumps({
+            "ok": True,
+            "tools": tool_names,
+            "hosts": rows,
+            "missing": missing_by_host,
+            "drift": drift,
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    print(colorize("FLEET DOCTOR (toolchain parity audit)", "bold"))
+    print()
+    col_w = 15
+    header = f"{'TOOL':<11}" + "".join(f"{r['name']:<{col_w}}" for r in rows)
+    print(header)
+    print("-" * len(header))
+    for t in tool_names:
+        cells = [f"{t:<11}"]
+        for r in rows:
+            if not r["reachable"]:
+                cells.append(f"{'offline':<{col_w}}")
+                continue
+            info = r["tools"].get(t, {})
+            if not info.get("installed"):
+                cells.append(f"{'-':<{col_w}}")
+            else:
+                ver = str(info.get("version") or "ok")
+                if t == "docker":
+                    dstat = info.get("daemon", "")
+                    if dstat == "down":
+                        ver = f"{ver} (down)"
+                cells.append(f"{ver:<{col_w}}")
+        print("".join(cells))
+
+    if missing_by_host:
+        print()
+        print("Missing tools:")
+        for hname, miss in missing_by_host.items():
+            print(f"  {hname:<8} {', '.join(miss)}")
+
+    if drift:
+        print()
+        print("Major/minor version drift:")
+        for t, per_h in drift.items():
+            summary = ", ".join(f"{h}={v}" for h, v in per_h.items())
+            print(f"  {t:<11} {summary}")
+    elif reachable:
+        print()
+        print("Major/minor version drift: none")
+
+    return 0
+
+
+# ---------- CLI entry point ----------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="fleet",
+        description="Inspect and offload heavy operations to remote SSH worker machines.",
+    )
+    sub = p.add_subparsers(dest="subcmd", required=True)
+
+    # init
+    ini = sub.add_parser("init", help="Create a starter ~/.config/fleet/hosts.json config")
+    ini.add_argument("--force", action="store_true", help="Overwrite existing hosts.json")
+    ini.add_argument("--json", action="store_true", help="Output JSON")
+
+    # status
+    s = sub.add_parser("status", help="Show live load, RAM, Docker, Rex blocks, and fleet jobs")
+    s.add_argument("hosts", nargs="*", help="Filter to specific hosts (default: all)")
+    s.add_argument("--json", action="store_true", help="Output JSON")
+    s.add_argument("--compact", action="store_true", help="With --json: output concise single-line JSON for agents")
+    s.add_argument("--swiftbar", action="store_true", help="Output SwiftBar menu bar format")
+    s.add_argument("--no-rex", action="store_true", help="Skip Rex block check (faster)")
+    s.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout in seconds")
+
+    # top / watch
+    t = sub.add_parser("top", aliases=["watch"], help="Live refreshing terminal dashboard")
+    t.add_argument("hosts", nargs="*", help="Filter to specific hosts")
+    t.add_argument("-i", "--interval", type=float, default=3.0, help="Refresh interval in seconds")
+    t.add_argument("--no-rex", action="store_true", help="Skip Rex block check")
+    t.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout")
+
+    # pick
+    pk = sub.add_parser("pick", help="Select the best available host for a task")
+    pk.add_argument("--need", action="append", help="Required capability (docker, vpn, k8s, linux, macos, playwright, pg, heavy-ram)")
+    pk.add_argument("--min-ram-gb", type=float, default=0.0, help="Minimum available RAM in GB")
+    pk.add_argument("--fast-single", action="store_true", help="Prefer hosts with fast-single-core capability")
+    pk.add_argument("--json", action="store_true", help="Output JSON")
+
+    # run
+    rn = sub.add_parser("run", help="Run a tracked command on a remote host")
+    rn.add_argument("--host", required=True, help="Target host name from hosts.json, or auto")
+    rn.add_argument("--label", "--tag", dest="label", default="", help="Short descriptive job label (default: derived from command)")
+    rn.add_argument("--cwd", default="", help="Remote working directory")
+    rn.add_argument("--exclusive", action="store_true", help="Acquire host-wide exclusive lock (benchmarks / shared DB)")
+    rn.add_argument("--wait-lock", nargs="?", const=600, type=int, default=0, help="Wait up to N seconds if host is busy or locked (default 600 when flag passed)")
+    rn.add_argument("--bg", action="store_true", help="Run detached in Rex session 'fleet' and return immediately")
+    rn.add_argument("--no-rex", action="store_true", help="With --bg, use detached nohup instead of Rex")
+    rn.add_argument("--need", action="append", help="With --host auto: required capability")
+    rn.add_argument("--min-ram-gb", type=float, default=0.0, help="With --host auto: minimum available RAM in GB")
+    rn.add_argument("--fast-single", action="store_true", help="With --host auto: prefer fast-single-core hosts")
+    rn.add_argument("--project", default="", help="Project name metadata (default: cwd basename)")
+    rn.add_argument("--branch", default="", help="Git branch metadata (default: auto-detect)")
+    rn.add_argument("--caller", default="", help="Caller metadata: claude|codex|agy|user (default: auto-detect)")
+    rn.add_argument("--force", action="store_true", help="Bypass exclusive lock / busy checks")
+    rn.add_argument("--quiet", action="store_true", help="Suppress fleet banner on stderr")
+    rn.add_argument("--json", action="store_true", help="Output JSON (with --bg)")
+    rn.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (put after --)")
+
+    # jobs
+    jb = sub.add_parser("jobs", help="List active and recent fleet jobs")
+    jb.add_argument("hosts", nargs="*", help="Filter to specific hosts")
+    jb.add_argument("--history", type=int, default=0, help="Also show last N completed jobs per host")
+    jb.add_argument("--id-only", action="store_true", help="Print only active job IDs (one per line)")
+    jb.add_argument("--json", action="store_true", help="Output JSON")
+
+    # logs
+    lg = sub.add_parser("logs", help="Read or follow a job's log output")
+    lg.add_argument("host", help="Host name")
+    lg.add_argument("job_id", help="Job ID")
+    lg.add_argument("-n", "--lines", "--tail", dest="lines", type=int, default=80, help="Lines to show")
+    lg.add_argument("-f", "--follow", action="store_true", help="Follow log live")
+
+    # wait
+    wt = sub.add_parser("wait", help="Wait for a background fleet job to finish")
+    wt.add_argument("host", help="Host name")
+    wt.add_argument("job_id", help="Job ID")
+    wt.add_argument("--timeout", type=int, default=600, help="Timeout in seconds (0 = infinite)")
+    wt.add_argument("--interval", type=float, default=3.0, help="Poll interval in seconds")
+    wt.add_argument("--json", action="store_true", help="Output JSON")
+
+    # kill
+    kl = sub.add_parser("kill", help="Stop an active fleet job")
+    kl.add_argument("host", help="Host name")
+    kl.add_argument("job_id", help="Job ID")
+    kl.add_argument("--json", action="store_true", help="Output JSON")
+
+    # pull
+    pl = sub.add_parser("pull", help="Download verified $FLEET_OUT artifacts for a job")
+    pl.add_argument("host", help="Host name")
+    pl.add_argument("job_id", help="Job ID")
+    pl.add_argument("dest", nargs="?", default="fleet-out", help="Local base destination dir (default: ./fleet-out)")
+    pl.add_argument("--max-mb", type=int, default=500, help="Maximum total artifact size in MB (0 = unlimited)")
+    pl.add_argument("--overwrite", action="store_true", help="Overwrite existing destination directory if contents differ")
+    pl.add_argument("--json", action="store_true", help="Output JSON")
+
+    # sync
+    sy = sub.add_parser("sync", help="Rsync a local directory to a worker host")
+    sy.add_argument("local_dir", help="Local directory path")
+    sy.add_argument("target", help="Target host or host:remote_dir (default dir: ~/fleet-work/<name>)")
+    sy.add_argument("--isolated", action="store_true", help="Sync into a unique remote directory (<dir>-HHMMSS-hex)")
+    sy.add_argument("--git", action="store_true", help="Sync only git-tracked + untracked non-ignored files")
+    sy.add_argument("--ref", default="", help="Sync a clean snapshot of a git commit or branch via git archive")
+    sy.add_argument("--delete", action="store_true", help="Delete extra files on target")
+    sy.add_argument("--force", action="store_true", help="Override --delete exclusive-lock guard")
+    sy.add_argument("--include-env", action="store_true", help="Include .env files (excluded by default)")
+    sy.add_argument("--no-default-excludes", action="store_true", help="Disable default exclude list")
+    sy.add_argument("--exclude", action="append", help="Additional rsync exclude pattern")
+    sy.add_argument("--init-cache", action="store_true", help="Also create ~/fleet-cache/{bundle,npm,uv}")
+    sy.add_argument("--dry-run", action="store_true", help="Show what would be synced without changing files")
+    sy.add_argument("--json", action="store_true", help="Output JSON")
+
+    # clean
+    cl = sub.add_parser("clean", help="Audit stale Docker containers, mutagen conflicts, disk, and workspace usage")
+    cl.add_argument("hosts", nargs="*", help="Filter to specific hosts")
+    cl.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout")
+    cl.add_argument("--json", action="store_true", help="Output JSON")
+
+    # doctor
+    dr = sub.add_parser("doctor", help="Audit installed toolchains and version parity across hosts")
+    dr.add_argument("hosts", nargs="*", help="Filter to specific hosts (default: all)")
+    dr.add_argument("--timeout", type=int, default=8, help="Per-host probe timeout")
+    dr.add_argument("--json", action="store_true", help="Output JSON")
+
+    return p
+
+
+def main() -> int:
+    parser = build_parser()
+    args = parser.parse_args()
+
+    if args.subcmd == "init":
+        return cmd_init(args)
+
+    hosts = load_hosts(json_mode=bool(getattr(args, "json", False)))
+
+    dispatch = {
+        "status": cmd_status,
+        "top": cmd_top,
+        "watch": cmd_top,
+        "pick": cmd_pick,
+        "run": cmd_run,
+        "jobs": cmd_jobs,
+        "logs": cmd_logs,
+        "wait": cmd_wait,
+        "kill": cmd_kill,
+        "pull": cmd_pull,
+        "sync": cmd_sync,
+        "clean": cmd_clean,
+        "doctor": cmd_doctor,
+    }
+    return dispatch[args.subcmd](args, hosts)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

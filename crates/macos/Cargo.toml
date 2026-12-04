@@ -1,0 +1,11 @@
+[package]
+name = "fleet-macos"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+fleet-core = { path = "../core" }
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+tokio.workspace = true

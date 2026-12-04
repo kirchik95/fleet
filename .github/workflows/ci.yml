@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  cli:
+    name: Fleet CLI (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Syntax check & validate example config
+        run: |
+          python3 -m py_compile cli/fleet
+          python3 -c 'import json; data = json.load(open("hosts.example.json")); assert isinstance(data, list) and len(data) >= 1'
+          bash -n install.sh
+      - name: Run CLI unit tests
+        run: python3 -m unittest cli/tests/test_fleet.py -v
+
+  macos-app:
+    name: Fleet.app (macOS Rust + GPUI)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Run cargo test
+        run: cargo test --workspace
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings

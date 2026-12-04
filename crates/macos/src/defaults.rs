@@ -1,0 +1,65 @@
+use fleet_core::{Language, ThemePreference};
+use objc2_foundation::{NSString, NSUserDefaults};
+
+const KEY_LANGUAGE: &str = "fleet.language";
+const KEY_THEME: &str = "fleet.theme";
+
+pub fn load_language() -> Language {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(KEY_LANGUAGE);
+    if let Some(saved) = defaults.stringForKey(&key)
+        && let Some(lang) = Language::from_code(&saved.to_string())
+    {
+        return lang;
+    }
+
+    // Fall back to macOS preferred AppleLanguages
+    let apple_key = NSString::from_str("AppleLanguages");
+    if let Some(langs) = defaults.stringArrayForKey(&apple_key)
+        && let Some(first) = langs.firstObject()
+        && let Some(lang) = Language::from_code(&first.to_string())
+    {
+        return lang;
+    }
+
+    // Fallback to LANG env
+    if let Ok(env_lang) = std::env::var("LANG")
+        && let Some(lang) = Language::from_code(&env_lang)
+    {
+        return lang;
+    }
+    Language::En
+}
+
+pub fn save_language(lang: Language) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(KEY_LANGUAGE);
+    let val = NSString::from_str(lang.code());
+    unsafe {
+        defaults.setObject_forKey(Some(&val), &key);
+    }
+}
+
+pub fn load_theme_preference() -> ThemePreference {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(KEY_THEME);
+    match defaults.stringForKey(&key).map(|s| s.to_string()).as_deref() {
+        Some("light") => ThemePreference::Light,
+        Some("dark") => ThemePreference::Dark,
+        _ => ThemePreference::System,
+    }
+}
+
+pub fn save_theme_preference(pref: ThemePreference) {
+    let defaults = NSUserDefaults::standardUserDefaults();
+    let key = NSString::from_str(KEY_THEME);
+    let raw = match pref {
+        ThemePreference::System => "system",
+        ThemePreference::Light => "light",
+        ThemePreference::Dark => "dark",
+    };
+    let val = NSString::from_str(raw);
+    unsafe {
+        defaults.setObject_forKey(Some(&val), &key);
+    }
+}

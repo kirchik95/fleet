@@ -1,0 +1,9 @@
+/target
+/dist
+.DS_Store
+fleet-out/
+__pycache__/
+*.pyc
+.env
+.env.*
+hosts.local.json
