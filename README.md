@@ -14,8 +14,8 @@
 
 Fleet combines three lightweight pieces in one repository:
 
-1. **`cli/fleet`** — single-file Python 3 CLI (stdlib only) for probing worker load, auto-picking a free machine, running tracked jobs with atomic locking, syncing isolated code snapshots, pulling SHA-256 verified artifacts, auditing Docker/Mutagen hygiene, and checking toolchain parity.
-2. **`skill/SKILL.md`** — ready-to-use agent skill for Claude Code, Codex, Cursor, and Antigravity so coding agents automatically offload heavy commands via `fleet run --host auto`.
+1. **`cli/fleet`** — single-file Python 3 CLI (stdlib only) for probing worker load, auto-picking a free machine, running tracked jobs with atomic locking, syncing code, pulling SHA-256 verified artifacts, auditing Docker/Mutagen hygiene, and checking toolchain parity.
+2. **`skill/SKILL.md`** — ready-to-use agent skill for Claude Code, Codex, Cursor, and Antigravity so coding agents offload heavy commands with one call: `fleet run --sync -- <command>`.
 3. **`Fleet.app`** — native macOS Menu Bar + desktop monitor built in Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit) with light/dark themes, live logs, task launcher, and two-step hygiene cleanup.
 
 ## Architecture
@@ -23,27 +23,33 @@ Fleet combines three lightweight pieces in one repository:
 ```text
 Laptop (IDE, git, coding agents, Fleet.app)
   │
-  ├─ fleet status / pick / wait / logs / kill / clean / doctor
-  │     └──▶ SSH (reuses ControlMaster socket, ~25–35 ms)
+  ├─ fleet run --sync -- <cmd>            one call: pick ▶ sync ▶ run ▶ result
+  │     ├──▶ pick: one SSH probe per worker (ControlMaster socket, ~25–35 ms)
+  │     ├──▶ sync: rsync over SSH (no .git, no secrets, prunes deleted files)
+  │     └──▶ run:  the job starts detached on the worker; the client only
+  │                watches it and re-attaches if the connection drops
   │
-  ├─ fleet sync (--isolated --git | --ref) & fleet pull ($FLEET_OUT)
-  │     └──▶ rsync over SSH (excludes .git & secrets, verifies SHA-256)
+  ├─ fleet run --bg  ▶  fleet wait --last
+  │     ├──▶ Rex remote session `fleet` (live observable tab, survives sleep)
+  │     └──▶ fallback: detached process (when Rex is not configured)
   │
-  └─ fleet run --bg
-        ├──▶ Rex remote session `fleet` (live observable tab, survives sleep)
-        └──▶ fallback: detached SSH `nohup` (when Rex is not configured)
+  └─ fleet status / jobs / logs / kill / pull / exec / clean / gc / doctor
+        └──▶ plain SSH; job state lives in ~/.local/state/fleet on the worker
 ```
 
 ## Features
 
 - **Zero daemons on workers:** plain SSH + POSIX `/bin/sh` wrappers + JSON files in `~/.local/state/fleet/`.
-- **Smart auto-routing (`--host auto`):** picks the best idle worker based on slots, CPU, available RAM, disk space, and capabilities (`--need docker`, `--need heavy-ram`, `--fast-single`).
+- **One-call offload (`fleet run --sync`):** picks a worker, copies the working tree, runs the command inside the copy, and returns its exit code. `--tail N` and `--json` keep the output short for agents; `--pull` downloads the artifacts.
+- **Smart auto-routing (default):** picks the best idle worker based on slots, CPU, available RAM, disk space, and capabilities (`--need docker`, `--need heavy-ram`, `--fast-single`). It prefers a worker that already holds a copy of the project and moves to the next worker if the first one fills up.
+- **Jobs survive the client:** a foreground job runs detached on the worker. `Ctrl-C` stops it; a tool timeout or a dropped connection does not — `fleet wait --last` picks it up again.
+- **Project profile (`.fleet.json`):** per-repository defaults for capabilities, environment, cache, setup command, and sync excludes.
 - **Atomic concurrency control:** worker-side admission lock (`admit.lock`), slot limits (`max_jobs`), `--exclusive` host locks for benchmarks/shared DBs, and `--wait-lock SEC`.
 - **Clean termination (`fleet kill`):** kills the entire job process group (no orphan grandchildren), removes containers tagged `label=fleet.job=$FLEET_JOB_ID`, and releases locks.
-- **Isolated code sync (`fleet sync`):** `--isolated` (unique directory per run), `--git` (tracked + untracked non-ignored files), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
+- **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
-- **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`):** read-only audits for tool versions, stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage.
-- **Native macOS UI (`Fleet.app`):** live Menu Bar summary (`PC:ok M1:1j M2:ok`), pinned log viewer, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
+- **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
+- **Native macOS UI (`Fleet.app`):** live Menu Bar summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
 
 ## Quick Start
 
@@ -113,22 +119,45 @@ fleet clean
 </p>
 
 ```bash
-# Compact 1-line JSON status (ideal for AI agents)
-fleet status --no-rex --json --compact
+# Pick a free worker, copy the working tree, run the tests, stream the output
+fleet run --sync -- cargo test --workspace
 
-# Pick a worker, sync an isolated git snapshot, and run tests
-HOST="$(fleet pick --json | jq -r .host)"
-DIR="$(fleet sync . "$HOST" --isolated --git --json | jq -r .remote)"
-fleet run --host "$HOST" --cwd "$DIR" -- cargo test --workspace
+# Same, but print only the last 40 lines and the result (short output for agents)
+fleet run --sync --tail 40 -- cargo test --workspace
+
+# A clean snapshot of a commit in a one-off directory
+fleet run --sync --ref HEAD -- cargo test --workspace
 
 # Run a background benchmark with an exclusive lock and save an artifact
-fleet run --host auto --need heavy-ram --exclusive --wait-lock 300 --bg --json \
+fleet run --sync --need heavy-ram --exclusive --wait-lock 300 --bg --json \
   -- 'pytest --json-report --json-report-file="$FLEET_OUT/report.json"'
 
-# Wait for completion and pull verified artifacts into ./fleet-out/<host>/<job_id>/
-fleet wait linux-box <job_id> --json
-fleet pull linux-box <job_id>
+# Wait for the latest job of this session and pull its verified artifacts
+fleet wait --last --json
+fleet pull --last                      # into ./fleet-out/<host>/<job_id>/
+
+# Look around without taking a slot
+fleet status --json --compact          # 1-line JSON for agents
+fleet exec --host linux-box -- 'df -h ~ | tail -1'
+fleet hosts                            # worker catalog from hosts.json
+fleet gc                               # what old job data could be removed (dry run)
 ```
+
+### Project profile (`.fleet.json`)
+
+Put the defaults of a project next to its code. `fleet run` reads the file from the repository root; command-line flags win.
+
+```json
+{
+  "need": ["docker"],
+  "cache": true,
+  "env": {"RAILS_ENV": "test"},
+  "setup": "bundle install --quiet",
+  "sync": {"exclude": ["tmp/", "log/"]}
+}
+```
+
+`setup` runs before the command on every `--sync` run. `cache` points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 
 ## macOS App (`Fleet.app`)
 
@@ -174,7 +203,12 @@ cargo run -p fleet-app -- --silent
 # Build release bundle dist/Fleet.app
 ./Packaging/build-app.sh
 open dist/Fleet.app
+
+# Package a binary that was built elsewhere (for example on a worker)
+FLEET_APP_BINARY=/path/to/Fleet ./Packaging/build-app.sh
 ```
+
+The app announces every job that ran for 20 seconds or longer: a toast in the window and a macOS notification.
 
 ### Keyboard Shortcuts
 
@@ -193,7 +227,7 @@ open dist/Fleet.app
 .
 ├── cli/
 │   ├── fleet                  # Self-contained Python 3 CLI (stdlib only)
-│   └── tests/test_fleet.py    # Offline unit tests
+│   └── tests/test_fleet.py    # Offline unit + integration tests (fake SSH)
 ├── skill/
 │   └── SKILL.md               # Generic AI coding agent skill
 ├── crates/

@@ -21,6 +21,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -78,6 +79,84 @@ def get_config_path() -> Path:
     if env_cfg:
         return Path(env_cfg).expanduser()
     return Path.home() / ".config" / "fleet" / "hosts.json"
+
+REMOTE_PATH_EXPORT = (
+    'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:'
+    '$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"'
+)
+
+# Prefix of control lines that remote scripts write to stderr.
+MARK = "__FLEET__"
+
+
+# ---------- Client-side job index ----------
+
+def local_state_dir() -> Path:
+    env_dir = os.environ.get("FLEET_STATE_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser()
+    return Path.home() / ".local" / "state" / "fleet"
+
+
+def _index_path() -> Path:
+    return local_state_dir() / "client-jobs.jsonl"
+
+
+INDEX_KEEP = 2000
+
+
+def index_record(entry: dict[str, Any]) -> None:
+    """Remember which host a job was launched on, so later commands need only the job ID."""
+    try:
+        path = _index_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+        finally:
+            os.close(fd)
+        if path.stat().st_size > 1_000_000:
+            kept = path.read_text(encoding="utf-8", errors="replace").splitlines()[-INDEX_KEEP:]
+            tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+            tmp.write_text("\n".join(kept) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def index_entries() -> list[dict[str, Any]]:
+    try:
+        text = _index_path().read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    out: list[dict[str, Any]] = []
+    for line in text.splitlines():
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(item, dict) and item.get("id") and item.get("host"):
+            out.append(item)
+    return out
+
+
+def index_lookup(job_id: str) -> dict[str, Any] | None:
+    for item in reversed(index_entries()):
+        if item.get("id") == job_id:
+            return item
+    return None
+
+
+def index_last(session: str = "") -> dict[str, Any] | None:
+    entries = index_entries()
+    if session:
+        for item in reversed(entries):
+            if item.get("session") == session:
+                return item
+        return None
+    return entries[-1] if entries else None
+
 
 SYSTEM_NOISE_RE = re.compile(
     r"(^/System/Library/|^/usr/libexec/|^/Library/Apple/|"
@@ -163,6 +242,12 @@ def load_hosts(json_mode: bool = False) -> list[dict[str, Any]]:
         die(f"Failed to parse {cfg}: {exc}", json_mode=json_mode)
     if not isinstance(data, list) or not data:
         die(f"Config {cfg} must be a non-empty JSON array of host objects.", json_mode=json_mode)
+    for idx, h in enumerate(data):
+        if not isinstance(h, dict) or not str(h.get("name", "")).strip():
+            die(f"Config {cfg}: host #{idx + 1} must be an object with a \"name\".", json_mode=json_mode)
+        h.setdefault("ssh", h["name"])
+        h.setdefault("os", "linux")
+        h.setdefault("arch", "")
     return data
 
 
@@ -232,8 +317,8 @@ def die(msg: str, json_mode: bool = False, code: int = 1, extra: dict[str, Any] 
 # ---------- Transport helpers ----------
 
 REX_BIN = shutil.which("rex")
-SSH_BIN = shutil.which("ssh") or "/usr/bin/ssh"
-RSYNC_BIN = shutil.which("rsync") or "/usr/bin/rsync"
+SSH_BIN = os.environ.get("FLEET_SSH") or shutil.which("ssh") or "/usr/bin/ssh"
+RSYNC_BIN = os.environ.get("FLEET_RSYNC") or shutil.which("rsync") or "/usr/bin/rsync"
 MUTAGEN_BIN = shutil.which("mutagen")
 
 
@@ -249,10 +334,11 @@ def remote_exec(
     host: dict[str, Any],
     script: str,
     timeout: int = 8,
+    input_data: bytes | None = None,
 ) -> tuple[int, str, str, str]:
     """Run a shell snippet on host via SSH (reusing ControlMaster when configured).
 
-    Returns (rc, stdout, stderr, transport).
+    Returns (rc, stdout, stderr, transport). `input_data` is sent to the snippet's stdin.
     """
     cmd = [
         SSH_BIN,
@@ -263,18 +349,23 @@ def remote_exec(
         f"sh -c {shlex.quote(script)}",
     ]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 3, stdin=subprocess.DEVNULL)
+        if input_data is None:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout + 3, stdin=subprocess.DEVNULL)
+        else:
+            r = subprocess.run(cmd, capture_output=True, timeout=timeout + 3, input=input_data)
+        out_t = r.stdout.decode("utf-8", errors="replace")
+        err_t = r.stderr.decode("utf-8", errors="replace")
         if r.returncode != 0:
-            ssh_low = r.stderr.lower()
+            ssh_low = err_t.lower()
             if any(m in ssh_low for m in SANDBOX_ERR_MARKERS) and (
                 "connect" in ssh_low or "resolve" in ssh_low or "socket" in ssh_low or "control" in ssh_low or "operation not permitted" in ssh_low
             ):
                 msg = (
                     "sandbox blocked ssh transport: retry outside sandbox / with escalation "
-                    f"(ssh: {r.stderr.strip()[:140]})"
+                    f"(ssh: {err_t.strip()[:140]})"
                 )
-                return r.returncode, r.stdout, msg, "ssh"
-        return r.returncode, r.stdout, r.stderr, "ssh"
+                return r.returncode, out_t, msg, "ssh"
+        return r.returncode, out_t, err_t, "ssh"
     except subprocess.TimeoutExpired:
         return 124, "", "timeout", "ssh"
     except OSError as exc:
@@ -308,6 +399,10 @@ else
   else
     df -kP / | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
   fi
+fi
+if [ -n "${AFF_DIR:-}" ]; then
+  case "$AFF_DIR" in "~/"*) AFF_DIR="$HOME/${AFF_DIR#"~/"}" ;; esac
+  if [ -d "$AFF_DIR" ]; then echo "AFFINITY=1"; fi
 fi
 
 echo "===JOBS==="
@@ -345,6 +440,11 @@ if [ -d "$JDIR" ]; then
   done
 fi
 echo "STARTING_COUNT=$START_CNT"
+
+echo "===HIST==="
+if [ "${HIST_N:-0}" -gt 0 ]; then
+  tail -n "$HIST_N" "$HOME/.local/state/fleet/history.jsonl" 2>/dev/null || true
+fi
 
 echo "===DOCKER==="
 if command -v docker >/dev/null 2>&1; then
@@ -438,9 +538,16 @@ def parse_container_age_hours(status: str, running_for: str) -> float:
     return parsed if parsed is not None else 0.0
 
 
-def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6) -> dict[str, Any]:
+def probe_host(
+    host: dict[str, Any],
+    include_rex: bool = True,
+    timeout: int = 6,
+    history_n: int = 0,
+    affinity_dir: str = "",
+) -> dict[str, Any]:
     t0 = time.monotonic()
-    rc, out, err, transport = remote_exec(host, PROBE_SCRIPT, timeout=timeout)
+    script = f"HIST_N={max(0, int(history_n))}\nAFF_DIR={shlex.quote(affinity_dir)}\n" + PROBE_SCRIPT
+    rc, out, err, transport = remote_exec(host, script, timeout=timeout)
     probe_ms = int((time.monotonic() - t0) * 1000)
 
     result: dict[str, Any] = {
@@ -473,6 +580,8 @@ def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6)
         "min_free_disk_gb": float(host.get("min_free_disk_gb", 15.0)),
         "exclusive_lock": None,
         "jobs": [],
+        "history": [],
+        "affinity": False,
         "containers": [],
         "stale_containers": [],
         "active_procs": [],
@@ -483,10 +592,10 @@ def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6)
     if not result["reachable"]:
         return result
 
-    sections: dict[str, list[str]] = {"META": [], "JOBS": [], "DOCKER": [], "PROCS": []}
+    sections: dict[str, list[str]] = {"META": [], "JOBS": [], "HIST": [], "DOCKER": [], "PROCS": []}
     cur = None
     for line in out.splitlines():
-        if line in ("===META===", "===JOBS===", "===DOCKER===", "===PROCS==="):
+        if line in ("===META===", "===JOBS===", "===HIST===", "===DOCKER===", "===PROCS==="):
             cur = line.strip("=")
             continue
         if cur:
@@ -504,6 +613,8 @@ def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6)
     for line in sections["META"]:
         if line.startswith("CORES="):
             result["cores"] = int(line.split("=", 1)[1].strip() or 0)
+        elif line.startswith("AFFINITY="):
+            result["affinity"] = True
         elif line.startswith("CPU_SUM="):
             try:
                 cpu_sum_pct = float(line.split("=", 1)[1].strip().replace(",", "."))
@@ -581,6 +692,15 @@ def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6)
             except Exception:
                 pass
     result["starting_jobs"] = starting_count
+
+    for line in sections["HIST"]:
+        try:
+            item = json.loads(line)
+        except Exception:
+            continue
+        if isinstance(item, dict):
+            item.setdefault("host", host["name"])
+            result["history"].append(item)
 
     # Parse DOCKER
     protected_c = set(host.get("protected_containers", []))
@@ -668,9 +788,15 @@ def probe_host(host: dict[str, Any], include_rex: bool = True, timeout: int = 6)
     return result
 
 
-def probe_all(hosts: list[dict[str, Any]], include_rex: bool = True, timeout: int = 6) -> list[dict[str, Any]]:
+def probe_all(
+    hosts: list[dict[str, Any]],
+    include_rex: bool = True,
+    timeout: int = 6,
+    history_n: int = 0,
+    affinity_dir: str = "",
+) -> list[dict[str, Any]]:
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts) or 1) as ex:
-        futs = [ex.submit(probe_host, h, include_rex, timeout) for h in hosts]
+        futs = [ex.submit(probe_host, h, include_rex, timeout, history_n, affinity_dir) for h in hosts]
         return [f.result() for f in futs]
 
 
@@ -828,8 +954,18 @@ def pick_best_host(
     needs: list[str],
     min_ram_gb: float = 0.0,
     prefer_fast_single: bool = False,
+    exclude: set[str] | None = None,
+    exclusive: bool = False,
+    affinity_dir: str = "",
 ) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
-    results = probe_all(hosts, include_rex=False)
+    """Probe hosts and return (winner, all probe results, reason).
+
+    `exclude` skips hosts that already refused admission. `exclusive` rejects hosts with
+    active jobs. `affinity_dir` favours hosts that already hold a warm copy of the project.
+    """
+    skip = exclude or set()
+    candidates = [h for h in hosts if h["name"] not in skip]
+    results = probe_all(candidates, include_rex=False, affinity_dir=affinity_dir) if candidates else []
     by_name = {h["name"]: h for h in hosts}
     scored: list[tuple[float, dict[str, Any]]] = []
     rejections: list[str] = []
@@ -849,6 +985,9 @@ def pick_best_host(
         active_slots = len(r["jobs"]) + int(r.get("starting_jobs", 0))
         if active_slots >= max_jobs:
             rejections.append(f"{r['name']}: slots full ({active_slots}/{max_jobs})")
+            continue
+        if exclusive and active_slots > 0:
+            rejections.append(f"{r['name']}: {active_slots} active job(s), cannot take --exclusive")
             continue
         if r["disk_free_gb"] < min_free_disk_gb:
             rejections.append(f"{r['name']}: low disk {r['disk_free_gb']}G < {min_free_disk_gb}G")
@@ -876,6 +1015,9 @@ def pick_best_host(
             pref_pen -= 2.5
         elif not needs_set and is_primary:
             pref_pen -= 1.0
+        if r.get("affinity"):
+            # A warm project copy (installed deps, build cache) usually outweighs a lightly loaded host.
+            pref_pen -= 3.0
         prio_pen = h.get("overflow_priority", 5) * 0.05
 
         score = state_pen + load_ratio * 2.0 + job_pen + proc_pen + pref_pen + prio_pen
@@ -904,74 +1046,174 @@ def detect_caller() -> str:
         return explicit
     if env.get("CLAUDECODE") or env.get("CLAUDE_CODE_ENTRYPOINT"):
         return "claude"
-    if env.get("CODEX_THREAD_ID") or env.get("CODEX_SANDBOX") or env.get("CODEX_CI"):
+    if any(k.startswith("CODEX_") for k in env):
         return "codex"
-    if (
-        env.get("ANTIGRAVITY_AGENT")
-        or env.get("ANTIGRAVITY_CONVERSATION_ID")
-        or env.get("ANTIGRAVITY_TRAJECTORY_ID")
-        or env.get("ANTIGRAVITY_CLI")
-        or env.get("AGY_SESSION")
-    ):
+    if env.get("AGY_SESSION") or any(k.startswith("ANTIGRAVITY_") for k in env):
         return "agy"
-    if env.get("PI_SESSION"):
+    if env.get("PI_SESSION") or env.get("PI_CODING_AGENT"):
         return "pi"
     if env.get("CURSOR_AGENT"):
         return "cursor"
+    if env.get("OPENCODE") or any(k.startswith("OPENCODE_") for k in env):
+        return "opencode"
+    if env.get("GEMINI_CLI"):
+        return "gemini"
     return "user"
 
 
-def detect_git_branch() -> str:
+SESSION_ENV_KEYS = (
+    "FLEET_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_TRAJECTORY_ID",
+    "AGY_SESSION",
+    "OPENCODE_SESSION_ID",
+    "PI_SESSION",
+)
+
+
+def detect_session() -> str:
+    """Identify the agent conversation that launched a job (empty for a plain terminal)."""
+    for key in SESSION_ENV_KEYS:
+        val = os.environ.get(key, "").strip()
+        if len(val) >= 6 or (key == "FLEET_SESSION" and val):
+            return re.sub(r"[^A-Za-z0-9._:-]+", "-", val)[:64]
+    return ""
+
+
+def detect_git_context(path: Path | None = None) -> dict[str, str]:
+    """Return project (repository name, stable across worktrees), worktree, branch, toplevel."""
+    base = Path(path) if path else Path.cwd()
+    ctx = {"project": base.name, "worktree": "", "branch": "", "toplevel": ""}
     try:
         r = subprocess.run(
-            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            ["git", "-C", str(base), "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return ctx
+    lines = r.stdout.splitlines() if r.returncode == 0 else []
+    if len(lines) < 2:
+        return ctx
+    common, top = Path(lines[0]), Path(lines[1])
+    ctx["toplevel"] = str(top)
+    if common.name == ".git":
+        ctx["project"] = common.parent.name
+        if top != common.parent:
+            ctx["worktree"] = top.name
+    else:
+        name = common.name
+        ctx["project"] = name[:-4] if name.endswith(".git") else name
+        if top.name != ctx["project"]:
+            ctx["worktree"] = top.name
+    try:
+        b = subprocess.run(
+            ["git", "-C", str(base), "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True,
             text=True,
             timeout=2,
         )
-        if r.returncode == 0:
-            return r.stdout.strip()
+        if b.returncode == 0:
+            ctx["branch"] = b.stdout.strip()
     except Exception:
         pass
-    return ""
+    return ctx
+
+
+PROFILE_NAME = ".fleet.json"
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def sync_dir_name(local: Path, git_ctx: dict[str, str]) -> str:
+    """Remote directory name under ~/fleet-work for `fleet run --sync`.
+
+    A linked git worktree gets `<project>-<worktree>`: worktree folders often share
+    generic names, and two projects must not share one remote copy.
+    """
+    project = git_ctx.get("project", "")
+    worktree = git_ctx.get("worktree", "")
+    if project and worktree and git_ctx.get("toplevel") == str(local) and not worktree.startswith(project):
+        return f"{project}-{worktree}"
+    return local.name
+
+
+def load_profile(start: Path, toplevel: str = "", json_mode: bool = False) -> tuple[dict[str, Any], Path | None]:
+    """Load the optional project profile (.fleet.json) from `start` or the git toplevel.
+
+    Keys: need (list), min_ram_gb, fast_single, cache (bool), env (object), setup (string, runs
+    before the command on `--sync` runs), cwd (subdirectory), sync {exclude, isolated, include_env}.
+    """
+    candidates = [Path(start) / PROFILE_NAME]
+    if toplevel and Path(toplevel) != Path(start):
+        candidates.append(Path(toplevel) / PROFILE_NAME)
+    for cand in candidates:
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except Exception as exc:
+            die(f"Invalid profile {cand}: {exc}", json_mode=json_mode)
+        if not isinstance(data, dict):
+            die(f"Invalid profile {cand}: expected a JSON object", json_mode=json_mode)
+        env = data.get("env", {})
+        if not isinstance(env, dict) or any(not ENV_KEY_RE.match(str(k)) for k in env):
+            die(f"Invalid profile {cand}: `env` must map variable names to values", json_mode=json_mode)
+        data["env"] = {str(k): str(v) for k, v in env.items()}
+        need = data.get("need", [])
+        if not isinstance(need, list):
+            die(f"Invalid profile {cand}: `need` must be a list", json_mode=json_mode)
+        data["need"] = [str(n) for n in need]
+        if "sync" in data and not isinstance(data["sync"], dict):
+            die(f"Invalid profile {cand}: `sync` must be an object", json_mode=json_mode)
+        return data, cand
+    return {}, None
 
 
 # ---------- Remote wrapper script for `fleet run` ----------
 
 def build_remote_wrapper(
-    job_id: str,
-    label: str,
-    project: str,
-    branch: str,
-    caller: str,
+    *,
+    meta: dict[str, Any],
     cwd: str,
     cmd_str: str,
     exclusive: bool,
     force: bool,
-    bg_mode: bool,
+    env_vars: dict[str, str] | None = None,
+    use_cache: bool = False,
+    setup_cmd: str = "",
 ) -> str:
     """POSIX sh wrapper preserving exact exit code, log file, lock, and job registry."""
-    meta_template = json.dumps(
-        {
-            "id": job_id,
-            "label": label,
-            "project": project,
-            "branch": branch,
-            "caller": caller,
-            "cwd": cwd,
-            "cmd": cmd_str[:300],
-            "exclusive": exclusive,
-            "bg": bg_mode,
-        },
-        ensure_ascii=False,
-        separators=(",", ":"),
-    )
+    job_id = str(meta["id"])
+    meta_template = json.dumps(meta, ensure_ascii=False, separators=(",", ":"))
     excl_flag = "1" if exclusive else "0"
     force_flag = "1" if force else "0"
     q_cwd = shlex.quote(cwd)
     q_job_id = shlex.quote(job_id)
     q_meta = shlex.quote(meta_template)
-    q_cmd = shlex.quote(cmd_str)
+    run_cmd = f"( {setup_cmd}\n) || exit $?\n{cmd_str}" if setup_cmd else cmd_str
+    q_cmd = shlex.quote(run_cmd)
+
+    env_lines: list[str] = []
+    if use_cache:
+        cache_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(meta.get("project", ""))).strip("-") or "default"
+        env_lines += [
+            'FLEET_CACHE="$HOME/fleet-cache"',
+            'mkdir -p "$FLEET_CACHE/bundle" "$FLEET_CACHE/npm" "$FLEET_CACHE/yarn" "$FLEET_CACHE/uv" '
+            f'"$FLEET_CACHE/pip" "$FLEET_CACHE/cargo-target/{cache_slug}" 2>/dev/null || true',
+            'export BUNDLE_PATH="${BUNDLE_PATH:-$FLEET_CACHE/bundle}"',
+            'export npm_config_cache="${npm_config_cache:-$FLEET_CACHE/npm}"',
+            'export YARN_CACHE_FOLDER="${YARN_CACHE_FOLDER:-$FLEET_CACHE/yarn}"',
+            'export UV_CACHE_DIR="${UV_CACHE_DIR:-$FLEET_CACHE/uv}"',
+            'export PIP_CACHE_DIR="${PIP_CACHE_DIR:-$FLEET_CACHE/pip}"',
+            f'export CARGO_TARGET_DIR="${{CARGO_TARGET_DIR:-$FLEET_CACHE/cargo-target/{cache_slug}}}"',
+        ]
+    for key, val in (env_vars or {}).items():
+        if ENV_KEY_RE.match(key):
+            env_lines.append(f"export {key}={shlex.quote(str(val))}")
+    env_block = "\n".join(env_lines)
 
     return f'''#!/bin/sh
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"
@@ -1152,16 +1394,18 @@ __FLEET_RES_PY__
   fi
   exit "$FINAL_RC"
 }}
-trap cleanup EXIT INT TERM
+trap cleanup EXIT INT TERM HUP
 
 TARGET_CWD={q_cwd}
 if [ -n "$TARGET_CWD" ]; then
   case "$TARGET_CWD" in
     "~") TARGET_CWD="$HOME" ;;
-    "~/"*) TARGET_CWD="$HOME/${{TARGET_CWD#~/}}" ;;
+    "~/"*) TARGET_CWD="$HOME/${{TARGET_CWD#"~/"}}" ;;
   esac
   cd "$TARGET_CWD" || {{ echo "FLEET_ERROR: cannot cd to $TARGET_CWD" >&2; exit 2; }}
 fi
+
+{env_block}
 
 rm -f "$RC_FILE" "$PGID_FILE"
 (
@@ -1226,7 +1470,14 @@ def ensure_rex_fleet_session(host: dict[str, Any]) -> str | None:
 
 def cmd_status(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     selected = resolve_hosts_arg(hosts, args.hosts)
-    results = probe_all(selected, include_rex=not args.no_rex, timeout=args.timeout)
+    # JSON consumers poll often: the slower Rex block listing is opt-in there (--rex).
+    include_rex = not args.no_rex and (args.rex or not args.json)
+    results = probe_all(
+        selected,
+        include_rex=include_rex,
+        timeout=args.timeout,
+        history_n=max(0, int(args.history)) if args.json else 0,
+    )
     if args.json:
         if getattr(args, "compact", False):
             compact_hosts = []
@@ -1325,145 +1576,332 @@ def cmd_pick(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     return 0
 
 
-def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    raw_cmd = args.cmd
-    if raw_cmd and raw_cmd[0] == "--":
-        raw_cmd = raw_cmd[1:]
-    if not raw_cmd:
-        die("Command is required after `--`", json_mode=args.json)
+# ---------- Job launch, attach, and watch ----------
 
-    cmd_str = raw_cmd[0] if len(raw_cmd) == 1 else " ".join(shlex.quote(x) for x in raw_cmd)
-    label = (args.label or "").strip() or derive_label_from_cmd(cmd_str)
-    project = args.project or Path.cwd().name
-    branch = args.branch or detect_git_branch()
-    caller = args.caller or detect_caller()
-    cwd = args.cwd or ""
+# Remote watcher shared by `fleet run` (foreground attach), `fleet wait`, and `fleet logs -f`.
+# Protocol: stdout carries log bytes only; stderr carries `__FLEET__ <STATUS> ...` control lines.
+# Parameters arrive as shell variables set by `_watch_header`.
+WATCH_SCRIPT = r'''
+STATE="$HOME/.local/state/fleet"
+JF="$STATE/jobs/$JOB_ID.json"
+SF="$STATE/jobs/$JOB_ID.starting"
+RF="$STATE/logs/$JOB_ID.run.sh"
+RESF="$STATE/results/$JOB_ID.json"
+HF="$STATE/history.jsonl"
+LF="$STATE/logs/$JOB_ID.log"
+W_T0="$(date +%s)"
+W_HB="$W_T0"
+W_SEEN=0
+W_RES_SINCE=""
+W_DEAD_SINCE=""
+W_START_SINCE=""
+W_UNK_SINCE=""
+W_ITER=0
+fl_mark() { printf '__FLEET__ %s\n' "$*" >&2; }
+fl_emit() {
+  [ "$W_STREAM" = "1" ] || return 0
+  [ -f "$LF" ] || return 0
+  W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
+  [ -n "$W_SIZE" ] || return 0
+  if [ "$W_SIZE" -gt "$W_OFF" ]; then
+    tail -c "+$((W_OFF + 1))" "$LF" 2>/dev/null | head -c "$((W_SIZE - W_OFF))"
+    W_OFF="$W_SIZE"
+  fi
+}
+fl_tail() {
+  [ "$W_STREAM" = "1" ] && return 0
+  [ "$1" -gt 0 ] 2>/dev/null || return 0
+  tail -n "$1" "$LF" 2>/dev/null || true
+}
+fl_started() {
+  sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" 2>/dev/null | head -n 1
+}
+fl_finish() {
+  fl_emit
+  fl_tail "$W_TAIL_DONE"
+  fl_mark "OFF $W_OFF"
+  fl_mark "$1"
+  exit 0
+}
+if [ "$W_STREAM" = "1" ] && [ "${W_START_TAIL:-0}" -gt 0 ] && [ -f "$LF" ]; then
+  W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
+  if [ -n "$W_SIZE" ] && [ "$W_SIZE" -gt 0 ]; then
+    head -c "$W_SIZE" "$LF" | tail -n "$W_START_TAIL"
+    W_OFF="$W_SIZE"
+  fi
+fi
+while :; do
+  W_NOW="$(date +%s)"
+  if [ -f "$RESF" ]; then
+    [ -n "$W_RES_SINCE" ] || W_RES_SINCE="$W_NOW"
+    # Report only after the wrapper released its slot (job file removed).
+    if [ ! -f "$JF" ] || [ $((W_NOW - W_RES_SINCE)) -ge 3 ]; then
+      fl_finish "DONE $(tr -d '\n' < "$RESF")"
+    fi
+  elif [ -f "$JF" ]; then
+    W_SEEN=1
+    W_PID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" 2>/dev/null | head -n 1)"
+    if [ -n "$W_PID" ] && kill -0 "$W_PID" 2>/dev/null; then
+      W_DEAD_SINCE=""
+    else
+      [ -n "$W_DEAD_SINCE" ] || W_DEAD_SINCE="$W_NOW"
+      if [ $((W_NOW - W_DEAD_SINCE)) -ge 3 ]; then
+        fl_finish "LOST"
+      fi
+    fi
+  else
+    W_MATCH="$(grep -F "\"$JOB_ID\"" "$HF" 2>/dev/null | tail -n 1 || true)"
+    if [ -n "$W_MATCH" ]; then
+      fl_finish "DONE $W_MATCH"
+    elif [ -f "$SF" ] || [ -f "$RF" ]; then
+      [ -n "$W_START_SINCE" ] || W_START_SINCE="$W_NOW"
+      if [ $((W_NOW - W_START_SINCE)) -ge 20 ]; then
+        fl_mark "STUCK"
+        exit 0
+      fi
+    else
+      [ -n "$W_UNK_SINCE" ] || W_UNK_SINCE="$W_NOW"
+      if [ $((W_NOW - W_UNK_SINCE)) -ge 4 ]; then
+        if [ "$W_SEEN" = "1" ]; then fl_finish "LOST"; fi
+        fl_mark "UNKNOWN"
+        exit 0
+      fi
+    fi
+  fi
+  fl_emit
+  if [ "${W_MAX:-0}" -gt 0 ] && [ $((W_NOW - W_T0)) -ge "$W_MAX" ]; then
+    fl_tail "$W_TAIL_RUN"
+    fl_mark "OFF $W_OFF"
+    fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
+    exit 0
+  fi
+  # Heartbeat: a dead client makes this write fail, which ends an orphaned watcher.
+  if [ $((W_NOW - W_HB)) -ge 20 ]; then
+    fl_mark "HB"
+    W_HB="$W_NOW"
+  fi
+  W_ITER=$((W_ITER + 1))
+  # Poll fast at first (most jobs are short), then back off.
+  if [ "$W_ITER" -lt 20 ]; then sleep 0.05; elif [ "$W_ITER" -lt 150 ]; then sleep 0.2; else sleep 0.5; fi
+done
+'''
 
-    explicit_host: dict[str, Any] | None = None
-    if args.host.lower() != "auto":
-        explicit_host = resolve_host(hosts, args.host)
-        if not explicit_host:
-            die(f"Unknown host: {args.host}", json_mode=args.json)
 
-    wait_lock_sec = max(0, int(getattr(args, "wait_lock", 0) or 0))
-    wait_deadline = time.monotonic() + wait_lock_sec if wait_lock_sec > 0 else None
-    warned_linux_path = False
-    announced_wait = False
+def _watch_header(
+    job_id: str,
+    *,
+    stream: bool,
+    off: int = 0,
+    start_tail: int = 0,
+    tail_done: int = 0,
+    tail_run: int = 0,
+    max_wait: int = 0,
+) -> str:
+    return (
+        f"JOB_ID={shlex.quote(job_id)}\n"
+        f"W_STREAM={'1' if stream else '0'}\n"
+        f"W_OFF={max(0, int(off))}\n"
+        f"W_START_TAIL={max(0, int(start_tail))}\n"
+        f"W_TAIL_DONE={max(0, int(tail_done))}\n"
+        f"W_TAIL_RUN={max(0, int(tail_run))}\n"
+        f"W_MAX={max(0, int(max_wait))}\n"
+    )
 
-    host: dict[str, Any]
-    job_id: str
-    remote_runner: str
-    remote_starting: str
-    remote_out: str
 
-    while True:
-        if explicit_host is None:
-            winner, _, reason = pick_best_host(
-                hosts,
-                needs=args.need or [],
-                min_ram_gb=args.min_ram_gb,
-                prefer_fast_single=args.fast_single,
-            )
-            if not winner:
-                if wait_deadline is not None and time.monotonic() < wait_deadline:
-                    if not args.quiet and not args.json and not announced_wait:
-                        print(
-                            colorize(f"[fleet] waiting for available host (up to {wait_lock_sec}s): {reason}", "dim"),
-                            file=sys.stderr,
-                        )
-                        announced_wait = True
-                    time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
-                    continue
-                die(
-                    f"No suitable host available ({reason})",
-                    json_mode=args.json,
-                    code=75 if wait_lock_sec > 0 else 1,
-                    extra={"status": "busy"},
-                )
-            resolved = resolve_host(hosts, winner["name"])
-            assert resolved is not None
-            host = resolved
-        else:
-            host = explicit_host
+def run_watch_ssh(
+    host: dict[str, Any],
+    script: str,
+    *,
+    stream: bool,
+    sink: Any = None,
+    on_staged: Any = None,
+) -> dict[str, Any]:
+    """Run a watcher script over SSH and parse its control markers.
 
-        if (
-            host.get("os") == "linux"
-            and not warned_linux_path
-            and not args.quiet
-            and not args.json
-            and re.search(r"(^|[\s'\"=])/Users/[^/\s]+/", cmd_str)
-        ):
-            print(
-                f"fleet: warning: command references /Users/... on Linux host {host['name']} (use ~ or $HOME)",
-                file=sys.stderr,
-            )
-            warned_linux_path = True
+    Returns a dict with `status` in DONE | RUNNING | LOST | STUCK | UNKNOWN | TRANSPORT.
+    TRANSPORT means the SSH session ended without a final marker.
+    """
+    cmd = [
+        SSH_BIN,
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=3",
+        host["ssh"],
+        f"sh -c {shlex.quote(script)}",
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    markers: list[str] = []
+    stray: list[str] = []
 
-        # Check untracked heavy CPU processes before acquiring an --exclusive lock
-        if args.exclusive and not args.force:
-            st = probe_host(host, include_rex=False, timeout=5)
-            if not st["reachable"]:
-                die(f"Host {host['name']} is unreachable: {st.get('error')}", json_mode=args.json)
-            if any(p["pcpu"] >= 35.0 for p in st["active_procs"]):
-                if wait_deadline is not None and time.monotonic() < wait_deadline:
-                    if not args.quiet and not args.json and not announced_wait:
-                        print(
-                            colorize(f"[fleet] waiting for {host['name']} to become idle (up to {wait_lock_sec}s)...", "dim"),
-                            file=sys.stderr,
-                        )
-                        announced_wait = True
-                    time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
-                    continue
-                die(
-                    f"Host {host['name']} has active heavy processes (cannot start --exclusive job). Pass --force to override.",
-                    json_mode=args.json,
-                    code=75,
-                    extra={"host": host["name"], "status": "busy", "active_procs": st["active_procs"]},
-                )
+    def _read_err() -> None:
+        assert proc.stderr is not None
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line.startswith(MARK + " "):
+                markers.append(line[len(MARK) + 1:])
+                if on_staged is not None and markers[-1] == "STAGED":
+                    on_staged()
+            elif line.strip():
+                stray.append(line)
 
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:28] or "job"
-        job_id = f"{datetime.datetime.now().strftime('%H%M%S')}-{slug}-{secrets.token_hex(2)}"
+    reader = threading.Thread(target=_read_err, daemon=True)
+    reader.start()
 
-        wrapper = build_remote_wrapper(
-            job_id=job_id,
-            label=label,
-            project=project,
-            branch=branch,
-            caller=caller,
-            cwd=cwd,
-            cmd_str=cmd_str,
-            exclusive=args.exclusive,
-            force=args.force,
-            bg_mode=args.bg,
-        )
+    out = sink if sink is not None else getattr(sys.stdout, "buffer", None)
+    nbytes = 0
+    chunks: list[bytes] = []
+    broken_pipe = False
+    try:
+        assert proc.stdout is not None
+        while True:
+            data = proc.stdout.read1(65536)
+            if not data:
+                break
+            nbytes += len(data)
+            if stream and out is not None:
+                try:
+                    out.write(data)
+                    out.flush()
+                except (BrokenPipeError, ValueError):
+                    broken_pipe = True
+                    break
+            else:
+                chunks.append(data)
+        if broken_pipe:
+            proc.terminate()
+        proc.wait()
+    except BaseException:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:
+            proc.kill()
+        raise
+    reader.join(timeout=3)
 
-        # Atomically check slots/exclusive lock inside a short-lived worker-side
-        # admission lock, then reserve .starting (+ exclusive.lock) and write runner.
-        remote_runner = f"$HOME/.local/state/fleet/logs/{job_id}.run.sh"
-        remote_starting = f"$HOME/.local/state/fleet/jobs/{job_id}.starting"
-        remote_out = f"$HOME/.local/state/fleet/out/{job_id}"
-        eof_tok = f"__FLEET_EOF_{secrets.token_hex(6)}__"
-        reserve_meta = json.dumps(
-            {
-                "id": job_id,
-                "label": label,
-                "project": project,
-                "branch": branch,
-                "caller": caller,
-                "cwd": cwd,
-                "cmd": cmd_str[:300],
-                "exclusive": args.exclusive,
-                "bg": args.bg,
-                "pending": True,
-            },
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        max_jobs = max(1, int(host.get("max_jobs", 2)))
-        excl_flag = "1" if args.exclusive else "0"
-        force_flag = "1" if args.force else "0"
+    res: dict[str, Any] = {
+        "rc": proc.returncode,
+        "bytes": nbytes,
+        "text": b"".join(chunks).decode("utf-8", errors="replace"),
+        "staged": False,
+        "status": "TRANSPORT",
+        "meta": {},
+        "off": None,
+        "started_at": None,
+        "now": None,
+        "stderr": "\n".join(stray).strip(),
+        "broken_pipe": broken_pipe,
+    }
+    for m in markers:
+        head, _, rest = m.partition(" ")
+        if head == "STAGED":
+            res["staged"] = True
+        elif head == "OFF":
+            try:
+                res["off"] = int(rest.strip())
+            except ValueError:
+                pass
+        elif head == "DONE":
+            try:
+                res["meta"] = json.loads(rest)
+                res["status"] = "DONE"
+            except Exception:
+                res["status"] = "LOST"
+        elif head == "RUNNING":
+            res["status"] = "RUNNING"
+            for kv in rest.split():
+                k, _, v = kv.partition("=")
+                if k in ("started_at", "now") and v.isdigit():
+                    res[k] = int(v)
+        elif head in ("LOST", "STUCK", "UNKNOWN"):
+            res["status"] = head
+    return res
 
-        upload_script = f'''STATE="$HOME/.local/state/fleet"
+
+def watch_job(
+    host: dict[str, Any],
+    job_id: str,
+    *,
+    stream: bool,
+    off: int = 0,
+    start_tail: int = 0,
+    tail_done: int = 0,
+    tail_run: int = 0,
+    max_wait: int = 0,
+    sink: Any = None,
+) -> dict[str, Any]:
+    script = _watch_header(
+        job_id,
+        stream=stream,
+        off=off,
+        start_tail=start_tail,
+        tail_done=tail_done,
+        tail_run=tail_run,
+        max_wait=max_wait,
+    ) + WATCH_SCRIPT
+    return run_watch_ssh(host, script, stream=stream, sink=sink)
+
+
+def job_summary_payload(
+    host: dict[str, Any],
+    job_id: str,
+    meta: dict[str, Any],
+    tail_text: str,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    """Compact finished-job payload shared by `fleet wait --json` and foreground `fleet run --json`."""
+    exit_code = int(meta.get("exit_code", 0))
+    artifacts = meta.get("artifacts") if isinstance(meta.get("artifacts"), list) else []
+    job = dict(meta)
+    if not verbose:
+        job.pop("artifacts", None)
+    return {
+        "ok": exit_code == 0,
+        "status": "finished",
+        "host": host["name"],
+        "job_id": job_id,
+        "exit_code": exit_code,
+        "duration_s": int(meta.get("duration_s", 0)),
+        "artifacts_count": len(artifacts),
+        "out_dir": meta.get("out_dir") or f"~/.local/state/fleet/out/{job_id}",
+        "tail": tail_text,
+        "job": job,
+    }
+
+
+def detached_launch_cmd(remote_runner: str) -> str:
+    """Start the runner detached from the SSH session (SIGHUP ignored, no inherited fds).
+
+    The runner goes through `sh <file>`: executing a freshly written script directly
+    costs about 0.3 s on macOS (first-exec security check of the new file).
+    """
+    return f"( trap '' HUP; exec sh {remote_runner} ) >/dev/null 2>&1 </dev/null &"
+
+
+def build_stage_script(
+    *,
+    job_id: str,
+    wrapper: str,
+    reserve_meta: str,
+    max_jobs: int,
+    exclusive: bool,
+    force: bool,
+    launch: bool,
+) -> str:
+    """Worker-side admission: check slots and locks atomically, reserve, write the runner.
+
+    Exits 75 before the STAGED marker when the host is busy or locked.
+    With launch=True the runner starts detached in the same SSH session.
+    """
+    remote_runner = f"$HOME/.local/state/fleet/logs/{job_id}.run.sh"
+    remote_starting = f"$HOME/.local/state/fleet/jobs/{job_id}.starting"
+    remote_out = f"$HOME/.local/state/fleet/out/{job_id}"
+    eof_tok = f"__FLEET_EOF_{secrets.token_hex(6)}__"
+    excl_flag = "1" if exclusive else "0"
+    force_flag = "1" if force else "0"
+
+    script = f'''STATE="$HOME/.local/state/fleet"
 JDIR="$STATE/jobs"
 LDIR="$STATE/logs"
 RES_DIR="$STATE/results"
@@ -1559,141 +1997,547 @@ printf '%s' "$NOW_S" > {remote_starting}
 cat > {remote_runner} <<'{eof_tok}'
 {wrapper}
 {eof_tok}
-chmod 700 {remote_runner}'''
+chmod 700 {remote_runner}
+release_admit
+trap - EXIT INT TERM
+printf '__FLEET__ STAGED\\n' >&2
+'''
+    if launch:
+        script += detached_launch_cmd(remote_runner) + "\n"
+    return script
 
-        rc, _, err, _ = remote_exec(host, upload_script, timeout=10)
-        if rc == 75:
-            if wait_deadline is not None and time.monotonic() < wait_deadline:
-                if not args.quiet and not args.json and not announced_wait:
-                    print(
-                        colorize(
-                            f"[fleet] waiting for slot/lock on {host['name']} (up to {wait_lock_sec}s): {err.strip()}",
-                            "dim",
-                        ),
-                        file=sys.stderr,
+
+class _Detached(Exception):
+    """Raised by SIGTERM/SIGHUP handlers so a foreground run detaches instead of dying mid-read."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(f"signal {signum}")
+        self.signum = signum
+
+
+def _raise_detached(signum: int, _frame: Any) -> None:
+    raise _Detached(signum)
+
+
+TRANSIENT_REJECTIONS = ("slots full", "exclusive lock", "avail RAM", "active job")
+
+
+def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    raw_cmd = args.cmd
+    if raw_cmd and raw_cmd[0] == "--":
+        raw_cmd = raw_cmd[1:]
+    if not raw_cmd:
+        die("Command is required after `--`", json_mode=args.json)
+    if args.bg and args.pull is not None:
+        die("--pull needs a foreground run; for --bg use `fleet wait` then `fleet pull`", json_mode=args.json)
+    if args.bg and args.tail is not None:
+        die("--tail applies to foreground runs; for --bg use `fleet wait --tail N`", json_mode=args.json)
+
+    cmd_str = raw_cmd[0] if len(raw_cmd) == 1 else " ".join(shlex.quote(x) for x in raw_cmd)
+
+    sync_local: Path | None = None
+    if args.sync is not None:
+        sync_local = Path(args.sync).expanduser().resolve()
+        if not sync_local.is_dir():
+            die(f"--sync directory does not exist: {sync_local}", json_mode=args.json)
+    elif args.ref or args.isolated:
+        die("--ref and --isolated require --sync [DIR]", json_mode=args.json)
+
+    ctx_dir = sync_local or Path.cwd()
+    git_ctx = detect_git_context(ctx_dir)
+    profile: dict[str, Any] = {}
+    profile_path: Path | None = None
+    if not args.no_profile:
+        profile, profile_path = load_profile(ctx_dir, git_ctx.get("toplevel", ""), json_mode=args.json)
+    prof_sync = profile.get("sync") if isinstance(profile.get("sync"), dict) else {}
+
+    label = (args.label or "").strip() or derive_label_from_cmd(cmd_str)
+    project = args.project or git_ctx["project"]
+    branch = args.branch or git_ctx["branch"]
+    worktree = git_ctx.get("worktree", "")
+    caller = args.caller or detect_caller()
+    session = detect_session()
+
+    needs = list(args.need or [])
+    for n in profile.get("need", []) or []:
+        if n not in needs:
+            needs.append(n)
+    min_ram_gb = max(float(args.min_ram_gb or 0.0), float(profile.get("min_ram_gb", 0.0) or 0.0))
+    fast_single = bool(args.fast_single or profile.get("fast_single"))
+    use_cache = bool(args.cache or profile.get("cache"))
+    env_vars: dict[str, str] = dict(profile.get("env", {}) or {})
+    setup_cmd = ""
+    if sync_local is not None and not args.no_setup:
+        setup_cmd = str(profile.get("setup", "") or "").strip()
+
+    isolated = bool(args.isolated or args.ref or prof_sync.get("isolated"))
+    user_cwd = args.cwd or (str(profile.get("cwd", "") or "") if sync_local is not None else "")
+    sync_git = False
+    if sync_local is not None and not args.ref:
+        sync_git = bool(git_ctx.get("toplevel"))
+    sync_remote = f"~/fleet-work/{sync_dir_name(sync_local, git_ctx)}" if sync_local is not None else ""
+    affinity_dir = sync_remote if not isolated else ""
+
+    explicit_host: dict[str, Any] | None = None
+    if args.host.lower() != "auto":
+        explicit_host = resolve_host(hosts, args.host)
+        if not explicit_host:
+            die(f"Unknown host: {args.host}", json_mode=args.json)
+
+    wait_lock_sec = max(0, int(getattr(args, "wait_lock", 0) or 0))
+    wait_deadline = time.monotonic() + wait_lock_sec if wait_lock_sec > 0 else None
+    warned_linux_path = False
+    announced_wait = False
+    verbose_notes = not args.quiet and not args.json
+
+    def note(text: str) -> None:
+        if verbose_notes:
+            print(colorize(text, "dim"), file=sys.stderr)
+
+    def can_wait() -> bool:
+        return wait_deadline is not None and time.monotonic() < wait_deadline
+
+    def wait_step(text: str) -> None:
+        nonlocal announced_wait
+        if not announced_wait:
+            note(text)
+            announced_wait = True
+        assert wait_deadline is not None
+        time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
+
+    if profile_path is not None:
+        bits = []
+        if setup_cmd:
+            bits.append("setup")
+        if env_vars:
+            bits.append(f"env:{len(env_vars)}")
+        if use_cache:
+            bits.append("cache")
+        note(f"[fleet] profile {profile_path.name}" + (f" ({', '.join(bits)})" if bits else ""))
+
+    fg = not args.bg
+    stream = fg and not args.json and args.tail is None
+    tail_n = args.tail if args.tail is not None else 20
+
+    excluded: set[str] = set()
+    synced: dict[str, str] = {}
+    host: dict[str, Any] = {}
+    job_id = ""
+    current: list[Any] = []  # [host, job_id] once a launch was attempted
+    first: dict[str, Any] = {}
+
+    old_handlers: dict[int, Any] = {}
+    if fg:
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            try:
+                old_handlers[sig] = signal.signal(sig, _raise_detached)
+            except (ValueError, OSError):
+                pass
+
+    def restore_handlers() -> None:
+        for sig, handler in old_handlers.items():
+            try:
+                signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+
+    try:
+        while True:
+            if explicit_host is None:
+                winner, _, reason = pick_best_host(
+                    hosts,
+                    needs=needs,
+                    min_ram_gb=min_ram_gb,
+                    prefer_fast_single=fast_single,
+                    exclude=excluded,
+                    exclusive=bool(args.exclusive and not args.force),
+                    affinity_dir=affinity_dir,
+                )
+                if not winner:
+                    if excluded:
+                        reason = f"{reason}; busy on admission: {', '.join(sorted(excluded))}"
+                    if can_wait():
+                        excluded.clear()
+                        wait_step(f"[fleet] waiting for available host (up to {wait_lock_sec}s): {reason}")
+                        continue
+                    transient = bool(excluded) or any(t in reason for t in TRANSIENT_REJECTIONS)
+                    die(
+                        f"No suitable host available ({reason})",
+                        json_mode=args.json,
+                        code=75 if (transient or wait_lock_sec > 0) else 1,
+                        extra={"status": "busy"},
                     )
-                    announced_wait = True
-                time.sleep(min(4.0, max(0.5, wait_deadline - time.monotonic())))
-                continue
-            die(
-                f"Host {host['name']} is busy or locked ({err.strip()}). Wait, use --wait-lock, or pass --force.",
-                json_mode=args.json,
-                code=75,
-                extra={"host": host["name"], "status": "busy", "detail": err.strip()},
+                resolved = resolve_host(hosts, winner["name"])
+                assert resolved is not None
+                host = resolved
+            else:
+                host = explicit_host
+
+            if (
+                host.get("os") == "linux"
+                and not warned_linux_path
+                and verbose_notes
+                and re.search(r"(^|[\s'\"=])/Users/[^/\s]+/", cmd_str)
+            ):
+                print(
+                    f"fleet: warning: command references /Users/... on Linux host {host['name']} (use ~ or $HOME)",
+                    file=sys.stderr,
+                )
+                warned_linux_path = True
+
+            # Check untracked heavy CPU processes before acquiring an --exclusive lock
+            if args.exclusive and not args.force:
+                st = probe_host(host, include_rex=False, timeout=5)
+                if not st["reachable"]:
+                    if explicit_host is None:
+                        excluded.add(host["name"])
+                        continue
+                    die(f"Host {host['name']} is unreachable: {st.get('error')}", json_mode=args.json)
+                if any(p["pcpu"] >= 35.0 for p in st["active_procs"]):
+                    if explicit_host is None:
+                        excluded.add(host["name"])
+                        continue
+                    if can_wait():
+                        wait_step(f"[fleet] waiting for {host['name']} to become idle (up to {wait_lock_sec}s)...")
+                        continue
+                    die(
+                        f"Host {host['name']} has active heavy processes (cannot start --exclusive job). Pass --force to override.",
+                        json_mode=args.json,
+                        code=75,
+                        extra={"host": host["name"], "status": "busy", "active_procs": st["active_procs"]},
+                    )
+
+            if sync_local is not None and host["name"] not in synced:
+                sres = sync_tree(
+                    local=sync_local,
+                    host=host,
+                    remote_dir=sync_remote,
+                    isolated=isolated,
+                    git=sync_git,
+                    ref=args.ref or "",
+                    include_env=bool(prof_sync.get("include_env")),
+                    exclude=[str(x) for x in (prof_sync.get("exclude") or [])],
+                    json_mode=args.json,
+                )
+                synced[host["name"]] = sres["remote"]
+                note(
+                    f"[fleet] synced {sync_local} -> {host['name']}:{sres['remote']} "
+                    f"({sres['mode']}, {sres['duration_s']}s)"
+                )
+
+            base_dir = synced.get(host["name"], "")
+            if base_dir and user_cwd and not user_cwd.startswith(("/", "~", "$")):
+                cwd = f"{base_dir.rstrip('/')}/{user_cwd}"
+            elif base_dir and not user_cwd:
+                cwd = base_dir
+            else:
+                cwd = user_cwd
+
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:28] or "job"
+            job_id = f"{datetime.datetime.now().strftime('%H%M%S')}-{slug}-{secrets.token_hex(2)}"
+
+            meta_common = {
+                "id": job_id,
+                "label": label,
+                "project": project,
+                "branch": branch,
+                "caller": caller,
+                "session": session,
+                "worktree": worktree,
+                "cwd": cwd,
+                "cmd": cmd_str[:300],
+                "exclusive": args.exclusive,
+                "bg": args.bg,
+            }
+            wrapper = build_remote_wrapper(
+                meta=meta_common,
+                cwd=cwd,
+                cmd_str=cmd_str,
+                exclusive=args.exclusive,
+                force=args.force,
+                env_vars=env_vars,
+                use_cache=use_cache,
+                setup_cmd=setup_cmd,
             )
-        if rc != 0:
-            die(f"Failed to stage job runner on {host['name']}: {err.strip()}", json_mode=args.json)
-        break
+            reserve_meta = json.dumps({**meta_common, "pending": True}, ensure_ascii=False, separators=(",", ":"))
+            use_rex = bool(args.bg and not args.no_rex and REX_BIN and host.get("rex"))
+            stage = build_stage_script(
+                job_id=job_id,
+                wrapper=wrapper,
+                reserve_meta=reserve_meta,
+                max_jobs=max(1, int(host.get("max_jobs", 2))),
+                exclusive=args.exclusive,
+                force=args.force,
+                launch=not use_rex,
+            )
+
+            current = [host, job_id]
+            recorded = False
+
+            def remember_job() -> None:
+                # Called as soon as the worker admits the job, so a detached client can find it later.
+                nonlocal recorded
+                if recorded:
+                    return
+                recorded = True
+                index_record({
+                    "id": current[1],
+                    "host": current[0]["name"],
+                    "ts": int(time.time()),
+                    "label": label,
+                    "project": project,
+                    "caller": caller,
+                    "session": session,
+                    "bg": bool(args.bg),
+                })
+
+            if fg:
+                note(f"[fleet] {host['name']} ← {label} ({job_id})")
+                script = stage + _watch_header(job_id, stream=stream, tail_done=0 if stream else tail_n) + WATCH_SCRIPT
+                first = run_watch_ssh(host, script, stream=stream, on_staged=remember_job)
+                staged = first["staged"]
+                rc = first["rc"]
+                err = first["stderr"]
+                if not staged and rc == 255:
+                    # Transport dropped before the marker arrived; the job may still have started.
+                    probe = watch_job(host, job_id, stream=False, max_wait=1)
+                    if probe["status"] in ("RUNNING", "DONE"):
+                        staged = True
+            else:
+                rc, _, err, _ = remote_exec(host, stage, timeout=12)
+                staged = rc == 0
+
+            if staged:
+                remember_job()
+                break
+            current = []
+            if rc == 75:
+                detail = err.strip().splitlines()[-1] if err.strip() else "busy"
+                if explicit_host is None:
+                    # Another client took the slot between probe and admission: try the next host.
+                    excluded.add(host["name"])
+                    continue
+                if can_wait():
+                    wait_step(f"[fleet] waiting for slot/lock on {host['name']} (up to {wait_lock_sec}s): {detail}")
+                    continue
+                die(
+                    f"Host {host['name']} is busy or locked ({detail}). Wait, use --wait-lock, or pass --force.",
+                    json_mode=args.json,
+                    code=75,
+                    extra={"host": host["name"], "status": "busy", "detail": detail},
+                )
+            die(f"Failed to stage job runner on {host['name']}: {err.strip() or f'exit {rc}'}", json_mode=args.json)
+
+        if not fg:
+            remember_job()
+            restore_handlers()
+            return _finish_bg_launch(args, host, job_id, label, project, caller, session, cwd, use_rex)
+
+        # Foreground: keep following the job; re-attach when the SSH session drops.
+        result = first
+        pumped = int(result.get("bytes") or 0)
+        attempts = 0
+        while result["status"] == "TRANSPORT":
+            if result.get("broken_pipe"):
+                print(
+                    f"fleet: output pipe closed; job {job_id} continues on {host['name']} "
+                    f"(fleet wait {job_id})",
+                    file=sys.stderr,
+                )
+                return 141
+            attempts += 1
+            if attempts > 6:
+                print(
+                    f"fleet: lost connection to {host['name']}; job {job_id} may still be running "
+                    f"(fleet wait {job_id})",
+                    file=sys.stderr,
+                )
+                return 255
+            note(f"[fleet] connection to {host['name']} dropped; re-attaching ({attempts}/6)...")
+            time.sleep(min(2.0 * attempts, 10.0))
+            result = watch_job(
+                host,
+                job_id,
+                stream=stream,
+                off=pumped,
+                tail_done=0 if stream else tail_n,
+            )
+            got = int(result.get("bytes") or 0)
+            if stream and got:
+                pumped += got
+                attempts = 0
+
+        restore_handlers()
+        status = result["status"]
+        if status == "DONE":
+            meta = result["meta"]
+            payload = job_summary_payload(host, job_id, meta, "" if stream else result["text"].rstrip("\n"))
+            exit_code = payload["exit_code"]
+            if args.pull is not None and payload["artifacts_count"] > 0:
+                pulled = pull_artifacts(
+                    host,
+                    job_id,
+                    dest=args.pull or "fleet-out",
+                    max_mb=500,
+                    overwrite=False,
+                    json_mode=args.json,
+                )
+                payload["pulled"] = pulled["dest"]
+            if args.json:
+                print(json.dumps(payload, ensure_ascii=False))
+            else:
+                if not stream and payload["tail"]:
+                    print(payload["tail"])
+                trailer = (
+                    f"[fleet] {job_id} on {host['name']}: exit={exit_code} "
+                    f"duration={fmt_duration(payload['duration_s'])}"
+                )
+                if payload["artifacts_count"]:
+                    trailer += f" artifacts={payload['artifacts_count']}"
+                    trailer += f" -> {payload['pulled']}" if payload.get("pulled") else f" (fleet pull {job_id})"
+                note(trailer)
+            return exit_code
+        if status == "STUCK":
+            die(f"Job {job_id} failed to launch on {host['name']} (still starting after 20s)", json_mode=args.json)
+        if status == "LOST":
+            die(
+                f"Job {job_id} on {host['name']} ended without a result (wrapper was killed or the worker restarted)",
+                json_mode=args.json,
+                extra={"host": host["name"], "job_id": job_id, "status": "lost"},
+            )
+        die(f"Job {job_id} not found on {host['name']} after launch", json_mode=args.json)
+        return 1
+    except KeyboardInterrupt:
+        restore_handlers()
+        if current:
+            _kill_job_remote(current[0], current[1])
+            print(f"\nfleet: interrupted; killed {current[1]} on {current[0]['name']}", file=sys.stderr)
+        return 130
+    except _Detached as det:
+        restore_handlers()
+        if current:
+            print(
+                f"fleet: detached (signal {det.signum}); job {current[1]} continues on {current[0]['name']}. "
+                f"Follow: fleet wait {current[1]}  |  stop: fleet kill {current[1]}",
+                file=sys.stderr,
+            )
+        return 128 + det.signum
+
+
+def _finish_bg_launch(
+    args: argparse.Namespace,
+    host: dict[str, Any],
+    job_id: str,
+    label: str,
+    project: str,
+    caller: str,
+    session: str,
+    cwd: str,
+    use_rex: bool,
+) -> int:
+    remote_runner = f"$HOME/.local/state/fleet/logs/{job_id}.run.sh"
+    remote_starting = f"$HOME/.local/state/fleet/jobs/{job_id}.starting"
+    remote_out = f"$HOME/.local/state/fleet/out/{job_id}"
 
     def rollback_stage() -> None:
         rb = f'rm -f {remote_runner} {remote_starting} 2>/dev/null || true; rmdir {remote_out} 2>/dev/null || true'
         if args.exclusive:
             rb += (
-                f'; EXCL="$HOME/.local/state/fleet/exclusive.lock"'
+                '; EXCL="$HOME/.local/state/fleet/exclusive.lock"'
                 f'; if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = {shlex.quote(job_id)} ]; then'
                 ' rm -rf "$EXCL" 2>/dev/null || true; fi'
             )
         remote_exec(host, rb, timeout=5)
 
-    if args.bg:
-        rex_block = None
-        rex_session = None
-        launched_via = "nohup"
+    rex_block = None
+    rex_session = None
+    launched_via = "nohup"
 
-        if not args.no_rex:
-            sid = ensure_rex_fleet_session(host)
-            if sid:
-                rex_cmd = [
-                    REX_BIN, "-S", host["rex"], "--timeout", "8s",
-                    "run", "-s", "fleet", "--focus=false",
-                    "--label", f"{label} ({job_id[:6]})",
-                    "--json",
-                    "--", "sh", "-c", f"exec {remote_runner}",
-                ]
+    if use_rex:
+        launched = False
+        sid = ensure_rex_fleet_session(host)
+        if sid:
+            rex_cmd = [
+                REX_BIN, "-S", host["rex"], "--timeout", "8s",
+                "run", "-s", "fleet", "--focus=false",
+                "--label", f"{label} ({job_id[:6]})",
+                "--json",
+                "--", "sh", "-c", f"exec sh {remote_runner}",
+            ]
+            try:
                 rr = subprocess.run(rex_cmd, capture_output=True, text=True, timeout=12)
-                if rr.returncode == 0:
-                    launched_via = "rex"
-                    rex_session = "fleet"
-                    try:
-                        rdata = json.loads(rr.stdout)
-                        b_ids = rdata.get("block_ids") or []
-                        rex_block = b_ids[0] if b_ids else (rdata.get("block_id") or rdata.get("id"))
-                    except Exception:
-                        pass
-
-        if launched_via != "rex":
+            except (subprocess.TimeoutExpired, OSError):
+                rr = None
+            if rr is not None and rr.returncode == 0:
+                launched = True
+                launched_via = "rex"
+                rex_session = "fleet"
+                try:
+                    rdata = json.loads(rr.stdout)
+                    b_ids = rdata.get("block_ids") or []
+                    rex_block = b_ids[0] if b_ids else (rdata.get("block_id") or rdata.get("id"))
+                except Exception:
+                    pass
+        if not launched:
             # Detached fallback over SSH
-            launch_sh = f"nohup {remote_runner} >/dev/null 2>&1 </dev/null &"
+            launch_sh = detached_launch_cmd(remote_runner)
             rc2, _, err2, _ = remote_exec(host, launch_sh, timeout=8)
             if rc2 != 0:
                 rollback_stage()
                 die(f"Failed to launch background job on {host['name']}: {err2.strip()}", json_mode=args.json)
 
-        payload = {
-            "ok": True,
-            "host": host["name"],
-            "job_id": job_id,
-            "label": label,
-            "project": project,
-            "caller": caller,
-            "exclusive": args.exclusive,
-            "launched_via": launched_via,
-            "rex_session": rex_session,
-            "rex_block": rex_block,
-            "log": f"~/.local/state/fleet/logs/{job_id}.log",
-            "out_dir": f"~/.local/state/fleet/out/{job_id}",
-            "result": f"~/.local/state/fleet/results/{job_id}.json",
-        }
-        if args.json:
-            print(json.dumps(payload, ensure_ascii=False))
-        else:
-            where = f"Rex {host['rex']} / fleet" if launched_via == "rex" else "detached"
-            print(f"Started {job_id} on {host['name']} ({where})")
-            print(f"  logs: fleet logs {host['name']} {job_id}")
-            print(f"  wait: fleet wait {host['name']} {job_id}")
-            print(f"  pull: fleet pull {host['name']} {job_id}")
-        return 0
-
-    # Foreground streaming execution via SSH (no 600s cap, real-time output, Ctrl-C propagates)
-    ssh_cmd = [
-        SSH_BIN,
-        "-o", "BatchMode=yes",
-        "-o", "ConnectTimeout=5",
-        "-o", "ServerAliveInterval=15",
-        host["ssh"],
-        f"exec {remote_runner}",
-    ]
-    if not args.quiet and not args.json:
-        print(colorize(f"[fleet] {host['name']} ← {label} ({job_id})", "dim"), file=sys.stderr)
-    p = subprocess.run(ssh_cmd)
-    # Clean up runner script (and any orphaned pending lock if ssh failed before wrapper ran)
-    rollback_stage()
-    return p.returncode
+    payload = {
+        "ok": True,
+        "host": host["name"],
+        "job_id": job_id,
+        "label": label,
+        "project": project,
+        "caller": caller,
+        "session": session,
+        "cwd": cwd,
+        "exclusive": args.exclusive,
+        "launched_via": launched_via,
+        "rex_session": rex_session,
+        "rex_block": rex_block,
+        "log": f"~/.local/state/fleet/logs/{job_id}.log",
+        "out_dir": f"~/.local/state/fleet/out/{job_id}",
+        "result": f"~/.local/state/fleet/results/{job_id}.json",
+    }
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False))
+    else:
+        where = f"Rex {host['rex']} / fleet" if launched_via == "rex" else "detached"
+        print(f"Started {job_id} on {host['name']} ({where})")
+        print(f"  wait: fleet wait {job_id}")
+        print(f"  logs: fleet logs {job_id}")
+        print(f"  pull: fleet pull {job_id}")
+    return 0
 
 
 def cmd_jobs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     selected = resolve_hosts_arg(hosts, args.hosts)
-    hist_n = args.history
+    hist_n = max(0, int(args.history))
+    mine = bool(getattr(args, "mine", False))
+    my_session = detect_session() if mine else ""
+    my_caller = detect_caller() if mine else ""
 
-    def fetch(h: dict[str, Any]) -> dict[str, Any]:
-        st = probe_host(h, include_rex=False, timeout=5)
-        history: list[dict[str, Any]] = []
-        if hist_n > 0 and st["reachable"]:
-            rc, out, _, _ = remote_exec(
-                h,
-                f"tail -n {int(hist_n)} \"$HOME/.local/state/fleet/history.jsonl\" 2>/dev/null || true",
-                timeout=5,
-            )
-            if rc == 0:
-                for line in out.splitlines():
-                    try:
-                        history.append(json.loads(line))
-                    except Exception:
-                        pass
-        return {"host": h["name"], "reachable": st["reachable"], "jobs": st["jobs"], "history": history}
+    def is_mine(j: dict[str, Any]) -> bool:
+        if not mine:
+            return True
+        if my_session:
+            return j.get("session") == my_session
+        return j.get("caller") == my_caller
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
-        rows = list(ex.map(fetch, selected))
+    results = probe_all(selected, include_rex=False, timeout=5, history_n=hist_n)
+    rows = [
+        {
+            "host": r["name"],
+            "reachable": r["reachable"],
+            "jobs": [j for j in r["jobs"] if is_mine(j)],
+            "history": [j for j in r.get("history", []) if is_mine(j)],
+        }
+        for r in results
+    ]
 
     if args.json:
         print(json.dumps({"ok": True, "hosts": rows}, ensure_ascii=False, indent=2))
@@ -1718,7 +2562,7 @@ def cmd_jobs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 f"{fmt_duration(j.get('elapsed_s', 0)):<8} {j.get('project')}/{j.get('label')}{ex_tag}"
             )
     if not any_active:
-        print("No active fleet jobs.")
+        print("No active fleet jobs." if not mine else "No active fleet jobs for this session.")
 
     if hist_n > 0:
         print("\nRecent completed jobs:")
@@ -1733,141 +2577,225 @@ def cmd_jobs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     return 0
 
 
+def locate_job(hosts: list[dict[str, Any]], job_id: str) -> dict[str, Any] | None:
+    """Find which host knows a job ID (used when the local index has no record)."""
+    q = shlex.quote(job_id)
+    check = (
+        'S="$HOME/.local/state/fleet"; '
+        f'[ -f "$S/jobs/"{q}.json ] || [ -f "$S/results/"{q}.json ] || '
+        f'[ -f "$S/logs/"{q}.log ] || [ -f "$S/jobs/"{q}.starting ]'
+    )
+
+    def probe(h: dict[str, Any]) -> bool:
+        rc, _, _, _ = remote_exec(h, check, timeout=5)
+        return rc == 0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts) or 1) as ex:
+        flags = list(ex.map(probe, hosts))
+    for h, ok in zip(hosts, flags):
+        if ok:
+            return h
+    return None
+
+
+def resolve_job_ref(
+    hosts: list[dict[str, Any]],
+    tokens: list[str],
+    *,
+    use_last: bool = False,
+    max_extra: int = 0,
+    json_mode: bool = False,
+) -> tuple[dict[str, Any], str, list[str]]:
+    """Accept `<host> <job_id>`, a bare `<job_id>`, or --last. Returns (host, job_id, extra args)."""
+    rest = list(tokens or [])
+    if use_last:
+        ent = index_last(detect_session())
+        host = resolve_host(hosts, str(ent.get("host", ""))) if ent else None
+        if not ent or not host:
+            die("No recent job recorded on this machine for --last", json_mode=json_mode)
+        assert ent is not None and host is not None
+        if len(rest) > max_extra:
+            die("Too many arguments with --last", json_mode=json_mode)
+        return host, validate_job_id(str(ent["id"]), json_mode=json_mode), rest
+    if not rest:
+        die("Job ID is required (or pass --last)", json_mode=json_mode)
+    if len(rest) > 2 + max_extra:
+        die("Too many arguments", json_mode=json_mode)
+
+    first_host = resolve_host(hosts, rest[0]) if len(rest) >= 2 else None
+    if first_host is not None:
+        return first_host, validate_job_id(rest[1], json_mode=json_mode), rest[2:]
+    if len(rest) == 2 + max_extra:
+        die(f"Unknown host: {rest[0]}. Known: {', '.join(x['name'] for x in hosts)}", json_mode=json_mode)
+
+    job_id = validate_job_id(rest[0], json_mode=json_mode)
+    ent = index_lookup(job_id)
+    host = resolve_host(hosts, str(ent.get("host", ""))) if ent else None
+    if host is None:
+        host = locate_job(hosts, job_id)
+    if host is None:
+        die(f"Job {job_id} not found on any host", json_mode=json_mode)
+    assert host is not None
+    return host, job_id, rest[1:]
+
+
 def cmd_logs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    host = resolve_host(hosts, args.host)
-    if not host:
-        die(f"Unknown host: {args.host}")
-    validate_job_id(args.job_id)
-    log_path = f"$HOME/.local/state/fleet/logs/{shlex.quote(args.job_id)}.log"
+    host, job_id, _ = resolve_job_ref(hosts, args.ref, use_last=args.last)
+    lines = max(1, int(args.lines))
+    pattern = args.grep or ""
+
     if args.follow:
-        p = subprocess.run([
-            SSH_BIN, "-o", "BatchMode=yes", host["ssh"],
-            f"tail -n {int(args.lines)} -F {log_path}",
-        ])
-        return p.returncode
-    rc, out, err, _ = remote_exec(host, f"tail -n {int(args.lines)} {log_path}", timeout=8)
+        # Streams until the job finishes, then exits (unlike a bare `tail -F`).
+        grep_proc = None
+        sink = None
+        if pattern:
+            grep_proc = subprocess.Popen(["grep", "--line-buffered", "-E", "--", pattern], stdin=subprocess.PIPE)
+            sink = grep_proc.stdin
+        off = 0
+        start_tail = lines
+        attempts = 0
+        try:
+            while True:
+                res = watch_job(host, job_id, stream=True, off=off, start_tail=start_tail, sink=sink)
+                if res.get("off") is not None:
+                    off = int(res["off"])
+                    start_tail = 0
+                    attempts = 0
+                if res["status"] != "TRANSPORT" or res.get("broken_pipe"):
+                    break
+                attempts += 1
+                if attempts > 6:
+                    die(f"Lost connection to {host['name']}: {res['stderr'] or 'ssh failed'}")
+                time.sleep(min(2.0 * attempts, 10.0))
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            if grep_proc is not None:
+                try:
+                    if grep_proc.stdin:
+                        grep_proc.stdin.close()
+                except OSError:
+                    pass
+                grep_proc.wait()
+        if res["status"] in ("UNKNOWN", "STUCK"):
+            die(f"Job {job_id} not found on {host['name']}")
+        return 0
+
+    log_path = f'"$HOME/.local/state/fleet/logs/"{shlex.quote(job_id)}.log'
+    if pattern:
+        script = (
+            f"[ -f {log_path} ] || {{ echo 'log not found' >&2; exit 2; }}; "
+            f"grep -E -- {shlex.quote(pattern)} {log_path} | tail -n {lines}"
+        )
+    else:
+        script = f"tail -n {lines} {log_path}"
+    rc, out, err, _ = remote_exec(host, script, timeout=10)
     if rc != 0:
-        die(err.strip() or f"Log not found for {args.job_id} on {host['name']}")
+        die(err.strip() or f"Log not found for {job_id} on {host['name']}")
     sys.stdout.write(out)
     return 0
 
 
+WAIT_CHUNK_SEC = 45
+
+
 def cmd_wait(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    host = resolve_host(hosts, args.host)
-    if not host:
-        die(f"Unknown host: {args.host}", json_mode=args.json)
-    validate_job_id(args.job_id, json_mode=args.json)
-
-    deadline = time.monotonic() + args.timeout if args.timeout > 0 else None
-    q_jid = shlex.quote(args.job_id)
-    check_sh = f'''
-STATE="$HOME/.local/state/fleet"
-JF="$STATE/jobs/{q_jid}.json"
-SF="$STATE/jobs/{q_jid}.starting"
-RF="$STATE/logs/{q_jid}.run.sh"
-RESF="$STATE/results/{q_jid}.json"
-HF="$STATE/history.jsonl"
-LF="$STATE/logs/{q_jid}.log"
-if [ -f "$JF" ]; then
-  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p' "$JF" | head -n 1)"
-  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
-    echo "RUNNING"
-    exit 0
-  fi
-fi
-if [ -f "$RESF" ]; then
-  echo "DONE=$(tr -d '\\n' < "$RESF")"
-  echo "===TAIL==="
-  tail -n 20 "$LF" 2>/dev/null || true
-  exit 0
-fi
-MATCH="$(grep -F '"{args.job_id}"' "$HF" 2>/dev/null | tail -n 1 || true)"
-if [ -n "$MATCH" ]; then
-  echo "DONE=$MATCH"
-  echo "===TAIL==="
-  tail -n 20 "$LF" 2>/dev/null || true
-elif [ -f "$SF" ] || [ -f "$RF" ]; then
-  echo "STARTING"
-else
-  echo "UNKNOWN"
-fi
-'''
-
-    starting_since: float | None = None
-    unknown_since: float | None = None
+    host, job_id, _ = resolve_job_ref(hosts, args.ref, use_last=args.last, json_mode=args.json)
+    tail_n = max(0, int(args.tail))
+    timeout = max(0, int(args.timeout))
+    deadline = time.monotonic() + timeout if timeout > 0 else None
+    transport_failures = 0
 
     while True:
-        rc, out, err, _ = remote_exec(host, check_sh, timeout=8)
-        sleep_s = max(1.0, float(args.interval))
-        if rc == 0:
-            lines = out.splitlines()
-            first = lines[0].strip() if lines else ""
-            if first == "RUNNING":
-                starting_since = None
-                unknown_since = None
-            elif first.startswith("DONE="):
-                meta = json.loads(first.split("=", 1)[1])
-                tail_text = "\n".join(lines[2:]) if len(lines) > 2 else ""
-                exit_code = int(meta.get("exit_code", 0))
-                artifacts = meta.get("artifacts") if isinstance(meta.get("artifacts"), list) else []
-                artifacts_count = len(artifacts)
-                out_dir = meta.get("out_dir") or f"~/.local/state/fleet/out/{args.job_id}"
-                if args.json:
-                    print(json.dumps({
-                        "ok": exit_code == 0,
-                        "status": "finished",
-                        "host": host["name"],
-                        "job": meta,
-                        "artifacts_count": artifacts_count,
-                        "out_dir": out_dir,
-                        "tail": tail_text,
-                    }, ensure_ascii=False))
-                else:
-                    print(f"Finished {args.job_id} on {host['name']}: exit={exit_code}, duration={fmt_duration(int(meta.get('duration_s', 0)))}")
-                    if artifacts_count > 0:
-                        print(f"Artifacts: {artifacts_count} file(s) -> fleet pull {host['name']} {args.job_id}")
-                    if tail_text:
-                        print("--- tail ---")
-                        print(tail_text)
-                return exit_code
-            elif first == "STARTING":
-                unknown_since = None
-                now_m = time.monotonic()
-                if starting_since is None:
-                    starting_since = now_m
-                elif now_m - starting_since >= 20.0:
-                    die(
-                        f"Job {args.job_id} remained in starting state >20s on {host['name']} (failed to launch)",
-                        json_mode=args.json,
-                    )
-                sleep_s = min(1.0, sleep_s)
-            elif first == "UNKNOWN":
-                now_m = time.monotonic()
-                if unknown_since is None:
-                    unknown_since = now_m
-                elif now_m - unknown_since >= 5.0:
-                    die(
-                        f"Job {args.job_id} not found (neither running nor in history) on {host['name']}",
-                        json_mode=args.json,
-                    )
-                sleep_s = min(1.0, sleep_s)
+        if deadline is not None:
+            remaining = max(1, int(round(deadline - time.monotonic())))
+            chunk = min(WAIT_CHUNK_SEC, remaining)
+            last_chunk = chunk >= remaining
+        else:
+            chunk = WAIT_CHUNK_SEC
+            last_chunk = False
 
-        if deadline is not None and time.monotonic() >= deadline:
+        # One SSH round trip blocks on the worker until the job ends or the chunk expires.
+        res = watch_job(
+            host,
+            job_id,
+            stream=False,
+            tail_done=tail_n,
+            tail_run=tail_n if last_chunk else 0,
+            max_wait=chunk,
+        )
+        status = res["status"]
+        tail_text = res["text"].rstrip("\n")
+
+        if status == "DONE":
+            payload = job_summary_payload(host, job_id, res["meta"], tail_text, verbose=args.verbose)
             if args.json:
-                print(json.dumps({"ok": True, "status": "timeout", "host": host["name"], "job_id": args.job_id}, ensure_ascii=False))
+                print(json.dumps(payload, ensure_ascii=False))
             else:
-                print(f"Timeout waiting for {args.job_id} on {host['name']} (still running)")
+                print(
+                    f"Finished {job_id} on {host['name']}: exit={payload['exit_code']}, "
+                    f"duration={fmt_duration(payload['duration_s'])}"
+                )
+                if payload["artifacts_count"] > 0:
+                    print(f"Artifacts: {payload['artifacts_count']} file(s) -> fleet pull {job_id}")
+                if tail_text:
+                    print("--- tail ---")
+                    print(tail_text)
+            return int(payload["exit_code"])
+
+        if status == "STUCK":
+            die(
+                f"Job {job_id} remained in starting state >20s on {host['name']} (failed to launch)",
+                json_mode=args.json,
+            )
+        if status == "UNKNOWN":
+            die(
+                f"Job {job_id} not found (neither running nor in history) on {host['name']}",
+                json_mode=args.json,
+            )
+        if status == "LOST":
+            die(
+                f"Job {job_id} on {host['name']} ended without a result (wrapper was killed or the worker restarted)",
+                json_mode=args.json,
+                extra={"status": "lost", "host": host["name"], "job_id": job_id, "tail": tail_text},
+            )
+
+        if status == "TRANSPORT":
+            transport_failures += 1
+            out_of_time = deadline is not None and time.monotonic() >= deadline
+            if transport_failures > 4 or out_of_time:
+                die(
+                    f"Cannot reach {host['name']}: {res['stderr'] or 'ssh failed'}",
+                    json_mode=args.json,
+                )
+            time.sleep(min(2.0 * transport_failures, 6.0))
+            continue
+        transport_failures = 0
+
+        if deadline is not None and time.monotonic() >= deadline - 0.5:
+            elapsed = None
+            if res.get("started_at") and res.get("now"):
+                elapsed = max(0, int(res["now"]) - int(res["started_at"]))
+            if args.json:
+                print(json.dumps({
+                    "ok": True,
+                    "status": "timeout",
+                    "host": host["name"],
+                    "job_id": job_id,
+                    "elapsed_s": elapsed,
+                    "tail": tail_text,
+                }, ensure_ascii=False))
+            else:
+                run_for = f" after {fmt_duration(elapsed)}" if elapsed is not None else ""
+                print(f"Timeout waiting for {job_id} on {host['name']} (still running{run_for})")
+                if tail_text:
+                    print("--- tail ---")
+                    print(tail_text)
             return 124
-        time.sleep(sleep_s)
 
 
-def cmd_kill(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    host = resolve_host(hosts, args.host)
-    if not host:
-        die(f"Unknown host: {args.host}", json_mode=args.json)
-    validate_job_id(args.job_id, json_mode=args.json)
-
-    q_jid = shlex.quote(args.job_id)
+def _kill_job_remote(host: dict[str, Any], job_id: str) -> tuple[int, str, str]:
+    q_jid = shlex.quote(job_id)
     kill_sh = f'''
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 STATE="$HOME/.local/state/fleet"
@@ -1983,12 +2911,18 @@ rm -f "$JF" "$PF" "$SF" "$RF" 2>/dev/null || true
 echo "KILLED=pid:${{JPID:-none}},pgid:${{CPGID:-none}},docker:${{DOCKER_REMOVED}}"
 '''
     rc, out, err, _ = remote_exec(host, kill_sh, timeout=12)
+    return rc, out, err
+
+
+def cmd_kill(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host, job_id, _ = resolve_job_ref(hosts, args.ref, use_last=args.last, json_mode=args.json)
+    rc, out, _ = _kill_job_remote(host, job_id)
     if rc != 0:
-        die(f"Job {args.job_id} not found on {host['name']}", json_mode=args.json)
+        die(f"Job {job_id} not found on {host['name']}", json_mode=args.json)
     if args.json:
-        print(json.dumps({"ok": True, "host": host["name"], "job_id": args.job_id, "detail": out.strip()}, ensure_ascii=False))
+        print(json.dumps({"ok": True, "host": host["name"], "job_id": job_id, "detail": out.strip()}, ensure_ascii=False))
     else:
-        print(f"Killed {args.job_id} on {host['name']} ({out.strip()})")
+        print(f"Killed {job_id} on {host['name']} ({out.strip()})")
     return 0
 
 
@@ -2025,13 +2959,17 @@ def _verify_pull_dir(target: Path, artifacts: list[dict[str, Any]]) -> tuple[boo
     return True, ""
 
 
-def cmd_pull(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    host = resolve_host(hosts, args.host)
-    if not host:
-        die(f"Unknown host: {args.host}", json_mode=args.json)
-    validate_job_id(args.job_id, json_mode=args.json)
-
-    q_jid = shlex.quote(args.job_id)
+def pull_artifacts(
+    host: dict[str, Any],
+    job_id: str,
+    *,
+    dest: str = "fleet-out",
+    max_mb: int = 500,
+    overwrite: bool = False,
+    json_mode: bool = False,
+) -> dict[str, Any]:
+    """Download and verify a job's $FLEET_OUT files. Returns the result payload."""
+    q_jid = shlex.quote(job_id)
     fetch_sh = f'''STATE="$HOME/.local/state/fleet"
 JOB_ID={q_jid}
 RESF="$STATE/results/$JOB_ID.json"
@@ -2072,13 +3010,13 @@ exit 2'''
     rc, out, err, _ = remote_exec(host, fetch_sh, timeout=12)
     if rc != 0:
         die(
-            f"No result manifest or artifact directory found for {args.job_id} on {host['name']} ({err.strip() or 'not found'})",
-            json_mode=args.json,
+            f"No result manifest or artifact directory found for {job_id} on {host['name']} ({err.strip() or 'not found'})",
+            json_mode=json_mode,
         )
     try:
         manifest = json.loads(out.strip())
     except Exception as exc:
-        die(f"Invalid result manifest for {args.job_id} on {host['name']}: {exc}", json_mode=args.json)
+        die(f"Invalid result manifest for {job_id} on {host['name']}: {exc}", json_mode=json_mode)
 
     raw_artifacts = manifest.get("artifacts")
     if not isinstance(raw_artifacts, list):
@@ -2099,10 +3037,10 @@ exit 2'''
             or "\x00" in rel
             or "\\" in rel
         ):
-            die(f"Unsafe artifact path rejected: {rel!r}", json_mode=args.json)
+            die(f"Unsafe artifact path rejected: {rel!r}", json_mode=json_mode)
         parts = PurePosixPath(rel).parts
         if any(p in ("..", "", "/") for p in parts):
-            die(f"Unsafe artifact traversal path rejected: {rel!r}", json_mode=args.json)
+            die(f"Unsafe artifact traversal path rejected: {rel!r}", json_mode=json_mode)
         size = int(item.get("size", 0))
         total_bytes += max(0, size)
         artifact_paths_set.add(rel)
@@ -2112,44 +3050,40 @@ exit 2'''
             "sha256": str(item.get("sha256", "")),
         })
 
-    max_mb = int(args.max_mb)
+    max_mb = int(max_mb)
     if max_mb > 0 and total_bytes > max_mb * 1024 * 1024:
         die(
             f"Total artifact size {total_bytes / (1024 * 1024):.1f} MB exceeds --max-mb {max_mb} (pass --max-mb 0 to disable limit)",
-            json_mode=args.json,
+            json_mode=json_mode,
         )
 
-    base = Path(args.dest or "fleet-out").expanduser().resolve()
-    dest_dir = base / host["name"] / args.job_id
+    base = Path(dest or "fleet-out").expanduser().resolve()
+    dest_dir = base / host["name"] / job_id
     manifest_name = "fleet-result.json" if "result.json" in artifact_paths_set else "result.json"
 
     if dest_dir.exists():
         ok_match, reason = _verify_pull_dir(dest_dir, artifacts)
         has_manifest = (dest_dir / manifest_name).is_file() or (dest_dir / "result.json").is_file()
-        if ok_match and (artifacts or has_manifest) and not args.overwrite:
+        if ok_match and (artifacts or has_manifest) and not overwrite:
             payload = {
                 "ok": True,
                 "host": host["name"],
-                "job_id": args.job_id,
+                "job_id": job_id,
                 "dest": str(dest_dir),
                 "files": len(artifacts),
                 "bytes": total_bytes,
                 "reused": True,
                 "manifest": str(dest_dir / manifest_name),
             }
-            if args.json:
-                print(json.dumps(payload, ensure_ascii=False))
-            else:
-                print(f"Already up to date (verified SHA-256): {dest_dir} ({len(artifacts)} file(s))")
-            return 0
-        if not args.overwrite:
+            return payload
+        if not overwrite:
             die(
                 f"Destination already exists and differs ({reason or 'existing files'}): {dest_dir}. Preserved existing copy; pass --overwrite to replace.",
-                json_mode=args.json,
+                json_mode=json_mode,
             )
 
     dest_dir.parent.mkdir(parents=True, exist_ok=True)
-    staging_dir = dest_dir.parent / f".{args.job_id}.tmp.{os.getpid()}.{secrets.token_hex(2)}"
+    staging_dir = dest_dir.parent / f".{job_id}.tmp.{os.getpid()}.{secrets.token_hex(2)}"
     staging_dir.mkdir(parents=True, exist_ok=False)
     try:
         if artifacts:
@@ -2161,8 +3095,8 @@ exit 2'''
                 "--files-from=-",
                 "--from0",
                 "-e",
-                f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5",
-                f"{host['ssh']}:.local/state/fleet/out/{args.job_id}/",
+                _rsync_ssh_arg(),
+                f"{host['ssh']}:.local/state/fleet/out/{job_id}/",
                 f"{staging_dir}/",
             ]
             rr = subprocess.run(rsync_cmd, input=nul_payload, capture_output=True)
@@ -2179,7 +3113,7 @@ exit 2'''
         )
 
         if dest_dir.exists():
-            backup_dir = dest_dir.parent / f".{args.job_id}.old.{os.getpid()}.{secrets.token_hex(2)}"
+            backup_dir = dest_dir.parent / f".{job_id}.old.{os.getpid()}.{secrets.token_hex(2)}"
             dest_dir.rename(backup_dir)
             try:
                 staging_dir.rename(dest_dir)
@@ -2191,23 +3125,39 @@ exit 2'''
             staging_dir.rename(dest_dir)
     except Exception as exc:
         shutil.rmtree(staging_dir, ignore_errors=True)
-        die(str(exc), json_mode=args.json)
+        die(str(exc), json_mode=json_mode)
 
     payload = {
         "ok": True,
         "host": host["name"],
-        "job_id": args.job_id,
+        "job_id": job_id,
         "dest": str(dest_dir),
         "files": len(artifacts),
         "bytes": total_bytes,
         "reused": False,
         "manifest": str(dest_dir / manifest_name),
     }
+    return payload
+
+
+def cmd_pull(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    host, job_id, extra = resolve_job_ref(hosts, args.ref, use_last=args.last, max_extra=1, json_mode=args.json)
+    payload = pull_artifacts(
+        host,
+        job_id,
+        dest=extra[0] if extra else "fleet-out",
+        max_mb=args.max_mb,
+        overwrite=args.overwrite,
+        json_mode=args.json,
+    )
     if args.json:
         print(json.dumps(payload, ensure_ascii=False))
+    elif payload["reused"]:
+        print(f"Already up to date (verified SHA-256): {payload['dest']} ({payload['files']} file(s))")
     else:
+        total_bytes = int(payload["bytes"])
         size_s = f"{total_bytes / (1024 * 1024):.2f} MB" if total_bytes >= 1024 * 1024 else f"{total_bytes / 1024:.1f} KB"
-        print(f"Pulled {len(artifacts)} file(s) ({size_s}) from {host['name']}:{args.job_id} -> {dest_dir}")
+        print(f"Pulled {payload['files']} file(s) ({size_s}) from {host['name']}:{job_id} -> {payload['dest']}")
     return 0
 
 
@@ -2244,81 +3194,123 @@ def _is_broad_remote_path(remote_dir: str) -> bool:
     return False
 
 
-def cmd_sync(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    local = Path(args.local_dir).expanduser().resolve()
-    if not local.is_dir():
-        die(f"Local directory does not exist: {local}", json_mode=args.json)
+def _rsync_stats(text: str) -> str:
+    picked = []
+    for line in text.splitlines():
+        if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
+            picked.append(line.strip())
+    return "; ".join(picked)
 
-    if args.git and args.ref:
-        die("Cannot combine --git and --ref", json_mode=args.json)
-    if args.git and args.delete:
-        die("Cannot combine --git with --delete (use --isolated or standard sync --delete)", json_mode=args.json)
 
-    if ":" in args.target:
-        host_tok, remote_dir = args.target.split(":", 1)
-    else:
-        host_tok = args.target
-        remote_dir = f"~/fleet-work/{local.name}"
+def _rsync_ssh_arg() -> str:
+    return f"{shlex.quote(SSH_BIN)} -o BatchMode=yes -o ConnectTimeout=5"
 
-    host = resolve_host(hosts, host_tok)
-    if not host:
-        die(f"Unknown host: {host_tok}", json_mode=args.json)
 
-    if args.isolated:
+# Removes files that an earlier `--git` sync put on the worker and that no longer exist locally.
+# Only paths recorded in the previous manifest are touched, so build output and caches survive.
+PRUNE_SCRIPT = r'''
+case "$RDIR" in "~") RDIR="$HOME" ;; "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;; esac
+MDIR="$HOME/.local/state/fleet/sync"
+mkdir -p "$MDIR"
+chmod 700 "$MDIR" 2>/dev/null || true
+OLD="$MDIR/$MKEY.list"
+NEW="$MDIR/$MKEY.new.$$"
+LC_ALL=C sort -u > "$NEW"
+REMOVED=0
+if [ -f "$OLD" ] && [ -d "$RDIR" ]; then
+  LC_ALL=C comm -23 "$OLD" "$NEW" > "$NEW.gone"
+  while IFS= read -r f; do
+    case "$f" in ""|/*|*..*) continue ;; esac
+    if [ -f "$RDIR/$f" ] || [ -L "$RDIR/$f" ]; then
+      rm -f -- "$RDIR/$f" && REMOVED=$((REMOVED + 1))
+    fi
+  done < "$NEW.gone"
+  rm -f "$NEW.gone"
+fi
+mv -f "$NEW" "$OLD"
+echo "PRUNED=$REMOVED"
+'''
+
+
+def sync_tree(
+    *,
+    local: Path,
+    host: dict[str, Any],
+    remote_dir: str,
+    isolated: bool = False,
+    git: bool = False,
+    ref: str = "",
+    delete: bool = False,
+    force: bool = False,
+    include_env: bool = False,
+    no_default_excludes: bool = False,
+    exclude: list[str] | None = None,
+    init_cache: bool = False,
+    dry_run: bool = False,
+    json_mode: bool = False,
+) -> dict[str, Any]:
+    """Copy a local tree to a worker. Shared by `fleet sync` and `fleet run --sync`."""
+    if git and ref:
+        die("Cannot combine --git and --ref", json_mode=json_mode)
+    if git and delete:
+        die("Cannot combine --git with --delete (use --isolated or standard sync --delete)", json_mode=json_mode)
+
+    if isolated:
         suffix = f"{datetime.datetime.now().strftime('%H%M%S')}-{secrets.token_hex(2)}"
         remote_dir = f"{remote_dir.rstrip('/')}-{suffix}"
 
-    if args.delete:
+    if delete:
         if _is_broad_remote_path(remote_dir):
-            die(f"Refusing --delete on broad remote path: {remote_dir}", json_mode=args.json)
-        if not args.isolated and not args.force:
+            die(f"Refusing --delete on broad remote path: {remote_dir}", json_mode=json_mode)
+        if not isolated and not force:
             st = probe_host(host, include_rex=False, timeout=5)
             if st["reachable"] and st["state"] == "exclusive":
                 die(
                     f"Host {host['name']} has an active exclusive lock; refusing --delete on shared dir {remote_dir}. Use --isolated or --force.",
-                    json_mode=args.json,
+                    json_mode=json_mode,
                 )
 
     # Honest --dry-run: do not create remote directories during a dry run
-    if not args.dry_run:
+    if not dry_run:
         q_rdir = shlex.quote(remote_dir)
         mk_cmd = (
             f'RDIR={q_rdir}; '
-            'case "$RDIR" in "~") RDIR="$HOME";; "~/"*) RDIR="$HOME/${RDIR#~/}";; esac; '
+            'case "$RDIR" in "~") RDIR="$HOME";; "~/"*) RDIR="$HOME/${RDIR#"~/"}";; esac; '
             'mkdir -p "$RDIR"'
         )
-        if args.init_cache:
+        if init_cache:
             mk_cmd += ' && mkdir -p "$HOME/fleet-cache/bundle" "$HOME/fleet-cache/npm" "$HOME/fleet-cache/uv"'
         rc, _, err, _ = remote_exec(host, mk_cmd, timeout=8)
         if rc != 0:
-            die(f"Failed to prepare remote dir {remote_dir} on {host['name']}: {err.strip()}", json_mode=args.json)
+            die(f"Failed to prepare remote dir {remote_dir} on {host['name']}: {err.strip()}", json_mode=json_mode)
 
     # Expand leading ~/ for rsync path
     rsync_remote = remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
 
     excludes: list[str] = []
-    if not args.no_default_excludes:
-        base_excl = SECRET_SYNC_EXCLUDES if (args.git or args.ref) else DEFAULT_SYNC_EXCLUDES
+    if not no_default_excludes:
+        base_excl = SECRET_SYNC_EXCLUDES if (git or ref) else DEFAULT_SYNC_EXCLUDES
         for pat in base_excl:
-            if args.include_env and pat.startswith(".env"):
+            if include_env and pat.startswith(".env"):
                 continue
             excludes.append(pat)
-    for pat in (args.exclude or []):
+    for pat in (exclude or []):
         excludes.append(pat)
 
     t0 = time.monotonic()
-    sync_mode = "ref" if args.ref else ("git" if args.git else "rsync")
+    sync_mode = "ref" if ref else ("git" if git else "rsync")
     ref_sha = ""
     transferred = ""
+    pruned = 0
 
-    if args.ref:
+    if ref:
         rev = subprocess.run(
-            ["git", "-C", str(local), "rev-parse", "--verify", f"{args.ref}^{{commit}}"],
+            ["git", "-C", str(local), "rev-parse", "--verify", f"{ref}^{{commit}}"],
             capture_output=True,
             text=True,
         )
         if rev.returncode != 0:
-            die(f"Invalid git ref {args.ref!r} in {local}: {(rev.stderr or rev.stdout).strip()}", json_mode=args.json)
+            die(f"Invalid git ref {ref!r} in {local}: {(rev.stderr or rev.stdout).strip()}", json_mode=json_mode)
         ref_sha = rev.stdout.strip()
 
         with tempfile.TemporaryDirectory(prefix="fleet-ref-") as tmpdir:
@@ -2340,37 +3332,35 @@ def cmd_sync(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             arch_rc = arch.wait()
             if arch_rc != 0 or tar_p.returncode != 0:
                 msg = (arch_err + tar_err).decode("utf-8", errors="replace").strip()
-                die(f"git archive failed for {args.ref}: {msg}", json_mode=args.json)
+                die(f"git archive failed for {ref}: {msg}", json_mode=json_mode)
 
             cmd = [RSYNC_BIN, "-az", "--stats"]
-            if args.delete:
+            if delete:
                 cmd.append("--delete")
-            if args.dry_run:
+            if dry_run:
                 cmd.append("--dry-run")
             for pat in [".git", *excludes]:
                 cmd.extend(["--exclude", pat])
-            cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+            cmd.extend(["-e", _rsync_ssh_arg()])
             cmd.extend([f"{tmpdir}/", f"{host['ssh']}:{rsync_remote}/"])
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
-                die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=args.json)
-            for line in r.stdout.splitlines():
-                if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
-                    transferred += line.strip() + "; "
-    elif args.git:
+                die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=json_mode)
+            transferred = _rsync_stats(r.stdout)
+    elif git:
         chk = subprocess.run(
             ["git", "-C", str(local), "rev-parse", "--is-inside-work-tree"],
             capture_output=True,
             text=True,
         )
         if chk.returncode != 0:
-            die(f"--git requires a git repository: {local}", json_mode=args.json)
+            die(f"--git requires a git repository: {local}", json_mode=json_mode)
         ls = subprocess.run(
             ["git", "-C", str(local), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
         )
         if ls.returncode != 0:
-            die(f"git ls-files failed: {ls.stderr.decode('utf-8', errors='replace').strip()}", json_mode=args.json)
+            die(f"git ls-files failed: {ls.stderr.decode('utf-8', errors='replace').strip()}", json_mode=json_mode)
         filter_pats = [".git", *excludes]
         selected_files: list[bytes] = []
         for raw_entry in ls.stdout.split(b"\x00"):
@@ -2388,65 +3378,108 @@ def cmd_sync(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
 
         if selected_files:
             cmd = [RSYNC_BIN, "-az", "--stats", "--files-from=-", "--from0"]
-            if args.dry_run:
+            if dry_run:
                 cmd.append("--dry-run")
-            cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+            cmd.extend(["-e", _rsync_ssh_arg()])
             cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
             r = subprocess.run(cmd, input=b"\x00".join(selected_files) + b"\x00", capture_output=True)
             stdout_t = r.stdout.decode("utf-8", errors="replace")
             stderr_t = r.stderr.decode("utf-8", errors="replace")
             if r.returncode != 0:
-                die(f"rsync --git failed: {(stderr_t or stdout_t).strip()[:400]}", json_mode=args.json)
-            for line in stdout_t.splitlines():
-                if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
-                    transferred += line.strip() + "; "
+                die(f"rsync --git failed: {(stderr_t or stdout_t).strip()[:400]}", json_mode=json_mode)
+            transferred = _rsync_stats(stdout_t)
         else:
             transferred = "Number of regular files transferred: 0"
+
+        if not isolated and not dry_run:
+            manifest = b"\n".join(f for f in selected_files if b"\n" not in f) + b"\n"
+            mkey = hashlib.sha1(f"{local}\x00{remote_dir}".encode("utf-8", errors="surrogateescape")).hexdigest()[:20]
+            prune = f"RDIR={shlex.quote(remote_dir)}\nMKEY={mkey}\n" + PRUNE_SCRIPT
+            prc, pout, perr, _ = remote_exec(host, prune, timeout=20, input_data=manifest)
+            if prc != 0:
+                die(f"Failed to update sync manifest on {host['name']}: {perr.strip()}", json_mode=json_mode)
+            m = re.search(r"PRUNED=(\d+)", pout)
+            pruned = int(m.group(1)) if m else 0
     else:
         cmd = [RSYNC_BIN, "-az", "--stats"]
-        if args.delete:
+        if delete:
             cmd.append("--delete")
-        if args.dry_run:
+        if dry_run:
             cmd.append("--dry-run")
         for pat in excludes:
             cmd.extend(["--exclude", pat])
-        cmd.extend(["-e", f"{SSH_BIN} -o BatchMode=yes -o ConnectTimeout=5"])
+        cmd.extend(["-e", _rsync_ssh_arg()])
         cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=args.json)
-        for line in r.stdout.splitlines():
-            if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
-                transferred += line.strip() + "; "
+            die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=json_mode)
+        transferred = _rsync_stats(r.stdout)
 
-    dur = round(time.monotonic() - t0, 2)
+    payload: dict[str, Any] = {
+        "ok": True,
+        "host": host["name"],
+        "local": str(local),
+        "remote": remote_dir,
+        "mode": sync_mode,
+        "isolated": bool(isolated),
+        "duration_s": round(time.monotonic() - t0, 2),
+        "dry_run": dry_run,
+        "stats": transferred,
+        "pruned": pruned,
+    }
+    if ref_sha:
+        payload["ref_sha"] = ref_sha
+    return payload
+
+
+def cmd_sync(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    local = Path(args.local_dir).expanduser().resolve()
+    if not local.is_dir():
+        die(f"Local directory does not exist: {local}", json_mode=args.json)
+
+    if ":" in args.target:
+        host_tok, remote_dir = args.target.split(":", 1)
+    else:
+        host_tok = args.target
+        remote_dir = f"~/fleet-work/{local.name}"
+
+    host = resolve_host(hosts, host_tok)
+    if not host:
+        die(f"Unknown host: {host_tok}", json_mode=args.json)
+    assert host is not None
+
+    payload = sync_tree(
+        local=local,
+        host=host,
+        remote_dir=remote_dir,
+        isolated=args.isolated,
+        git=args.git,
+        ref=args.ref or "",
+        delete=args.delete,
+        force=args.force,
+        include_env=args.include_env,
+        no_default_excludes=args.no_default_excludes,
+        exclude=args.exclude or [],
+        init_cache=args.init_cache,
+        dry_run=args.dry_run,
+        json_mode=args.json,
+    )
 
     if args.json:
-        payload: dict[str, Any] = {
-            "ok": True,
-            "host": host["name"],
-            "local": str(local),
-            "remote": remote_dir,
-            "mode": sync_mode,
-            "isolated": bool(args.isolated),
-            "duration_s": dur,
-            "dry_run": args.dry_run,
-            "stats": transferred.strip("; "),
-        }
-        if ref_sha:
-            payload["ref_sha"] = ref_sha
         print(json.dumps(payload, ensure_ascii=False))
     else:
-        mode_bits = [sync_mode]
-        if args.isolated:
+        mode_bits = [payload["mode"]]
+        if payload["isolated"]:
             mode_bits.append("isolated")
-        if args.dry_run:
+        if payload["dry_run"]:
             mode_bits.append("dry-run")
-        if ref_sha:
-            mode_bits.append(ref_sha[:8])
-        print(f"Synced {local} -> {host['name']}:{remote_dir} in {dur}s ({', '.join(mode_bits)})")
-        if transferred:
-            print(f"  {transferred.strip('; ')}")
+        if payload.get("ref_sha"):
+            mode_bits.append(payload["ref_sha"][:8])
+        print(f"Synced {local} -> {host['name']}:{payload['remote']} in {payload['duration_s']}s ({', '.join(mode_bits)})")
+        if payload["stats"]:
+            print(f"  {payload['stats']}")
+        if payload["pruned"]:
+            print(f"  Removed {payload['pruned']} file(s) deleted locally")
     return 0
 
 
@@ -2791,6 +3824,281 @@ def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     return 0
 
 
+# ---------- Light exec, host catalog, garbage collection ----------
+
+EXEC_SCRIPT = r'''
+if [ -n "$X_CWD" ]; then
+  case "$X_CWD" in "~") X_CWD="$HOME" ;; "~/"*) X_CWD="$HOME/${X_CWD#"~/"}" ;; esac
+  cd "$X_CWD" || { echo "fleet: cannot cd to $X_CWD" >&2; exit 2; }
+fi
+if [ "${X_TIMEOUT:-0}" -le 0 ] || ! command -v python3 >/dev/null 2>&1; then
+  exec sh -c "$X_CMD"
+fi
+# The command gets its own process group so a timeout stops its children too.
+exec python3 -c '
+import os, signal, subprocess, sys
+limit, cmd = float(sys.argv[1]), sys.argv[2]
+proc = subprocess.Popen(["/bin/sh", "-c", cmd], start_new_session=True)
+try:
+    rc = proc.wait(timeout=limit)
+except subprocess.TimeoutExpired:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(proc.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            proc.wait(timeout=2)
+            break
+        except subprocess.TimeoutExpired:
+            pass
+    sys.stderr.write("fleet: exec timed out after %ss\n" % sys.argv[1])
+    sys.exit(124)
+sys.exit(128 - rc if rc < 0 else rc)
+' "$X_TIMEOUT" "$X_CMD"
+'''
+
+
+def cmd_exec(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    """Run a short command on a worker without a slot, lock, log, or history entry."""
+    raw_cmd = args.cmd
+    if raw_cmd and raw_cmd[0] == "--":
+        raw_cmd = raw_cmd[1:]
+    if not raw_cmd:
+        die("Command is required after `--`")
+    cmd_str = raw_cmd[0] if len(raw_cmd) == 1 else " ".join(shlex.quote(x) for x in raw_cmd)
+
+    if args.host.lower() == "auto":
+        winner, _, reason = pick_best_host(hosts, needs=args.need or [])
+        if not winner:
+            die(f"No suitable host available ({reason})")
+        assert winner is not None
+        host = resolve_host(hosts, winner["name"])
+    else:
+        host = resolve_host(hosts, args.host)
+        if not host:
+            die(f"Unknown host: {args.host}. Known: {', '.join(x['name'] for x in hosts)}")
+    assert host is not None
+
+    timeout = max(0, int(args.timeout))
+    script = (
+        f"{REMOTE_PATH_EXPORT}\n"
+        f"X_CWD={shlex.quote(args.cwd or '')}\n"
+        f"X_TIMEOUT={timeout}\n"
+        f"X_CMD={shlex.quote(cmd_str)}\n"
+    ) + EXEC_SCRIPT
+    ssh_cmd = [
+        SSH_BIN,
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=5",
+        "-o", "ServerAliveInterval=15",
+        host["ssh"],
+        f"sh -c {shlex.quote(script)}",
+    ]
+    try:
+        p = subprocess.run(ssh_cmd, stdin=None if args.stdin else subprocess.DEVNULL)
+    except KeyboardInterrupt:
+        return 130
+    return p.returncode
+
+
+def cmd_hosts(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    """Print the worker catalog from hosts.json (no network access)."""
+    if args.json:
+        print(json.dumps({"ok": True, "config": str(get_config_path()), "hosts": hosts}, ensure_ascii=False, indent=2))
+        return 0
+
+    def hardware(h: dict[str, Any]) -> str:
+        bits = [str(h.get("cpu_model", "")).strip(), str(h.get("os", "")).strip(), str(h.get("arch", "")).strip()]
+        return " ".join(b for b in bits if b)
+
+    def protected(h: dict[str, Any]) -> str:
+        items = list(h.get("protected_containers", []) or []) + list(h.get("protected_services", []) or [])
+        return ", ".join(items) if items else "-"
+
+    if args.md:
+        print("| Host | Aliases | Hardware | Slots | Docker | Capabilities | Role | Do not touch |")
+        print("|---|---|---|---|---|---|---|---|")
+        for h in hosts:
+            caps = ", ".join(h.get("capabilities", []) or []) or "-"
+            aliases = ", ".join(h.get("aliases", []) or []) or "-"
+            prot = protected(h)
+            prot_md = ", ".join(f"`{x.strip()}`" for x in prot.split(",")) if prot != "-" else "-"
+            print(
+                f"| `{h['name']}` | {aliases} | {hardware(h) or '-'} | {max(1, int(h.get('max_jobs', 2)))} "
+                f"| {h.get('docker') or '-'} | {caps} | {h.get('role') or '-'} | {prot_md} |"
+            )
+        return 0
+
+    print(colorize(f"FLEET HOSTS  ({get_config_path()})", "bold"))
+    print()
+    for h in hosts:
+        primary = " (primary)" if h.get("primary") else ""
+        print(f"{h['name']}{primary}  ssh={h['ssh']}  slots={max(1, int(h.get('max_jobs', 2)))}  {hardware(h)}")
+        if h.get("role"):
+            print(f"    role:         {h['role']}")
+        print(f"    capabilities: {', '.join(h.get('capabilities', []) or []) or '-'}")
+        if h.get("docker"):
+            print(f"    docker:       {h['docker']}")
+        if h.get("aliases"):
+            print(f"    aliases:      {', '.join(h['aliases'])}")
+        print(f"    do not touch: {protected(h)}")
+    return 0
+
+
+# Lists (and with GC_APPLY=1 removes) finished-job files and one-off `--isolated` work dirs.
+# Active jobs and their working directories are always skipped.
+GC_SCRIPT = r'''
+STATE="$HOME/.local/state/fleet"
+WORK="$HOME/fleet-work"
+AGE=""
+if [ "$GC_DAYS" -gt 0 ]; then AGE="-mmin +$((GC_DAYS * 1440))"; fi
+ACTIVE_IDS=" "
+ACTIVE_CWDS=""
+if [ -d "$STATE/jobs" ]; then
+  for f in "$STATE/jobs"/*.json; do
+    [ -f "$f" ] || continue
+    JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+    if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+      ACTIVE_IDS="$ACTIVE_IDS$(basename "$f" .json) "
+      JCWD="$(sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1)"
+      case "$JCWD" in "~") JCWD="$HOME" ;; "~/"*) JCWD="$HOME/${JCWD#"~/"}" ;; esac
+      ACTIVE_CWDS="$ACTIVE_CWDS
+$JCWD"
+    fi
+  done
+fi
+is_active_id() { case "$ACTIVE_IDS" in *" $1 "*) return 0 ;; esac; return 1; }
+is_active_dir() {
+  printf '%s\n' "$ACTIVE_CWDS" | {
+    while IFS= read -r c; do
+      case "$c" in "$1"|"$1"/*) exit 0 ;; esac
+    done
+    exit 1
+  }
+}
+gc_item() {
+  KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
+  printf '%s\t%s\t%s\n' "$1" "${KB:-0}" "$2"
+  [ "$GC_APPLY" = "1" ] || return 0
+  case "$2" in
+    "$STATE/logs/"?*|"$STATE/results/"?*) rm -f -- "$2" ;;
+    "$STATE/out/"?*|"$WORK/"?*) rm -rf -- "$2" ;;
+  esac
+}
+if [ -d "$STATE/logs" ]; then
+  find "$STATE/logs" -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
+    b="$(basename "$p")"; id="${b%.log}"; id="${id%.rc}"; id="${id%.run.sh}"
+    is_active_id "$id" && continue
+    gc_item LOG "$p"
+  done
+fi
+if [ -d "$STATE/results" ]; then
+  find "$STATE/results" -maxdepth 1 -type f -name '*.json' $AGE 2>/dev/null | while IFS= read -r p; do
+    b="$(basename "$p")"
+    is_active_id "${b%.json}" && continue
+    gc_item RESULT "$p"
+  done
+fi
+if [ -d "$STATE/out" ]; then
+  find "$STATE/out" -mindepth 1 -maxdepth 1 -type d $AGE 2>/dev/null | while IFS= read -r p; do
+    is_active_id "$(basename "$p")" && continue
+    gc_item OUT "$p"
+  done
+fi
+if [ -d "$WORK" ]; then
+  find "$WORK" -mindepth 1 -maxdepth 1 -type d \
+    -name '*-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]' $AGE 2>/dev/null | while IFS= read -r p; do
+    is_active_dir "$p" && continue
+    gc_item WORK "$p"
+  done
+fi
+if [ -f "$STATE/history.jsonl" ]; then
+  HL="$(wc -l < "$STATE/history.jsonl" | tr -d ' ')"
+  if [ "$HL" -gt "$GC_KEEP_HIST" ]; then
+    printf 'HIST\t%s\t%s\n' "$((HL - GC_KEEP_HIST))" "$STATE/history.jsonl"
+    if [ "$GC_APPLY" = "1" ]; then
+      tail -n "$GC_KEEP_HIST" "$STATE/history.jsonl" > "$STATE/history.jsonl.gc.$$" \
+        && mv -f "$STATE/history.jsonl.gc.$$" "$STATE/history.jsonl"
+    fi
+  fi
+fi
+'''
+
+
+def cmd_gc(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    days = max(0, int(args.older_than))
+    apply = bool(args.apply)
+    script = f"GC_DAYS={days}\nGC_APPLY={'1' if apply else '0'}\nGC_KEEP_HIST={max(1, int(args.keep_history))}\n" + GC_SCRIPT
+
+    def run_one(h: dict[str, Any]) -> dict[str, Any]:
+        rc, out, err, _ = remote_exec(h, script, timeout=120)
+        row: dict[str, Any] = {
+            "host": h["name"],
+            "reachable": rc == 0,
+            "error": None if rc == 0 else (err.strip() or f"exit {rc}"),
+            "logs": 0,
+            "results": 0,
+            "out_dirs": 0,
+            "work_dirs": [],
+            "history_lines": 0,
+            "freed_mb": 0.0,
+        }
+        if rc != 0:
+            return row
+        total_kb = 0
+        for line in out.splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            kind, num_s, path = parts
+            try:
+                num = int(num_s)
+            except ValueError:
+                continue
+            if kind == "HIST":
+                row["history_lines"] = num
+                continue
+            total_kb += num
+            if kind == "LOG":
+                row["logs"] += 1
+            elif kind == "RESULT":
+                row["results"] += 1
+            elif kind == "OUT":
+                row["out_dirs"] += 1
+            elif kind == "WORK":
+                row["work_dirs"].append({"path": f"~/fleet-work/{Path(path).name}", "size_mb": round(num / 1024.0, 1)})
+        row["freed_mb"] = round(total_kb / 1024.0, 1)
+        return row
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
+        rows = list(ex.map(run_one, selected))
+
+    if args.json:
+        print(json.dumps({"ok": True, "applied": apply, "older_than_days": days, "hosts": rows}, ensure_ascii=False, indent=2))
+        return 0
+
+    verb = "Removed" if apply else "Would remove"
+    print(colorize(f"FLEET GC ({'applied' if apply else 'dry run'}, older than {days} day(s))", "bold"))
+    print()
+    for row in rows:
+        if not row["reachable"]:
+            print(f"{row['host']:<8} unreachable: {row['error']}")
+            continue
+        print(
+            f"{row['host']:<8} {verb.lower()}: {row['logs']} log file(s), {row['results']} result(s), "
+            f"{row['out_dirs']} artifact dir(s), {len(row['work_dirs'])} isolated work dir(s), "
+            f"{row['history_lines']} history line(s) — {row['freed_mb']:.1f} MB"
+        )
+        for w in row["work_dirs"]:
+            print(f"         {w['size_mb']:>8.1f} MB  {w['path']}")
+    if not apply:
+        print()
+        print("Dry run: nothing was deleted. Pass --apply to delete.")
+    return 0
+
+
 # ---------- CLI entry point ----------
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2805,13 +4113,20 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--force", action="store_true", help="Overwrite existing hosts.json")
     ini.add_argument("--json", action="store_true", help="Output JSON")
 
+    # hosts
+    hs = sub.add_parser("hosts", help="Print the worker catalog from hosts.json (no network)")
+    hs.add_argument("--md", action="store_true", help="Output a Markdown table")
+    hs.add_argument("--json", action="store_true", help="Output JSON")
+
     # status
     s = sub.add_parser("status", help="Show live load, RAM, Docker, Rex blocks, and fleet jobs")
     s.add_argument("hosts", nargs="*", help="Filter to specific hosts (default: all)")
-    s.add_argument("--json", action="store_true", help="Output JSON")
+    s.add_argument("--json", action="store_true", help="Output JSON (skips the Rex check unless --rex)")
     s.add_argument("--compact", action="store_true", help="With --json: output concise single-line JSON for agents")
     s.add_argument("--swiftbar", action="store_true", help="Output SwiftBar menu bar format")
+    s.add_argument("--rex", action="store_true", help="With --json: also list Rex blocks (slower)")
     s.add_argument("--no-rex", action="store_true", help="Skip Rex block check (faster)")
+    s.add_argument("--history", type=int, default=0, help="With --json: include last N completed jobs per host")
     s.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout in seconds")
 
     # top / watch
@@ -2830,57 +4145,77 @@ def build_parser() -> argparse.ArgumentParser:
 
     # run
     rn = sub.add_parser("run", help="Run a tracked command on a remote host")
-    rn.add_argument("--host", required=True, help="Target host name from hosts.json, or auto")
+    rn.add_argument("--host", default="auto", help="Target host name from hosts.json, or auto (default)")
     rn.add_argument("--label", "--tag", dest="label", default="", help="Short descriptive job label (default: derived from command)")
-    rn.add_argument("--cwd", default="", help="Remote working directory")
+    rn.add_argument("--cwd", default="", help="Remote working directory (relative paths resolve inside the --sync dir)")
+    rn.add_argument("--sync", nargs="?", const=".", default=None, metavar="DIR", help="Copy DIR (default: .) to the chosen host first and run inside it")
+    rn.add_argument("--ref", default="", help="With --sync: copy a clean snapshot of a git commit or branch (implies --isolated)")
+    rn.add_argument("--isolated", action="store_true", help="With --sync: use a unique one-off remote directory")
+    rn.add_argument("--pull", nargs="?", const="", default=None, metavar="DEST", help="Foreground only: download $FLEET_OUT artifacts when the job ends (default dest: ./fleet-out)")
+    rn.add_argument("--tail", type=int, default=None, metavar="N", help="Foreground only: do not stream; print only the last N log lines at the end")
+    rn.add_argument("--cache", action="store_true", help="Point bundler/npm/yarn/uv/pip/cargo caches at ~/fleet-cache on the worker")
     rn.add_argument("--exclusive", action="store_true", help="Acquire host-wide exclusive lock (benchmarks / shared DB)")
     rn.add_argument("--wait-lock", nargs="?", const=600, type=int, default=0, help="Wait up to N seconds if host is busy or locked (default 600 when flag passed)")
-    rn.add_argument("--bg", action="store_true", help="Run detached in Rex session 'fleet' and return immediately")
+    rn.add_argument("--bg", action="store_true", help="Run detached (Rex session 'fleet' when configured) and return immediately")
     rn.add_argument("--no-rex", action="store_true", help="With --bg, use detached nohup instead of Rex")
     rn.add_argument("--need", action="append", help="With --host auto: required capability")
     rn.add_argument("--min-ram-gb", type=float, default=0.0, help="With --host auto: minimum available RAM in GB")
     rn.add_argument("--fast-single", action="store_true", help="With --host auto: prefer fast-single-core hosts")
-    rn.add_argument("--project", default="", help="Project name metadata (default: cwd basename)")
+    rn.add_argument("--project", default="", help="Project name metadata (default: git repository name)")
     rn.add_argument("--branch", default="", help="Git branch metadata (default: auto-detect)")
     rn.add_argument("--caller", default="", help="Caller metadata: claude|codex|agy|user (default: auto-detect)")
+    rn.add_argument("--no-profile", action="store_true", help="Ignore .fleet.json in the project")
+    rn.add_argument("--no-setup", action="store_true", help="With --sync: skip the profile `setup` command")
     rn.add_argument("--force", action="store_true", help="Bypass exclusive lock / busy checks")
-    rn.add_argument("--quiet", action="store_true", help="Suppress fleet banner on stderr")
-    rn.add_argument("--json", action="store_true", help="Output JSON (with --bg)")
+    rn.add_argument("--quiet", action="store_true", help="Suppress fleet notes on stderr")
+    rn.add_argument("--json", action="store_true", help="Output JSON (foreground: one result object after the job ends)")
     rn.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (put after --)")
+
+    # exec
+    ex = sub.add_parser("exec", help="Run a short command on a host without a slot, log, or history entry")
+    ex.add_argument("--host", default="auto", help="Target host name from hosts.json, or auto (default)")
+    ex.add_argument("--cwd", default="", help="Remote working directory")
+    ex.add_argument("--timeout", type=int, default=60, help="Kill the command after N seconds (0 = no limit)")
+    ex.add_argument("--need", action="append", help="With --host auto: required capability")
+    ex.add_argument("--stdin", action="store_true", help="Forward local stdin to the command")
+    ex.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (put after --)")
 
     # jobs
     jb = sub.add_parser("jobs", help="List active and recent fleet jobs")
     jb.add_argument("hosts", nargs="*", help="Filter to specific hosts")
     jb.add_argument("--history", type=int, default=0, help="Also show last N completed jobs per host")
+    jb.add_argument("--mine", action="store_true", help="Only jobs started by the current agent session")
     jb.add_argument("--id-only", action="store_true", help="Print only active job IDs (one per line)")
     jb.add_argument("--json", action="store_true", help="Output JSON")
 
     # logs
     lg = sub.add_parser("logs", help="Read or follow a job's log output")
-    lg.add_argument("host", help="Host name")
-    lg.add_argument("job_id", help="Job ID")
+    lg.add_argument("ref", nargs="*", metavar="[host] job_id", help="Job ID, optionally preceded by the host name")
+    lg.add_argument("--last", action="store_true", help="Use the most recent job started from this session")
     lg.add_argument("-n", "--lines", "--tail", dest="lines", type=int, default=80, help="Lines to show")
-    lg.add_argument("-f", "--follow", action="store_true", help="Follow log live")
+    lg.add_argument("-f", "--follow", action="store_true", help="Follow the log until the job finishes")
+    lg.add_argument("--grep", default="", metavar="REGEX", help="Only lines matching this extended regex")
 
     # wait
-    wt = sub.add_parser("wait", help="Wait for a background fleet job to finish")
-    wt.add_argument("host", help="Host name")
-    wt.add_argument("job_id", help="Job ID")
+    wt = sub.add_parser("wait", help="Wait for a fleet job to finish")
+    wt.add_argument("ref", nargs="*", metavar="[host] job_id", help="Job ID, optionally preceded by the host name")
+    wt.add_argument("--last", action="store_true", help="Use the most recent job started from this session")
     wt.add_argument("--timeout", type=int, default=600, help="Timeout in seconds (0 = infinite)")
-    wt.add_argument("--interval", type=float, default=3.0, help="Poll interval in seconds")
+    wt.add_argument("--tail", type=int, default=20, help="Log lines to include in the result")
+    wt.add_argument("--interval", type=float, default=0.0, help=argparse.SUPPRESS)
+    wt.add_argument("--verbose", action="store_true", help="With --json: include the artifact list with SHA-256")
     wt.add_argument("--json", action="store_true", help="Output JSON")
 
     # kill
     kl = sub.add_parser("kill", help="Stop an active fleet job")
-    kl.add_argument("host", help="Host name")
-    kl.add_argument("job_id", help="Job ID")
+    kl.add_argument("ref", nargs="*", metavar="[host] job_id", help="Job ID, optionally preceded by the host name")
+    kl.add_argument("--last", action="store_true", help="Use the most recent job started from this session")
     kl.add_argument("--json", action="store_true", help="Output JSON")
 
     # pull
     pl = sub.add_parser("pull", help="Download verified $FLEET_OUT artifacts for a job")
-    pl.add_argument("host", help="Host name")
-    pl.add_argument("job_id", help="Job ID")
-    pl.add_argument("dest", nargs="?", default="fleet-out", help="Local base destination dir (default: ./fleet-out)")
+    pl.add_argument("ref", nargs="*", metavar="[host] job_id [dest]", help="Job ID, optionally preceded by the host name and followed by a local base dir (default: ./fleet-out)")
+    pl.add_argument("--last", action="store_true", help="Use the most recent job started from this session")
     pl.add_argument("--max-mb", type=int, default=500, help="Maximum total artifact size in MB (0 = unlimited)")
     pl.add_argument("--overwrite", action="store_true", help="Overwrite existing destination directory if contents differ")
     pl.add_argument("--json", action="store_true", help="Output JSON")
@@ -2907,6 +4242,14 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout")
     cl.add_argument("--json", action="store_true", help="Output JSON")
 
+    # gc
+    gc = sub.add_parser("gc", help="Remove old job logs, results, artifacts, and one-off isolated work dirs (dry run by default)")
+    gc.add_argument("hosts", nargs="*", help="Filter to specific hosts")
+    gc.add_argument("--older-than", type=int, default=7, metavar="DAYS", help="Only items older than DAYS (default 7)")
+    gc.add_argument("--keep-history", type=int, default=500, metavar="LINES", help="History lines to keep per host (default 500)")
+    gc.add_argument("--apply", action="store_true", help="Actually delete (without it, only report)")
+    gc.add_argument("--json", action="store_true", help="Output JSON")
+
     # doctor
     dr = sub.add_parser("doctor", help="Audit installed toolchains and version parity across hosts")
     dr.add_argument("hosts", nargs="*", help="Filter to specific hosts (default: all)")
@@ -2926,11 +4269,13 @@ def main() -> int:
     hosts = load_hosts(json_mode=bool(getattr(args, "json", False)))
 
     dispatch = {
+        "hosts": cmd_hosts,
         "status": cmd_status,
         "top": cmd_top,
         "watch": cmd_top,
         "pick": cmd_pick,
         "run": cmd_run,
+        "exec": cmd_exec,
         "jobs": cmd_jobs,
         "logs": cmd_logs,
         "wait": cmd_wait,
@@ -2938,6 +4283,7 @@ def main() -> int:
         "pull": cmd_pull,
         "sync": cmd_sync,
         "clean": cmd_clean,
+        "gc": cmd_gc,
         "doctor": cmd_doctor,
     }
     return dispatch[args.subcmd](args, hosts)

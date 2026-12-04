@@ -130,6 +130,9 @@ pub struct HostStatus {
     pub exclusive_lock: Option<serde_json::Value>,
     #[serde(default)]
     pub jobs: Vec<FleetJob>,
+    /// Recently finished jobs; filled when status is requested with `--history N`.
+    #[serde(default)]
+    pub history: Vec<HistoryJob>,
     #[serde(default)]
     pub containers: Vec<DockerContainer>,
     #[serde(default)]
@@ -307,6 +310,11 @@ pub struct FleetJob {
     pub branch: String,
     #[serde(default)]
     pub caller: String,
+    /// Agent conversation that launched the job (empty for a plain terminal).
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub worktree: String,
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
@@ -405,6 +413,10 @@ pub struct HistoryJob {
     pub branch: String,
     #[serde(default)]
     pub caller: String,
+    #[serde(default)]
+    pub session: String,
+    #[serde(default)]
+    pub worktree: String,
     #[serde(default)]
     pub cmd: String,
     #[serde(default)]

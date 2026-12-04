@@ -23,6 +23,7 @@ jobs:
           python3 -m py_compile cli/fleet
           python3 -c 'import json; data = json.load(open("hosts.example.json")); assert isinstance(data, list) and len(data) >= 1'
           bash -n install.sh
+          bash -n Packaging/build-app.sh
       - name: Run CLI unit tests
         run: python3 -m unittest cli/tests/test_fleet.py -v
 

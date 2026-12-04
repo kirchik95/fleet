@@ -1,10 +1,12 @@
-use crate::models::{CleanAuditResponse, FleetStatusResponse, HistoryJob, JobsResponse};
+use crate::models::{CleanAuditResponse, FleetStatusResponse, HistoryJob};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
 pub struct RunTaskRequest {
@@ -19,30 +21,29 @@ pub struct RunTaskRequest {
 }
 
 impl RunTaskRequest {
+    fn sync_dir(&self) -> Option<&str> {
+        self.sync_local_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
     /// Human-readable CLI preview shown inside the Run Task Sheet.
     pub fn cli_preview(&self) -> String {
         let mut parts = Vec::new();
-        let mut preview_cwd = self.cwd.trim().to_string();
-        if let Some(dir) = &self.sync_local_dir {
-            let trimmed = dir.trim();
-            if !trimmed.is_empty() {
-                let target = if preview_cwd.is_empty() {
-                    if let Some(name) = std::path::Path::new(trimmed)
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .filter(|s| !s.is_empty())
-                    {
-                        preview_cwd = format!("~/fleet-work/{name}");
-                    }
-                    self.host.clone()
-                } else {
-                    format!("{}:{}", self.host, preview_cwd)
-                };
-                parts.push(format!("fleet sync {trimmed} {target} &&"));
-            }
+        let cwd = self.cwd.trim();
+        let sync_dir = self.sync_dir();
+        // With an explicit remote dir the tree is synced into it first; otherwise
+        // `fleet run --sync` picks the host, copies the tree, and runs inside the copy.
+        let sync_into_cwd = sync_dir.is_some() && !cwd.is_empty();
+        if let (Some(dir), true) = (sync_dir, sync_into_cwd) {
+            parts.push(format!("fleet sync {dir} {}:{cwd} &&", self.host));
         }
         parts.push("fleet run".to_string());
         parts.push(format!("--host {}", self.host));
+        if let (Some(dir), false) = (sync_dir, sync_into_cwd) {
+            parts.push(format!("--sync {dir}"));
+        }
         if self.host == "auto" && self.fast_single {
             parts.push("--fast-single".to_string());
         }
@@ -52,14 +53,11 @@ impl RunTaskRequest {
         if self.exclusive {
             parts.push("--exclusive".to_string());
         }
-        let lbl = if self.label.trim().is_empty() {
-            "task"
-        } else {
-            self.label.trim()
-        };
-        parts.push(format!("--label {lbl}"));
-        if !preview_cwd.is_empty() {
-            parts.push(format!("--cwd {preview_cwd}"));
+        if !self.label.trim().is_empty() {
+            parts.push(format!("--label {}", self.label.trim()));
+        }
+        if !cwd.is_empty() {
+            parts.push(format!("--cwd {cwd}"));
         }
         let cmd_text = if self.cmd.trim().is_empty() {
             "<command>"
@@ -102,15 +100,51 @@ struct SyncResponse {
     #[serde(default)]
     ok: bool,
     #[serde(default)]
-    remote: String,
-    #[serde(default)]
     error: Option<String>,
+}
+
+/// Takes the longest valid UTF-8 prefix out of `buf`.
+/// A multi-byte character cut by a read boundary stays in `buf` for the next call.
+pub fn take_utf8_prefix(buf: &mut Vec<u8>) -> String {
+    let valid = match std::str::from_utf8(buf) {
+        Ok(_) => buf.len(),
+        // An incomplete trailing character: wait for the rest of its bytes.
+        Err(e) if e.error_len().is_none() => e.valid_up_to(),
+        // Bytes that are not UTF-8 at all: replace them and move on.
+        Err(_) => {
+            let text = String::from_utf8_lossy(buf).into_owned();
+            buf.clear();
+            return text;
+        }
+    };
+    let rest = buf.split_off(valid);
+    let text = String::from_utf8_lossy(buf).into_owned();
+    *buf = rest;
+    text
 }
 
 #[derive(Debug, Clone)]
 pub struct StatusSnapshot {
     pub response: FleetStatusResponse,
     pub elapsed_ms: u64,
+}
+
+impl StatusSnapshot {
+    /// Finished jobs of all hosts, newest first.
+    pub fn history(&self) -> Vec<HistoryJob> {
+        let mut flat: Vec<HistoryJob> = Vec::new();
+        for host in &self.response.hosts {
+            for job in &host.history {
+                let mut job = job.clone();
+                if job.host.is_empty() {
+                    job.host = host.name.clone();
+                }
+                flat.push(job);
+            }
+        }
+        flat.sort_by_key(|a| std::cmp::Reverse(a.finished_at));
+        flat
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,9 +211,11 @@ impl FleetClient {
 
     pub async fn fetch_status_opts(&self, no_rex: bool) -> Result<StatusSnapshot> {
         let t0 = Instant::now();
-        let mut args = vec!["status", "--json", "--timeout", "6"];
-        if no_rex {
-            args.push("--no-rex");
+        // One probe per host returns live state and recent history together.
+        // The slower Rex block listing is opt-in for JSON output.
+        let mut args = vec!["status", "--json", "--timeout", "6", "--history", "12"];
+        if !no_rex {
+            args.push("--rex");
         }
         let out = self
             .fleet_cmd()
@@ -201,32 +237,52 @@ impl FleetClient {
         })
     }
 
-    pub async fn fetch_history(&self, per_host: usize) -> Result<Vec<HistoryJob>> {
-        let out = self
-            .fleet_cmd()
-            .args(["jobs", "--history", &per_host.to_string(), "--json"])
-            .output()
-            .await
-            .context("Failed to execute `fleet jobs --history`")?;
+    /// Follow a job log with `fleet logs -f`: sends the last `lines` lines, then new output
+    /// until the job ends. Returns when the job ends, the stream breaks, or `tx` is closed.
+    pub async fn stream_logs(
+        &self,
+        host: &str,
+        job_id: &str,
+        lines: usize,
+        tx: mpsc::Sender<String>,
+    ) -> Result<()> {
+        let mut cmd = self.fleet_cmd();
+        cmd.args(["logs", host, job_id, "-n", &lines.to_string(), "-f"]);
+        cmd.stderr(Stdio::null());
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().context("Failed to start `fleet logs -f`")?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .context("`fleet logs -f` has no stdout")?;
 
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("fleet jobs failed: {}", err.trim());
-        }
-        let parsed: JobsResponse =
-            serde_json::from_slice(&out.stdout).context("Invalid JSON from `fleet jobs`")?;
-
-        let mut flat = Vec::new();
-        for row in parsed.hosts {
-            for mut job in row.history {
-                if job.host.is_empty() {
-                    job.host = row.host.clone();
+        let mut pending: Vec<u8> = Vec::new();
+        let mut buf = vec![0u8; 16 * 1024];
+        // Batch output so a chatty job does not redraw the UI for every line.
+        let mut flush = tokio::time::interval(Duration::from_millis(150));
+        flush.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = tx.closed() => return Ok(()),
+                _ = flush.tick(), if !pending.is_empty() => {
+                    let text = take_utf8_prefix(&mut pending);
+                    if !text.is_empty() && tx.send(text).await.is_err() {
+                        return Ok(());
+                    }
                 }
-                flat.push(job);
+                read = stdout.read(&mut buf) => match read {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => pending.extend_from_slice(&buf[..n]),
+                },
             }
         }
-        flat.sort_by_key(|a| std::cmp::Reverse(a.finished_at));
-        Ok(flat)
+        if !pending.is_empty() {
+            let _ = tx
+                .send(String::from_utf8_lossy(&pending).into_owned())
+                .await;
+        }
+        let _ = child.wait().await;
+        Ok(())
     }
 
     pub async fn fetch_logs(&self, host: &str, job_id: &str, lines: usize) -> Result<String> {
@@ -261,7 +317,7 @@ impl FleetClient {
         Ok(parsed)
     }
 
-    pub async fn kill_job(&self, host: &str, job_id: &str) -> Result<String> {
+    pub async fn kill_job(&self, host: &str, job_id: &str) -> Result<()> {
         let out = self
             .fleet_cmd()
             .args(["kill", host, job_id, "--json"])
@@ -281,12 +337,13 @@ impl FleetClient {
                 }
             );
         }
-        Ok(format!("Остановлена задача {job_id} на {host}"))
+        Ok(())
     }
 
-    pub async fn remove_containers(&self, host_ssh: &str, names: &[String]) -> Result<String> {
+    /// Removes the named containers and returns how many were requested.
+    pub async fn remove_containers(&self, host_ssh: &str, names: &[String]) -> Result<usize> {
         if names.is_empty() {
-            return Ok("Нечего удалять".to_string());
+            return Ok(0);
         }
         let quoted: Vec<String> = names.iter().map(|n| shell_quote(n)).collect();
         let remote_cmd = format!(
@@ -311,26 +368,26 @@ impl FleetClient {
             let err = String::from_utf8_lossy(&out.stderr);
             bail!("docker rm -f ({host_ssh}) failed: {}", err.trim());
         }
-        Ok(format!("Удалено контейнеров на {host_ssh}: {}", names.len()))
+        Ok(names.len())
     }
 
     pub async fn run_task(&self, req: &RunTaskRequest) -> Result<RunTaskResponse> {
         let label = req.label.trim();
         let cmd_str = req.cmd.trim();
-        if label.is_empty() {
-            bail!("Укажи Label для задачи");
-        }
         if cmd_str.is_empty() {
-            bail!("Укажи команду для запуска");
+            bail!("command is empty");
         }
 
         let mut target_host = req.host.trim().to_string();
-        let mut effective_cwd = req.cwd.trim().to_string();
+        let effective_cwd = req.cwd.trim().to_string();
+        let mut sync_in_run: Option<String> = None;
 
-        // Optional sync step first if user provided a local directory
-        if let Some(local_dir) = &req.sync_local_dir {
-            let local_trimmed = local_dir.trim();
-            if !local_trimmed.is_empty() {
+        if let Some(local_dir) = req.sync_dir() {
+            if effective_cwd.is_empty() {
+                // One call: fleet picks the host (preferring a warm copy), syncs, and runs inside it.
+                sync_in_run = Some(local_dir.to_string());
+            } else {
+                // Explicit remote dir: sync into it, then run there.
                 if target_host == "auto" {
                     let mut pick_args = vec!["pick", "--json"];
                     if req.fast_single {
@@ -355,14 +412,10 @@ impl FleetClient {
                     }
                     target_host = picked.host;
                 }
-                let target = if effective_cwd.is_empty() {
-                    target_host.clone()
-                } else {
-                    format!("{target_host}:{effective_cwd}")
-                };
+                let target = format!("{target_host}:{effective_cwd}");
                 let sync_out = self
                     .fleet_cmd()
-                    .args(["sync", local_trimmed, &target, "--json"])
+                    .args(["sync", local_dir, &target, "--json"])
                     .output()
                     .await
                     .context("Failed to execute `fleet sync`")?;
@@ -382,9 +435,6 @@ impl FleetClient {
                         });
                     bail!("fleet sync failed: {msg}");
                 }
-                if effective_cwd.is_empty() && !sync_parsed.remote.is_empty() {
-                    effective_cwd = sync_parsed.remote;
-                }
             }
         }
 
@@ -392,13 +442,19 @@ impl FleetClient {
             "run".to_string(),
             "--host".to_string(),
             target_host.clone(),
-            "--label".to_string(),
-            label.to_string(),
             "--caller".to_string(),
             "fleet-app".to_string(),
             "--bg".to_string(),
             "--json".to_string(),
         ];
+        if !label.is_empty() {
+            args.push("--label".to_string());
+            args.push(label.to_string());
+        }
+        if let Some(dir) = sync_in_run {
+            args.push("--sync".to_string());
+            args.push(dir);
+        }
         if !req.bg {
             // Even when Rex bg toggle is off, run detached via nohup so GUI never freezes
             args.push("--no-rex".to_string());
@@ -468,20 +524,70 @@ fn shell_quote(s: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn cli_preview_infers_fleet_work_cwd_when_sync_without_cwd() {
-        let req = RunTaskRequest {
+    fn request(cwd: &str, sync: Option<&str>) -> RunTaskRequest {
+        RunTaskRequest {
             host: "auto".to_string(),
             label: "rspec".to_string(),
-            cwd: String::new(),
+            cwd: cwd.to_string(),
             cmd: "bundle exec rspec".to_string(),
             bg: true,
             exclusive: false,
             fast_single: true,
-            sync_local_dir: Some("/path/to/my-repo".to_string()),
+            sync_local_dir: sync.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn cli_preview_uses_run_sync_when_no_remote_dir_is_given() {
+        let preview = request("", Some("/path/to/my-repo")).cli_preview();
+        assert!(preview.starts_with("fleet run --host auto --sync /path/to/my-repo"));
+        assert!(!preview.contains("fleet sync"));
+        assert!(!preview.contains("--cwd"));
+    }
+
+    #[test]
+    fn cli_preview_syncs_into_explicit_remote_dir() {
+        let preview = request("~/work/app", Some("/path/to/my-repo")).cli_preview();
+        assert!(preview.starts_with("fleet sync /path/to/my-repo auto:~/work/app && fleet run"));
+        assert!(preview.contains("--cwd ~/work/app"));
+        assert!(!preview.contains("--sync "));
+    }
+
+    #[test]
+    fn cli_preview_omits_empty_label() {
+        let mut req = request("", None);
+        req.label = "  ".to_string();
+        assert!(!req.cli_preview().contains("--label"));
+    }
+
+    #[test]
+    fn utf8_prefix_keeps_a_split_character_for_the_next_read() {
+        let bytes = "лог ✓".as_bytes();
+        let mut buf = bytes[..bytes.len() - 1].to_vec();
+        assert_eq!(take_utf8_prefix(&mut buf), "лог ");
+        assert_eq!(buf.len(), 2);
+        buf.push(bytes[bytes.len() - 1]);
+        assert_eq!(take_utf8_prefix(&mut buf), "✓");
+        assert!(buf.is_empty());
+
+        let mut invalid = vec![b'a', 0xff, b'b'];
+        assert_eq!(take_utf8_prefix(&mut invalid), "a\u{fffd}b");
+        assert!(invalid.is_empty());
+    }
+
+    #[test]
+    fn status_history_is_flattened_newest_first() {
+        let raw = r#"{"ok":true,"hosts":[
+            {"name":"a","history":[{"id":"1","finished_at":10},{"id":"2","finished_at":30}]},
+            {"name":"b","history":[{"id":"3","finished_at":20,"session":"s1"}]}]}"#;
+        let snap = StatusSnapshot {
+            response: serde_json::from_str(raw).unwrap(),
+            elapsed_ms: 0,
         };
-        let preview = req.cli_preview();
-        assert!(preview.contains("fleet sync /path/to/my-repo auto &&"));
-        assert!(preview.contains("--cwd ~/fleet-work/my-repo"));
+        let hist = snap.history();
+        let ids: Vec<&str> = hist.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, ["2", "3", "1"]);
+        assert_eq!(hist[1].host, "b");
+        assert_eq!(hist[1].session, "s1");
     }
 }
