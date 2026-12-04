@@ -4,6 +4,14 @@
 
 [English version (README.md)](README.md)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png">
+    <img alt="Fleet.app — нативный монитор для macOS на GPUI" src="docs/screenshots/main-dark.png" width="100%">
+  </picture>
+</p>
+
 Репозиторий объединяет три компонента:
 
 1. **`cli/fleet`** — однофайловая утилита на Python 3 (только стандартная библиотека). Она проверяет загрузку воркеров, выбирает свободную машину, ставит атомарные блокировки и переносит изолированные снимки кода. Также она скачивает артефакты с проверкой SHA-256 и сверяет версии инструментов.
@@ -100,6 +108,10 @@ fleet clean
 
 ## Частые команды
 
+<p align="center">
+  <img alt="Fleet CLI — статус воркеров, изолированный sync, фоновый запуск и загрузка артефактов с SHA-256" src="docs/screenshots/cli-terminal.png" width="100%">
+</p>
+
 ```bash
 # Компактный JSON в одну строку для ИИ-агентов
 fleet status --no-rex --json --compact
@@ -121,6 +133,36 @@ fleet pull linux-box <job_id>
 ## Приложение для macOS (`Fleet.app`)
 
 Требуются macOS 14+ и стабильный Rust.
+
+### Скриншоты
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="Главное окно — тёмная тема" src="docs/screenshots/main-dark.png" width="100%"><br>
+      <sub><b>Главное окно (тёмная тема)</b> — метрики воркеров, активная задача, Docker и история</sub>
+    </td>
+    <td width="50%" align="center">
+      <img alt="Главное окно — светлая тема" src="docs/screenshots/main-light.png" width="100%"><br>
+      <sub><b>Главное окно (светлая тема)</b> — живые логи и статус эксклюзивной блокировки</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="Окно Run Task" src="docs/screenshots/run-task.png" width="100%"><br>
+      <sub><b>Run Task (<code>⌘N</code>)</b> — автовыбор хоста, фоновая вкладка Rex, блокировка и sync</sub>
+    </td>
+    <td width="50%" align="center">
+      <img alt="Окно Clean & Hygiene" src="docs/screenshots/clean-hygiene.png" width="100%"><br>
+      <sub><b>Clean &amp; Hygiene (<code>⌘K</code>)</b> — старые контейнеры (&gt;24 ч), конфликты Mutagen и диски</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img alt="Поповер Menu Bar" src="docs/screenshots/menu-bar-popover.png" width="360"><br>
+  <sub><b>Поповер Menu Bar</b> — живая сводка (<code>LNX:EXCL M3:ok M1:ok M2:1j</code>), активные задачи и быстрые действия</sub>
+</p>
 
 ```bash
 # Отладочный запуск
@@ -159,6 +201,7 @@ open dist/Fleet.app
 │   ├── macos/                 # Menu Bar (NSStatusItem), настройки, запуск терминалов
 │   └── app/                   # Интерфейс на GPUI и поповер Menu Bar
 ├── Packaging/                 # Info.plist, AppIcon.icns, build-app.sh
+├── docs/screenshots/          # Скриншоты интерфейса и CLI для README
 ├── hosts.example.json         # Шаблон конфигурации воркеров
 └── install.sh                 # Скрипт локальной установки
 ```

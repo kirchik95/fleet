@@ -4,6 +4,14 @@
 
 [Русская версия (README.ru.md)](README.ru.md)
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png">
+    <img alt="Fleet.app — native macOS GPUI monitor" src="docs/screenshots/main-dark.png" width="100%">
+  </picture>
+</p>
+
 Fleet combines three lightweight pieces in one repository:
 
 1. **`cli/fleet`** — single-file Python 3 CLI (stdlib only) for probing worker load, auto-picking a free machine, running tracked jobs with atomic locking, syncing isolated code snapshots, pulling SHA-256 verified artifacts, auditing Docker/Mutagen hygiene, and checking toolchain parity.
@@ -100,6 +108,10 @@ fleet clean
 
 ## Common CLI Usage
 
+<p align="center">
+  <img alt="Fleet CLI — status, isolated sync, background run, wait, and SHA-256 artifact pull" src="docs/screenshots/cli-terminal.png" width="100%">
+</p>
+
 ```bash
 # Compact 1-line JSON status (ideal for AI agents)
 fleet status --no-rex --json --compact
@@ -121,6 +133,36 @@ fleet pull linux-box <job_id>
 ## macOS App (`Fleet.app`)
 
 Requires macOS 14+ and a stable Rust toolchain.
+
+### Screenshots
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="Main Window — Dark theme" src="docs/screenshots/main-dark.png" width="100%"><br>
+      <sub><b>Main Window (Dark)</b> — host metrics, active job, Docker &amp; history</sub>
+    </td>
+    <td width="50%" align="center">
+      <img alt="Main Window — Light theme" src="docs/screenshots/main-light.png" width="100%"><br>
+      <sub><b>Main Window (Light)</b> — pinned live log viewer &amp; exclusive lock status</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img alt="Run Task sheet" src="docs/screenshots/run-task.png" width="100%"><br>
+      <sub><b>Run Task (<code>⌘N</code>)</b> — auto-routing, Rex background tab, exclusive lock &amp; sync</sub>
+    </td>
+    <td width="50%" align="center">
+      <img alt="Clean and Hygiene sheet" src="docs/screenshots/clean-hygiene.png" width="100%"><br>
+      <sub><b>Clean &amp; Hygiene (<code>⌘K</code>)</b> — stale Docker (&gt;24h), Mutagen conflicts &amp; disk usage</sub>
+    </td>
+  </tr>
+</table>
+
+<p align="center">
+  <img alt="Menu Bar Popover" src="docs/screenshots/menu-bar-popover.png" width="360"><br>
+  <sub><b>Menu Bar Popover</b> — live fleet summary (<code>LNX:EXCL M3:ok M1:ok M2:1j</code>), active jobs &amp; quick actions</sub>
+</p>
 
 ```bash
 # Debug run
@@ -159,6 +201,7 @@ open dist/Fleet.app
 │   ├── macos/                 # NSStatusItem menu bar, defaults, workspace helpers
 │   └── app/                   # GPUI desktop UI & menu bar popover
 ├── Packaging/                 # Info.plist, AppIcon.icns, build-app.sh
+├── docs/screenshots/          # Showcase screenshots for README
 ├── hosts.example.json         # Starter worker pool template
 └── install.sh                 # Local installer script
 ```
