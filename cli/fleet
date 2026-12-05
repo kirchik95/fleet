@@ -2688,8 +2688,10 @@ def cmd_logs(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             f"grep -E -- {shlex.quote(pattern)} {log_path} | tail -n {lines}"
         )
     else:
-        script = f"tail -n {lines} {log_path}"
+        script = f"[ -f {log_path} ] || {{ echo 'log not found' >&2; exit 2; }}; tail -n {lines} {log_path}"
     rc, out, err, _ = remote_exec(host, script, timeout=10)
+    if rc == 2 and "log not found" in err:
+        die(f"log not found for {job_id} on {host['name']} (removed by fleet gc, or the job never started)")
     if rc != 0:
         die(err.strip() or f"Log not found for {job_id} on {host['name']}")
     sys.stdout.write(out)

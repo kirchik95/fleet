@@ -239,6 +239,13 @@ impl L10n {
         }
     }
 
+    pub fn log_removed(lang: Language) -> &'static str {
+        match lang {
+            Language::Ru => "Лог этой задачи удалён с машины. Запись осталась только в истории.",
+            Language::En => "The log of this job was removed from the host. Only the history entry remains.",
+        }
+    }
+
     pub fn protected_toggle(lang: Language, showing: bool, count: usize) -> String {
         match (lang, showing) {
             (Language::Ru, true) => format!("Скрыть защищённые ({count})"),

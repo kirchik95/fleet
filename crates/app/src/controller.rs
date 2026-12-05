@@ -570,14 +570,20 @@ impl FleetController {
                 match result {
                     Ok(text) => ctrl.active_log_text = text,
                     Err(err) => {
+                        let detail = err.to_string();
+                        // A removed log does not come back, so the poll does not ask for it again.
+                        let missing = detail.contains("log not found")
+                            || detail.contains("No such file");
                         // Retry on the next poll unless the user pinned this log.
-                        if !ctrl.active_log_pinned {
+                        if !ctrl.active_log_pinned && !missing {
                             ctrl.log_loaded_key = None;
                         }
-                        if ctrl.active_log_text.is_empty() {
+                        if missing {
+                            ctrl.active_log_text = L10n::log_removed(ctrl.language).to_string();
+                        } else if ctrl.active_log_text.is_empty() {
                             ctrl.active_log_text = match ctrl.language {
-                                Language::Ru => format!("(лог недоступен: {err})"),
-                                Language::En => format!("(log unavailable: {err})"),
+                                Language::Ru => format!("(лог недоступен: {detail})"),
+                                Language::En => format!("(log unavailable: {detail})"),
                             };
                         }
                     }
