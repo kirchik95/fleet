@@ -43,10 +43,10 @@ Laptop (IDE, git, coding agents, Fleet.app)
 - **One-call offload (`fleet run --sync`):** picks a worker, copies the working tree, runs the command inside the copy, and returns its exit code. `--tail N` and `--json` keep the output short for agents; `--pull` downloads the artifacts.
 - **Smart auto-routing (default):** picks the best idle worker based on slots, CPU, available RAM, disk space, and capabilities (`--need docker`, `--need heavy-ram`, `--fast-single`). It prefers a worker that already holds a copy of the project and moves to the next worker if the first one fills up.
 - **Jobs survive the client:** a foreground job runs detached on the worker. `Ctrl-C` stops it; a tool timeout or a dropped connection does not — `fleet wait --last` picks it up again.
-- **Project profile (`.fleet.json`):** per-repository defaults for capabilities, environment, cache, setup command, and sync excludes.
+- **Project profile (`.fleet.json`):** per-repository defaults for capabilities, environment, cache, setup command, job timeout, and sync excludes.
 - **Atomic concurrency control:** worker-side admission lock (`admit.lock`), slot limits (`max_jobs`), `--exclusive` host locks for benchmarks/shared DBs, and `--wait-lock SEC`.
 - **Clean termination (`fleet kill`):** kills the entire job process group (no orphan grandchildren), removes containers tagged `label=fleet.job=$FLEET_JOB_ID`, and releases locks.
-- **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
+- **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run, removed after a successful job), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
 - **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
 - **Native macOS UI (`Fleet.app`):** live Menu Bar summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
@@ -128,6 +128,9 @@ fleet run --sync --tail 40 -- cargo test --workspace
 # A clean snapshot of a commit in a one-off directory
 fleet run --sync --ref HEAD -- cargo test --workspace
 
+# Stop a command that may hang after 15 minutes (exit code 124)
+fleet run --sync --timeout 900 -- cargo test --workspace
+
 # Run a background benchmark with an exclusive lock and save an artifact
 fleet run --sync --need heavy-ram --exclusive --wait-lock 300 --bg --json \
   -- 'pytest --json-report --json-report-file="$FLEET_OUT/report.json"'
@@ -157,7 +160,7 @@ Put the defaults of a project next to its code. `fleet run` reads the file from 
 }
 ```
 
-`setup` runs before the command on every `--sync` run. `cache` points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
+`setup` runs before the command on every `--sync` run. `"timeout": 900` stops a job after 900 seconds. `cache` points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 
 ## macOS App (`Fleet.app`)
 

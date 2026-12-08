@@ -7,7 +7,16 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
-**Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands.
+**Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host.
+
+**Which command:**
+
+| You need | Use |
+|---|---|
+| One read-only command that ends within about 10 s (`ls`, `cat`, `docker ps`, `kubectl get`, `systemctl status`) | `fleet exec -- <cmd>`: no slot, no lock, no history entry. Example: `fleet exec --need k8s -- kubectl get pods -n my-ns` |
+| A test run, build, benchmark, or anything that produces a result | `fleet run [--sync] -- <cmd>` |
+
+Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at all.
 
 ## 1. The One-Call Path
 
@@ -22,7 +31,8 @@ fleet run --sync -- <command>
 | `fleet run --sync --tail 40 -- <cmd>` | You need only the result: prints the last 40 log lines and a result line. Saves context on long output. |
 | `fleet run --sync --json -- <cmd>` | You parse the result: one JSON object with `exit_code`, `duration_s`, `artifacts_count`, `tail`. |
 | `fleet run --sync --pull -- <cmd>` | The command writes reports into `$FLEET_OUT`: downloads them to `./fleet-out/<host>/<job_id>/`. |
-| `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. |
+| `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. `fleet` removes it after a successful job and keeps it after a failed one. `--keep` always keeps it. |
+| `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. |
 | `fleet run --sync --ref HEAD -- <cmd>` | You need a clean committed tree without local edits (implies `--isolated`). |
 | `fleet run -- <cmd>` | The command needs no project files. |
 
@@ -32,7 +42,15 @@ How it behaves:
 - `--sync` copies git-tracked and untracked non-ignored files to `~/fleet-work/<name>`. A repeated sync sends only changes and removes files you deleted locally. It never copies `.git`, `.env*`, `*.pem`, `*.key`, or `*.p12`.
 - If the chosen worker fills up at the last moment, `fleet` moves to the next free worker by itself.
 - The exit code of `fleet run` is the exit code of the remote command.
+- The job starts inside the copy. `$FLEET_WORK_DIR` holds the absolute path of the copy on the worker.
 - `Ctrl-C` stops the remote job. If the client dies for another reason (tool timeout, closed terminal), the job keeps running: continue with `fleet wait --last`.
+
+**Iterating on a failing command:**
+
+1. Put a multi-line script into a file in the project (for example `scripts/check.sh`) and run `fleet run --sync -- bash scripts/check.sh`. Do not pass a multi-line script inside quotes: nested quoting breaks, and every fix costs a full run.
+2. Leave out `--isolated` while you retry. The shared copy keeps installed dependencies and build caches, and a repeated sync sends only the changed files.
+3. Do not pipe `fleet run` into `head`, `tail`, `rg`, or `grep`: a closed pipe detaches the client from the job. Use `--tail N`, or read the log later with `fleet logs --last --grep REGEX`.
+4. When a Docker container writes into the mounted copy, start it with `--user "$(id -u):$(id -g)"`. Files owned by root cannot be removed without Docker.
 
 ## 2. Long Jobs
 
@@ -55,35 +73,37 @@ fleet wait --last --timeout 600 --json        # blocks until the job ends
 3. Add `--fast-single` for quick single-threaded checks (linters, `tsc`, unit tests).
 4. Pass `--exclusive` for performance benchmarks and for tests that share one database. Pass `--wait-lock 300` to wait for a busy or locked host instead of failing.
 5. Keep short commands (under 15–20 s), editing, and `git` on the laptop.
-6. Never pass macOS `/Users/...` paths to a Linux worker. Use `~` or `$HOME`.
+6. Never pass macOS `/Users/...` paths to a Linux worker. Use `~`, `$HOME`, or `$FLEET_WORK_DIR`. `fleet run` rejects such a command with exit code `2`; `--allow-mac-paths` runs it unchanged.
 7. Never run heavy work over raw `ssh` or `rex`: slot accounting and locks will drift. For a quick look at a worker use `fleet exec`.
 
 ## 4. Commands
 
 | Command | Purpose |
 |---|---|
-| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--cwd DIR] [--tail N \| --json] [--pull [DEST]] [--cache] [--exclusive] [--wait-lock SEC] [--label NAME] -- <cmd>` | Tracked foreground run; `$FLEET_OUT` and `$FLEET_JOB_ID` are exported |
+| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--exclusive] [--wait-lock SEC] [--label NAME] -- <cmd>` | Tracked foreground run; `$FLEET_OUT`, `$FLEET_JOB_ID`, and (with `--sync`) `$FLEET_WORK_DIR` are exported |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
 | `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX]` | Read a log; `-f` follows until the job ends |
 | `fleet kill [<host>] <job_id> \| --last [--json]` | Stop the whole process group, remove `label=fleet.job=<id>` containers, release locks |
-| `fleet pull [<host>] <job_id> \| --last [dest] [--max-mb 500] [--overwrite] [--json]` | Download `$FLEET_OUT` files with SHA-256 verification (skips symlinks) |
-| `fleet jobs [hosts] [--mine] [--history 5] [--id-only] [--json]` | Active and recently finished jobs |
+| `fleet pull [<host>] <job_id> \| --last [dest \| --to DEST] [--max-mb 500] [--overwrite] [--json]` | Download `$FLEET_OUT` files with SHA-256 verification (skips symlinks) |
+| `fleet jobs [hosts] [--mine] [--history 5 \| --limit 5] [--id-only] [--json]` | Active and recently finished jobs |
 | `fleet status [hosts] [--json] [--compact] [--history N] [--rex]` | Live CPU, RAM, disk, slots, Docker containers. With `--json`, Rex tabs are listed only with `--rex` |
 | `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--json]` | Show which worker `auto` would choose |
 | `fleet exec [--host H] [--cwd DIR] [--timeout 60] [--stdin] -- <cmd>` | Short diagnostic command: no slot, no log, no history entry |
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
-| `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage |
-| `fleet gc [hosts] [--older-than 7] [--apply]` | Remove old logs, results, artifacts, and one-off work dirs. Dry run unless `--apply` |
+| `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
+| `fleet gc [hosts] [--older-than 7] [--apply]` | Remove old logs, results, artifacts, and one-off work dirs (root-owned leftovers go through Docker). Dry run unless `--apply` |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift |
 
 **Exit codes & JSON:**
 
 - Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
+- Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
+- Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
 - Exit code `75` with `"status": "busy"`: no free slot, or an exclusive lock is held.
-- Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), or `fleet exec` hit `--timeout`.
+- Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
 
 ## 5. Project Profile (`.fleet.json`)
@@ -98,12 +118,14 @@ A project can keep its defaults in `.fleet.json` at the repository root. `fleet 
   "env": {"RAILS_ENV": "test"},
   "setup": "bundle install --quiet",
   "cwd": "backend",
+  "timeout": 900,
   "sync": {"exclude": ["tmp/", "log/"], "isolated": false}
 }
 ```
 
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
+- `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it; `--timeout 0` removes the limit.
 - `--no-profile` ignores the file.
 
 ## 6. Artifacts, Secrets, Dev Stands
