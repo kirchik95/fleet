@@ -123,6 +123,48 @@ class FleetUnitTests(unittest.TestCase):
             winner_heavy, _, _ = self.mod.pick_best_host(hosts, needs=["heavy-ram"], prefer_fast_single=True)
             self.assertEqual(winner_heavy["name"], "linux-box")
 
+    def test_pick_names_a_blocked_local_ssh_instead_of_offline(self):
+        hosts = self.mod.EXAMPLE_HOSTS
+        blocked = [
+            {"name": h["name"], "reachable": False, "error": f"{self.mod.SSH_BLOCKED_NOTE}: retry outside sandbox"}
+            for h in hosts
+        ]
+        with mock.patch.object(self.mod, "probe_all", return_value=blocked):
+            winner, _, reason = self.mod.pick_best_host(hosts, needs=[])
+        self.assertIsNone(winner)
+        self.assertIn("sandbox", reason)
+        self.assertIn("not offline", reason)
+
+        mixed = [dict(blocked[0]), {"name": hosts[1]["name"], "reachable": False, "error": "timeout"}]
+        with mock.patch.object(self.mod, "probe_all", return_value=mixed):
+            _, _, reason2 = self.mod.pick_best_host(hosts, needs=[])
+        self.assertIn("ssh blocked locally", reason2)
+        self.assertIn("offline", reason2)
+
+    def test_mac_path_pattern(self):
+        hit = self.mod.MAC_PATH_RE.search
+        self.assertTrue(hit("bash /Users/alice/fleet-work/x.sh"))
+        self.assertTrue(hit("docker run -v /Users/alice/fleet-work:/fw alpine true"))
+        self.assertTrue(hit('cat "/Users/alice/a/b.log"'))
+        self.assertFalse(hit("ls ~/fleet-work && echo $HOME/Users/x/"))
+        self.assertFalse(hit("grep -r /UsersGuide/ docs"))
+
+    def test_unknown_args_message_suggests_the_closest_flag(self):
+        parser = self.mod.build_parser()
+        pull = parser.parse_known_args(["pull", "job"])[0]._subparsers["pull"]
+        msg = self.mod.unknown_args_message(pull, ["--too", "dir"])
+        self.assertIn("did you mean --to", msg)
+        self.assertIn("usage: fleet pull", msg)
+
+    def test_parse_docker_df(self):
+        rows = self.mod.parse_docker_df(
+            "Images\t26.81GB\t21.37GB (79%)\nBuild Cache\t20.89GB\t14.79GB\nContainers\t749.6kB\t16.38kB (2%)\n"
+        )
+        self.assertEqual([r["type"] for r in rows], ["Images", "Build Cache", "Containers"])
+        self.assertAlmostEqual(rows[0]["reclaimable_gb"], 21.37)
+        self.assertAlmostEqual(rows[1]["reclaimable_gb"], 14.79)
+        self.assertLess(rows[2]["reclaimable_gb"], 0.01)
+
     def test_verify_pull_dir_sha256_and_symlink_rejection(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -490,6 +532,139 @@ class FleetIntegrationTests(unittest.TestCase):
         logs = sorted(p.name for p in (self.state("w1") / "logs").iterdir())
         self.assertEqual(logs, [f"{active}.log", f"{active}.run.sh"])
         self.fleet("kill", active)
+
+    def test_job_command_gets_default_signal_handlers(self):
+        # The detached runner ignores SIGINT; a job that signals itself must still be stopped by it.
+        r = self.fleet("run", "--host", "w1", "--quiet", "--", "sh -c 'kill -INT $$; sleep 1; echo survived'")
+        self.assertEqual(r.returncode, 130, r.stderr + r.stdout)
+        self.assertNotIn("survived", r.stdout)
+
+    def test_timeout_stops_the_job_with_exit_124(self):
+        t0 = time.monotonic()
+        r = self.fleet("run", "--host", "w1", "--timeout", "1", "--json", "--", "echo started; sleep 60; echo late")
+        self.assertEqual(r.returncode, 124, r.stderr + r.stdout)
+        self.assertLess(time.monotonic() - t0, 25)
+        data = json.loads(r.stdout)
+        self.assertTrue(data["timed_out"])
+        self.assertEqual(data["job"]["timeout_s"], 1)
+        self.assertIn("started", data["tail"])
+        self.assertIn("timeout", data["tail"])
+        self.assertNotIn("late", data["tail"])
+        self.assertEqual(list((self.state("w1") / "jobs").glob("*")), [])
+
+        ok = self.fleet("run", "--host", "w1", "--timeout", "30", "--json", "--", "echo quick")
+        self.assertEqual(ok.returncode, 0, ok.stderr + ok.stdout)
+        self.assertNotIn("timed_out", json.loads(ok.stdout))
+
+    def test_profile_timeout_applies_and_flag_overrides_it(self):
+        repo = self.make_repo()
+        (repo / ".fleet.json").write_text(json.dumps({"timeout": 1}))
+        r = self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "sleep 60")
+        self.assertEqual(r.returncode, 124, r.stderr + r.stdout)
+        r2 = self.fleet("run", "--host", "w1", "--sync", str(repo), "--timeout", "0", "--json", "--", "sleep 2; echo done")
+        self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+
+        (repo / ".fleet.json").write_text(json.dumps({"timeout": "soon"}))
+        bad = self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "true")
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("timeout", json.loads(bad.stdout)["error"])
+
+    def test_isolated_copy_is_removed_after_success_and_kept_after_failure(self):
+        repo = self.make_repo()
+        work = self.fake / "w1" / "fleet-work"
+        r = self.fleet("run", "--host", "w1", "--sync", str(repo), "--isolated", "--",
+                       'pwd; echo "wd=$FLEET_WORK_DIR"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        cwd_line, wd_line = r.stdout.splitlines()[:2]
+        self.assertTrue(cwd_line.startswith(str(work) + "/proj-"), cwd_line)
+        self.assertEqual(wd_line, f"wd={cwd_line}")
+        self.assertIn("one-off copy removed", r.stderr)
+        for _ in range(40):
+            if not list(work.glob("proj-*")):
+                break
+            time.sleep(0.1)
+        self.assertEqual(list(work.glob("proj-*")), [])
+
+        failed = self.fleet("run", "--host", "w1", "--sync", str(repo), "--isolated", "--", "exit 3")
+        self.assertEqual(failed.returncode, 3, failed.stderr)
+        self.assertIn("kept for inspection", failed.stderr)
+        self.assertEqual(len(list(work.glob("proj-*"))), 1)
+
+        kept = self.fleet("run", "--host", "w1", "--sync", str(repo), "--isolated", "--keep", "--quiet", "--", "true")
+        self.assertEqual(kept.returncode, 0, kept.stderr)
+        time.sleep(0.5)
+        self.assertEqual(len(list(work.glob("proj-*"))), 2)
+
+        shared = self.fleet("run", "--host", "w1", "--sync", str(repo), "--quiet", "--", "true")
+        self.assertEqual(shared.returncode, 0, shared.stderr)
+        time.sleep(0.5)
+        self.assertTrue((work / "proj").is_dir())
+
+    def test_json_reports_absolute_worker_paths(self):
+        home = str(self.fake / "w1")
+        bg = self.fleet("run", "--host", "w1", "--bg", "--json", "--", "true")
+        data = json.loads(bg.stdout)
+        for key in ("log", "out_dir", "result"):
+            self.assertTrue(data[key].startswith(home + "/.local/state/fleet/"), data[key])
+        self.fleet("wait", data["job_id"])
+
+        repo = self.make_repo()
+        sy = json.loads(self.fleet("sync", str(repo), "w1", "--json").stdout)
+        self.assertEqual(sy["remote"], f"{home}/fleet-work/proj")
+        run = json.loads(self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "true").stdout)
+        self.assertEqual(run["job"]["cwd"], f"{home}/fleet-work/proj")
+
+    def test_mac_path_is_rejected_on_a_linux_host(self):
+        r = self.fleet("run", "--host", "w1", "--json", "--", "echo /Users/alice/fleet-work/x.sh")
+        self.assertEqual(r.returncode, 2, r.stderr + r.stdout)
+        self.assertIn("macOS path", json.loads(r.stdout)["error"])
+        self.assertEqual(self.history("w1"), [])
+        ok = self.fleet("run", "--host", "w1", "--allow-mac-paths", "--quiet", "--", "echo /Users/alice/fleet-work/x.sh")
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("/Users/alice/fleet-work/x.sh", ok.stdout)
+
+    def test_flag_aliases_and_unknown_flag_hint(self):
+        dest = self.root / "artifacts"
+        r = self.fleet("run", "--host", "w1", "--json", "--", 'echo payload > "$FLEET_OUT/report.txt"')
+        job_id = json.loads(r.stdout)["job_id"]
+        for flag in ("--to", "--out"):
+            p = self.fleet("pull", job_id, flag, str(dest), "--json")
+            self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+            self.assertTrue(json.loads(p.stdout)["dest"].startswith(str(dest)))
+
+        jobs = self.fleet("jobs", "--host", "w1", "--limit", "5", "--json")
+        self.assertEqual(jobs.returncode, 0, jobs.stderr)
+        rows = json.loads(jobs.stdout)["hosts"]
+        self.assertEqual([h["host"] for h in rows], ["w1"])
+        self.assertEqual(len(rows[0]["history"]), 1)
+        st = self.fleet("status", "--host", "w2", "--json")
+        self.assertEqual([h["name"] for h in json.loads(st.stdout)["hosts"]], ["w2"])
+
+        bad = self.fleet("pull", job_id, "--too", str(dest))
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("did you mean --to", bad.stderr)
+        self.assertIn("usage: fleet pull", bad.stderr)
+
+    def test_blocked_local_ssh_is_not_reported_as_offline(self):
+        shim = self.root / "blocked-ssh"
+        shim.write_text('#!/bin/sh\necho "ssh: connect to host x port 22: Operation not permitted" >&2\nexit 255\n')
+        shim.chmod(0o755)
+        env = dict(self.env, FLEET_SSH=str(shim))
+        r = self.fleet("run", "--", "true", env=env)
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn("sandbox blocks ssh", r.stderr)
+        self.assertNotIn("w1: offline", r.stderr)
+
+    def test_closed_output_pipe_leaves_no_traceback(self):
+        cmd = (
+            f"{sys.executable} {CLI_PATH} run --host w1 --quiet -- "
+            "'i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i+1)); done; sleep 1; echo tail' | head -n 1"
+        )
+        r = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, env=self.env,
+                           cwd=str(self.root), timeout=60)
+        self.assertEqual(r.stdout.strip(), "line-0")
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("Exception ignored", r.stderr)
 
     def test_hosts_catalog_and_unknown_host(self):
         md = self.fleet("hosts", "--md")
