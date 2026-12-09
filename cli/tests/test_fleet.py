@@ -666,6 +666,176 @@ class FleetIntegrationTests(unittest.TestCase):
         self.assertNotIn("Traceback", r.stderr)
         self.assertNotIn("Exception ignored", r.stderr)
 
+    def test_result_records_commit_and_uncommitted_state(self):
+        repo = self.make_repo()
+        head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, check=True).stdout.strip()
+        # The untracked .env is a secret that sync does not copy: the copy still matches the commit.
+        clean = json.loads(self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "true").stdout)
+        self.assertEqual((clean["commit"], clean["dirty"]), (head, False))
+        self.assertEqual(self.history("w1")[-1]["commit"], head)
+
+        (repo / "a.txt").write_text("edited\n")
+        dirty = json.loads(self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "true").stdout)
+        self.assertEqual((dirty["commit"], dirty["dirty"]), (head, True))
+        self.assertTrue(dirty["job"]["dirty"])
+
+        ref = json.loads(self.fleet("run", "--host", "w1", "--sync", str(repo), "--ref", "HEAD",
+                                    "--json", "--", "cat a.txt").stdout)
+        self.assertEqual((ref["commit"], ref["dirty"]), (head, False))
+        self.assertIn("alpha", ref["tail"])
+
+        plain = json.loads(self.fleet("run", "--host", "w1", "--json", "--", "true").stdout)
+        self.assertNotIn("commit", plain)
+
+    def test_json_names_the_failed_stage(self):
+        repo = self.make_repo()
+        failed = self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "exit 3")
+        data = json.loads(failed.stdout)
+        self.assertEqual((failed.returncode, data["stage"], data["status"]), (3, "run", "finished"))
+        ok = json.loads(self.fleet("run", "--host", "w1", "--json", "--", "true").stdout)
+        self.assertNotIn("stage", ok)
+
+        (repo / ".fleet.json").write_text(json.dumps({"setup": "echo preparing; exit 7"}))
+        setup = self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "echo job-ran")
+        data = json.loads(setup.stdout)
+        self.assertEqual((setup.returncode, data["stage"]), (7, "setup"))
+        self.assertNotIn("job-ran", data["tail"])
+        self.assertEqual(self.history("w1")[-1]["failed_stage"], "setup")
+        self.assertEqual(list((self.state("w1") / "jobs").glob("*.setupfail")), [])
+        human = self.fleet("run", "--host", "w1", "--sync", str(repo), "--tail", "5", "--", "echo job-ran")
+        self.assertIn("`setup` command failed", human.stderr)
+        (repo / ".fleet.json").unlink()
+
+        bad_rsync = self.root / "bad-rsync"
+        bad_rsync.write_text("#!/bin/sh\necho 'rsync: connection unexpectedly closed' >&2\nexit 12\n")
+        bad_rsync.chmod(0o755)
+        sync = self.fleet("run", "--host", "w1", "--sync", str(repo), "--json", "--", "true",
+                          env={**self.env, "FLEET_RSYNC": str(bad_rsync)})
+        data = json.loads(sync.stdout)
+        self.assertEqual((data["ok"], data["stage"], data["rsync_exit"]), (False, "sync", 12))
+
+        (self.fake / "w1").rename(self.fake / "w1-off")
+        (self.fake / "w2").rename(self.fake / "w2-off")
+        try:
+            sel = self.fleet("run", "--json", "--", "true")
+            self.assertEqual(json.loads(sel.stdout)["stage"], "select")
+        finally:
+            (self.fake / "w1-off").rename(self.fake / "w1")
+            (self.fake / "w2-off").rename(self.fake / "w2")
+        val = self.fleet("run", "--host", "w1", "--json", "--ref", "HEAD", "--", "true")
+        self.assertEqual(json.loads(val.stdout)["stage"], "validate")
+
+    def test_run_dry_run_shows_the_plan_and_starts_nothing(self):
+        repo = self.make_repo()
+        (repo / ".fleet.json").write_text(json.dumps({"setup": "echo prep", "env": {"FOO": "secret-value"}}))
+        r = self.fleet("run", "--host", "w1", "--sync", str(repo), "--dry-run", "--json", "--", "make test")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        plan = json.loads(r.stdout)
+        self.assertTrue(plan["dry_run"])
+        self.assertEqual((plan["host"], plan["cmd"], plan["setup"], plan["env"]), ("w1", "make test", "echo prep", ["FOO"]))
+        self.assertNotIn("secret-value", r.stdout)
+        self.assertEqual(plan["cwd"], "~/fleet-work/proj")
+        self.assertFalse(plan["sync"]["remote_exists"])
+        self.assertEqual(sorted(plan["sync"]["files"]), [".fleet.json", "a.txt", "b.txt"])
+        self.assertEqual(len(plan["commit"]), 40)
+        self.assertTrue(plan["dirty"])
+        self.assertFalse((self.fake / "w1" / "fleet-work").exists())
+        self.assertEqual(self.history("w1"), [])
+        self.assertFalse((self.state("w1") / "jobs").exists())
+
+        real = self.fleet("run", "--host", "w1", "--sync", str(repo), "--quiet", "--", "true")
+        self.assertEqual(real.returncode, 0, real.stderr)
+        (repo / "b.txt").write_text("changed\n")
+        again = self.fleet("run", "--host", "w1", "--sync", str(repo), "--dry-run", "--", "make test")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("to copy:  1 file(s)", again.stdout)
+        self.assertIn("b.txt", again.stdout)
+        self.assertNotIn("a.txt", again.stdout)
+        self.assertEqual((self.fake / "w1" / "fleet-work" / "proj" / "b.txt").read_text(), "beta\n")
+        self.assertEqual(len(self.history("w1")), 1)
+
+        auto = json.loads(self.fleet("run", "--dry-run", "--json", "--", "true").stdout)
+        self.assertEqual((auto["host"], auto["sync"]), ("w1", None))
+
+    def test_doctor_checks_the_local_rsync(self):
+        ok = json.loads(self.fleet("doctor", "--json").stdout)
+        self.assertTrue(ok["client"]["rsync"]["ok"], ok["client"])
+        self.assertIn("rsync", ok["tools"])
+        self.assertNotIn("rsync", ok["drift"])
+
+        old_rsync = self.root / "old-rsync"
+        old_rsync.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  --version) echo "rsync  version 2.0.0"; exit 0 ;;\n'
+            '  *--from0*) echo "rsync: --from0: unknown option" >&2; exit 1 ;;\n'
+            "esac\nexit 0\n"
+        )
+        old_rsync.chmod(0o755)
+        bad = self.fleet("doctor", env={**self.env, "FLEET_RSYNC": str(old_rsync)})
+        self.assertEqual(bad.returncode, 0, bad.stderr)
+        self.assertIn("Local rsync: rsync version 2.0.0", bad.stdout)
+        self.assertIn("FAILED", bad.stdout)
+        self.assertIn("unknown option", bad.stdout)
+
+    def test_toolchain_status_and_apply(self):
+        tc = self.root / "mise.toml"
+        tc.write_text('# Managed by `fleet toolchain`\n[tools]\nnode = "22.23.5"\njq = "1.8.1"\n')
+        # A minimal PATH: a real mise on the machine that runs the tests must not leak into the fake workers.
+        env = {**self.env, "FLEET_TOOLCHAIN": str(tc), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+        # A fake mise: `install` records the tools of the config, `ls --missing` lists the rest.
+        fake_mise = (
+            "#!/bin/sh\n"
+            'CFG="$HOME/.config/mise/config.toml"; DONE="$HOME/.mise-installed"\n'
+            'case "$1" in\n'
+            '  --version) echo "2026.12.0 test" ;;\n'
+            '  install) cp "$CFG" "$DONE" ;;\n'
+            "  reshim) : ;;\n"
+            "  ls)\n"
+            '    grep " = " "$CFG" | tr -d \'"\' | while read -r name _ ver; do\n'
+            '      if [ "$2" = "--missing" ]; then\n'
+            '        grep -q "^$name = " "$DONE" 2>/dev/null || echo "$name $ver (missing)"\n'
+            '      else echo "$name $ver"; fi\n'
+            "    done ;;\n"
+            "esac\n"
+        )
+        bin_dir = self.fake / "w1" / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "mise").write_text(fake_mise)
+        (bin_dir / "mise").chmod(0o755)
+
+        st = self.fleet("toolchain", "status", "--json", env=env)
+        self.assertEqual(st.returncode, 1, st.stderr + st.stdout)
+        rows = {r["name"]: r for r in json.loads(st.stdout)["hosts"]}
+        self.assertEqual((rows["w1"]["config"], rows["w1"]["in_sync"]), ("missing", False))
+        self.assertIsNone(rows["w2"]["mise"])
+
+        need_host = self.fleet("toolchain", "apply", env=env)
+        self.assertEqual(need_host.returncode, 2)
+
+        ap = self.fleet("toolchain", "apply", "w1", "--json", env=env)
+        self.assertEqual(ap.returncode, 0, ap.stderr + ap.stdout)
+        res = json.loads(ap.stdout)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["hosts"][0]["status"]["in_sync"])
+        self.assertEqual((self.fake / "w1" / ".config/mise/config.toml").read_text(), tc.read_text())
+        self.assertEqual(self.history("w1")[-1]["label"], "toolchain")
+
+        tc.write_text(tc.read_text() + 'gh = "2.106.1"\n')
+        drift = json.loads(self.fleet("toolchain", "status", "w1", "--json", env=env).stdout)["hosts"][0]
+        self.assertEqual((drift["config"], drift["in_sync"]), ("outdated", False))
+        human = self.fleet("toolchain", "status", "w1", env=env)
+        self.assertIn("config outdated", human.stdout)
+
+        cfg2 = self.fake / "w2" / ".config/mise"
+        cfg2.mkdir(parents=True)
+        (cfg2 / "config.toml").write_text('[tools]\nnode = "20"\n')
+        foreign = self.fleet("toolchain", "apply", "w2", "--json", env=env)
+        self.assertEqual(foreign.returncode, 1)
+        self.assertIn("not written by fleet", json.loads(foreign.stdout)["error"])
+        self.assertEqual((cfg2 / "config.toml").read_text(), '[tools]\nnode = "20"\n')
+
     def test_hosts_catalog_and_unknown_host(self):
         md = self.fleet("hosts", "--md")
         self.assertIn("| `w1` |", md.stdout)

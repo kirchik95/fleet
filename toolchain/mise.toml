@@ -1,0 +1,22 @@
+# Managed by `fleet toolchain`
+# Pinned tool versions for every worker. Edit this file, then run:
+#   fleet toolchain status          # compare the workers with this file (read-only)
+#   fleet toolchain apply <host>    # copy the file and install the tools with mise
+#
+# fleet copies this file to ~/.config/mise/config.toml on the worker. Jobs see these
+# versions first: ~/.local/share/mise/shims leads the PATH of every fleet job.
+# System tools (docker, psql, redis, git, rsync, rustup) stay with the OS package manager;
+# `fleet doctor` reports their versions.
+
+[tools]
+node = "22.23.5"
+python = "3.14.4"
+ruby = "4.0.1"
+bun = "1.4.5"
+uv = "0.13.7"
+yarn = "1.22.22"
+pnpm = "12.26.0"
+jq = "1.8.1"
+gh = "2.106.1"
+glab = "1.135.0"
+ripgrep = "16.0.0"

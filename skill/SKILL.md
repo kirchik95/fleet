@@ -33,6 +33,7 @@ fleet run --sync -- <command>
 | `fleet run --sync --pull -- <cmd>` | The command writes reports into `$FLEET_OUT`: downloads them to `./fleet-out/<host>/<job_id>/`. |
 | `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. `fleet` removes it after a successful job and keeps it after a failed one. `--keep` always keeps it. |
 | `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. |
+| `fleet run --sync --dry-run -- <cmd>` | You want to see the plan first: the chosen worker, the files to copy, the commit, and the final command. Copies nothing and starts nothing. |
 | `fleet run --sync --ref HEAD -- <cmd>` | You need a clean committed tree without local edits (implies `--isolated`). |
 | `fleet run -- <cmd>` | The command needs no project files. |
 
@@ -80,7 +81,7 @@ fleet wait --last --timeout 600 --json        # blocks until the job ends
 
 | Command | Purpose |
 |---|---|
-| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--exclusive] [--wait-lock SEC] [--label NAME] -- <cmd>` | Tracked foreground run; `$FLEET_OUT`, `$FLEET_JOB_ID`, and (with `--sync`) `$FLEET_WORK_DIR` are exported |
+| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--exclusive] [--wait-lock SEC] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run; `$FLEET_OUT`, `$FLEET_JOB_ID`, and (with `--sync`) `$FLEET_WORK_DIR` are exported |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
 | `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX]` | Read a log; `-f` follows until the job ends |
@@ -94,11 +95,16 @@ fleet wait --last --timeout 600 --json        # blocks until the job ends
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
 | `fleet gc [hosts] [--older-than 7] [--apply]` | Remove old logs, results, artifacts, and one-off work dirs (root-owned leftovers go through Docker). Dry run unless `--apply` |
-| `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift |
+| `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift. Also tests the local `rsync` with the flags that `fleet sync` uses |
+| `fleet toolchain status [hosts] [--json]` | Read-only: compares each worker with the pinned tool versions (`~/.config/fleet/mise.toml`). Exit code `1` when a worker differs |
+| `fleet toolchain apply <host> [<host> ...] [--force] [--json]` | Copies the pinned file to the worker and installs the tools with `mise`. Changes the tool versions that all jobs on that worker see. Run it only when the user asks |
 
 **Exit codes & JSON:**
 
 - Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
+- `"stage"` names the step that failed. `"run"`: your command failed. `"setup"`: the profile `setup` command failed and your command did not start. `"validate"`, `"select"`, `"sync"`, `"launch"`, `"watch"`, `"pull"`: `fleet` or the connection failed (`"ok": false` with `"error"`), and the code under test did not produce this result. Do not change the code because of such a failure; fix the cause or run again. A failed `rsync` also adds `"rsync_exit"`.
+- After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
+- Exit code `255` with `"status": "disconnected"`: the connection dropped and the job state is unknown. Call `fleet wait <job_id>`.
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
@@ -139,4 +145,4 @@ A project can keep its defaults in `.fleet.json` at the repository root. `fleet 
 - Tag temporary Docker containers with `--label fleet.job=$FLEET_JOB_ID` so `fleet kill` removes them.
 - Never stop or remove the protected services that `fleet hosts` lists for a worker.
 - Report `fleet clean` and `fleet gc` findings to the user. Do not run `fleet gc --apply` or delete unknown containers and directories without confirmation.
-- Run `fleet doctor` when a build fails on a worker and passes locally: toolchain versions may differ.
+- Run `fleet doctor` when a build fails on a worker and passes locally: toolchain versions may differ. `fleet toolchain status` shows which workers differ from the pinned versions.

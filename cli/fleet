@@ -81,8 +81,16 @@ def get_config_path() -> Path:
         return Path(env_cfg).expanduser()
     return Path.home() / ".config" / "fleet" / "hosts.json"
 
+def get_toolchain_path() -> Path:
+    """The pinned tool versions (a mise config) that `fleet toolchain` copies to workers."""
+    env_tc = os.environ.get("FLEET_TOOLCHAIN", "").strip()
+    if env_tc:
+        return Path(env_tc).expanduser()
+    return Path.home() / ".config" / "fleet" / "mise.toml"
+
+
 REMOTE_PATH_EXPORT = (
-    'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:'
+    'export PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:'
     '$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"'
 )
 
@@ -304,9 +312,23 @@ def resolve_hosts_arg(hosts: list[dict[str, Any]], names: list[str] | None) -> l
     return out
 
 
+_STAGE = ""
+
+
+def set_stage(name: str) -> None:
+    """Record the active step of `fleet run`, so a JSON error names the step that failed.
+
+    Steps: validate, select, sync, launch, watch, pull. A finished job reports `setup` or `run`.
+    """
+    global _STAGE
+    _STAGE = name
+
+
 def die(msg: str, json_mode: bool = False, code: int = 1, extra: dict[str, Any] | None = None) -> None:
     if json_mode:
-        payload = {"ok": False, "error": msg}
+        payload: dict[str, Any] = {"ok": False, "error": msg}
+        if _STAGE:
+            payload["stage"] = _STAGE
         if extra:
             payload.update(extra)
         print(json.dumps(payload, ensure_ascii=False))
@@ -1137,6 +1159,61 @@ def detect_git_context(path: Path | None = None) -> dict[str, str]:
     return ctx
 
 
+def detect_git_revision(path: Path, ignore: list[str] | None = None) -> dict[str, Any]:
+    """Return {commit, dirty} for the tree at `path` ({} outside a git repository).
+
+    `dirty` is true when the tree has uncommitted or untracked (not ignored) files. Those files
+    are part of a `--sync` copy, so a job result then does not match the commit alone.
+    Paths that match `ignore` (the sync exclude patterns) are not copied and do not count.
+    """
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(path), "rev-parse", "--verify", "HEAD^{commit}"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return {}
+    if head.returncode != 0 or not head.stdout.strip():
+        return {}
+    rev: dict[str, Any] = {"commit": head.stdout.strip()}
+    try:
+        st = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain", "-z", "--", "."],
+            capture_output=True,
+            timeout=15,
+        )
+        if st.returncode == 0:
+            dirty = False
+            skip_next = False
+            for raw in st.stdout.split(b"\x00"):
+                if skip_next:
+                    # Second path of a rename or copy entry (the original name).
+                    skip_next = False
+                    continue
+                if len(raw) < 4:
+                    continue
+                status = raw[:2].decode("ascii", errors="replace")
+                rel = raw[3:].decode("utf-8", errors="surrogateescape")
+                skip_next = status[0] in "RC"
+                if ignore and _matches_sync_pattern(rel.rstrip("/"), ignore):
+                    continue
+                dirty = True
+                break
+            rev["dirty"] = dirty
+    except Exception:
+        pass
+    return rev
+
+
+def fmt_revision(rev: dict[str, Any]) -> str:
+    commit = str(rev.get("commit") or "")
+    if not commit:
+        return ""
+    return commit[:10] + (" + uncommitted changes" if rev.get("dirty") else "")
+
+
 PROFILE_NAME = ".fleet.json"
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -1220,7 +1297,15 @@ def build_remote_wrapper(
     q_cwd = shlex.quote(cwd)
     q_job_id = shlex.quote(job_id)
     q_meta = shlex.quote(meta_template)
-    run_cmd = f"( {setup_cmd}\n) || exit $?\n{cmd_str}" if setup_cmd else cmd_str
+    if setup_cmd:
+        # A failed setup leaves a marker, so the result names the `setup` step and not the command.
+        run_cmd = (
+            f"( {setup_cmd}\n) || {{ __fleet_rc=$?; "
+            ': > "$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail"; exit $__fleet_rc; }\n'
+            f"{cmd_str}"
+        )
+    else:
+        run_cmd = cmd_str
     q_cmd = shlex.quote(run_cmd)
     q_work = shlex.quote(work_dir)
     rm_flag = "1" if (rm_work_dir and work_dir) else "0"
@@ -1246,7 +1331,7 @@ def build_remote_wrapper(
     env_block = "\n".join(env_lines)
 
     return f'''#!/bin/sh
-export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"
+export PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"
 STATE="$HOME/.local/state/fleet"
 JDIR="$STATE/jobs"
 LDIR="$STATE/logs"
@@ -1268,6 +1353,7 @@ PGID_FILE="$JDIR/$JOB_ID.pgid"
 START_MARKER="$JDIR/$JOB_ID.starting"
 RC_FILE="$LDIR/$JOB_ID.rc"
 RUNNER_FILE="$LDIR/$JOB_ID.run.sh"
+SETUP_MARK="$JDIR/$JOB_ID.setupfail"
 EXCL_REQ={excl_flag}
 FORCE={force_flag}
 TIMEOUT_S={limit_s}
@@ -1363,14 +1449,23 @@ cleanup() {{
     FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo "$SIG_RC")"
     rm -f "$RC_FILE" 2>/dev/null || true
   fi
+  FAILED_STAGE=""
+  STAGE_JSON=""
+  if [ -f "$SETUP_MARK" ]; then
+    FAILED_STAGE="setup"
+    STAGE_JSON=',"failed_stage":"setup"'
+    rm -f "$SETUP_MARK" 2>/dev/null || true
+  fi
   END_TS="$(date +%s)"
   DUR=$((END_TS - START_TS))
   RES_WRITTEN=0
   if command -v python3 >/dev/null 2>&1; then
-    if python3 - "$RES_FILE" "$OUT_DIR" "$BASE_META" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" <<'__FLEET_RES_PY__'
+    if python3 - "$RES_FILE" "$OUT_DIR" "$BASE_META" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$FAILED_STAGE" <<'__FLEET_RES_PY__'
 import hashlib, json, os, sys
-res_file, out_dir, base_meta, pid_s, start_s, end_s, dur_s, rc_s, log_file = sys.argv[1:10]
+res_file, out_dir, base_meta, pid_s, start_s, end_s, dur_s, rc_s, log_file, failed_stage = sys.argv[1:11]
 meta = json.loads(base_meta)
+if failed_stage:
+    meta["failed_stage"] = failed_stage
 artifacts = []
 if os.path.isdir(out_dir):
     for root, dirnames, filenames in os.walk(out_dir, followlinks=False):
@@ -1414,13 +1509,13 @@ __FLEET_RES_PY__
   fi
   if [ "$RES_WRITTEN" != "1" ]; then
     RES_TMP="$RES_FILE.tmp.$$"
-    printf '%s,"schema_version":1,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s","artifacts":[]}}\\n' \
-      "$PREFIX" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" > "$RES_TMP"
+    printf '%s%s,"schema_version":1,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s","artifacts":[]}}\\n' \
+      "$PREFIX" "$STAGE_JSON" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" > "$RES_TMP"
     chmod 600 "$RES_TMP" 2>/dev/null || true
     mv -f "$RES_TMP" "$RES_FILE" 2>/dev/null || true
   fi
-  printf '%s,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s"}}\\n' \
-    "$PREFIX" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" >> "$HIST"
+  printf '%s%s,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s"}}\\n' \
+    "$PREFIX" "$STAGE_JSON" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" >> "$HIST"
   rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
   if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
     LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
@@ -1462,7 +1557,7 @@ if [ -n "$WORK_DIR" ]; then
 fi
 {env_block}
 
-rm -f "$RC_FILE" "$PGID_FILE"
+rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK"
 (
   if command -v python3 >/dev/null 2>&1; then
     python3 -c '
@@ -1943,10 +2038,19 @@ def job_summary_payload(
     if not verbose:
         job.pop("artifacts", None)
     timed_out = exit_code == 124 and int(meta.get("timeout_s") or 0) > 0
+    extra: dict[str, Any] = {}
+    if exit_code != 0:
+        # The job itself failed: `setup` is the profile setup command, `run` is the user command.
+        extra["stage"] = str(meta.get("failed_stage") or "run")
+    if meta.get("commit"):
+        extra["commit"] = meta["commit"]
+        if "dirty" in meta:
+            extra["dirty"] = bool(meta["dirty"])
     return {
         **({"timed_out": True} if timed_out else {}),
         "ok": exit_code == 0,
         "status": "finished",
+        **extra,
         "host": host["name"],
         "job_id": job_id,
         "exit_code": exit_code,
@@ -2111,6 +2215,7 @@ TRANSIENT_REJECTIONS = ("slots full", "exclusive lock", "avail RAM", "active job
 
 
 def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    set_stage("validate")
     raw_cmd = args.cmd
     if raw_cmd and raw_cmd[0] == "--":
         raw_cmd = raw_cmd[1:]
@@ -2168,6 +2273,13 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
         sync_git = bool(git_ctx.get("toplevel"))
     sync_remote = f"~/fleet-work/{sync_dir_name(sync_local, git_ctx)}" if sync_local is not None else ""
     affinity_dir = sync_remote if not isolated else ""
+    # Which code the job runs: the commit and whether the copy also holds uncommitted files.
+    # `--ref` sets it after the copy (a clean snapshot of that commit).
+    revision: dict[str, Any] = {}
+    if sync_local is not None and not args.ref:
+        not_copied = [pat for pat in SECRET_SYNC_EXCLUDES if not (prof_sync.get("include_env") and pat.startswith(".env"))]
+        not_copied += [str(x) for x in (prof_sync.get("exclude") or [])]
+        revision = detect_git_revision(sync_local, not_copied)
 
     explicit_host: dict[str, Any] | None = None
     if args.host.lower() != "auto":
@@ -2235,8 +2347,18 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             except (ValueError, OSError):
                 pass
 
+    pick_reason = "explicit --host"
+
+    def resolve_cwd(base: str) -> str:
+        if base and user_cwd and not user_cwd.startswith(("/", "~", "$")):
+            return f"{base.rstrip('/')}/{user_cwd}"
+        if base and not user_cwd:
+            return base
+        return user_cwd
+
     try:
         while True:
+            set_stage("select")
             if explicit_host is None:
                 winner, _, reason = pick_best_host(
                     hosts,
@@ -2264,6 +2386,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 resolved = resolve_host(hosts, winner["name"])
                 assert resolved is not None
                 host = resolved
+                pick_reason = reason
             else:
                 host = explicit_host
 
@@ -2279,7 +2402,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                     "Pass --allow-mac-paths to run the command unchanged.",
                     json_mode=args.json,
                     code=2,
-                    extra={"host": host["name"], "status": "rejected"},
+                    extra={"host": host["name"], "status": "rejected", "stage": "validate"},
                 )
 
             # Check untracked heavy CPU processes before acquiring an --exclusive lock
@@ -2304,7 +2427,44 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                         extra={"host": host["name"], "status": "busy", "active_procs": st["active_procs"]},
                     )
 
+            if args.dry_run:
+                plan_sync: dict[str, Any] | None = None
+                if sync_local is not None:
+                    set_stage("sync")
+                    plan_sync = sync_tree(
+                        local=sync_local,
+                        host=host,
+                        remote_dir=sync_remote,
+                        isolated=isolated,
+                        git=sync_git,
+                        ref=args.ref or "",
+                        include_env=bool(prof_sync.get("include_env")),
+                        exclude=[str(x) for x in (prof_sync.get("exclude") or [])],
+                        dry_run=True,
+                        json_mode=args.json,
+                    )
+                    if plan_sync.get("ref_sha"):
+                        revision = {"commit": plan_sync["ref_sha"], "dirty": False}
+                restore_handlers()
+                return _print_run_plan(
+                    json_mode=args.json,
+                    host=host,
+                    pick_reason=pick_reason,
+                    cmd_str=cmd_str,
+                    cwd=resolve_cwd(plan_sync["remote"] if plan_sync else ""),
+                    setup_cmd=setup_cmd,
+                    env_keys=sorted(env_vars),
+                    use_cache=use_cache,
+                    timeout_s=timeout_s,
+                    exclusive=bool(args.exclusive),
+                    bg=bool(args.bg),
+                    profile_path=profile_path,
+                    revision=revision,
+                    sync=plan_sync,
+                )
+
             if sync_local is not None and host["name"] not in synced:
+                set_stage("sync")
                 sres = sync_tree(
                     local=sync_local,
                     host=host,
@@ -2317,18 +2477,17 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                     json_mode=args.json,
                 )
                 synced[host["name"]] = sres["remote"]
+                if sres.get("ref_sha"):
+                    revision = {"commit": sres["ref_sha"], "dirty": False}
+                rev_text = fmt_revision(revision)
                 note(
                     f"[fleet] synced {sync_local} -> {host['name']}:{sres['remote']} "
-                    f"({sres['mode']}, {sres['duration_s']}s)"
+                    f"({sres['mode']}, {sres['duration_s']}s" + (f", commit {rev_text}" if rev_text else "") + ")"
                 )
 
+            set_stage("launch")
             base_dir = synced.get(host["name"], "")
-            if base_dir and user_cwd and not user_cwd.startswith(("/", "~", "$")):
-                cwd = f"{base_dir.rstrip('/')}/{user_cwd}"
-            elif base_dir and not user_cwd:
-                cwd = base_dir
-            else:
-                cwd = user_cwd
+            cwd = resolve_cwd(base_dir)
 
             slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", label).strip("-")[:28] or "job"
             job_id = f"{datetime.datetime.now().strftime('%H%M%S')}-{slug}-{secrets.token_hex(2)}"
@@ -2348,6 +2507,10 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             }
             if timeout_s:
                 meta_common["timeout_s"] = timeout_s
+            if base_dir and revision.get("commit"):
+                meta_common["commit"] = revision["commit"]
+                if "dirty" in revision:
+                    meta_common["dirty"] = bool(revision["dirty"])
             rm_copy = bool(isolated and base_dir and not args.keep)
             wrapper = build_remote_wrapper(
                 meta=meta_common,
@@ -2440,6 +2603,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             return _finish_bg_launch(args, host, job_id, label, project, caller, session, cwd, use_rex, remote_home)
 
         # Foreground: keep following the job; re-attach when the SSH session drops.
+        set_stage("watch")
         result = first
         pumped = int(result.get("bytes") or 0)
         attempts = 0
@@ -2458,6 +2622,16 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                     f"(fleet wait {job_id})",
                     file=sys.stderr,
                 )
+                if args.json:
+                    # The job state is unknown: this is a transport failure, not a job result.
+                    print(json.dumps({
+                        "ok": False,
+                        "status": "disconnected",
+                        "stage": "watch",
+                        "host": host["name"],
+                        "job_id": job_id,
+                        "error": f"lost connection to {host['name']}; the job may still be running",
+                    }, ensure_ascii=False))
                 return 255
             note(f"[fleet] connection to {host['name']} dropped; re-attaching ({attempts}/6)...")
             time.sleep(min(2.0 * attempts, 10.0))
@@ -2480,6 +2654,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             payload = job_summary_payload(host, job_id, meta, "" if stream else result["text"].rstrip("\n"))
             exit_code = payload["exit_code"]
             if args.pull is not None and payload["artifacts_count"] > 0:
+                set_stage("pull")
                 pulled = pull_artifacts(
                     host,
                     job_id,
@@ -2500,6 +2675,8 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 )
                 if payload.get("timed_out"):
                     trailer += f" (stopped by --timeout {timeout_s}s)"
+                elif payload.get("stage") == "setup":
+                    trailer += " (the profile `setup` command failed; the job command did not start)"
                 if payload["artifacts_count"]:
                     trailer += f" artifacts={payload['artifacts_count']}"
                     trailer += f" -> {payload['pulled']}" if payload.get("pulled") else f" (fleet pull {job_id})"
@@ -2535,6 +2712,89 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 file=sys.stderr,
             )
         return 128 + det.signum
+
+
+def _print_run_plan(
+    *,
+    json_mode: bool,
+    host: dict[str, Any],
+    pick_reason: str,
+    cmd_str: str,
+    cwd: str,
+    setup_cmd: str,
+    env_keys: list[str],
+    use_cache: bool,
+    timeout_s: int,
+    exclusive: bool,
+    bg: bool,
+    profile_path: Path | None,
+    revision: dict[str, Any],
+    sync: dict[str, Any] | None,
+) -> int:
+    """`fleet run --dry-run`: show the chosen worker, the copy, and the command. Starts nothing."""
+    plan: dict[str, Any] = {
+        "ok": True,
+        "dry_run": True,
+        "host": host["name"],
+        "pick_reason": pick_reason,
+        "cmd": cmd_str,
+        "cwd": cwd,
+        "setup": setup_cmd,
+        "env": env_keys,
+        "cache": use_cache,
+        "timeout_s": timeout_s,
+        "exclusive": exclusive,
+        "bg": bg,
+        "profile": str(profile_path) if profile_path else None,
+        "sync": sync,
+    }
+    if revision.get("commit"):
+        plan["commit"] = revision["commit"]
+        if "dirty" in revision:
+            plan["dirty"] = bool(revision["dirty"])
+    if json_mode:
+        print(json.dumps(plan, ensure_ascii=False))
+        return 0
+
+    print(colorize("FLEET RUN PLAN (dry run: no files copied, no job started)", "bold"))
+    print(f"  host:     {host['name']} ({pick_reason})")
+    if sync:
+        bits = [sync["mode"]]
+        if sync["isolated"]:
+            bits.append("one-off copy")
+        if not sync.get("remote_exists", True):
+            bits.append("no copy on the worker yet")
+        print(f"  sync:     {sync['local']} -> {host['name']}:{sync['remote']} ({', '.join(bits)})")
+        files = sync.get("files") or []
+        total = int(sync.get("files_count") or 0)
+        print(f"  to copy:  {total} file(s)")
+        for name in files[:20]:
+            print(f"              {name}")
+        if total > 20:
+            print(f"              ... and {total - 20} more (--json lists up to {SYNC_PLAN_MAX_FILES})")
+    rev_text = fmt_revision(revision)
+    if rev_text:
+        print(f"  commit:   {rev_text}")
+    if profile_path:
+        print(f"  profile:  {profile_path}")
+    print(f"  cwd:      {cwd or '(worker home)'}")
+    if setup_cmd:
+        print(f"  setup:    {setup_cmd}")
+    print(f"  command:  {cmd_str}")
+    if env_keys:
+        print(f"  env:      {', '.join(env_keys)}")
+    opts = []
+    if use_cache:
+        opts.append("cache")
+    if timeout_s:
+        opts.append(f"timeout={timeout_s}s")
+    if exclusive:
+        opts.append("exclusive")
+    if bg:
+        opts.append("bg")
+    if opts:
+        print(f"  options:  {', '.join(opts)}")
+    return 0
 
 
 def _finish_bg_launch(
@@ -3317,13 +3577,34 @@ def _is_broad_remote_path(remote_dir: str) -> bool:
 def _rsync_stats(text: str) -> str:
     picked = []
     for line in text.splitlines():
-        if "Number of regular files transferred:" in line or "Total transferred file size:" in line:
+        # openrsync (the stock macOS rsync) prints "Number of files transferred:".
+        if (
+            "Number of regular files transferred:" in line
+            or "Number of files transferred:" in line
+            or "Total transferred file size:" in line
+        ):
             picked.append(line.strip())
     return "; ".join(picked)
 
 
 def _rsync_ssh_arg() -> str:
     return f"{shlex.quote(SSH_BIN)} -o BatchMode=yes -o ConnectTimeout=5"
+
+
+SYNC_PLAN_MAX_FILES = 200
+
+
+def _rsync_planned_files(text: str) -> list[str]:
+    """File names from `rsync --dry-run --out-format=%n` output (the lines before the statistics)."""
+    names: list[str] = []
+    for line in text.splitlines():
+        line = line.rstrip("\r")
+        if line.startswith("Number of files"):
+            break
+        if not line.strip() or line.endswith("/") or line.startswith(("sending ", "building ", "created ")):
+            continue
+        names.append(line)
+    return names
 
 
 # Removes files that an earlier `--git` sync put on the worker and that no longer exist locally.
@@ -3390,8 +3671,26 @@ def sync_tree(
                     json_mode=json_mode,
                 )
 
-    # Honest --dry-run: do not create remote directories during a dry run
+    # Honest --dry-run: do not create remote directories during a dry run.
+    # When the worker has no copy yet, compare against an empty local directory instead.
     remote_abs = ""
+    remote_exists = True
+    dry_tmp: tempfile.TemporaryDirectory[str] | None = None
+    if dry_run:
+        q_rdir = shlex.quote(remote_dir)
+        chk_cmd = (
+            f'RDIR={q_rdir}; '
+            'case "$RDIR" in "~") RDIR="$HOME";; "~/"*) RDIR="$HOME/${RDIR#"~/"}";; esac; '
+            'if [ -d "$RDIR" ]; then printf "FLEET_RDIR=%s\\n" "$RDIR"; else echo FLEET_RDIR_MISSING; fi'
+        )
+        rc, chk_out, err, _ = remote_exec(host, chk_cmd, timeout=8)
+        if rc != 0:
+            die(f"Failed to check remote dir {remote_dir} on {host['name']}: {err.strip()}", json_mode=json_mode)
+        m_abs = re.search(r"^FLEET_RDIR=(/.*)$", chk_out, re.M)
+        remote_abs = m_abs.group(1).rstrip("\r") if m_abs else ""
+        remote_exists = bool(m_abs)
+        if not remote_exists:
+            dry_tmp = tempfile.TemporaryDirectory(prefix="fleet-dry-")
     if not dry_run:
         q_rdir = shlex.quote(remote_dir)
         mk_cmd = (
@@ -3409,6 +3708,9 @@ def sync_tree(
 
     # Expand leading ~/ for rsync path
     rsync_remote = remote_dir[2:] if remote_dir.startswith("~/") else remote_dir
+    rsync_dest = f"{dry_tmp.name}/" if dry_tmp is not None else f"{host['ssh']}:{rsync_remote}/"
+    dry_flags = ["--dry-run", "--out-format=%n"] if dry_run else []
+    planned: list[str] = []
 
     excludes: list[str] = []
     if not no_default_excludes:
@@ -3460,16 +3762,20 @@ def sync_tree(
             cmd = [RSYNC_BIN, "-az", "--stats"]
             if delete:
                 cmd.append("--delete")
-            if dry_run:
-                cmd.append("--dry-run")
+            cmd.extend(dry_flags)
             for pat in [".git", *excludes]:
                 cmd.extend(["--exclude", pat])
             cmd.extend(["-e", _rsync_ssh_arg()])
-            cmd.extend([f"{tmpdir}/", f"{host['ssh']}:{rsync_remote}/"])
+            cmd.extend([f"{tmpdir}/", rsync_dest])
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode != 0:
-                die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=json_mode)
+                die(
+                    f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}",
+                    json_mode=json_mode,
+                    extra={"rsync_exit": r.returncode},
+                )
             transferred = _rsync_stats(r.stdout)
+            planned = _rsync_planned_files(r.stdout) if dry_run else []
     elif git:
         chk = subprocess.run(
             ["git", "-C", str(local), "rev-parse", "--is-inside-work-tree"],
@@ -3501,16 +3807,20 @@ def sync_tree(
 
         if selected_files:
             cmd = [RSYNC_BIN, "-az", "--stats", "--files-from=-", "--from0"]
-            if dry_run:
-                cmd.append("--dry-run")
+            cmd.extend(dry_flags)
             cmd.extend(["-e", _rsync_ssh_arg()])
-            cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
+            cmd.extend([f"{local}/", rsync_dest])
             r = subprocess.run(cmd, input=b"\x00".join(selected_files) + b"\x00", capture_output=True)
             stdout_t = r.stdout.decode("utf-8", errors="replace")
             stderr_t = r.stderr.decode("utf-8", errors="replace")
             if r.returncode != 0:
-                die(f"rsync --git failed: {(stderr_t or stdout_t).strip()[:400]}", json_mode=json_mode)
+                die(
+                    f"rsync --git failed: {(stderr_t or stdout_t).strip()[:400]}",
+                    json_mode=json_mode,
+                    extra={"rsync_exit": r.returncode},
+                )
             transferred = _rsync_stats(stdout_t)
+            planned = _rsync_planned_files(stdout_t) if dry_run else []
         else:
             transferred = "Number of regular files transferred: 0"
 
@@ -3527,16 +3837,23 @@ def sync_tree(
         cmd = [RSYNC_BIN, "-az", "--stats"]
         if delete:
             cmd.append("--delete")
-        if dry_run:
-            cmd.append("--dry-run")
+        cmd.extend(dry_flags)
         for pat in excludes:
             cmd.extend(["--exclude", pat])
         cmd.extend(["-e", _rsync_ssh_arg()])
-        cmd.extend([f"{local}/", f"{host['ssh']}:{rsync_remote}/"])
+        cmd.extend([f"{local}/", rsync_dest])
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            die(f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}", json_mode=json_mode)
+            die(
+                f"rsync failed: {(r.stderr or r.stdout).strip()[:400]}",
+                json_mode=json_mode,
+                extra={"rsync_exit": r.returncode},
+            )
         transferred = _rsync_stats(r.stdout)
+        planned = _rsync_planned_files(r.stdout) if dry_run else []
+
+    if dry_tmp is not None:
+        dry_tmp.cleanup()
 
     payload: dict[str, Any] = {
         "ok": True,
@@ -3553,6 +3870,10 @@ def sync_tree(
     }
     if ref_sha:
         payload["ref_sha"] = ref_sha
+    if dry_run:
+        payload["remote_exists"] = remote_exists
+        payload["files_count"] = len(planned)
+        payload["files"] = planned[:SYNC_PLAN_MAX_FILES]
     return payload
 
 
@@ -3863,6 +4184,7 @@ DOCTOR_TOOLS: list[tuple[str, str]] = [
     ("rg", "rg --version"),
     ("jq", "jq --version"),
     ("git", "git --version"),
+    ("rsync", "rsync --version"),
     ("docker", "docker --version"),
     ("psql", "psql --version"),
     ("redis-cli", "redis-cli --version"),
@@ -3873,12 +4195,68 @@ DOCTOR_TOOLS: list[tuple[str, str]] = [
 
 def _extract_version_short(raw: str) -> str:
     m = re.search(r"v?(\d+\.\d+(?:\.\d+)?)", raw)
-    return m.group(1) if m else (raw.strip().split()[0][:14] if raw.strip() else "ok")
+    return m.group(1) if m else (raw.strip().split()[0][:14].rstrip(":") if raw.strip() else "ok")
+
+
+# Tools with several compatible implementations (rsync 3.x and openrsync): no drift report.
+DOCTOR_NO_DRIFT = {"rsync"}
+
+
+def check_local_rsync() -> dict[str, Any]:
+    """Run the local rsync with the flags that `fleet sync` uses, between two temporary directories.
+
+    A functional check, not a version check: the stock macOS openrsync passes it, and an rsync
+    that lacks one of the flags fails it with the rsync error text.
+    """
+    info: dict[str, Any] = {"path": RSYNC_BIN, "version": "", "ok": False, "error": ""}
+    try:
+        ver = subprocess.run([RSYNC_BIN, "--version"], capture_output=True, text=True, timeout=5)
+        lines = (ver.stdout or ver.stderr).strip().splitlines()
+        info["version"] = " ".join(lines[0].split()) if lines else ""
+    except Exception as exc:
+        info["error"] = f"cannot run {RSYNC_BIN}: {exc}"
+        return info
+    try:
+        with tempfile.TemporaryDirectory(prefix="fleet-rsync-") as td:
+            src, dst_a, dst_b = Path(td) / "src", Path(td) / "a", Path(td) / "b"
+            (src / "sub").mkdir(parents=True)
+            dst_a.mkdir()
+            dst_b.mkdir()
+            (src / "sub" / "f.txt").write_text("x\n", encoding="utf-8")
+            (src / ".env").write_text("SECRET=1\n", encoding="utf-8")
+            (dst_b / "stale.txt").write_text("old\n", encoding="utf-8")
+            checks = [
+                # `fleet run --sync` in a git repository
+                (["-az", "--stats", "--files-from=-", "--from0"], dst_a, b"sub/f.txt\x00"),
+                # `fleet sync --delete` and the default secret excludes
+                (["-az", "--stats", "--delete", "--exclude", ".env*"], dst_b, None),
+                # `--dry-run` file list
+                (["-az", "--stats", "--dry-run", "--out-format=%n"], dst_a, None),
+            ]
+            for flags, dst, stdin in checks:
+                r = subprocess.run(
+                    [RSYNC_BIN, *flags, f"{src}/", f"{dst}/"], input=stdin, capture_output=True, timeout=20
+                )
+                if r.returncode != 0:
+                    msg = (r.stderr or r.stdout).decode("utf-8", errors="replace").strip()[:300]
+                    info["error"] = f"`rsync {' '.join(flags)}` failed (exit {r.returncode}): {msg}"
+                    return info
+            if not (dst_a / "sub" / "f.txt").is_file():
+                info["error"] = "`--files-from=- --from0` did not copy the listed file"
+            elif (dst_b / ".env").exists():
+                info["error"] = "`--exclude` did not skip the excluded file"
+            elif (dst_b / "stale.txt").exists():
+                info["error"] = "`--delete` did not remove the stale file"
+            else:
+                info["ok"] = True
+    except Exception as exc:
+        info["error"] = f"rsync self-test failed: {exc}"
+    return info
 
 
 def _doctor_probe_host(host: dict[str, Any], timeout: int = 8) -> dict[str, Any]:
     lines = [
-        'export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"',
+        'export PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.rbenv/shims:$HOME/.bun/bin:$PATH"',
     ]
     for name, cmd in DOCTOR_TOOLS:
         bin_name = cmd.split()[0]
@@ -3925,6 +4303,7 @@ def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
         futs = [ex.submit(_doctor_probe_host, h, args.timeout) for h in selected]
         rows = [f.result() for f in futs]
+    local_rsync = check_local_rsync()
 
     reachable = [r for r in rows if r["reachable"]]
     tool_names = [t[0] for t in DOCTOR_TOOLS]
@@ -3946,7 +4325,7 @@ def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 per_host[r["name"]] = v
                 mm = ".".join(v.split(".")[:2])
                 vers_mm.add(mm)
-        if len(vers_mm) > 1:
+        if len(vers_mm) > 1 and t not in DOCTOR_NO_DRIFT:
             drift[t] = per_host
 
     if args.json:
@@ -3956,6 +4335,7 @@ def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
             "hosts": rows,
             "missing": missing_by_host,
             "drift": drift,
+            "client": {"rsync": local_rsync},
         }, ensure_ascii=False, indent=2))
         return 0
 
@@ -3999,7 +4379,209 @@ def cmd_doctor(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
         print()
         print("Major/minor version drift: none")
 
+    print()
+    rs_label = f"{local_rsync['version'] or 'unknown version'} ({local_rsync['path']})"
+    if local_rsync["ok"]:
+        print(f"Local rsync: {rs_label} - sync flags work")
+    else:
+        print(colorize(f"Local rsync: {rs_label} - FAILED", "exclusive"))
+        print(f"  {local_rsync['error']}")
+        print("  Install rsync 3 (`brew install rsync`) or set FLEET_RSYNC to a working rsync.")
+
     return 0
+
+
+# ---------- Pinned toolchain (mise) ----------
+
+TOOLCHAIN_MARKER = "# Managed by `fleet toolchain`"
+
+TOOLCHAIN_STATUS_SCRIPT = r"""
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+CFG="$HOME/.config/mise/config.toml"
+if command -v mise >/dev/null 2>&1; then
+  echo "MISE=$(mise --version 2>/dev/null | head -n 1)"
+else
+  echo "MISE=__MISSING__"
+fi
+if [ -f "$CFG" ]; then
+  echo "CFG_BEGIN"
+  cat "$CFG"
+  echo
+  echo "CFG_END"
+fi
+if command -v mise >/dev/null 2>&1 && [ -f "$CFG" ]; then
+  cd "$HOME" || exit 0
+  echo "MISSING_BEGIN"
+  if mise ls --missing 2>/dev/null; then echo "MISSING_END"; else echo "MISSING_FAILED"; fi
+fi
+"""
+
+# stdin: the new config. Writes the config first, then installs mise when it is absent.
+TOOLCHAIN_STAGE_SCRIPT = r"""
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+CFG="$HOME/.config/mise/config.toml"
+if [ -f "$CFG" ] && [ "$TC_FORCE" != "1" ] && ! head -n 1 "$CFG" | grep -qF "$TC_MARKER"; then
+  echo "FLEET_FOREIGN_CONFIG" >&2
+  exit 3
+fi
+mkdir -p "$HOME/.config/mise" || exit 1
+cat > "$CFG.tmp.$$" && mv -f "$CFG.tmp.$$" "$CFG" || exit 1
+if ! command -v mise >/dev/null 2>&1; then
+  command -v curl >/dev/null 2>&1 || { echo "curl is required to install mise" >&2; exit 4; }
+  curl -fsSL https://mise.run | sh >&2 || exit 4
+fi
+mise --version | head -n 1
+"""
+
+# Runs as a tracked fleet job: precompiled Ruby only, so a worker needs no build toolchain.
+TOOLCHAIN_INSTALL_CMD = (
+    'export PATH="$HOME/.local/bin:$PATH"; cd "$HOME" && '
+    "MISE_RUBY_COMPILE=false mise install --yes && mise reshim && mise ls"
+)
+
+
+def load_toolchain(json_mode: bool = False) -> tuple[Path, str]:
+    path = get_toolchain_path()
+    if not path.is_file():
+        die(
+            f"Toolchain file not found: {path}. Create it (see toolchain/mise.toml in the fleet repository) "
+            "or set FLEET_TOOLCHAIN.",
+            json_mode=json_mode,
+        )
+    text = path.read_text(encoding="utf-8")
+    if not text.startswith(TOOLCHAIN_MARKER):
+        die(f"Toolchain file {path} must start with the line: {TOOLCHAIN_MARKER}", json_mode=json_mode)
+    return path, text if text.endswith("\n") else text + "\n"
+
+
+def _toolchain_probe_host(host: dict[str, Any], want: str, timeout: int = 12) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "name": host["name"], "reachable": False, "error": None, "mise": None,
+        "config": "missing", "missing": [], "in_sync": False,
+    }
+    rc, out, err, _ = remote_exec(host, TOOLCHAIN_STATUS_SCRIPT, timeout=timeout)
+    if rc != 0:
+        row["error"] = err.strip() or f"exit {rc}"
+        return row
+    row["reachable"] = True
+    m = re.search(r"^MISE=(.*)$", out, re.M)
+    mise_raw = m.group(1).strip() if m else "__MISSING__"
+    row["mise"] = None if mise_raw == "__MISSING__" else (mise_raw.split()[0] if mise_raw else "unknown")
+    cfg = re.search(r"^CFG_BEGIN\n(.*?)\n?CFG_END$", out, re.M | re.S)
+    if cfg:
+        have = cfg.group(1)
+        if have.strip() == want.strip():
+            row["config"] = "current"
+        elif have.startswith(TOOLCHAIN_MARKER):
+            row["config"] = "outdated"
+        else:
+            row["config"] = "foreign"
+    miss = re.search(r"^MISSING_BEGIN\n(.*?)^MISSING_(END|FAILED)$", out, re.M | re.S)
+    missing_known = False
+    if miss:
+        missing_known = miss.group(2) == "END"
+        for line in miss.group(1).splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                row["missing"].append(f"{parts[0]}@{parts[1]}")
+    row["in_sync"] = bool(row["mise"] and row["config"] == "current" and missing_known and not row["missing"])
+    return row
+
+
+def _toolchain_state_text(row: dict[str, Any]) -> str:
+    if not row["reachable"]:
+        return "offline"
+    if row["in_sync"]:
+        return "in sync"
+    if not row["mise"]:
+        return "mise is not installed"
+    if row["config"] != "current":
+        return f"config {row['config']}"
+    if row["missing"]:
+        return f"{len(row['missing'])} tool(s) not installed"
+    return "unknown (could not list tools)"
+
+
+def cmd_toolchain(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    path, text = load_toolchain(json_mode=args.json)
+
+    if args.action == "status":
+        selected = resolve_hosts_arg(hosts, args.hosts)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(selected) or 1) as ex:
+            rows = list(ex.map(lambda h: _toolchain_probe_host(h, text), selected))
+        all_ok = all(r["in_sync"] for r in rows)
+        if args.json:
+            print(json.dumps({"ok": all_ok, "file": str(path), "hosts": rows}, ensure_ascii=False, indent=2))
+        else:
+            print(colorize(f"FLEET TOOLCHAIN ({path})", "bold"))
+            print()
+            for r in rows:
+                line = f"  {r['name']:<10} {_toolchain_state_text(r)}"
+                if r["mise"]:
+                    line += f"  (mise {r['mise']})"
+                print(line)
+                for t in r["missing"]:
+                    print(f"             missing: {t}")
+            if not all_ok:
+                print()
+                print("Apply the file: fleet toolchain apply <host>")
+        return 0 if all_ok else 1
+
+    # apply
+    if not args.hosts:
+        die("Name the hosts: fleet toolchain apply <host> [<host> ...]", json_mode=args.json, code=2)
+    selected = resolve_hosts_arg(hosts, args.hosts)
+    results: list[dict[str, Any]] = []
+    for host in selected:
+        stage = f"TC_FORCE={'1' if args.force else '0'}\nTC_MARKER={shlex.quote(TOOLCHAIN_MARKER)}\n" + TOOLCHAIN_STAGE_SCRIPT
+        rc, out, err, _ = remote_exec(host, stage, timeout=180, input_data=text.encode("utf-8"))
+        if rc == 3:
+            die(
+                f"{host['name']} has its own ~/.config/mise/config.toml (not written by fleet). "
+                "Move it away, or pass --force to replace it.",
+                json_mode=args.json,
+                extra={"host": host["name"]},
+            )
+        if rc != 0:
+            die(
+                f"Failed to prepare mise on {host['name']}: {err.strip()[-400:] or f'exit {rc}'}",
+                json_mode=args.json,
+                extra={"host": host["name"]},
+            )
+        if not args.json:
+            print(colorize(f"[fleet] {host['name']}: config written, mise {out.strip().split()[0] if out.strip() else '?'}; installing tools...", "dim"), file=sys.stderr)
+        run_cmd = [
+            sys.executable, str(Path(__file__).resolve()), "run", "--host", host["name"],
+            "--label", "toolchain", "--timeout", str(args.timeout), "--no-profile",
+        ]
+        if args.json:
+            run_cmd += ["--json", "--tail", "40"]
+        run_cmd += ["--", TOOLCHAIN_INSTALL_CMD]
+        r = subprocess.run(run_cmd, capture_output=args.json, text=True)
+        entry: dict[str, Any] = {"host": host["name"], "exit_code": r.returncode}
+        if args.json:
+            try:
+                entry["job"] = json.loads(r.stdout)
+            except Exception:
+                entry["output"] = (r.stdout or r.stderr)[-800:]
+        if r.returncode == 0:
+            entry["status"] = _toolchain_probe_host(host, text)
+        results.append(entry)
+        if r.returncode != 0:
+            break
+
+    ok = all(e["exit_code"] == 0 and e.get("status", {}).get("in_sync") for e in results) and len(results) == len(selected)
+    if args.json:
+        print(json.dumps({"ok": ok, "file": str(path), "hosts": results}, ensure_ascii=False, indent=2))
+    else:
+        print()
+        for e in results:
+            state = _toolchain_state_text(e["status"]) if "status" in e else f"install failed (exit {e['exit_code']})"
+            print(f"  {e['host']:<10} {state}")
+        skipped = [h["name"] for h in selected[len(results):]]
+        if skipped:
+            print(f"  not started: {', '.join(skipped)}")
+    return 0 if ok else 1
 
 
 # ---------- Light exec, host catalog, garbage collection ----------
@@ -4363,6 +4945,7 @@ def build_parser() -> argparse.ArgumentParser:
     rn.add_argument("--no-profile", action="store_true", help="Ignore .fleet.json in the project")
     rn.add_argument("--no-setup", action="store_true", help="With --sync: skip the profile `setup` command")
     rn.add_argument("--force", action="store_true", help="Bypass exclusive lock / busy checks")
+    rn.add_argument("--dry-run", action="store_true", help="Show the chosen host, the files to copy, and the command; copy and start nothing")
     rn.add_argument("--quiet", action="store_true", help="Suppress fleet notes on stderr")
     rn.add_argument("--json", action="store_true", help="Output JSON (foreground: one result object after the job ends)")
     rn.add_argument("cmd", nargs=argparse.REMAINDER, help="Command to execute (put after --)")
@@ -4454,6 +5037,14 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--timeout", type=int, default=8, help="Per-host probe timeout")
     dr.add_argument("--json", action="store_true", help="Output JSON")
 
+    # toolchain
+    tc = sub.add_parser("toolchain", help="Pin tool versions on workers from one mise config file")
+    tc.add_argument("action", choices=["status", "apply"], help="status: compare workers with the file (read-only); apply: copy the file and install the tools")
+    tc.add_argument("hosts", nargs="*", help="Hosts (status: default all; apply: required)")
+    tc.add_argument("--force", action="store_true", help="apply: replace a mise config that fleet did not write")
+    tc.add_argument("--timeout", type=int, default=3600, help="apply: stop the install job after SEC seconds")
+    tc.add_argument("--json", action="store_true", help="Output JSON")
+
     p.set_defaults(_subparsers=sub.choices)
     return p
 
@@ -4504,6 +5095,7 @@ def main() -> int:
         "clean": cmd_clean,
         "gc": cmd_gc,
         "doctor": cmd_doctor,
+        "toolchain": cmd_toolchain,
     }
     return dispatch[args.subcmd](args, hosts)
 

@@ -48,7 +48,8 @@ Laptop (IDE, git, coding agents, Fleet.app)
 - **Clean termination (`fleet kill`):** kills the entire job process group (no orphan grandchildren), removes containers tagged `label=fleet.job=$FLEET_JOB_ID`, and releases locks.
 - **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run, removed after a successful job), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
-- **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
+- **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty` (the copy also held uncommitted files). A failed run names its step in `--json` as `stage`: `run` and `setup` are the job, `select`, `sync`, `launch`, `watch`, and `pull` are `fleet` or the connection.
+- **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, the local `rsync` (a functional test of the sync flags), stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
 - **Native macOS UI (`Fleet.app`):** live Menu Bar summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
 
 ## Quick Start
@@ -131,6 +132,9 @@ fleet run --sync --ref HEAD -- cargo test --workspace
 # Stop a command that may hang after 15 minutes (exit code 124)
 fleet run --sync --timeout 900 -- cargo test --workspace
 
+# Show the plan only: chosen worker, files to copy, commit, final command
+fleet run --sync --dry-run -- cargo test --workspace
+
 # Run a background benchmark with an exclusive lock and save an artifact
 fleet run --sync --need heavy-ram --exclusive --wait-lock 300 --bg --json \
   -- 'pytest --json-report --json-report-file="$FLEET_OUT/report.json"'
@@ -145,6 +149,17 @@ fleet exec --host linux-box -- 'df -h ~ | tail -1'
 fleet hosts                            # worker catalog from hosts.json
 fleet gc                               # what old job data could be removed (dry run)
 ```
+
+### Pinned tool versions (`fleet toolchain`)
+
+Keep one [mise](https://mise.jdx.dev) config for all workers. The file is `~/.config/fleet/mise.toml` (or `$FLEET_TOOLCHAIN`); [toolchain/mise.toml](toolchain/mise.toml) is an example.
+
+```bash
+fleet toolchain status          # compare the workers with the file (read-only)
+fleet toolchain apply mac-worker # copy the file, install mise if absent, install the tools
+```
+
+`apply` writes `~/.config/mise/config.toml` on the worker and runs `mise install` as a tracked job. It keeps a mise config that it did not write (`--force` replaces it). Every job gets `~/.local/share/mise/shims` first in `PATH`, so jobs use the pinned versions. Tools from the OS package manager (Docker, PostgreSQL, git) stay as they are; `fleet doctor` reports them.
 
 ### Project profile (`.fleet.json`)
 
