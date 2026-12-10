@@ -85,7 +85,7 @@ pub struct RunTaskResponse {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct PickResponse {
     #[serde(default)]
     ok: bool,
@@ -95,7 +95,7 @@ struct PickResponse {
     error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SyncResponse {
     #[serde(default)]
     ok: bool,
@@ -151,7 +151,23 @@ impl StatusSnapshot {
 pub struct FleetClient {
     fleet_bin: PathBuf,
     enriched_path: String,
+    /// Extra variables for every `fleet` call. Contract tests use them to point at fake workers.
+    extra_env: Vec<(String, String)>,
 }
+
+/// Arguments of `fleet status` for the main window. Contract tests run the same list.
+fn status_args(no_rex: bool) -> Vec<&'static str> {
+    // One probe per host returns live state and recent history together.
+    // The slower Rex block listing is opt-in for JSON output.
+    let mut args = vec!["status", "--json", "--timeout", "6", "--history", "12"];
+    if !no_rex {
+        args.push("--rex");
+    }
+    args
+}
+
+/// Arguments of the `fleet clean` audit. Contract tests run the same list.
+const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
 
 impl FleetClient {
     pub fn discover() -> Self {
@@ -183,6 +199,7 @@ impl FleetClient {
         Self {
             fleet_bin,
             enriched_path,
+            extra_env: Vec::new(),
         }
     }
 
@@ -190,6 +207,7 @@ impl FleetClient {
         let mut cmd = Command::new(&self.fleet_bin);
         cmd.env("PATH", &self.enriched_path);
         cmd.env("FLEET_CALLER", "fleet-app");
+        cmd.envs(self.extra_env.iter().map(|(k, v)| (k, v)));
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -211,15 +229,9 @@ impl FleetClient {
 
     pub async fn fetch_status_opts(&self, no_rex: bool) -> Result<StatusSnapshot> {
         let t0 = Instant::now();
-        // One probe per host returns live state and recent history together.
-        // The slower Rex block listing is opt-in for JSON output.
-        let mut args = vec!["status", "--json", "--timeout", "6", "--history", "12"];
-        if !no_rex {
-            args.push("--rex");
-        }
         let out = self
             .fleet_cmd()
-            .args(&args)
+            .args(status_args(no_rex))
             .output()
             .await
             .context("Failed to execute `fleet status --json`")?;
@@ -303,7 +315,7 @@ impl FleetClient {
     pub async fn fetch_clean_audit(&self) -> Result<CleanAuditResponse> {
         let out = self
             .fleet_cmd()
-            .args(["clean", "--json", "--timeout", "6"])
+            .args(CLEAN_AUDIT_ARGS)
             .output()
             .await
             .context("Failed to execute `fleet clean --json`")?;
@@ -591,3 +603,7 @@ mod tests {
         assert_eq!(hist[1].session, "s1");
     }
 }
+
+#[cfg(test)]
+#[path = "cli_contract_tests.rs"]
+mod contract_tests;

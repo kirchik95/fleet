@@ -81,8 +81,6 @@ pub struct HostStatus {
     #[serde(default)]
     pub ssh: String,
     #[serde(default)]
-    pub hc: Option<String>,
-    #[serde(default)]
     pub rex: Option<String>,
     #[serde(default)]
     pub os: String,
