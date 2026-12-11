@@ -187,9 +187,10 @@ WORKLOAD_RE = re.compile(
     re.I,
 )
 
+DOTENV_PATTERNS = (".env", ".env.*")
 SECRET_SYNC_EXCLUDES = [
-    ".env",
-    ".env.*",
+    *DOTENV_PATTERNS,
+    ".env[!.]*",  # Other .env* files (e.g. .envrc, .env-dev) stay excluded with --include-env.
     "*.pem",
     "*.key",
     "*.p12",
@@ -1260,6 +1261,8 @@ def load_profile(start: Path, toplevel: str = "", json_mode: bool = False) -> tu
         data["need"] = [str(n) for n in need]
         if "sync" in data and not isinstance(data["sync"], dict):
             die(f"Invalid profile {cand}: `sync` must be an object", json_mode=json_mode)
+        if not isinstance(data.get("sync", {}).get("include_env", False), bool):
+            die(f"Invalid profile {cand}: `sync.include_env` must be a boolean", json_mode=json_mode)
         limit = data.get("timeout", 0)
         if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 0:
             die(f"Invalid profile {cand}: `timeout` must be a number of seconds (0 = no limit)", json_mode=json_mode)
@@ -2242,7 +2245,8 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     profile_path: Path | None = None
     if not args.no_profile:
         profile, profile_path = load_profile(ctx_dir, git_ctx.get("toplevel", ""), json_mode=args.json)
-    prof_sync = profile.get("sync") if isinstance(profile.get("sync"), dict) else {}
+    prof_sync = profile.get("sync", {})
+    include_env = prof_sync.get("include_env", False)
 
     label = (args.label or "").strip() or derive_label_from_cmd(cmd_str)
     project = args.project or git_ctx["project"]
@@ -2277,7 +2281,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     # `--ref` sets it after the copy (a clean snapshot of that commit).
     revision: dict[str, Any] = {}
     if sync_local is not None and not args.ref:
-        not_copied = [pat for pat in SECRET_SYNC_EXCLUDES if not (prof_sync.get("include_env") and pat.startswith(".env"))]
+        not_copied = _sync_excludes(git_tree=sync_git, include_env=include_env)
         not_copied += [str(x) for x in (prof_sync.get("exclude") or [])]
         revision = detect_git_revision(sync_local, not_copied)
 
@@ -2438,7 +2442,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                         isolated=isolated,
                         git=sync_git,
                         ref=args.ref or "",
-                        include_env=bool(prof_sync.get("include_env")),
+                        include_env=include_env,
                         exclude=[str(x) for x in (prof_sync.get("exclude") or [])],
                         dry_run=True,
                         json_mode=args.json,
@@ -2472,7 +2476,7 @@ def cmd_run(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                     isolated=isolated,
                     git=sync_git,
                     ref=args.ref or "",
-                    include_env=bool(prof_sync.get("include_env")),
+                    include_env=include_env,
                     exclude=[str(x) for x in (prof_sync.get("exclude") or [])],
                     json_mode=args.json,
                 )
@@ -2979,13 +2983,17 @@ def resolve_job_ref(
     tokens: list[str],
     *,
     use_last: bool = False,
+    require_session_for_last: bool = False,
     max_extra: int = 0,
     json_mode: bool = False,
 ) -> tuple[dict[str, Any], str, list[str]]:
     """Accept `<host> <job_id>`, a bare `<job_id>`, or --last. Returns (host, job_id, extra args)."""
     rest = list(tokens or [])
     if use_last:
-        ent = index_last(detect_session())
+        session = detect_session()
+        if require_session_for_last and not session:
+            die("Cannot use kill --last without a session. Use fleet kill [host] job_id.", json_mode=json_mode)
+        ent = index_last(session)
         host = resolve_host(hosts, str(ent.get("host", ""))) if ent else None
         if not ent or not host:
             die("No recent job recorded on this machine for --last", json_mode=json_mode)
@@ -3293,7 +3301,9 @@ echo "KILLED=pid:${{JPID:-none}},pgid:${{CPGID:-none}},docker:${{DOCKER_REMOVED}
 
 
 def cmd_kill(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
-    host, job_id, _ = resolve_job_ref(hosts, args.ref, use_last=args.last, json_mode=args.json)
+    host, job_id, _ = resolve_job_ref(
+        hosts, args.ref, use_last=args.last, require_session_for_last=True, json_mode=args.json,
+    )
     rc, out, _ = _kill_job_remote(host, job_id)
     if rc != 0:
         die(f"Job {job_id} not found on {host['name']}", json_mode=args.json)
@@ -3541,6 +3551,11 @@ def cmd_pull(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     return 0
 
 
+def _sync_excludes(*, git_tree: bool, include_env: bool) -> list[str]:
+    patterns = SECRET_SYNC_EXCLUDES if git_tree else DEFAULT_SYNC_EXCLUDES
+    return [pat for pat in patterns if not (include_env and pat in DOTENV_PATTERNS)]
+
+
 def _matches_sync_pattern(rel_path: str, patterns: list[str]) -> bool:
     parts = PurePosixPath(rel_path).parts
     base = parts[-1] if parts else rel_path
@@ -3712,15 +3727,8 @@ def sync_tree(
     dry_flags = ["--dry-run", "--out-format=%n"] if dry_run else []
     planned: list[str] = []
 
-    excludes: list[str] = []
-    if not no_default_excludes:
-        base_excl = SECRET_SYNC_EXCLUDES if (git or ref) else DEFAULT_SYNC_EXCLUDES
-        for pat in base_excl:
-            if include_env and pat.startswith(".env"):
-                continue
-            excludes.append(pat)
-    for pat in (exclude or []):
-        excludes.append(pat)
+    excludes = [] if no_default_excludes else _sync_excludes(git_tree=git or bool(ref), include_env=include_env)
+    excludes.extend(exclude or [])
 
     t0 = time.monotonic()
     sync_mode = "ref" if ref else ("git" if git else "rsync")
@@ -4989,7 +4997,7 @@ def build_parser() -> argparse.ArgumentParser:
     # kill
     kl = sub.add_parser("kill", help="Stop an active fleet job")
     kl.add_argument("ref", nargs="*", metavar="[host] job_id", help="Job ID, optionally preceded by the host name")
-    kl.add_argument("--last", action="store_true", help="Use the most recent job started from this session")
+    kl.add_argument("--last", action="store_true", help="Stop this session's most recent job (requires a session ID)")
     kl.add_argument("--json", action="store_true", help="Output JSON")
 
     # pull
@@ -5010,7 +5018,7 @@ def build_parser() -> argparse.ArgumentParser:
     sy.add_argument("--ref", default="", help="Sync a clean snapshot of a git commit or branch via git archive")
     sy.add_argument("--delete", action="store_true", help="Delete extra files on target")
     sy.add_argument("--force", action="store_true", help="Override --delete exclusive-lock guard")
-    sy.add_argument("--include-env", action="store_true", help="Include .env files (excluded by default)")
+    sy.add_argument("--include-env", action="store_true", help="Include .env and .env.* only. Other .env* files remain excluded")
     sy.add_argument("--no-default-excludes", action="store_true", help="Disable default exclude list")
     sy.add_argument("--exclude", action="append", help="Additional rsync exclude pattern")
     sy.add_argument("--init-cache", action="store_true", help="Also create ~/fleet-cache/{bundle,npm,uv}")
