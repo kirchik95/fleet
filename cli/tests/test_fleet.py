@@ -59,6 +59,35 @@ class FleetUnitTests(unittest.TestCase):
         for secret in (".env", ".env.*", "*.pem", "*.key", "*.p12"):
             self.assertIn(secret, self.mod.DEFAULT_SYNC_EXCLUDES)
 
+    def test_kill_last_requires_a_matching_session(self):
+        hosts = self.mod.EXAMPLE_HOSTS
+        jobs = [{"host": hosts[0]["name"], "id": "mine", "session": "sess-A"},
+                {"host": hosts[1]["name"], "id": "other", "session": "sess-B"}]
+        parser = self.mod.build_parser()
+        last = parser.parse_args(["kill", "--last", "--json"])
+        explicit = parser.parse_args(["kill", "mine"])
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(self.mod, "index_entries", return_value=jobs), \
+                mock.patch.object(self.mod, "_kill_job_remote", return_value=(0, "ok", "")) as kill, \
+                mock.patch("builtins.print") as output:
+            with self.assertRaises(SystemExit) as exc:
+                self.mod.cmd_kill(last, hosts)
+            self.assertNotEqual(exc.exception.code, 0)
+            self.assertIn("job_id", json.loads(output.call_args.args[0])["error"])
+            kill.assert_not_called()
+            # Read-only commands retain the last-job fallback in an ordinary shell.
+            self.assertEqual(self.mod.resolve_job_ref(hosts, [], use_last=True)[1], "other")
+            self.assertEqual(self.mod.cmd_kill(explicit, hosts), 0)
+            kill.assert_called_once_with(hosts[0], "mine")
+            kill.reset_mock()
+            os.environ["FLEET_SESSION"] = "sess-C"
+            with self.assertRaises(SystemExit):
+                self.mod.cmd_kill(last, hosts)
+            kill.assert_not_called()
+            os.environ["FLEET_SESSION"] = "sess-A"
+            self.assertEqual(self.mod.cmd_kill(last, hosts), 0)
+            kill.assert_called_once_with(hosts[0], "mine")
+
     def test_broad_remote_path_guard(self):
         for broad in ["/", "~", "$HOME", "~/fleet-work", "/home/alice", "/Users/alice/fleet-work"]:
             self.assertTrue(self.mod._is_broad_remote_path(broad), broad)
@@ -436,6 +465,44 @@ class FleetIntegrationTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stderr + first.stdout)
         second = self.fleet("run", "--sync", str(repo), "--json", "--", "true")
         self.assertEqual(json.loads(second.stdout)["host"], "w2")
+
+    def test_sync_env_opt_in_is_limited_to_dotenv_files(self):
+        repo = self.make_repo()
+        samples = (".env.local", ".envrc", ".env-dev", "private.key")
+        for name in samples:
+            (repo / name).write_text("dummy\n")
+        # Ensure the test exercises fleet's filters even when Git ignores dotenv files globally.
+        subprocess.run(["git", "-C", str(repo), "add", "-f", ".env", *samples], check=True)
+        for include in (None, False, True):
+            with self.subTest(include=include):
+                expected = {"a.txt", "b.txt"}
+                if include is not None:
+                    (repo / ".fleet.json").write_text(json.dumps({"sync": {"include_env": include}}))
+                    expected.add(".fleet.json")
+                if include:
+                    expected.update({".env", ".env.local"})
+                r = self.fleet("run", "--host", "w1", "--sync", str(repo), "--dry-run", "--json", "--", "true")
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                plan = json.loads(r.stdout)
+                self.assertEqual(set(plan["sync"]["files"]), expected)
+                if include is None:
+                    self.assertFalse(plan["dirty"])
+                # Direct sync uses rsync filters instead of the Git file list.
+                flags = ["--include-env"] if include else []
+                raw = self.fleet("sync", str(repo), "w1", "--dry-run", "--json", *flags)
+                self.assertEqual(raw.returncode, 0, raw.stderr + raw.stdout)
+                self.assertEqual(set(json.loads(raw.stdout)["files"]), expected)
+
+    def test_profile_rejects_non_boolean_include_env_before_sync(self):
+        repo = self.make_repo()
+        for value in ("false", "true", 1, None):
+            with self.subTest(value=value):
+                (repo / ".fleet.json").write_text(json.dumps({"sync": {"include_env": value}}))
+                r = self.fleet("run", "--host", "w1", "--sync", str(repo), "--dry-run", "--json", "--", "true")
+                self.assertNotEqual(r.returncode, 0)
+                error = json.loads(r.stdout)
+                self.assertEqual(error["stage"], "validate")
+                self.assertIn("sync.include_env", error["error"])
 
     def test_profile_env_setup_and_isolated_ref(self):
         repo = self.make_repo()
