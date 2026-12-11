@@ -40,32 +40,38 @@ fleet run --sync -- <command>
 How it behaves:
 
 - `--host auto` is the default. `fleet` weighs slots, CPU, RAM, disk, and capabilities. It prefers a worker that already holds a copy of this project, so build caches stay warm.
-- `--sync` copies git-tracked and untracked non-ignored files to `~/fleet-work/<name>`. A repeated sync sends only changes and removes files you deleted locally. It never copies `.git`, `.env*`, `*.pem`, `*.key`, or `*.p12`.
+- In a Git repository, `--sync` copies tracked and untracked non-ignored files to `~/fleet-work/<name>`. Repeated runs transfer changes and prune files removed from the previous copy. Outside Git, `fleet` uses rsync filters.
+- By default, `fleet` excludes `.git`, `.env*`, `*.pem`, `*.key`, and `*.p12`. Check the project's `sync.include_env` setting before copying files. See [Artifacts and sensitive files](#6-artifacts-and-sensitive-files).
 - If the chosen worker fills up at the last moment, `fleet` moves to the next free worker by itself.
 - The exit code of `fleet run` is the exit code of the remote command.
 - The job starts inside the copy. `$FLEET_WORK_DIR` holds the absolute path of the copy on the worker.
-- `Ctrl-C` stops the remote job. If the client dies for another reason (tool timeout, closed terminal), the job keeps running: continue with `fleet wait --last`.
+- `Ctrl-C` stops the remote job. If the client exits because of a tool timeout or a closed terminal, check the job with `fleet wait <host> <job_id>` before restarting it.
 
 **Iterating on a failing command:**
 
 1. Put a multi-line script into a file in the project (for example `scripts/check.sh`) and run `fleet run --sync -- bash scripts/check.sh`. Do not pass a multi-line script inside quotes: nested quoting breaks, and every fix costs a full run.
 2. Leave out `--isolated` while you retry. The shared copy keeps installed dependencies and build caches, and a repeated sync sends only the changed files.
-3. Do not pipe `fleet run` into `head`, `tail`, `rg`, or `grep`: a closed pipe detaches the client from the job. Use `--tail N`, or read the log later with `fleet logs --last --grep REGEX`.
+3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
 4. When a Docker container writes into the mounted copy, start it with `--user "$(id -u):$(id -g)"`. Files owned by root cannot be removed without Docker.
 
 ## 2. Long Jobs
 
-For a job that may outlive your tool timeout, start it in the background and wait:
+If a job may outlive the tool timeout, start it in the background. Save `host` and `job_id` from the JSON response. Substitute those values for both placeholders in the commands that follow.
 
 ```bash
-fleet run --sync --bg --json -- <command>     # returns at once with host and job_id
-fleet wait --last --timeout 600 --json        # blocks until the job ends
+fleet run --sync --bg --json -- <command>
+fleet wait <host> <job_id> --timeout 600 --json
 ```
 
-- `fleet wait`, `fleet logs`, `fleet kill`, and `fleet pull` accept a bare `<job_id>` or `--last` (the latest job of this agent session). The `<host> <job_id>` form still works.
-- On timeout `fleet wait` exits with `124` and the job keeps running. Call `fleet wait` again; never write a `sleep` or `ssh ... tail` loop.
-- `fleet logs --last --grep 'FAIL|Error' -n 40` reads only the matching lines.
-- `fleet jobs --mine` lists the jobs of the current agent session.
+- If `fleet wait` exits with `124` and `"status": "timeout"`, the job is still running. Repeat the same wait command. If `"timed_out": true`, the job itself reached its time limit and stopped.
+- Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
+- To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
+
+**How job selection works**
+
+`wait`, `logs`, `kill`, and `pull` also accept a bare job ID. With `--last`, they select the latest job recorded locally for the detected session. A later launch in the same session changes the selection.
+
+Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all sessions on this client. `kill --last` refuses to run. Supply a job ID instead. `fleet jobs --mine` filters by session when available and by caller otherwise.
 
 ## 3. Host Selection
 
@@ -104,7 +110,7 @@ fleet wait --last --timeout 600 --json        # blocks until the job ends
 - Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
 - `"stage"` names the step that failed. `"run"`: your command failed. `"setup"`: the profile `setup` command failed and your command did not start. `"validate"`, `"select"`, `"sync"`, `"launch"`, `"watch"`, `"pull"`: `fleet` or the connection failed (`"ok": false` with `"error"`), and the code under test did not produce this result. Do not change the code because of such a failure; fix the cause or run again. A failed `rsync` also adds `"rsync_exit"`.
 - After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
-- Exit code `255` with `"status": "disconnected"`: the connection dropped and the job state is unknown. Call `fleet wait <job_id>`.
+- Exit code `255` with `"status": "disconnected"` means the connection dropped and the job state is unknown. Call `fleet wait <host> <job_id>`.
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
@@ -114,7 +120,7 @@ fleet wait --last --timeout 600 --json        # blocks until the job ends
 
 ## 5. Project Profile (`.fleet.json`)
 
-A project can keep its defaults in `.fleet.json` at the repository root. `fleet run` applies them; command-line flags win.
+`fleet run` reads `.fleet.json` in the sync directory or the current directory, then checks the repository root if needed. This also applies to `--ref`, which uses the local profile even when copying an older commit. Use `--no-profile` to ignore the file.
 
 ```json
 {
@@ -129,16 +135,18 @@ A project can keep its defaults in `.fleet.json` at the repository root. `fleet 
 }
 ```
 
+- With `--host auto`, each `--need` adds a capability to the profile's `need` list. The worker must satisfy all of them. The larger of `--min-ram-gb` and `min_ram_gb` sets the RAM requirement.
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
-- `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it; `--timeout 0` removes the limit.
-- `--no-profile` ignores the file.
+- `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
 
-## 6. Artifacts, Secrets, Dev Stands
+## 6. Artifacts and sensitive files
 
-1. **Artifacts:** write reports, screenshots, or dumps into `$FLEET_OUT`. Get them with `--pull` on a foreground run, or with `fleet pull --last` later. Existing local files that differ are kept unless you pass `--overwrite`.
-2. **Secrets:** `.env` files are never copied by default. Set `"sync": {"include_env": true}` in `.fleet.json` only for a trusted worker when the task cannot start without them.
-3. **Persistent dev stands:** if a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutagen or dev-stand commands, follow it and wrap long runs in `fleet run`.
+1. Write reports, screenshots, or dumps into `$FLEET_OUT`. Retrieve them with `--pull` on a foreground run or with `fleet pull <host> <job_id>` later. Existing local files that differ are kept unless you pass `--overwrite`.
+2. Transfer environment files only when the job requires them. Select a trusted worker explicitly with `--host`. For `fleet run --sync`, `sync.include_env` must be a JSON boolean. Omitting it or setting it to `false` excludes all `.env*` files. Strings such as `"false"` fail validation.
+3. Setting `sync.include_env` to `true` or passing `--include-env` to standalone `fleet sync` permits `.env` and `.env.*` files such as `.env.local`. Other exclusions still apply, including `.envrc`, `.env-dev`, and key files. Review the file list with `--dry-run` before transfer. Standalone `fleet sync --no-default-excludes` disables the entire default filter.
+
+If a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutagen or development environment commands, follow it and wrap long runs in `fleet run`.
 
 ## 7. Hygiene & Diagnostics
 
