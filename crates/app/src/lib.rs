@@ -34,8 +34,7 @@ pub fn run() {
 
     let app = gpui_kit::application().with_assets(FleetAssets);
     let handles: Rc<RefCell<WindowHandles>> = Rc::new(RefCell::new(WindowHandles::default()));
-    let controller_slot: Rc<RefCell<Option<Entity<FleetController>>>> =
-        Rc::new(RefCell::new(None));
+    let controller_slot: Rc<RefCell<Option<Entity<FleetController>>>> = Rc::new(RefCell::new(None));
 
     let ctrl_reopen = controller_slot.clone();
     let handles_reopen = handles.clone();
@@ -56,6 +55,17 @@ pub fn run() {
 
         let controller = cx.new(|_| FleetController::new(runtime.clone(), status_bar));
         *controller_slot.borrow_mut() = Some(controller.clone());
+
+        let windows = handles.clone();
+        let ctrl_closed = controller.clone();
+        cx.on_window_closed(move |cx, id| {
+            let mut windows = windows.borrow_mut();
+            if windows.main.is_some_and(|handle| handle.window_id() == id) {
+                windows.main = None;
+                ctrl_closed.update(cx, |ctrl, cx| ctrl.set_main_window_open(false, cx));
+            }
+        })
+        .detach();
 
         let init_lang = controller.read(cx).language;
         install_menus(init_lang, cx);
@@ -135,9 +145,16 @@ fn install_menus(lang: Language, cx: &mut App) {
         Menu {
             name: "Fleet".into(),
             items: vec![
-                MenuItem::action(L10n::pick(lang, "Открыть Fleet", "Open Fleet"), OpenMainWindow),
                 MenuItem::action(
-                    L10n::pick(lang, "Сменить тему (Авто/Светлая/Тёмная)", "Switch Theme (Auto/Light/Dark)"),
+                    L10n::pick(lang, "Открыть Fleet", "Open Fleet"),
+                    OpenMainWindow,
+                ),
+                MenuItem::action(
+                    L10n::pick(
+                        lang,
+                        "Сменить тему (Авто/Светлая/Тёмная)",
+                        "Switch Theme (Auto/Light/Dark)",
+                    ),
                     CycleTheme,
                 ),
                 MenuItem::action(
@@ -152,9 +169,16 @@ fn install_menus(lang: Language, cx: &mut App) {
         Menu {
             name: L10n::pick(lang, "Действия", "Actions").into(),
             items: vec![
-                MenuItem::action(L10n::pick(lang, "Обновить сейчас", "Refresh Now"), RefreshNow),
                 MenuItem::action(
-                    L10n::pick(lang, "Пауза / Автообновление", "Pause / Resume Auto Refresh"),
+                    L10n::pick(lang, "Обновить сейчас", "Refresh Now"),
+                    RefreshNow,
+                ),
+                MenuItem::action(
+                    L10n::pick(
+                        lang,
+                        "Пауза / Автообновление",
+                        "Pause / Resume Auto Refresh",
+                    ),
                     ToggleAutoRefresh,
                 ),
                 MenuItem::separator(),
@@ -212,6 +236,7 @@ fn open_or_focus_main_window(
         cx.new(|cx| MainWindowView::new(ctrl, window, cx))
     }) {
         handles.borrow_mut().main = Some(handle);
+        controller.update(cx, |ctrl, cx| ctrl.set_main_window_open(true, cx));
     }
 }
 
@@ -221,7 +246,8 @@ fn toggle_menu_bar_popover(
     handles: &Rc<RefCell<WindowHandles>>,
     cx: &mut App,
 ) {
-    if let Some(handle) = handles.borrow_mut().popover.take() {
+    let current = handles.borrow_mut().popover.take();
+    if let Some(handle) = current {
         let was_open = handle
             .update(cx, |_, window, _| {
                 window.remove_window();

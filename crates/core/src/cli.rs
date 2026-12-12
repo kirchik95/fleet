@@ -1,13 +1,15 @@
 use crate::hosts_config::{
     HostProbeInfo, NEW_HOST_PROBE_SCRIPT, parse_new_host_probe, validate_ssh_target,
 };
-use crate::models::{CleanAuditResponse, FleetStatusResponse, HistoryJob};
+use crate::models::{
+    CleanAuditResponse, FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue,
+};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
@@ -135,8 +137,12 @@ pub struct StatusSnapshot {
 impl StatusSnapshot {
     /// Finished jobs of all hosts, newest first.
     pub fn history(&self) -> Vec<HistoryJob> {
+        Self::history_from(&self.response.hosts)
+    }
+
+    pub fn history_from(hosts: &[HostStatus]) -> Vec<HistoryJob> {
         let mut flat: Vec<HistoryJob> = Vec::new();
-        for host in &self.response.hosts {
+        for host in hosts {
             for job in &host.history {
                 let mut job = job.clone();
                 if job.host.is_empty() {
@@ -156,6 +162,107 @@ pub struct FleetClient {
     enriched_path: String,
     /// Extra variables for every `fleet` call. Contract tests use them to point at fake workers.
     extra_env: Vec<(String, String)>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum StatusLine {
+    Host {
+        index: usize,
+        host: Box<HostStatus>,
+    },
+    Done {
+        ok: bool,
+        count: usize,
+        timestamp: i64,
+    },
+}
+
+/// Publish host rows immediately. Only a complete, validated stream may remove missing hosts.
+async fn read_status_rows(
+    input: impl AsyncRead + Unpin,
+    tx: mpsc::Sender<(usize, HostStatus)>,
+) -> Result<()> {
+    let mut lines = BufReader::new(input).lines();
+    let mut indices = std::collections::BTreeSet::new();
+    let mut names = std::collections::HashSet::new();
+    let mut finished = false;
+    while let Some(line) = lines.next_line().await? {
+        if finished {
+            bail!("Unexpected output after status completion");
+        }
+        let row: StatusLine = serde_json::from_str(&line).with_context(|| {
+            // CLI validation errors are written as one JSON object, not as status rows.
+            let error = serde_json::from_str::<serde_json::Value>(&line)
+                .ok()
+                .and_then(|value| value.get("error")?.as_str().map(str::to_owned));
+            error.unwrap_or_else(|| "Invalid status row".to_string())
+        })?;
+        match row {
+            StatusLine::Host { index, host } => {
+                if host.name.trim().is_empty()
+                    || !indices.insert(index)
+                    || !names.insert(host.name.clone())
+                {
+                    bail!("Invalid or duplicate status host at index {index}");
+                }
+                tx.send((index, *host))
+                    .await
+                    .context("Status receiver closed")?;
+            }
+            StatusLine::Done {
+                ok,
+                count,
+                timestamp,
+            } => {
+                if !ok
+                    || timestamp < 0
+                    || count != indices.len()
+                    || indices.last().is_some_and(|&last| last >= count)
+                {
+                    bail!("Incomplete status poll");
+                }
+                finished = true;
+            }
+        }
+    }
+    if !finished {
+        bail!("Status stream ended before completion");
+    }
+    Ok(())
+}
+
+/// Log followers own a local process group containing only the CLI and its SSH reader.
+/// The remote job runs separately. Closing the reader must never cancel that job.
+struct LogFollower(tokio::process::Child);
+
+impl LogFollower {
+    fn spawn(cmd: &mut Command) -> Result<Self> {
+        #[cfg(unix)]
+        cmd.process_group(0);
+        cmd.kill_on_drop(true)
+            .spawn()
+            .map(Self)
+            .context("Failed to start log reader")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for LogFollower {
+    fn drop(&mut self) {
+        // Child::id becomes None after wait. Until wait the PID remains reserved.
+        if let Some(pid) = self
+            .0
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|&id| id > 1)
+        {
+            // SAFETY: process_group(0) made this child the leader of its own group.
+            unsafe {
+                libc::killpg(pid, libc::SIGTERM);
+            }
+        }
+    }
 }
 
 /// Arguments of `fleet status` for the main window. Contract tests run the same list.
@@ -254,6 +361,41 @@ impl FleetClient {
         })
     }
 
+    /// Deliver individual hosts before the slowest worker finishes.
+    pub async fn stream_status(
+        &self,
+        no_rex: bool,
+        tx: mpsc::Sender<(usize, HostStatus)>,
+    ) -> Result<u64> {
+        let start = Instant::now();
+        let mut child = self
+            .fleet_cmd()
+            .args(status_args(no_rex))
+            .arg("--stream")
+            .kill_on_drop(true)
+            .spawn()
+            .context("Failed to start fleet status")?;
+        let stdout = child.stdout.take().context("Missing status output")?;
+        // Drain stderr concurrently so diagnostic output cannot block stdout.
+        let (rows, output) = tokio::time::timeout(Duration::from_secs(30), async move {
+            tokio::join!(read_status_rows(stdout, tx), child.wait_with_output())
+        })
+        .await
+        .context("Fleet status timed out")?;
+        let output = output?;
+        if !output.status.success() && !output.stderr.is_empty() {
+            bail!(
+                "fleet status failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        rows?;
+        if !output.status.success() {
+            bail!("fleet status failed: {}", output.status);
+        }
+        Ok(start.elapsed().as_millis() as u64)
+    }
+
     /// Follow a job log with `fleet logs -f`: sends the last `lines` lines, then new output
     /// until the job ends. Returns when the job ends, the stream breaks, or `tx` is closed.
     pub async fn stream_logs(
@@ -266,9 +408,9 @@ impl FleetClient {
         let mut cmd = self.fleet_cmd();
         cmd.args(["logs", host, job_id, "-n", &lines.to_string(), "-f"]);
         cmd.stderr(Stdio::null());
-        cmd.kill_on_drop(true);
-        let mut child = cmd.spawn().context("Failed to start `fleet logs -f`")?;
+        let mut child = LogFollower::spawn(&mut cmd)?;
         let mut stdout = child
+            .0
             .stdout
             .take()
             .context("`fleet logs -f` has no stdout")?;
@@ -298,7 +440,7 @@ impl FleetClient {
                 .send(String::from_utf8_lossy(&pending).into_owned())
                 .await;
         }
-        let _ = child.wait().await;
+        let _ = child.0.wait().await;
         Ok(())
     }
 
@@ -306,6 +448,7 @@ impl FleetClient {
         let out = self
             .fleet_cmd()
             .args(["logs", host, job_id, "-n", &lines.to_string()])
+            .kill_on_drop(true)
             .output()
             .await
             .context("Failed to execute `fleet logs`")?;
@@ -318,9 +461,18 @@ impl FleetClient {
     }
 
     pub async fn fetch_clean_audit(&self) -> Result<CleanAuditResponse> {
+        self.audit(&CLEAN_AUDIT_ARGS).await
+    }
+
+    pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
+        let audit = self.audit(&["clean", "--json", "--mutagen-only"]).await?;
+        Ok(audit.mutagen_issues)
+    }
+
+    async fn audit(&self, args: &[&str]) -> Result<CleanAuditResponse> {
         let out = self
             .fleet_cmd()
-            .args(CLEAN_AUDIT_ARGS)
+            .args(args)
             .output()
             .await
             .context("Failed to execute `fleet clean --json`")?;
@@ -331,6 +483,9 @@ impl FleetClient {
         }
         let parsed: CleanAuditResponse =
             serde_json::from_slice(&out.stdout).context("Invalid JSON from `fleet clean`")?;
+        if !parsed.ok {
+            bail!("fleet clean returned an unsuccessful audit");
+        }
         Ok(parsed)
     }
 
@@ -618,6 +773,58 @@ mod tests {
         let mut invalid = vec![b'a', 0xff, b'b'];
         assert_eq!(take_utf8_prefix(&mut invalid), "a\u{fffd}b");
         assert!(invalid.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_a_quiet_follower_closes_its_descendants_pipes() {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 10 & echo ready; wait"])
+            .stdout(Stdio::piped());
+        let mut follower = LogFollower::spawn(&mut cmd).unwrap();
+        let mut pipe = BufReader::new(follower.0.stdout.take().unwrap()).lines();
+        assert_eq!(pipe.next_line().await.unwrap().as_deref(), Some("ready"));
+        drop(follower);
+        let eof = tokio::time::timeout(Duration::from_secs(2), pipe.next_line()).await;
+        assert!(
+            eof.expect("quiet reader survived cancellation")
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn streamed_status_preserves_arrival_order_and_index() {
+        let lines = br#"{"type":"host","index":1,"host":{"name":"fast"}}
+{"type":"host","index":0,"host":{"name":"slow"}}
+{"type":"done","ok":true,"timestamp":123,"count":2}
+"#;
+        let (tx, mut rx) = mpsc::channel(2);
+        read_status_rows(&lines[..], tx).await.unwrap();
+        let (index, first) = rx.recv().await.unwrap();
+        assert_eq!((index, first.name.as_str()), (1, "fast"));
+        assert_eq!(rx.recv().await.unwrap().0, 0);
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn incomplete_or_ambiguous_status_cannot_commit() {
+        let row = r#"{"type":"host","index":0,"host":{"name":"worker"}}"#;
+        let done = r#"{"type":"done","ok":true,"timestamp":123,"count":1}"#;
+        for data in [
+            row.to_string(),
+            done.to_string(),
+            format!("{row}\n{row}\n{done}"),
+            format!("{row}\n{done}\n{row}"),
+            format!("{}\n{done}", row.replace('0', "1")),
+            format!("{row}\n{}", done.replace("true", "false")),
+        ] {
+            let (tx, _rx) = mpsc::channel(4);
+            assert!(
+                read_status_rows(data.as_bytes(), tx).await.is_err(),
+                "{data}"
+            );
+        }
     }
 
     #[test]
