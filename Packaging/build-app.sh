@@ -4,7 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# The Rust pilot lives alongside the previous Next preview and the working Fleet.
+# A release never replaces either the installed app or the previous Next preview.
+case "${1:-}" in
+  "") DEST="$ROOT/dist/native" ;;
+  --release) DEST="$ROOT/dist/release" ;;
+  *) echo "Usage: $0 [--release]" >&2; exit 2 ;;
+esac
+if [ "$#" -gt 1 ]; then echo "Usage: $0 [--release]" >&2; exit 2; fi
+
 BINARY="${FLEET_APP_BINARY:-}"
 if [ -z "$BINARY" ]; then
   cargo build --locked --release -p fleet-app -p fleet-next-rs
@@ -20,7 +27,6 @@ done
 
 mkdir -p "$ROOT/dist"
 STAGE="$(mktemp -d "$ROOT/dist/.next.XXXXXX")"
-DEST="$ROOT/dist/native"
 APP_DIR="$STAGE/new/Fleet Next.app"
 CLI="$STAGE/new/fleet-next-rs"
 RES="$APP_DIR/Contents/Resources"
@@ -39,6 +45,21 @@ for item in "$RES/cli/fleet-next" "$CLI" "$APP_DIR"; do
   codesign --force --sign - "$item"
   codesign --verify --strict "$item"
 done
+codesign --verify --deep --strict "$APP_DIR"
+
+# Exercise the exact signed files before publishing. Use a disposable HOME and
+# no external tools, so an installed Fleet or Python cannot mask missing resources.
+mkdir -p "$STAGE/home"
+HOME="$STAGE/home" PATH=/nonexistent "$APP_DIR/Contents/MacOS/FleetNext" --check-next
+HOME="$STAGE/home" PATH=/nonexistent "$CLI" hosts --json >/dev/null
+HOME="$STAGE/home" PATH=/nonexistent "$RES/cli/fleet-next" hosts --json >/dev/null
+if HOME="$STAGE/home" PATH=/nonexistent "$RES/cli/fleet-next" \
+    --config "$STAGE/home/.config/fleet-next/hosts.json" hosts --json >/dev/null 2>&1; then
+  echo "Packaged simulator unexpectedly accepted an external catalog" >&2
+  exit 1
+fi
+rm -f "$STAGE/home/.config/fleet-next/hosts.json"
+rmdir "$STAGE/home/.config/fleet-next" "$STAGE/home/.config" "$STAGE/home"
 
 # Stage both executables before swapping a previous Rust pilot. Leave a local rollback copy.
 if [ -e "$DEST" ]; then
