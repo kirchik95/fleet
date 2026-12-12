@@ -1,5 +1,7 @@
 # Fleet Next
 
+> Этот отчёт описывает предыдущую сборку. Для нового CLI и окна см. [Fleet Next на Rust](RUST-CLI.md).
+
 Fleet Next работает параллельно с Fleet. Это локальная отладочная сборка для Mac с процессором Apple Silicon.
 Ветка `refactor/fleet-next` содержит исходную версию с локальными правками под меткой `next-baseline`.
 
