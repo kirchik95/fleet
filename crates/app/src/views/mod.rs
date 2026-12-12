@@ -1,4 +1,5 @@
 pub mod clean_sheet;
+mod controls;
 pub mod hosts_sheet;
 pub mod main_window;
 pub mod menu_bar_popover;
@@ -25,16 +26,19 @@ pub fn host_icon_path(host: &HostStatus) -> &'static str {
     }
 }
 
-pub fn render_host_icon_box(host: &HostStatus, size_px: f32, icon_px: f32, theme: &FleetTheme) -> Div {
+pub fn render_host_icon_box(
+    host: &HostStatus,
+    size_px: f32,
+    icon_px: f32,
+    theme: &FleetTheme,
+) -> Div {
     let (bg, border, stroke) = match host.state {
         HostState::Exclusive => (theme.orange.bg, theme.orange.border, theme.orange.fg),
         HostState::Busy => (theme.amber.bg, theme.amber.border, theme.amber.fg),
         HostState::Light => (theme.blue.bg, theme.blue.border, theme.blue.fg),
-        HostState::Idle | HostState::Offline => (
-            theme.icon_box_bg,
-            theme.icon_box_border,
-            theme.icon_neutral,
-        ),
+        HostState::Idle | HostState::Offline => {
+            (theme.icon_box_bg, theme.icon_box_border, theme.icon_neutral)
+        }
     };
 
     div()
