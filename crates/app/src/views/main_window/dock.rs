@@ -95,7 +95,7 @@ impl MainWindowView {
                                 })
                                 .child(
                                     div()
-                                        .w(px(38.0))
+                                        .min_w(px(48.0))
                                         .flex_shrink_0()
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
@@ -107,15 +107,7 @@ impl MainWindowView {
                                         })
                                         .child(format!("rc={}", j.exit_code)),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(56.0))
-                                        .flex_shrink_0()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .child(j.host.clone()),
-                                )
+                                .child(crate::views::host_column(&j.host, theme))
                                 .child(
                                     div()
                                         .flex_1()

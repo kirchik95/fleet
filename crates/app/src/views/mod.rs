@@ -13,6 +13,17 @@ use gpui_kit::*;
 pub use main_window::MainWindowView;
 pub use menu_bar_popover::MenuBarPopoverView;
 
+fn host_column(name: &str, theme: &FleetTheme) -> Div {
+    // Keep common machine names on one line. Longer names must stay fully visible.
+    div()
+        .w(px(96.0))
+        .flex_shrink_0()
+        .font_family(crate::theme::MONO_FONT)
+        .text_size(px(11.0))
+        .text_color(theme.text_muted)
+        .child(name.to_owned())
+}
+
 pub fn host_icon_path(host: &HostStatus) -> &'static str {
     if host.is_linux_tower() {
         icons::PC_TOWER

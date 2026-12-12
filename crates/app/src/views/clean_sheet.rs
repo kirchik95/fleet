@@ -252,15 +252,7 @@ fn containers(
                                     )
                                 }),
                         )
-                        .child(
-                            div()
-                                .w(px(56.0))
-                                .flex_shrink_0()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child(item.host.clone()),
-                        )
+                        .child(super::host_column(&item.host, theme))
                         .child(
                             div()
                                 .flex_1()
