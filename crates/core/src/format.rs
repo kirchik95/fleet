@@ -104,7 +104,7 @@ pub fn pick_auto_host_preview_for(
     prefer_fast_single: bool,
     exclusive: bool,
 ) -> Option<&HostStatus> {
-    let mut best: Option<(f64, &'a HostStatus)> = None;
+    let mut best: Option<(f64, &HostStatus)> = None;
     for h in hosts {
         let max_jobs = h.effective_max_jobs() as usize;
         if !h.reachable

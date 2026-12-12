@@ -1,5 +1,5 @@
 use crate::hosts_config::{
-    HostProbeInfo, NEW_HOST_PROBE_SCRIPT, parse_new_host_probe, validate_ssh_target,
+    HostProbeInfo, parse_new_host_probe, validate_ssh_target,
 };
 use crate::models::{CleanAuditResponse, FleetStatusResponse, HistoryJob};
 use anyhow::{Context, Result, bail};
@@ -23,54 +23,7 @@ pub struct RunTaskRequest {
     pub sync_local_dir: Option<String>,
 }
 
-impl RunTaskRequest {
-    fn sync_dir(&self) -> Option<&str> {
-        self.sync_local_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    }
-
-    /// Human-readable CLI preview shown inside the Run Task Sheet.
-    pub fn cli_preview(&self) -> String {
-        let mut parts = Vec::new();
-        let cwd = self.cwd.trim();
-        let sync_dir = self.sync_dir();
-        // With an explicit remote dir the tree is synced into it first; otherwise
-        // `fleet run --sync` picks the host, copies the tree, and runs inside the copy.
-        let sync_into_cwd = sync_dir.is_some() && !cwd.is_empty();
-        if let (Some(dir), true) = (sync_dir, sync_into_cwd) {
-            parts.push(format!("fleet sync {dir} {}:{cwd} &&", self.host));
-        }
-        parts.push("fleet run".to_string());
-        parts.push(format!("--host {}", self.host));
-        if let (Some(dir), false) = (sync_dir, sync_into_cwd) {
-            parts.push(format!("--sync {dir}"));
-        }
-        if self.host == "auto" && self.fast_single {
-            parts.push("--fast-single".to_string());
-        }
-        if self.bg {
-            parts.push("--bg".to_string());
-        }
-        if self.exclusive {
-            parts.push("--exclusive".to_string());
-        }
-        if !self.label.trim().is_empty() {
-            parts.push(format!("--label {}", self.label.trim()));
-        }
-        if !cwd.is_empty() {
-            parts.push(format!("--cwd {cwd}"));
-        }
-        let cmd_text = if self.cmd.trim().is_empty() {
-            "<command>"
-        } else {
-            self.cmd.trim()
-        };
-        parts.push(format!("-- '{cmd_text}'"));
-        parts.join(" ")
-    }
-}
+mod launch;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunTaskResponse {
@@ -174,36 +127,9 @@ const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
 
 impl FleetClient {
     pub fn discover() -> Self {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let mut candidates = Vec::new();
-        if !home.is_empty() {
-            candidates.push(PathBuf::from(&home).join(".local/bin/fleet"));
-            candidates.push(PathBuf::from(&home).join(".agents/skills/remote-hosts/scripts/fleet"));
-        }
-        candidates.push(PathBuf::from("/opt/homebrew/bin/fleet"));
-        candidates.push(PathBuf::from("/usr/local/bin/fleet"));
-        let fleet_bin = candidates
-            .into_iter()
-            .find(|p| p.exists())
-            .unwrap_or_else(|| PathBuf::from("fleet"));
-
-        let existing_path = std::env::var("PATH").unwrap_or_default();
-        let enriched_path = if !home.is_empty() {
-            let rex_dir = format!(
-                "{home}/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
-            );
-            format!(
-                "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{rex_dir}:/usr/bin:/bin:/usr/sbin:/sbin:{existing_path}"
-            )
-        } else {
-            format!(
-                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{existing_path}"
-            )
-        };
-
         Self {
-            fleet_bin,
-            enriched_path,
+            fleet_bin: crate::next::next_cli(),
+            enriched_path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into(),
             extra_env: Vec::new(),
         }
     }
@@ -211,17 +137,8 @@ impl FleetClient {
     fn fleet_cmd(&self) -> Command {
         let mut cmd = Command::new(&self.fleet_bin);
         cmd.env("PATH", &self.enriched_path);
-        cmd.env("FLEET_CALLER", "fleet-app");
+        cmd.env("FLEET_CALLER", "fleet-next");
         cmd.envs(self.extra_env.iter().map(|(k, v)| (k, v)));
-        cmd.stdin(Stdio::null());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-        cmd
-    }
-
-    fn tool_cmd(&self, bin: &str) -> Command {
-        let mut cmd = Command::new(bin);
-        cmd.env("PATH", &self.enriched_path);
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -357,212 +274,24 @@ impl FleetClient {
         Ok(())
     }
 
-    /// Removes the named containers and returns how many were requested.
-    pub async fn remove_containers(&self, host_ssh: &str, names: &[String]) -> Result<usize> {
-        if names.is_empty() {
-            return Ok(0);
-        }
-        let quoted: Vec<String> = names.iter().map(|n| shell_quote(n)).collect();
-        let remote_cmd = format!(
-            "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\"; docker rm -f {}",
-            quoted.join(" ")
-        );
-        let out = self
-            .tool_cmd("ssh")
-            .args([
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=5",
-                host_ssh,
-                &remote_cmd,
-            ])
-            .output()
-            .await
-            .context("Failed to execute remote docker rm -f")?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("docker rm -f ({host_ssh}) failed: {}", err.trim());
-        }
-        Ok(names.len())
-    }
-
-    pub async fn run_task(&self, req: &RunTaskRequest) -> Result<RunTaskResponse> {
-        let label = req.label.trim();
-        let cmd_str = req.cmd.trim();
-        if cmd_str.is_empty() {
-            bail!("command is empty");
-        }
-
-        let mut target_host = req.host.trim().to_string();
-        let effective_cwd = req.cwd.trim().to_string();
-        let mut sync_in_run: Option<String> = None;
-
-        if let Some(local_dir) = req.sync_dir() {
-            if effective_cwd.is_empty() {
-                // One call: fleet picks the host (preferring a warm copy), syncs, and runs inside it.
-                sync_in_run = Some(local_dir.to_string());
-            } else {
-                // Explicit remote dir: sync into it, then run there.
-                if target_host == "auto" {
-                    let mut pick_args = vec!["pick", "--json"];
-                    if req.fast_single {
-                        pick_args.push("--fast-single");
-                    }
-                    let pick_out = self
-                        .fleet_cmd()
-                        .args(&pick_args)
-                        .output()
-                        .await
-                        .context("Failed to execute `fleet pick` before sync")?;
-                    let picked: PickResponse =
-                        serde_json::from_slice(&pick_out.stdout).unwrap_or_default();
-                    if !pick_out.status.success() || !picked.ok || picked.host.is_empty() {
-                        let msg = picked.error.filter(|s| !s.is_empty()).unwrap_or_else(|| {
-                            String::from_utf8_lossy(&pick_out.stderr).trim().to_string()
-                        });
-                        bail!("fleet pick failed: {msg}");
-                    }
-                    target_host = picked.host;
-                }
-                let target = format!("{target_host}:{effective_cwd}");
-                let sync_out = self
-                    .fleet_cmd()
-                    .args(["sync", local_dir, &target, "--json"])
-                    .output()
-                    .await
-                    .context("Failed to execute `fleet sync`")?;
-                let sync_parsed: SyncResponse =
-                    serde_json::from_slice(&sync_out.stdout).unwrap_or_default();
-                if !sync_out.status.success() || !sync_parsed.ok {
-                    let msg = sync_parsed
-                        .error
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| {
-                            let err = String::from_utf8_lossy(&sync_out.stderr);
-                            if !err.trim().is_empty() {
-                                err.trim().to_string()
-                            } else {
-                                String::from_utf8_lossy(&sync_out.stdout).trim().to_string()
-                            }
-                        });
-                    bail!("fleet sync failed: {msg}");
-                }
-            }
-        }
-
-        let mut args = vec![
-            "run".to_string(),
-            "--host".to_string(),
-            target_host.clone(),
-            "--caller".to_string(),
-            "fleet-app".to_string(),
-            "--bg".to_string(),
-            "--json".to_string(),
-        ];
-        if !label.is_empty() {
-            args.push("--label".to_string());
-            args.push(label.to_string());
-        }
-        if let Some(dir) = sync_in_run {
-            args.push("--sync".to_string());
-            args.push(dir);
-        }
-        if !req.bg {
-            // Even when Rex bg toggle is off, run detached via nohup so GUI never freezes
-            args.push("--no-rex".to_string());
-        }
-        if req.exclusive {
-            args.push("--exclusive".to_string());
-        }
-        if target_host == "auto" && req.fast_single {
-            args.push("--fast-single".to_string());
-        }
-        if !effective_cwd.is_empty() {
-            args.push("--cwd".to_string());
-            args.push(effective_cwd);
-        }
-        args.push("--".to_string());
-        args.push(cmd_str.to_string());
-
-        let out = self
-            .fleet_cmd()
-            .args(&args)
-            .output()
-            .await
-            .context("Failed to execute `fleet run`")?;
-
-        let parsed: RunTaskResponse =
-            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| RunTaskResponse {
-                ok: out.status.success(),
-                error: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
-                ..Default::default()
-            });
-        if !out.status.success() || !parsed.ok {
-            let msg = parsed
-                .error
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).trim().to_string());
-            bail!("fleet run failed: {msg}");
-        }
-        Ok(parsed)
-    }
-
+    // No external tool invocation from the simulation, including the Add Host dialog.
     pub async fn probe_new_host(&self, ssh_target: &str) -> Result<HostProbeInfo> {
         let target = ssh_target.trim();
         validate_ssh_target(target)?;
-
-        let remote_cmd = format!("sh -c {}", shell_quote(NEW_HOST_PROBE_SCRIPT));
-        let mut cmd = self.tool_cmd("ssh");
-        cmd.kill_on_drop(true);
-        cmd.args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=5",
-            "--",
-            target,
-            &remote_cmd,
-        ]);
-
-        let out = tokio::time::timeout(Duration::from_secs(9), cmd.output())
-            .await
-            .map_err(|_| anyhow::anyhow!("SSH probe timed out after 9s ({target})"))?
-            .with_context(|| format!("Failed to execute ssh probe for {target}"))?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            let detail = if err.is_empty() {
-                format!("exit code {}", out.status.code().unwrap_or(-1))
-            } else {
-                err
-            };
-            bail!("SSH failed ({target}): {detail}");
-        }
-
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        parse_new_host_probe(&stdout)
-    }
-
-    pub async fn inspect_mutagen(&self, session_name: &str) -> Result<String> {
-        let out = self
-            .tool_cmd("mutagen")
-            .args(["sync", "list", "-l", session_name])
-            .output()
-            .await
-            .context("Failed to execute `mutagen sync list -l`")?;
-        let text = String::from_utf8_lossy(&out.stdout).to_string();
-        if text.trim().is_empty() {
-            Ok(String::from_utf8_lossy(&out.stderr).to_string())
+        if target == "demo-offline" { bail!("Simulated unreachable worker"); }
+        let (os, arch, cpu, docker) = if target == "demo-mac" {
+            ("Darwin", "arm64", "Apple M4", "")
         } else {
-            Ok(text)
-        }
+            ("Linux", "x86_64", "Demo CPU", "native")
+        };
+        parse_new_host_probe(&format!(
+            "OS={os}\nARCH={arch}\nCORES=10\nMEM_BYTES=17179869184\nCPU={cpu}\nDOCKER={docker}\nRSYNC=1\n"
+        ))
     }
-}
 
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
+    pub async fn inspect_mutagen(&self, _session_name: &str) -> Result<String> {
+        Ok("Fleet Next · simulation".into())
+    }
 }
 
 #[cfg(test)]
@@ -585,7 +314,7 @@ mod tests {
     #[test]
     fn cli_preview_uses_run_sync_when_no_remote_dir_is_given() {
         let preview = request("", Some("/path/to/my-repo")).cli_preview();
-        assert!(preview.starts_with("fleet run --host auto --sync /path/to/my-repo"));
+        assert!(preview.starts_with("fleet-next run --host auto --sync /path/to/my-repo"));
         assert!(!preview.contains("fleet sync"));
         assert!(!preview.contains("--cwd"));
     }
@@ -593,9 +322,21 @@ mod tests {
     #[test]
     fn cli_preview_syncs_into_explicit_remote_dir() {
         let preview = request("~/work/app", Some("/path/to/my-repo")).cli_preview();
-        assert!(preview.starts_with("fleet sync /path/to/my-repo auto:~/work/app && fleet run"));
-        assert!(preview.contains("--cwd ~/work/app"));
+        assert!(preview.starts_with("fleet-next pick --json --fast-single"));
+        assert!(preview.contains("fleet-next sync /path/to/my-repo '<selected-host>:~/work/app'"));
+        assert!(preview.contains("fleet-next run --host '<selected-host>'"));
+        assert!(preview.contains("--cwd '~/work/app'"));
         assert!(!preview.contains("--sync "));
+    }
+
+    #[test]
+    fn preview_without_rex_still_runs_detached() {
+        let mut req = request("", None);
+        req.bg = false;
+        req.label = "two words".into();
+        let preview = req.cli_preview();
+        assert!(preview.contains("--bg --json --no-rex"));
+        assert!(preview.contains("--label 'two words'"));
     }
 
     #[test]

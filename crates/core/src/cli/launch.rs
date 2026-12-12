@@ -1,0 +1,199 @@
+use super::{FleetClient, PickResponse, RunTaskRequest, RunTaskResponse, SyncResponse};
+use anyhow::{Context, Result, bail};
+use serde::de::DeserializeOwned;
+
+const CHOSEN_HOST: &str = "<selected-host>";
+
+/// The preview and execution share the same argument vectors. A separate pick is
+/// needed only when sync has an explicit destination outside the default worktree.
+struct LaunchPlan {
+    pick: Option<Vec<String>>,
+    sync: Option<Vec<String>>,
+    run: Vec<String>,
+}
+
+impl LaunchPlan {
+    fn build(req: &RunTaskRequest, resolved: Option<&str>) -> Self {
+        let cwd = req.cwd.trim();
+        let local = req
+            .sync_local_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        let target = local.filter(|_| !cwd.is_empty());
+        let auto = req.host.trim() == "auto";
+        let needs_pick = auto && target.is_some();
+        let host = if needs_pick {
+            resolved.unwrap_or(CHOSEN_HOST)
+        } else {
+            req.host.trim()
+        };
+        let pick = needs_pick.then(|| {
+            let mut args = vec!["pick".into(), "--json".into()];
+            if req.fast_single {
+                args.push("--fast-single".into());
+            }
+            args
+        });
+        let sync = target.map(|dir| {
+            vec![
+                "sync".into(),
+                dir.into(),
+                format!("{host}:{cwd}"),
+                "--json".into(),
+            ]
+        });
+        let mut run = vec!["run".into(), "--host".into(), host.to_owned()];
+        if let Some(dir) = local.filter(|_| cwd.is_empty()) {
+            run.extend(["--sync".into(), dir.into()]);
+        }
+        run.extend([
+            "--caller".into(),
+            "fleet-next".into(),
+            "--bg".into(),
+            "--json".into(),
+        ]);
+        if !req.bg {
+            run.push("--no-rex".into());
+        }
+        if req.exclusive {
+            run.push("--exclusive".into());
+        }
+        if host == "auto" && req.fast_single {
+            run.push("--fast-single".into());
+        }
+        if !req.label.trim().is_empty() {
+            run.extend(["--label".into(), req.label.trim().into()]);
+        }
+        if !cwd.is_empty() {
+            run.extend(["--cwd".into(), cwd.into()]);
+        }
+        run.extend(["--".into(), req.cmd.trim().into()]);
+        Self { pick, sync, run }
+    }
+}
+
+fn display_arg(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:/".contains(&c))
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+impl RunTaskRequest {
+    pub fn cli_preview(&self) -> String {
+        let mut plan = LaunchPlan::build(self, None);
+        if self.cmd.trim().is_empty() {
+            *plan.run.last_mut().unwrap() = "<command>".into();
+        }
+        plan.pick
+            .iter()
+            .chain(plan.sync.iter())
+            .chain([&plan.run])
+            .map(|args| {
+                let text = args
+                    .iter()
+                    .map(|arg| display_arg(arg))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                format!("fleet-next {text}")
+            })
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
+}
+
+impl FleetClient {
+    async fn request_json<T: DeserializeOwned>(&self, args: &[String]) -> Result<T> {
+        let action = &args[0];
+        let out = self
+            .fleet_cmd()
+            .args(args)
+            .output()
+            .await
+            .with_context(|| format!("Cannot start fleet {action}"))?;
+        if !out.status.success() {
+            let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
+            let detail = String::from_utf8_lossy(&out.stderr);
+            let msg = json
+                .as_ref()
+                .and_then(|v| v["error"].as_str())
+                .unwrap_or(detail.trim());
+            bail!("fleet {action} failed ({}): {msg}", out.status);
+        }
+        serde_json::from_slice(&out.stdout)
+            .with_context(|| format!("Invalid response from fleet {action}"))
+    }
+
+    pub async fn run_task(&self, req: &RunTaskRequest) -> Result<RunTaskResponse> {
+        if req.cmd.trim().is_empty() {
+            bail!("command is empty");
+        }
+        let mut plan = LaunchPlan::build(req, None);
+        if let Some(args) = &plan.pick {
+            let choice: PickResponse = self.request_json(args).await?;
+            if !choice.ok || choice.host.trim().is_empty() {
+                bail!(
+                    "fleet pick: {}",
+                    choice.error.as_deref().unwrap_or("missing host")
+                );
+            }
+            plan = LaunchPlan::build(req, Some(&choice.host));
+        }
+        if let Some(args) = &plan.sync {
+            let sync: SyncResponse = self.request_json(args).await?;
+            if !sync.ok {
+                bail!("fleet sync: {}", sync.error.as_deref().unwrap_or("failed"));
+            }
+        }
+        let result: RunTaskResponse = self.request_json(&plan.run).await?;
+        if !result.ok || result.job_id.is_empty() || result.host.is_empty() {
+            bail!(
+                "fleet run: {}",
+                result.error.as_deref().unwrap_or("missing host or job id")
+            );
+        }
+        Ok(result)
+    }
+
+    async fn container_action(&self, action: &str, ssh: &str, ids: &[String]) -> Result<usize> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        crate::hosts_config::validate_ssh_target(ssh)?;
+        if ids
+            .iter()
+            .any(|id| id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            bail!("Refresh the container list to obtain full IDs");
+        }
+        let mut args = vec!["container".to_owned(), action.into(), ssh.into()];
+        args.extend_from_slice(ids);
+        args.push("--json".into());
+        if action == "remove" {
+            args.push("--confirm".into());
+        }
+        #[derive(serde::Deserialize)]
+        struct Count {
+            ok: bool,
+            count: usize,
+        }
+        let result: Count = self.request_json(&args).await?;
+        if !result.ok || result.count != ids.len() {
+            bail!("Incomplete container operation");
+        }
+        Ok(result.count)
+    }
+
+    pub async fn stop_containers(&self, ssh: &str, ids: &[String]) -> Result<usize> {
+        self.container_action("stop", ssh, ids).await
+    }
+
+    pub async fn remove_containers(&self, ssh: &str, ids: &[String]) -> Result<usize> {
+        self.container_action("remove", ssh, ids).await
+    }
+}

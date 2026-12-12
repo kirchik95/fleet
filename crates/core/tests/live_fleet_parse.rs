@@ -1,7 +1,7 @@
 use fleet_core::{FleetClient, RunTaskRequest};
 
 #[tokio::test]
-#[ignore = "requires local ~/.config/fleet/hosts.json and reachable SSH workers"]
+#[ignore = "uses the Fleet Next simulation catalog"]
 async fn live_fleet_status_and_clean_parse() {
     let client = FleetClient::discover();
     let snap = client
@@ -42,12 +42,12 @@ fn run_task_preview_builds_expected_flags() {
     assert!(preview.contains("--fast-single"));
     assert!(preview.contains("--bg"));
     assert!(preview.contains("--label vitest-import-time"));
-    assert!(preview.contains("--cwd ~/fleet-work/my-app"));
+    assert!(preview.contains("--cwd '~/fleet-work/my-app'"));
     assert!(preview.contains("'yarn test --run --maxWorkers=6'"));
 }
 
 #[tokio::test]
-#[ignore = "requires local ~/.config/fleet/hosts.json and reachable SSH workers"]
+#[ignore = "uses the Fleet Next simulation catalog"]
 async fn live_run_task_and_stream_logs() {
     let client = FleetClient::discover();
     let req = RunTaskRequest {
