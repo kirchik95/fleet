@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -52,6 +53,110 @@ class FleetUnitTests(unittest.TestCase):
         self.assertNotIn("rm -rf", self.mod.PROBE_SCRIPT)
         self.assertNotIn("rm -f", self.mod.PROBE_SCRIPT)
         self.assertIn("STARTING_COUNT=", self.mod.PROBE_SCRIPT)
+
+    def test_status_stream_flushes_fast_host_before_slow_host(self):
+        # The slow worker cannot finish until the client has received the fast row.
+        # This checks both delivery order and flushing without comparing durations.
+        released = threading.Event()
+        records = []
+
+        def probe(host, script, timeout):
+            if host["name"] == "linux-box" and not released.wait(timeout=2):
+                raise TimeoutError("no early result")
+            return 0, "===META===\nCORES=4\n===JOBS===\nSTARTING_COUNT=1\n", "", "ssh"
+
+        def receive(line, *, flush):
+            self.assertTrue(flush)
+            records.append(json.loads(line))
+            released.set()
+
+        args = self.mod.build_parser().parse_args(["status", "--json", "--stream", "--history", "12"])
+        with mock.patch.object(self.mod, "remote_exec", side_effect=probe) as remote, \
+                mock.patch("builtins.print", side_effect=receive):
+            self.assertEqual(self.mod.cmd_status(args, self.mod.EXAMPLE_HOSTS), 0)
+        self.assertEqual(remote.call_count, 2)
+        for call in remote.call_args_list:
+            self.assertIn("HIST_N=12", call.args[1])
+        self.assertEqual([r["type"] for r in records], ["host", "host", "done"])
+        self.assertEqual([r["index"] for r in records[:-1]], [1, 0])
+        self.assertEqual([r["host"]["name"] for r in records[:-1]], ["mac-worker", "linux-box"])
+        for row in records[:-1]:
+            self.assertTrue(row["host"]["reachable"])
+            self.assertEqual(row["host"]["starting_jobs"], 1)
+        self.assertEqual(records[-1]["count"], 2)
+        self.assertIsInstance(records[-1]["timestamp"], int)
+        self.assertTrue(records[-1]["ok"])
+
+    def test_status_stream_preserves_good_rows_after_a_malformed_probe(self):
+        def probe(host, script, timeout):
+            cores = "bad" if host["name"] == "linux-box" else "8"
+            return 0, "===META===\nCORES=" + cores, "", "ssh"
+
+        args = self.mod.build_parser().parse_args(["status", "--json", "--stream"])
+        with mock.patch.object(self.mod, "remote_exec", side_effect=probe), mock.patch("builtins.print") as out:
+            self.assertEqual(self.mod.cmd_status(args, self.mod.EXAMPLE_HOSTS), 0)
+        records = [json.loads(c.args[0]) for c in out.call_args_list]
+        rows = {r["index"]: r["host"] for r in records[:-1]}
+        self.assertFalse(rows[0]["reachable"])
+        self.assertEqual(rows[0]["name"], "linux-box")
+        self.assertEqual(rows[0]["state"], "offline")
+        self.assertIn("probe failed", rows[0]["error"])
+        self.assertTrue(rows[1]["reachable"])
+        self.assertEqual(rows[1]["cores"], 8)
+        self.assertEqual(records[-1]["count"], 2)
+
+    def test_status_default_json_keeps_order_and_supports_both_docker_formats(self):
+        container_id = "ab" * 32
+        response = (
+            "===META===\nCORES=8\nNOW=100\nCPU_SUM=400\n"
+            "===JOBS===\nJOB={\"id\":\"running\",\"started_at\":60}\n"
+            "===HIST===\n{\"id\":\"finished\"}\n"
+            "===DOCKER===\nlegacy|Up 1 hour|1 hour ago|app:old\n"
+            f"old|Up 3 days|3 days ago|app:new|{container_id}\n"
+        )
+        args = self.mod.build_parser().parse_args(["status", "--json"])
+        with mock.patch.object(self.mod, "remote_exec", return_value=(0, response, "", "ssh")), \
+                mock.patch("builtins.print") as output:
+            self.assertEqual(self.mod.cmd_status(args, self.mod.EXAMPLE_HOSTS), 0)
+        output.assert_called_once()
+        data = json.loads(output.call_args.args[0])
+        self.assertEqual(set(data), {"ok", "hosts", "timestamp"})
+        self.assertEqual([h["name"] for h in data["hosts"]], ["linux-box", "mac-worker"])
+        host = data["hosts"][0]
+        self.assertEqual(host["cpu_pct"], 50.0)
+        self.assertEqual(host["jobs"][0]["elapsed_s"], 40)
+        self.assertEqual(host["history"][0]["host"], "linux-box")
+        self.assertEqual(host["containers"][0]["id"], "")
+        self.assertEqual(host["containers"][0]["image"], "app:old")
+        self.assertEqual(host["stale_containers"][0]["id"], container_id)
+        self.assertIn("{{.ID}}", self.mod.PROBE_SCRIPT)
+        self.assertIn("--no-trunc", self.mod.PROBE_SCRIPT)
+
+    def test_mutagen_only_skips_ssh_and_host_catalog(self):
+        healthy = {"name": "ok", "conflicts": 0, "connected": True}
+        conflict = {"name": "review", "conflicts": 2, "connected": True}
+        down = {"name": "offline", "conflicts": 0, "connected": False}
+        with mock.patch.object(sys, "argv", ["fleet", "clean", "--json", "--mutagen-only"]), \
+                mock.patch.object(self.mod, "load_hosts") as load, \
+                mock.patch.object(self.mod, "remote_exec") as remote, \
+                mock.patch.object(self.mod, "scan_mutagen", return_value=[healthy, conflict, down]) as scan, \
+                mock.patch("builtins.print") as output:
+            self.assertEqual(self.mod.main(), 0)
+        load.assert_not_called()
+        remote.assert_not_called()
+        scan.assert_called_once()
+        output.assert_called_once()
+        self.assertEqual(json.loads(output.call_args.args[0]), {"ok": True, "mutagen_issues": [conflict, down]})
+
+    def test_clean_default_preserves_remote_audit(self):
+        args = self.mod.build_parser().parse_args(["clean", "--json"])
+        with mock.patch.object(self.mod, "remote_exec", return_value=(0, "===META===\nCORES=2", "", "ssh")) as remote, \
+                mock.patch.object(self.mod, "scan_mutagen", return_value=[]), mock.patch("builtins.print") as output:
+            self.assertEqual(self.mod.cmd_clean(args, self.mod.EXAMPLE_HOSTS), 0)
+        self.assertEqual(remote.call_count, 3 * len(self.mod.EXAMPLE_HOSTS))
+        self.assertEqual(set(json.loads(output.call_args.args[0])), {
+            "ok", "stale_containers", "disk_warnings", "mutagen_issues", "state_usage", "work_dirs", "docker_usage",
+        })
 
     def test_sync_excludes_worktree_git_file_and_secrets(self):
         self.assertIn(".git", self.mod.DEFAULT_SYNC_EXCLUDES)

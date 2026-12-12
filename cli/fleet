@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Iterator
 
 # ---------- Host catalog ----------
 
@@ -475,7 +475,7 @@ fi
 
 echo "===DOCKER==="
 if command -v docker >/dev/null 2>&1; then
-  docker ps --format '{{.Names}}|{{.Status}}|{{.RunningFor}}|{{.Image}}' 2>/dev/null || true
+  docker ps --format '{{.Names}}|{{.Status}}|{{.RunningFor}}|{{.Image}}|{{.ID}}' --no-trunc 2>/dev/null || true
 fi
 
 echo "===PROCS==="
@@ -565,19 +565,8 @@ def parse_container_age_hours(status: str, running_for: str) -> float:
     return parsed if parsed is not None else 0.0
 
 
-def probe_host(
-    host: dict[str, Any],
-    include_rex: bool = True,
-    timeout: int = 6,
-    history_n: int = 0,
-    affinity_dir: str = "",
-) -> dict[str, Any]:
-    t0 = time.monotonic()
-    script = f"HIST_N={max(0, int(history_n))}\nAFF_DIR={shlex.quote(affinity_dir)}\n" + PROBE_SCRIPT
-    rc, out, err, transport = remote_exec(host, script, timeout=timeout)
-    probe_ms = int((time.monotonic() - t0) * 1000)
-
-    result: dict[str, Any] = {
+def _empty_host_status(host: dict[str, Any]) -> dict[str, Any]:
+    return {
         "name": host["name"],
         "short_name": host.get("short_name", ""),
         "primary": bool(host.get("primary", False)),
@@ -590,10 +579,10 @@ def probe_host(
         "docker_mode": host.get("docker", ""),
         "capabilities": host.get("capabilities", []),
         "role": host.get("role", ""),
-        "reachable": rc == 0 and "===META===" in out,
-        "transport": transport,
-        "probe_ms": probe_ms,
-        "error": None if rc == 0 else (err.strip() or f"exit {rc}"),
+        "reachable": False,
+        "transport": "ssh",
+        "probe_ms": 0,
+        "error": None,
         "cores": 0,
         "cpu_pct": 0.0,
         "load": [0.0, 0.0, 0.0],
@@ -616,9 +605,8 @@ def probe_host(
         "state": "offline",
     }
 
-    if not result["reachable"]:
-        return result
 
+def _probe_sections(out: str) -> dict[str, list[str]]:
     sections: dict[str, list[str]] = {"META": [], "JOBS": [], "HIST": [], "DOCKER": [], "PROCS": []}
     cur = None
     for line in out.splitlines():
@@ -627,8 +615,11 @@ def probe_host(
             continue
         if cur:
             sections[cur].append(line)
+    return sections
 
-    # Parse META
+
+def _parse_metadata(lines: list[str], result: dict[str, Any]) -> int:
+    """Populate resource counters and return the worker clock for job durations."""
     vm_pages: dict[str, int] = {}
     page_size = 16384
     mem_total_kb = 0
@@ -637,7 +628,7 @@ def probe_host(
     cpu_sum_pct = 0.0
     now_ts = int(time.time())
 
-    for line in sections["META"]:
+    for line in lines:
         if line.startswith("CORES="):
             result["cores"] = int(line.split("=", 1)[1].strip() or 0)
         elif line.startswith("AFFINITY="):
@@ -695,9 +686,14 @@ def probe_host(
         result["ram_used_gb"] = round(used_gb, 1)
         result["ram_avail_gb"] = round(max(0.0, total_gb - used_gb), 1)
 
-    # Parse JOBS
+    cores = max(1, result["cores"])
+    result["cpu_pct"] = round(min(100.0, max(0.0, cpu_sum_pct / cores)), 1)
+    return now_ts
+
+
+def _parse_jobs(lines: list[str], result: dict[str, Any], now_ts: int) -> None:
     starting_count = 0
-    for line in sections["JOBS"]:
+    for line in lines:
         if line.startswith("EXCL_LOCK="):
             raw = line.split("=", 1)[1].strip()
             try:
@@ -720,18 +716,21 @@ def probe_host(
                 pass
     result["starting_jobs"] = starting_count
 
-    for line in sections["HIST"]:
+
+def _parse_history(lines: list[str], result: dict[str, Any]) -> None:
+    for line in lines:
         try:
             item = json.loads(line)
         except Exception:
             continue
         if isinstance(item, dict):
-            item.setdefault("host", host["name"])
+            item.setdefault("host", result["name"])
             result["history"].append(item)
 
-    # Parse DOCKER
+
+def _parse_containers(lines: list[str], result: dict[str, Any], host: dict[str, Any]) -> None:
     protected_c = set(host.get("protected_containers", []))
-    for line in sections["DOCKER"]:
+    for line in lines:
         if "|" not in line:
             continue
         parts = line.split("|")
@@ -743,6 +742,7 @@ def probe_host(
         age_h = parse_container_age_hours(status, rfor)
         is_stale = (not is_prot) and age_h >= 24.0
         entry = {
+            "id": parts[4] if len(parts) > 4 else "",
             "name": cname,
             "status": status,
             "running_for": rfor,
@@ -755,8 +755,9 @@ def probe_host(
         if is_stale:
             result["stale_containers"].append(entry)
 
-    # Parse PROCS
-    for line in sections["PROCS"]:
+
+def _parse_processes(lines: list[str], result: dict[str, Any]) -> None:
+    for line in lines:
         parts = line.strip().split(None, 5)
         if len(parts) < 5:
             continue
@@ -785,34 +786,89 @@ def probe_host(
                 "args": args[:160],
             })
 
-    if include_rex:
-        result["rex_blocks"] = probe_rex_blocks(host)
 
-    # Compute verdict using per-host limits
+def _host_state(result: dict[str, Any], host: dict[str, Any]) -> str:
     total_workload_cpu = sum(p["pcpu"] for p in result["active_procs"])
     load1 = result["load"][0] if result["load"] else 0.0
     cores = max(1, result["cores"])
-    result["cpu_pct"] = round(min(100.0, max(0.0, cpu_sum_pct / cores)), 1)
     max_jobs = result["max_jobs"]
     active_slots = len(result["jobs"]) + int(result.get("starting_jobs", 0))
     busy_cpu_pct = float(host.get("busy_cpu_pct", cores * 40.0))
     min_free_ram_gb = float(host.get("min_free_ram_gb", 2.5))
 
     if result["exclusive_lock"] or any(j.get("exclusive") for j in result["jobs"]):
-        result["state"] = "exclusive"
-    elif (
+        return "exclusive"
+    if (
         active_slots >= max_jobs
         or total_workload_cpu >= busy_cpu_pct
         or load1 >= cores * 0.65
         or result["ram_avail_gb"] < min_free_ram_gb
     ):
-        result["state"] = "busy"
-    elif active_slots > 0 or result["active_procs"]:
-        result["state"] = "light"
-    else:
-        result["state"] = "idle"
+        return "busy"
+    if active_slots > 0 or result["active_procs"]:
+        return "light"
+    return "idle"
 
+
+def probe_host(
+    host: dict[str, Any],
+    include_rex: bool = True,
+    timeout: int = 6,
+    history_n: int = 0,
+    affinity_dir: str = "",
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    script = f"HIST_N={max(0, int(history_n))}\nAFF_DIR={shlex.quote(affinity_dir)}\n" + PROBE_SCRIPT
+    rc, out, err, transport = remote_exec(host, script, timeout=timeout)
+    probe_ms = int((time.monotonic() - t0) * 1000)
+
+    result = _empty_host_status(host)
+    result["transport"] = transport
+    result["probe_ms"] = probe_ms
+    result["reachable"] = rc == 0 and "===META===" in out
+    if not result["reachable"]:
+        result["error"] = err.strip() or (f"exit {rc}" if rc else "missing probe metadata")
+        return result
+
+    sections = _probe_sections(out)
+    now_ts = _parse_metadata(sections["META"], result)
+    _parse_jobs(sections["JOBS"], result, now_ts)
+    _parse_history(sections["HIST"], result)
+    _parse_containers(sections["DOCKER"], result, host)
+    _parse_processes(sections["PROCS"], result)
+    if include_rex:
+        result["rex_blocks"] = probe_rex_blocks(host)
+    result["state"] = _host_state(result, host)
     return result
+
+
+def _completed_probes(
+    hosts: list[dict[str, Any]],
+    include_rex: bool,
+    timeout: int,
+    history_n: int,
+    affinity_dir: str = "",
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Publish each result once. Keep the configured index for ordered consumers."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts) or 1) as pool:
+        pending = {
+            pool.submit(probe_host, host, include_rex, timeout, history_n, affinity_dir): index
+            for index, host in enumerate(hosts)
+        }
+        for future in concurrent.futures.as_completed(pending):
+            index = pending[future]
+            try:
+                status = future.result()
+            except Exception as exc:
+                # A malformed response from one machine must not hide the rest.
+                # Use only identity fields in case a numeric setting itself was invalid.
+                host = hosts[index]
+                status = _empty_host_status({
+                    "name": host["name"], "ssh": host["ssh"], "os": host["os"], "arch": host["arch"],
+                    "short_name": host.get("short_name", ""),
+                })
+                status["error"] = f"probe failed: {exc}"
+            yield index, status
 
 
 def probe_all(
@@ -822,9 +878,9 @@ def probe_all(
     history_n: int = 0,
     affinity_dir: str = "",
 ) -> list[dict[str, Any]]:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(hosts) or 1) as ex:
-        futs = [ex.submit(probe_host, h, include_rex, timeout, history_n, affinity_dir) for h in hosts]
-        return [f.result() for f in futs]
+    # Preserve catalog order, including ties in the automatic host selection.
+    rows = dict(_completed_probes(hosts, include_rex, timeout, history_n, affinity_dir))
+    return [rows[i] for i in range(len(hosts))]
 
 
 # ---------- Formatting helpers ----------
@@ -1654,12 +1710,17 @@ def cmd_status(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     selected = resolve_hosts_arg(hosts, args.hosts)
     # JSON consumers poll often: the slower Rex block listing is opt-in there (--rex).
     include_rex = not args.no_rex and (args.rex or not args.json)
-    results = probe_all(
-        selected,
-        include_rex=include_rex,
-        timeout=args.timeout,
-        history_n=max(0, int(args.history)) if args.json else 0,
-    )
+    history_n = max(0, int(args.history)) if args.json else 0
+    if args.stream:
+        if not args.json or args.compact or args.swiftbar:
+            die("--stream requires --json without --compact or --swiftbar", json_mode=args.json, code=2)
+        for index, status in _completed_probes(selected, include_rex, args.timeout, history_n):
+            event = {"type": "host", "index": index, "host": status}
+            print(json.dumps(event, ensure_ascii=False, separators=(",", ":")), flush=True)
+        done = {"type": "done", "ok": True, "timestamp": int(time.time()), "count": len(selected)}
+        print(json.dumps(done, separators=(",", ":")), flush=True)
+        return 0
+    results = probe_all(selected, include_rex=include_rex, timeout=args.timeout, history_n=history_n)
     if args.json:
         if getattr(args, "compact", False):
             compact_hosts = []
@@ -4070,11 +4131,19 @@ def _audit_host_docker(host: dict[str, Any], timeout: int = 20) -> list[dict[str
     return [{"host": host["name"], **row} for row in parse_docker_df(out)]
 
 
+def _mutagen_issues() -> list[dict[str, Any]]:
+    return [m for m in scan_mutagen() if m["conflicts"] > 0 or not m["connected"]]
+
+
 def cmd_clean(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    if args.mutagen_only:
+        if not args.json or args.hosts:
+            die("--mutagen-only requires --json without host filters", json_mode=args.json, code=2)
+        print(json.dumps({"ok": True, "mutagen_issues": _mutagen_issues()}, ensure_ascii=False))
+        return 0
     selected = resolve_hosts_arg(hosts, args.hosts)
     results = probe_all(selected, include_rex=False, timeout=args.timeout)
-    mutagen_sessions = scan_mutagen()
-    mutagen_issues = [m for m in mutagen_sessions if m["conflicts"] > 0 or not m["connected"]]
+    mutagen_issues = _mutagen_issues()
 
     reachable_hosts = [
         h for h in selected
@@ -4906,6 +4975,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--host", dest="host_opt", action="append", default=[], metavar="HOST", help="Same as a positional host (repeatable)")
     s.add_argument("--json", action="store_true", help="Output JSON (skips the Rex check unless --rex)")
     s.add_argument("--compact", action="store_true", help="With --json: output concise single-line JSON for agents")
+    s.add_argument("--stream", action="store_true", help="With --json: emit a line per completed host, then a done line")
     s.add_argument("--swiftbar", action="store_true", help="Output SwiftBar menu bar format")
     s.add_argument("--rex", action="store_true", help="With --json: also list Rex blocks (slower)")
     s.add_argument("--no-rex", action="store_true", help="Skip Rex block check (faster)")
@@ -5029,6 +5099,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl = sub.add_parser("clean", help="Audit stale Docker containers, mutagen conflicts, disk, and workspace usage")
     cl.add_argument("hosts", nargs="*", help="Filter to specific hosts")
     cl.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout")
+    cl.add_argument("--mutagen-only", action="store_true", help="With --json: check local Mutagen sessions only, no SSH")
     cl.add_argument("--json", action="store_true", help="Output JSON")
 
     # gc
@@ -5083,6 +5154,9 @@ def main() -> int:
 
     if args.subcmd == "init":
         return cmd_init(args)
+    if args.subcmd == "clean" and args.mutagen_only:
+        # The local-only audit also works before the first worker is configured.
+        return cmd_clean(args, [])
 
     hosts = load_hosts(json_mode=bool(getattr(args, "json", False)))
 
