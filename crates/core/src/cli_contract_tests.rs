@@ -313,6 +313,22 @@ async fn status_output_matches_rust_types() {
     let snap = fleet.client.fetch_status().await.expect("fetch_status");
     assert_eq!(snap.response.hosts.len(), WORKERS.len());
     assert!(snap.history().iter().any(|j| j.host == "w2"));
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(WORKERS.len());
+    let deferred = [("w2".into(), "w2".into())];
+    fleet
+        .client
+        .stream_status(true, &deferred, tx)
+        .await
+        .unwrap();
+    let mut names = BTreeSet::new();
+    while let Some((pos, status)) = rx.recv().await {
+        assert_eq!(status.name, WORKERS[pos]);
+        assert_eq!(status.reachable, pos == 0);
+        assert_eq!(status.transport == "deferred", pos == 1);
+        names.insert(status.name);
+    }
+    assert_eq!(names.len(), WORKERS.len());
 }
 
 #[tokio::test]
@@ -331,6 +347,40 @@ async fn clean_audit_output_matches_rust_types() {
         .await
         .expect("fetch_clean_audit");
     assert_eq!(audit.disk_warnings[0].host, "w2");
+    let issues = fleet.client.fetch_mutagen_issues().await.unwrap();
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].name, audit.mutagen_issues[0].name);
+}
+
+#[tokio::test]
+async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
+    let fleet = FakeFleet::new();
+    let mut client = FleetClient::discover();
+    client.extra_env = vec![("HOME".into(), fleet.root.to_string_lossy().into_owned())];
+    let snap = client.fetch_status().await.unwrap();
+    assert!(snap.response.ok);
+    assert_eq!(snap.response.hosts.len(), 3);
+    for host in &snap.response.hosts {
+        assert_eq!(host.transport, "simulation");
+        assert!(host.reachable && host.cores > 0 && host.effective_disk_total_gb() > 0.0);
+    }
+    assert!(client.fetch_clean_audit().await.unwrap().ok);
+    let job = client
+        .run_task(&task("demo-mac", "echo test"))
+        .await
+        .unwrap();
+    assert_eq!(job.launched_via, "simulation");
+    client.kill_job(&job.host, &job.job_id).await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    client
+        .stream_logs(&job.host, &job.job_id, 80, tx)
+        .await
+        .unwrap();
+    let mut text = String::new();
+    while let Some(chunk) = rx.recv().await {
+        text.push_str(&chunk);
+    }
+    assert!(text.contains("[simulation] stopped"), "{text}");
 }
 
 #[tokio::test]

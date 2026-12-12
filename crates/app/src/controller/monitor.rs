@@ -14,6 +14,50 @@ const IDLE_SECONDS: u64 = 15;
 const REX_SECONDS: u64 = 9;
 const MUTAGEN_SECONDS: u64 = 60;
 
+struct FailedProbe {
+    ssh: String,
+    delay: Duration,
+    retry_at: Instant,
+}
+
+#[derive(Default)]
+struct Retries(HashMap<String, FailedProbe>);
+
+impl Retries {
+    fn record(&mut self, hosts: &[HostStatus], started: Instant) {
+        // Only a completed poll can forget a worker or change its retry interval.
+        let mut previous = std::mem::take(&mut self.0);
+        for host in hosts.iter().filter(|h| !h.reachable) {
+            let last = previous.remove(&host.name).filter(|p| p.ssh == host.ssh);
+            if host.transport == "deferred" {
+                if let Some(last) = last {
+                    self.0.insert(host.name.clone(), last);
+                }
+                continue;
+            }
+            let delay = last.map_or(Duration::from_secs(15), |p| {
+                (p.delay * 2).min(Duration::from_secs(60))
+            });
+            self.0.insert(
+                host.name.clone(),
+                FailedProbe {
+                    ssh: host.ssh.clone(),
+                    delay,
+                    retry_at: started + delay,
+                },
+            );
+        }
+    }
+
+    fn deferred(&self, now: Instant) -> Vec<(String, String)> {
+        self.0
+            .iter()
+            .filter(|(_, probe)| now < probe.retry_at)
+            .map(|(name, probe)| (name.clone(), probe.ssh.clone()))
+            .collect()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FleetMonitor {
     started: bool,
@@ -24,6 +68,7 @@ pub(super) struct FleetMonitor {
     last_status: Option<Instant>,
     last_rex: Option<Instant>,
     last_mutagen: Option<Instant>,
+    retries: Retries,
     seen_finished: HashSet<(String, String)>,
     history_primed_hosts: HashSet<String>,
 }
@@ -75,6 +120,9 @@ impl PollOrder {
     ) {
         self.0.insert(host.name.clone(), index);
         if let Some(old) = hosts.iter_mut().find(|h| h.name == host.name) {
+            if host.transport == "deferred" && !old.reachable && host.ssh == old.ssh {
+                host.error = old.error.take();
+            }
             if no_rex && host.reachable && host.ssh == old.ssh && host.rex == old.rex {
                 host.rex_blocks = std::mem::take(&mut old.rex_blocks);
             }
@@ -101,7 +149,7 @@ impl FleetController {
             return;
         }
         self.monitor.started = true;
-        self.refresh_status_opts(true, cx);
+        self.refresh_status_opts(true, Vec::new(), cx);
         self.refresh_clean_audit(cx);
 
         let rt = self.runtime.clone();
@@ -145,7 +193,8 @@ impl FleetController {
             let include_rex = self.dock_tab == DockTab::RexTabs
                 && self.main_window_open()
                 && due(self.monitor.last_rex, REX_SECONDS);
-            self.refresh_status_opts(!include_rex, cx);
+            let deferred = self.monitor.retries.deferred(Instant::now());
+            self.refresh_status_opts(!include_rex, deferred, cx);
         }
     }
 
@@ -155,13 +204,14 @@ impl FleetController {
             self.monitor.queued = true;
         } else {
             let rex_visible = self.main_window_open() && self.dock_tab == DockTab::RexTabs;
-            self.refresh_status_opts(!rex_visible, cx);
+            self.refresh_status_opts(!rex_visible, Vec::new(), cx);
         }
     }
 
     /// The current process may have loaded a previous hosts.json. Ignore its queued rows.
     pub(super) fn hosts_changed(&mut self, cx: &mut Context<Self>) {
         self.monitor.cancel();
+        self.monitor.retries = Retries::default();
         self.monitor.last_success = None;
         self.is_polling = false;
         self.cleanup.selected.clear();
@@ -170,9 +220,15 @@ impl FleetController {
         self.refresh_status(cx);
     }
 
-    fn refresh_status_opts(&mut self, no_rex: bool, cx: &mut Context<Self>) {
+    fn refresh_status_opts(
+        &mut self,
+        no_rex: bool,
+        deferred: Vec<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         self.is_polling = true;
-        self.monitor.last_status = Some(Instant::now());
+        let started = Instant::now();
+        self.monitor.last_status = Some(started);
         if !no_rex {
             self.monitor.last_rex = self.monitor.last_status;
         }
@@ -181,7 +237,7 @@ impl FleetController {
         let client = self.client.clone();
         let task = self
             .runtime
-            .spawn(async move { client.stream_status(no_rex, tx).await });
+            .spawn(async move { client.stream_status(no_rex, &deferred, tx).await });
         self.monitor.task = Some(task.abort_handle());
         cx.notify();
 
@@ -213,6 +269,7 @@ impl FleetController {
                 match result {
                     Ok(elapsed_ms) => {
                         order.finish(&mut ctrl.hosts);
+                        ctrl.monitor.retries.record(&ctrl.hosts, started);
                         ctrl.commit_status(elapsed_ms, cx);
                     }
                     Err(err) => {
@@ -306,6 +363,29 @@ mod tests {
             reachable: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn retry_intervals_ignore_skipped_polls_and_reset_on_recovery() {
+        let mut retries = Retries::default();
+        let mut now = Instant::now();
+        let mut worker = host("test");
+        worker.reachable = false;
+        worker.ssh = "worker".into();
+        for seconds in [15, 30, 60, 60] {
+            worker.transport = "ssh".into();
+            retries.record(&[worker.clone()], now);
+            worker.transport = "deferred".into();
+            retries.record(&[worker.clone()], now + Duration::from_secs(3));
+            now += Duration::from_secs(seconds);
+            assert_eq!(retries.deferred(now - Duration::from_secs(1)).len(), 1);
+            assert!(retries.deferred(now).is_empty());
+        }
+        retries.record(&[host("test")], now);
+        assert!(retries.0.is_empty());
+        worker.transport = "ssh".into();
+        retries.record(&[worker], now);
+        assert!(retries.deferred(now + Duration::from_secs(15)).is_empty());
     }
 
     #[test]

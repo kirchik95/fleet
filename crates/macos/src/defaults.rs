@@ -43,7 +43,11 @@ pub fn save_language(lang: Language) {
 pub fn load_theme_preference() -> ThemePreference {
     let defaults = NSUserDefaults::standardUserDefaults();
     let key = NSString::from_str(KEY_THEME);
-    match defaults.stringForKey(&key).map(|s| s.to_string()).as_deref() {
+    match defaults
+        .stringForKey(&key)
+        .map(|s| s.to_string())
+        .as_deref()
+    {
         Some("light") => ThemePreference::Light,
         Some("dark") => ThemePreference::Dark,
         _ => ThemePreference::System,

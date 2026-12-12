@@ -80,6 +80,14 @@ class NextTests(unittest.TestCase):
         (self.state / "hosts.json").symlink_to(self.catalog)
         self.request("status", "--json", error=True)
 
+    def test_internal_driver_does_not_discover_real_defaults(self):
+        env = self.env.copy()
+        del env["FLEET_SSH"]
+        result = subprocess.run([sys.executable, str(NEXT.with_name("fleet")), "status", "--json"],
+                                env=env, cwd=self.root, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("fleet-next", json.loads(result.stdout)["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

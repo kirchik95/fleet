@@ -23,9 +23,8 @@ pub fn copy_to_clipboard(text: &str) {
 
 pub fn open_ssh_in_terminal(ssh_host: &str) {
     let clean = ssh_host.replace(['"', '\\'], "");
-    let script = format!(
-        "tell application \"Terminal\"\n  activate\n  do script \"ssh {clean}\"\nend tell"
-    );
+    let script =
+        format!("tell application \"Terminal\"\n  activate\n  do script \"ssh {clean}\"\nend tell");
     let _ = Command::new("osascript").args(["-e", &script]).spawn();
 }
 
@@ -51,7 +50,11 @@ pub fn open_file_in_editor(path: &Path) {
 /// Post a macOS notification through `osascript`.
 /// This needs no bundle entitlement or permission prompt; the banner is attributed to Script Editor.
 pub fn notify_user(title: &str, body: &str) {
-    let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"").replace(['\n', '\r'], " ");
+    let esc = |t: &str| {
+        t.replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace(['\n', '\r'], " ")
+    };
     let script = format!(
         "display notification \"{}\" with title \"{}\"",
         esc(body),

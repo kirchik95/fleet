@@ -1707,15 +1707,35 @@ def ensure_rex_fleet_session(host: dict[str, Any]) -> str | None:
 
 # ---------- Subcommand handlers ----------
 
+def _streamed_hosts(
+    selected: list[dict[str, Any]], args: argparse.Namespace, include_rex: bool, history_n: int,
+) -> Iterator[tuple[int, dict[str, Any]]]:
+    """Keep catalog indices stable while a monitor defers offline workers."""
+    deferred = {tuple(pair) for pair in args.defer_offline}
+    pending = []
+    for index, host in enumerate(selected):
+        if (host["name"], host["ssh"]) in deferred:
+            row = _empty_host_status(host)
+            row.update(transport="deferred", error="Waiting to retry")
+            yield index, row
+        else:
+            pending.append((index, host))
+    active = [host for _, host in pending]
+    for pos, status in _completed_probes(active, include_rex, args.timeout, history_n):
+        yield pending[pos][0], status
+
+
 def cmd_status(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
     selected = resolve_hosts_arg(hosts, args.hosts)
     # JSON consumers poll often: the slower Rex block listing is opt-in there (--rex).
     include_rex = not args.no_rex and (args.rex or not args.json)
     history_n = max(0, int(args.history)) if args.json else 0
+    if args.defer_offline and not args.stream:
+        die("--defer-offline requires --stream", json_mode=args.json, code=2)
     if args.stream:
         if not args.json or args.compact or args.swiftbar:
             die("--stream requires --json without --compact or --swiftbar", json_mode=args.json, code=2)
-        for index, status in _completed_probes(selected, include_rex, args.timeout, history_n):
+        for index, status in _streamed_hosts(selected, args, include_rex, history_n):
             event = {"type": "host", "index": index, "host": status}
             print(json.dumps(event, ensure_ascii=False, separators=(",", ":")), flush=True)
         done = {"type": "done", "ok": True, "timestamp": int(time.time()), "count": len(selected)}
@@ -1803,6 +1823,7 @@ def cmd_pick(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
         needs=args.need or [],
         min_ram_gb=args.min_ram_gb,
         prefer_fast_single=args.fast_single,
+        exclusive=args.exclusive,
     )
     if not winner:
         die(f"No suitable host available ({reason})", json_mode=args.json, extra={"hosts": results})
@@ -5068,6 +5089,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", action="store_true", help="Output JSON (skips the Rex check unless --rex)")
     s.add_argument("--compact", action="store_true", help="With --json: output concise single-line JSON for agents")
     s.add_argument("--stream", action="store_true", help="With --json: emit a line per completed host, then a done line")
+    s.add_argument("--defer-offline", nargs=2, action="append", default=[], metavar=("NAME", "SSH"),
+                   help="With --stream: keep this exact offline worker in the list without probing it")
     s.add_argument("--swiftbar", action="store_true", help="Output SwiftBar menu bar format")
     s.add_argument("--rex", action="store_true", help="With --json: also list Rex blocks (slower)")
     s.add_argument("--no-rex", action="store_true", help="Skip Rex block check (faster)")
@@ -5086,6 +5109,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--need", action="append", help="Required capability (docker, vpn, k8s, linux, macos, playwright, pg, heavy-ram)")
     pk.add_argument("--min-ram-gb", type=float, default=0.0, help="Minimum available RAM in GB")
     pk.add_argument("--fast-single", action="store_true", help="Prefer hosts with fast-single-core capability")
+    pk.add_argument("--exclusive", action="store_true", help="Only consider workers with no active or starting jobs")
     pk.add_argument("--json", action="store_true", help="Output JSON")
 
     # run
@@ -5250,6 +5274,15 @@ def main() -> int:
         die(unknown_args_message(subparser, extra), json_mode=bool(getattr(args, "json", False)), code=2)
     if getattr(args, "host_opt", None):
         args.hosts = list(args.hosts or []) + list(args.host_opt)
+
+    # In a Next checkout this file is the internal driver for contract tests.
+    # Never silently discover a real catalog, state directory or SSH executable.
+    if __name__ == "__main__" and Path(__file__).with_name("fleet-next").is_file():
+        required = ["FLEET_CONFIG"]
+        if args.subcmd not in ("init", "hosts"):
+            required.extend(["FLEET_STATE_DIR", "FLEET_SSH"])
+        if not all(os.environ.get(key, "").strip() for key in required):
+            die("Fleet Next: use ./cli/fleet-next for offline work", json_mode=getattr(args, "json", False), code=2)
 
     if args.subcmd == "init":
         return cmd_init(args)

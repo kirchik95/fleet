@@ -280,13 +280,16 @@ impl FleetClient {
     pub async fn stream_status(
         &self,
         no_rex: bool,
+        deferred: &[(String, String)],
         tx: mpsc::Sender<(usize, HostStatus)>,
     ) -> Result<u64> {
         let start = Instant::now();
-        let mut child = self
-            .fleet_cmd()
-            .args(status_args(no_rex))
-            .arg("--stream")
+        let mut cmd = self.fleet_cmd();
+        cmd.args(status_args(no_rex)).arg("--stream");
+        for (name, ssh) in deferred {
+            cmd.arg("--defer-offline").arg(name).arg(ssh);
+        }
+        let mut child = cmd
             .kill_on_drop(true)
             .spawn()
             .context("Failed to start fleet status")?;
@@ -476,8 +479,11 @@ mod tests {
 
     #[test]
     fn cli_preview_syncs_into_explicit_remote_dir() {
-        let preview = request("~/work/app", Some("/path/to/my-repo")).cli_preview();
-        assert!(preview.starts_with("fleet-next pick --json --fast-single"));
+        let mut req = request("~/work/app", Some("/path/to/my-repo"));
+        req.exclusive = true;
+        let preview = req.cli_preview();
+        assert!(preview.starts_with("fleet-next pick --json --fast-single --exclusive"));
+        assert_eq!(preview.matches("--exclusive").count(), 2);
         assert!(preview.contains("fleet-next sync /path/to/my-repo '<selected-host>:~/work/app'"));
         assert!(preview.contains("fleet-next run --host '<selected-host>'"));
         assert!(preview.contains("--cwd '~/work/app'"));

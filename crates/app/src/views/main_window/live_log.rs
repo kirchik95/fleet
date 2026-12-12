@@ -89,7 +89,7 @@ fn is_error_line(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{VISIBLE_LINES, visible_tail, is_error_line};
+    use super::{VISIBLE_LINES, is_error_line, visible_tail};
     #[test]
     fn handles_trailing_newlines_and_partial_utf8_lines() {
         let complete = "строка\r\n".repeat(VISIBLE_LINES);

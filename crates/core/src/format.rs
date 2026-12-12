@@ -91,10 +91,10 @@ pub fn format_menu_bar_summary(hosts: &[HostStatus]) -> String {
 
 /// Mirrors `fleet pick`'s scoring locally so the Run Task sheet gives an instant
 /// preview of which host `--host auto` will choose.
-pub fn pick_auto_host_preview<'a>(
-    hosts: &'a [HostStatus],
+pub fn pick_auto_host_preview(
+    hosts: &[HostStatus],
     prefer_fast_single: bool,
-) -> Option<&'a HostStatus> {
+) -> Option<&HostStatus> {
     pick_auto_host_preview_for(hosts, prefer_fast_single, false)
 }
 

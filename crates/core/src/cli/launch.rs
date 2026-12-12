@@ -33,6 +33,9 @@ impl LaunchPlan {
             if req.fast_single {
                 args.push("--fast-single".into());
             }
+            if req.exclusive {
+                args.push("--exclusive".into());
+            }
             args
         });
         let sync = target.map(|dir| {

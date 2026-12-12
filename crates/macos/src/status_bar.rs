@@ -88,10 +88,7 @@ fn anchor_from_sender(sender: Option<&AnyObject>) -> StatusBarAnchor {
     anchor
 }
 
-/// Draws the monochrome 4-tile Fleet mark as a resolution-independent macOS template image.
-/// Top-left is solid, top-right is outlined (standing in for the orange accent tile), and the
-/// two bottom tiles use 45% alpha so AppKit tints them as secondary menu bar ink in both
-/// light and dark appearances.
+/// A shared lower bar distinguishes Next from the four-tile live Fleet icon.
 fn build_status_bar_icon() -> Retained<NSImage> {
     let size = NSSize::new(STATUS_BAR_ICON_SIZE_PT, STATUS_BAR_ICON_SIZE_PT);
     let handler = RcBlock::new(|dst_rect: NSRect| -> Bool {
@@ -111,7 +108,10 @@ fn build_status_bar_icon() -> Retained<NSImage> {
         // Top-left tile: solid primary
         primary.setFill();
         let tl = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-            NSRect::new(NSPoint::new(ox + 1.5 * s, oy + 1.5 * s), NSSize::new(tile, tile)),
+            NSRect::new(
+                NSPoint::new(ox + 1.5 * s, oy + 1.5 * s),
+                NSSize::new(tile, tile),
+            ),
             radius,
             radius,
         );
@@ -132,16 +132,16 @@ fn build_status_bar_icon() -> Retained<NSImage> {
         tr.setLineWidth(stroke);
         tr.stroke();
 
-        // Bottom-left & bottom-right tiles: muted fill
         muted.setFill();
-        for x in [1.5_f64, 10.0_f64] {
-            let b = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
-                NSRect::new(NSPoint::new(ox + x * s, oy + 10.0 * s), NSSize::new(tile, tile)),
-                radius,
-                radius,
-            );
-            b.fill();
-        }
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(
+            NSRect::new(
+                NSPoint::new(ox + 1.5 * s, oy + 10.0 * s),
+                NSSize::new(15.0 * s, tile),
+            ),
+            radius,
+            radius,
+        )
+        .fill();
 
         Bool::YES
     });

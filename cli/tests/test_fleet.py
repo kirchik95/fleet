@@ -87,6 +87,24 @@ class FleetUnitTests(unittest.TestCase):
         self.assertIsInstance(records[-1]["timestamp"], int)
         self.assertTrue(records[-1]["ok"])
 
+    def test_status_stream_only_defers_exact_offline_worker(self):
+        workers = self.mod.EXAMPLE_HOSTS
+        args = self.mod.build_parser().parse_args([
+            "status", "--json", "--stream", "--defer-offline", workers[0]["name"], workers[0]["ssh"],
+            "--defer-offline", workers[1]["name"], "old-alias",
+        ])
+        with mock.patch.object(self.mod, "remote_exec", return_value=(0, "===META===\nCORES=8", "", "ssh")) as probe, \
+                mock.patch("builtins.print") as out:
+            self.assertEqual(self.mod.cmd_status(args, workers), 0)
+        probe.assert_called_once()
+        self.assertEqual(probe.call_args.args[0], workers[1])
+        first, second, done = [json.loads(c.args[0]) for c in out.call_args_list]
+        self.assertEqual(first["host"]["transport"], "deferred")
+        self.assertFalse(first["host"]["reachable"])
+        self.assertEqual(second["index"], 1)
+        self.assertTrue(second["host"]["reachable"])
+        self.assertEqual(done["count"], 2)
+
     def test_status_stream_preserves_good_rows_after_a_malformed_probe(self):
         def probe(host, script, timeout):
             cores = "bad" if host["name"] == "linux-box" else "8"
