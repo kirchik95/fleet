@@ -1,5 +1,7 @@
 # Fleet
 
+> **Fleet Next** is an isolated offline demo. Open `dist/Fleet Next.app` or use `./cli/fleet-next`. See [the test report](NEXT.md). The installation and remote commands below describe the original Fleet release.
+
 **Offload heavy builds, test suites, benchmarks, and Docker workloads from your laptop to your remote SSH machines — with zero background daemons.**
 
 [Русская версия (README.ru.md)](README.ru.md)
