@@ -460,7 +460,7 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
                 h.name
             )
         })?;
-        if let Err(e) = jobs::record(c, &h, &id) {
+        if let Err(e) = jobs::record(c, &h, &meta) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
         }
         if a.get_flag("bg") {

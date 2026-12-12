@@ -1,0 +1,119 @@
+//! Defaults of the installed Python command. Only the dedicated fleet executable
+//! enters this module. The simulator never resolves the operator's environment.
+use anyhow::{Context, Result, ensure};
+use clap::{Arg, Command};
+use fleet_core::workers::{executable, setting, user_path};
+use std::env;
+use std::path::PathBuf;
+
+pub fn configure(mut cli: Command) -> Result<Command> {
+    let home = PathBuf::from(env::var_os("HOME").context("Missing HOME")?);
+    ensure!(home.is_absolute(), "Fleet requires an absolute HOME");
+    let path = env::var_os("PATH").unwrap_or_default();
+    let catalog = user_path(&home, "FLEET_CONFIG", ".config/fleet/hosts.json");
+    let state = user_path(&home, "FLEET_STATE_DIR", ".local/state/fleet");
+    let tools = user_path(&home, "FLEET_TOOLCHAIN", ".config/fleet/mise.toml");
+    let ssh = setting("FLEET_SSH").unwrap_or_else(|| "ssh".to_owned());
+    let rsync = setting("FLEET_RSYNC").unwrap_or_else(|| "rsync".to_owned());
+    let caller = caller();
+    cli = cli
+        .name("fleet")
+        .about("Fleet for real SSH workers. Uses the installed Fleet catalog and session.")
+        .mut_arg("allow-write", |a| a.hide(true))
+        .mut_arg("config", |a| {
+            a.help("Worker catalog (FLEET_CONFIG or ~/.config/fleet/hosts.json)")
+                .default_value(catalog.into_os_string())
+                .hide_default_value(true)
+        })
+        .mut_arg("state-dir", |a| {
+            a.default_value(state.into_os_string())
+                .hide_default_value(true)
+        })
+        .mut_arg("ssh", |a| a.default_value(ssh).hide_default_value(true))
+        .mut_arg("rsync-bin", |a| {
+            a.default_value(rsync).hide_default_value(true)
+        })
+        .mut_subcommand("toolchain", |s| {
+            s.mut_arg("file", |a| {
+                a.required(false)
+                    .help("Pinned mise file (FLEET_TOOLCHAIN or ~/.config/fleet/mise.toml)")
+                    .default_value(tools.into_os_string())
+                    .hide_default_value(true)
+            })
+        })
+        .mut_subcommand("run", |s| {
+            s.mut_arg("caller", |a| {
+                a.default_value(caller.clone()).hide_default_value(true)
+            })
+        })
+        .mut_subcommand("jobs", |s| {
+            s.arg(
+                Arg::new("caller")
+                    .long("caller")
+                    .default_value(caller)
+                    .hide_default_value(true)
+                    .help("Caller for --mine when no session is available"),
+            )
+        });
+    for (key, tool) in [("rex-bin", "rex"), ("mutagen-bin", "mutagen")] {
+        if let Some(bin) = executable(&path, tool) {
+            cli = cli.mut_arg(key, |a| {
+                a.default_value(bin.into_os_string())
+                    .hide_default_value(true)
+            });
+        }
+    }
+    if let Some(id) = session() {
+        cli = cli.mut_arg("session", |a| a.default_value(id).hide_default_value(true));
+    }
+    Ok(cli)
+}
+
+fn caller() -> String {
+    if let Some(value) = setting("FLEET_CALLER") {
+        return value;
+    }
+    for (name, keys, prefix) in [
+        (
+            "claude",
+            &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"][..],
+            None,
+        ),
+        ("codex", &[], Some("CODEX_")),
+        ("agy", &["AGY_SESSION"], Some("ANTIGRAVITY_")),
+        ("pi", &["PI_SESSION", "PI_CODING_AGENT"], None),
+        ("cursor", &["CURSOR_AGENT"], None),
+        ("opencode", &["OPENCODE"], Some("OPENCODE_")),
+        ("gemini", &["GEMINI_CLI"], None),
+    ] {
+        if keys.iter().any(|k| setting(k).is_some())
+            || prefix
+                .is_some_and(|p| env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with(p)))
+        {
+            return name.into();
+        }
+    }
+    "user".into()
+}
+
+fn session() -> Option<String> {
+    [
+        "FLEET_SESSION",
+        "CLAUDE_CODE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "ANTIGRAVITY_CONVERSATION_ID",
+        "ANTIGRAVITY_TRAJECTORY_ID",
+        "AGY_SESSION",
+        "OPENCODE_SESSION_ID",
+        "PI_SESSION",
+    ]
+    .iter()
+    .find_map(|&key| {
+        let raw = setting(key)?;
+        if key != "FLEET_SESSION" && raw.chars().count() < 6 {
+            return None;
+        }
+        let invalid = regex::Regex::new("[^A-Za-z0-9._:-]+").unwrap();
+        Some(invalid.replace_all(&raw, "-").chars().take(64).collect())
+    })
+}

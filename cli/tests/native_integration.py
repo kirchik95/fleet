@@ -1,6 +1,7 @@
 """Run the original CLI scenarios with the native binary and isolated fake workers.
 
 Usage: python3 -B cli/tests/native_integration.py /path/to/fleet-next-rs [test names]
+       python3 -B cli/tests/native_integration.py --compat /path/to/fleet [test names]
 """
 import os
 from pathlib import Path
@@ -18,6 +19,9 @@ def launch(binary):
         if os.environ.get(key) and Path(os.environ[key]).resolve().parent != root:
             raise RuntimeError(f"Expected temporary {key}")
     args = sys.argv[1:]
+    if os.environ.get("FLEET_TEST_COMPAT"):
+        # No translation of arguments or setting defaults on behalf of the executable.
+        os.execv(binary, [binary, *args])
     if args[0] == "toolchain":
         args[1:1] = ["--file", os.environ["FLEET_TOOLCHAIN"]]
     if args[0] == "run":
@@ -34,10 +38,14 @@ if __name__ == "__main__":
     for key in list(os.environ):
         if key.startswith("FLEET_"):
             del os.environ[key]
+    compatible = sys.argv[1:2] == ["--compat"]
+    if compatible:
+        sys.argv.pop(1)
+        os.environ["FLEET_TEST_COMPAT"] = "1"
     os.environ["FLEET_NATIVE_TEST_CHILD"] = str(Path(sys.argv.pop(1)).resolve(strict=True))
     os.environ["DOCKER_HOST"] = "unix:///nonexistent-fleet-next.sock"
     test_fleet.CLI_PATH = Path(__file__).resolve()
-    test_fleet.FleetIntegrationTests.program = "fleet-next-rs"
+    test_fleet.FleetIntegrationTests.program = "fleet" if compatible else "fleet-next-rs"
     tests = unittest.defaultTestLoader.getTestCaseNames(test_fleet.FleetIntegrationTests)
     suite = unittest.TestSuite(test_fleet.FleetIntegrationTests(test) for test in tests
                                if (not sys.argv[1:] or test[5:] in sys.argv[1:]))

@@ -216,9 +216,15 @@ pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
 }
 
 /// Keep useful corrections for misspelled long options without touching command payloads.
-pub fn parse() -> ArgMatches {
+pub fn parse(mode: crate::Mode) -> ArgMatches {
     use clap::error::{ContextKind, ContextValue, ErrorKind};
-    let mut cli = command();
+    let mut cli = match mode {
+        crate::Mode::Preview => command(),
+        crate::Mode::Fleet => crate::compat::configure(command()).unwrap_or_else(|e| {
+            eprintln!("fleet: {e}");
+            std::process::exit(2)
+        }),
+    };
     match cli.try_get_matches_from_mut(std::env::args_os()) {
         Ok(a) => a,
         Err(e) => {
@@ -235,7 +241,8 @@ pub fn parse() -> ArgMatches {
             {
                 eprintln!("unknown argument {raw}, did you mean --{suggested}?");
                 eprintln!(
-                    "usage: fleet-next-rs {} [OPTIONS] (see --help)",
+                    "usage: {} {} [OPTIONS] (see --help)",
+                    cli.get_name(),
                     sub.get_name()
                 );
                 std::process::exit(2)

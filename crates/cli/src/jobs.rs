@@ -78,7 +78,10 @@ fn index(c: &Client<'_>) -> Result<PathBuf> {
         let home = std::env::var_os("HOME").context("Missing HOME")?;
         PathBuf::from(home).join(".config/fleet-next/index")
     };
-    let path = root.join("jobs.jsonl");
+    let path = root.join(match c.mode {
+        crate::Mode::Fleet => "client-jobs.jsonl",
+        crate::Mode::Preview => "jobs.jsonl",
+    });
     ensure!(
         !root.is_symlink() && !path.is_symlink(),
         "Refusing a linked job index"
@@ -86,7 +89,7 @@ fn index(c: &Client<'_>) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn record(c: &Client<'_>, host: &HostConfig, id: &str) -> Result<()> {
+pub fn record(c: &Client<'_>, host: &HostConfig, meta: &Value) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = index(c)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
@@ -96,12 +99,11 @@ pub fn record(c: &Client<'_>, host: &HostConfig, id: &str) -> Result<()> {
         .mode(0o600)
         .open(path)?;
     file.lock()?;
-    writeln!(
-        file,
-        "{}",
-        json!({"id":id,"host":host.name,"ssh":host.ssh,
-        "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?})
-    )?;
+    // Keep each append in a single write. Older Python clients also append here.
+    let row = json!({"id":meta["id"],"host":host.name,"ssh":host.ssh,
+        "caller":c.caller(),"project":meta["project"],"label":meta["label"],"bg":meta["bg"],
+        "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?});
+    file.write_all(format!("{row}\n").as_bytes())?;
     Ok(())
 }
 
@@ -119,12 +121,20 @@ fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     for line in BufReader::new(file).lines() {
         if let Ok(entry) = serde_json::from_str::<Value>(&line?)
-            && entry["config"] == config
+            && entry["id"].is_string()
+            && entry["host"].is_string()
+            && (entry["config"] == config || legacy_entry(c, &entry))
         {
             rows.push(entry);
         }
     }
     Ok(rows)
+}
+
+// Python does not store the catalog path or the SSH alias. Never apply this
+// exception to a native record whose worker has since been replaced.
+fn legacy_entry(c: &Client<'_>, entry: &Value) -> bool {
+    c.mode == crate::Mode::Fleet && entry.get("config").is_none() && entry.get("ssh").is_none()
 }
 
 async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
@@ -172,7 +182,7 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
             .context("No recent job for this session")?;
         let host = c.host(entry["host"].as_str().context("Missing host")?)?;
         ensure!(
-            c.monitor.is_demo() || entry["ssh"] == host.ssh,
+            c.monitor.is_demo() || legacy_entry(c, &entry) || entry["ssh"] == host.ssh,
             "Worker alias changed. Specify an explicit ID."
         );
         (
@@ -196,7 +206,7 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
                 .and_then(|e| {
                     c.host(e["host"].as_str()?)
                         .ok()
-                        .filter(|h| c.monitor.is_demo() || e["ssh"] == h.ssh)
+                        .filter(|h| c.monitor.is_demo() || legacy_entry(c, &e) || e["ssh"] == h.ssh)
                 });
             (
                 match found {
@@ -238,6 +248,16 @@ pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result
     };
     match action {
         "kill" => {
+            if c.a.get_flag("last") && !c.monitor.is_demo() {
+                let script = format!(r#"cat "$HOME/.local/state/fleet/jobs/{id}.json""#);
+                let body = checked(c.remote(&h, &script, 6).await?)
+                    .context("Cannot confirm session. Specify the host and job ID.")?;
+                let job: Value = serde_json::from_str(&body)?;
+                ensure!(
+                    job["id"] == id && job["session"] == c.session(),
+                    "Worker job does not belong to this session"
+                );
+            }
             let detail = stop(c, &h, &id).await?;
             let mut data = json!({"ok":true,"host":h.name,"job_id":id,"detail":detail});
             if c.monitor.is_demo() {

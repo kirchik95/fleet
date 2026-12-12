@@ -52,6 +52,7 @@ pub fn checked(output: Output) -> Result<String> {
 }
 
 pub struct Client<'a> {
+    pub mode: crate::Mode,
     pub monitor: &'a Monitor,
     pub a: &'a ArgMatches,
     pub json: bool,
@@ -166,9 +167,11 @@ pub async fn dispatch(
     name: &str,
     a: &ArgMatches,
     monitor: &Monitor,
+    mode: crate::Mode,
     out: Writer<'_>,
 ) -> Result<u8> {
     let mut c = Client {
+        mode,
         monitor,
         a,
         json: a.get_flag("json"),
@@ -183,7 +186,7 @@ pub async fn dispatch(
         "toolchain" => value(a, "action") == "apply",
         _ => false,
     };
-    if changes && !monitor.is_demo() && !a.get_flag("allow-write") {
+    if changes && mode == crate::Mode::Preview && !monitor.is_demo() && !a.get_flag("allow-write") {
         return crate::error(
             out,
             c.json,

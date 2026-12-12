@@ -8,7 +8,12 @@ use std::path::Path;
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 
-pub fn init(out: &mut impl Write, monitor: &Monitor, a: &ArgMatches) -> Result<u8> {
+pub fn init(
+    out: &mut impl Write,
+    monitor: &Monitor,
+    a: &ArgMatches,
+    mode: crate::Mode,
+) -> Result<u8> {
     let path = monitor.path();
     let dir = path
         .parent()
@@ -21,7 +26,9 @@ pub fn init(out: &mut impl Write, monitor: &Monitor, a: &ArgMatches) -> Result<u
     if monitor.is_demo() {
         ensure!(path.is_absolute(), "Expected an absolute HOME");
     }
-    if let Some(home) = std::env::var_os("HOME") {
+    if mode == crate::Mode::Preview
+        && let Some(home) = std::env::var_os("HOME")
+    {
         let live = Path::new(&home).join(".config/fleet/hosts.json");
         ensure!(
             path != live

@@ -92,6 +92,7 @@ async fn install(c: &mut Client<'_>, host: &HostConfig, config: &str) -> Result<
     );
     let args = args::command().try_get_matches_from(invocation)?;
     let mut nested = Client {
+        mode: c.mode,
         monitor: c.monitor,
         a: args.subcommand().unwrap().1,
         json: true,

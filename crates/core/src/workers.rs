@@ -1,0 +1,33 @@
+//! Local settings shared by the real-worker CLI and desktop client.
+use std::env;
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+pub fn setting(key: &str) -> Option<String> {
+    env::var(key)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn user_path(home: &Path, key: &str, default: &str) -> PathBuf {
+    match setting(key) {
+        None => home.join(default),
+        Some(s) if s == "~" => home.to_owned(),
+        Some(s) => s
+            .strip_prefix("~/")
+            .map(|p| home.join(p.trim_start_matches('/')))
+            .unwrap_or_else(|| PathBuf::from(s)),
+    }
+}
+
+pub fn executable(path: &OsStr, name: &str) -> Option<PathBuf> {
+    env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|bin| {
+            bin.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
