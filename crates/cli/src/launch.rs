@@ -1,0 +1,551 @@
+//! Build a plan once. Only retry a submission after an explicit worker refusal.
+mod rex;
+use crate::{
+    args,
+    client::*,
+    jobs,
+    project::{Profile, Project, source},
+    transfer::{self, CopyPlan},
+    watch,
+};
+use anyhow::{Context, Result, bail, ensure};
+use clap::ArgMatches;
+use fleet_core::{
+    HostConfig,
+    monitor::{Query, Requirements, selection_reason},
+};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::{
+    signal::unix::{SignalKind, signal},
+    time::sleep,
+};
+
+fn slug(s: &str, limit: usize) -> String {
+    let cleaned = Regex::new("[^a-zA-Z0-9_-]+").unwrap().replace_all(s, "-");
+    let slug = cleaned.trim_matches('-');
+    if slug.is_empty() {
+        "job".into()
+    } else {
+        slug.chars().take(limit).collect()
+    }
+}
+pub fn label(a: &ArgMatches, cmd: &str) -> String {
+    let named = value(a, "label").trim();
+    if !named.is_empty() {
+        return named.into();
+    }
+    let mut cleaned = cmd.trim().to_owned();
+    for prefix in [
+        r#"^(?:sh|bash|zsh)\s+-[a-z]*c\s+['"]?"#,
+        r"^cd\s+[^;&|]+&&\s*",
+        r"^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+",
+    ] {
+        cleaned = Regex::new(prefix)
+            .unwrap()
+            .replace(&cleaned, "")
+            .into_owned();
+    }
+    let ignore = [
+        "bundle", "exec", "uv", "run", "npx", "yarn", "pnpm", "npm", "python3", "python", "env",
+        "bash", "sh",
+    ];
+    let tokens = Regex::new(r"[A-Za-z0-9_.-]+").unwrap();
+    let words: Vec<_> = tokens.find_iter(&cleaned).map(|s| s.as_str()).collect();
+    let mut picked = words
+        .iter()
+        .copied()
+        .filter(|s| !ignore.contains(s))
+        .take(2)
+        .collect::<Vec<_>>();
+    if picked.is_empty() {
+        picked.extend(words.into_iter().take(2));
+    }
+    slug(&picked.join("-"), 24)
+}
+fn command(a: &ArgMatches) -> Result<String> {
+    let parts = args::strings(a, "cmd");
+    let cmd = if parts.len() == 1 {
+        parts[0].clone()
+    } else {
+        parts
+            .iter()
+            .map(|s| {
+                if !s.is_empty()
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"@%_+=:,./-".contains(&c))
+                {
+                    s.clone()
+                } else {
+                    quote(s)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    ensure!(!cmd.trim().is_empty(), "Command is required");
+    Ok(cmd)
+}
+struct Plan {
+    req: Requirements,
+    copy: Option<CopyPlan>,
+    command: String,
+    profile: Profile,
+    meta: Value,
+    cwd: String,
+}
+impl Plan {
+    async fn new(c: &Client<'_>) -> Result<Self> {
+        let a = c.a;
+        let command = command(a)?;
+        ensure!(
+            !a.get_flag("bg") || !(a.contains_id("pull") || a.contains_id("tail")),
+            "--pull and --tail require foreground mode"
+        );
+        let sync = a.contains_id("sync");
+        ensure!(
+            sync || !(a.get_flag("isolated") || a.contains_id("ref")),
+            "--isolated and --ref require --sync"
+        );
+        let local = if sync {
+            source(value(a, "sync"))?
+        } else {
+            std::env::current_dir()?
+        };
+        let project = Project::detect(&local).await?;
+        let mut profile = if a.get_flag("no-profile") {
+            Profile::default()
+        } else {
+            Profile::load(&local, &project)?
+        };
+        if !sync || a.get_flag("no-setup") {
+            profile.setup.clear();
+        }
+        profile.cache |= a.get_flag("cache");
+        profile.timeout = number(a, "timeout", profile.timeout);
+        let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
+        req.min_ram_gb = req.min_ram_gb.max(profile.min_ram_gb);
+        req.fast_single |= profile.fast_single;
+        req.needs.append(&mut profile.need);
+        let copy = if sync {
+            let reference = value(a, "ref").to_owned();
+            Some(CopyPlan {
+                tracked: true,
+                remote: project.remote(&local)?,
+                local,
+                isolated: a.get_flag("isolated") || profile.sync.isolated || !reference.is_empty(),
+                git: reference.is_empty() && project.root.is_some(),
+                reference,
+                include_env: profile.sync.include_env,
+                excludes: std::mem::take(&mut profile.sync.exclude),
+                ..Default::default()
+            })
+        } else {
+            None
+        };
+        let cwd = a.get_one::<String>("cwd").cloned().unwrap_or_else(|| {
+            if sync {
+                profile.cwd.clone()
+            } else {
+                String::new()
+            }
+        });
+        let mut meta = json!({"label":label(a,&command),"project":a.get_one::<String>("project").unwrap_or(&project.project),
+            "branch":a.get_one::<String>("branch").unwrap_or(&project.branch),"worktree":project.worktree,
+            "caller":c.caller(),"session":c.session(),"exclusive":req.exclusive,"bg":a.get_flag("bg"),
+            "cmd":command.chars().take(300).collect::<String>()});
+        if profile.timeout > 0 {
+            meta["timeout_s"] = profile.timeout.into();
+        }
+        Ok(Self {
+            req,
+            copy,
+            profile,
+            meta,
+            cwd,
+            command,
+        })
+    }
+    fn resolve(&self, copy: &Value) -> Value {
+        let mut meta = self.meta.clone();
+        let base = copy["remote"].as_str().unwrap_or("");
+        let cwd = if base.is_empty() || self.cwd.starts_with(['/', '~', '$']) {
+            self.cwd.clone()
+        } else if self.cwd.is_empty() {
+            base.into()
+        } else {
+            format!("{base}/{}", self.cwd)
+        };
+        meta["cwd"] = cwd.into();
+        if let Some(sha) = copy.get("commit") {
+            meta["commit"] = sha.clone();
+            meta["dirty"] = copy["dirty"].clone();
+        }
+        meta
+    }
+    fn preview(
+        &self,
+        c: &Client<'_>,
+        h: &HostConfig,
+        reason: &str,
+        copy: &Value,
+        out: Writer<'_>,
+    ) -> Result<u8> {
+        let mut data = self.resolve(copy);
+        let env = self
+            .profile
+            .env
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let extra = json!({"ok":true,"dry_run":true,"host":h.name,"pick_reason":reason,
+            "cmd":self.command,"setup":self.profile.setup,"env":env,"cache":self.profile.cache,"timeout_s":self.profile.timeout,"sync":copy});
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        if c.json {
+            writeln!(out, "{data}")?;
+        } else {
+            writeln!(out, "Dry run on {} ({reason})", h.name)?;
+            if self.copy.is_some() {
+                transfer::show(out, copy)?;
+            }
+            writeln!(
+                out,
+                "  cwd: {}\n  setup: {}\n  command: {}\n  env: {}",
+                data["cwd"],
+                self.profile.setup,
+                self.command,
+                env.join(", ")
+            )?;
+        }
+        Ok(0)
+    }
+    fn environment(&self) -> String {
+        let mut lines = Vec::new();
+        if self.profile.cache {
+            let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
+            for (key, dir) in [
+                ("BUNDLE_PATH", "bundle"),
+                ("npm_config_cache", "npm"),
+                ("YARN_CACHE_FOLDER", "yarn"),
+                ("UV_CACHE_DIR", "uv"),
+                ("PIP_CACHE_DIR", "pip"),
+                ("CARGO_TARGET_DIR", &format!("cargo-target/{project}")),
+            ] {
+                lines.push(format!("mkdir -p \"$HOME/fleet-cache/{dir}\"\nexport {key}=\"${{{key}:-$HOME/fleet-cache/{dir}}}\""));
+            }
+        }
+        for (k, v) in &self.profile.env {
+            lines.push(format!("export {k}={}", quote(v)));
+        }
+        lines.join("\n")
+    }
+    fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Result<String> {
+        let a = c.a;
+        let id = meta["id"].as_str().unwrap();
+        validate_id(id)?;
+        let cmd = if self.profile.setup.is_empty() {
+            self.command.clone()
+        } else {
+            format!(
+                "( {}\n) || {{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }}\n{}",
+                self.profile.setup, self.command
+            )
+        };
+        let exclusive = u8::from(self.req.exclusive).to_string();
+        let force = u8::from(a.get_flag("force")).to_string();
+        let remove = copy["isolated"] == true && !a.get_flag("keep");
+        let wrapper = expand(
+            include_str!("worker/runner.sh"),
+            &[
+                ("q_job_id", quote(id)),
+                ("excl_flag", exclusive.clone()),
+                ("force_flag", force.clone()),
+                ("q_work", quote(copy["remote"].as_str().unwrap_or_default())),
+                ("rm_flag", u8::from(remove).to_string()),
+                ("limit_s", self.profile.timeout.to_string()),
+                ("q_meta", quote(&meta.to_string())),
+                ("q_cwd", quote(meta["cwd"].as_str().unwrap_or(""))),
+                ("env_block", self.environment()),
+                ("q_cmd", quote(&cmd)),
+            ],
+        )?;
+        let mut reserve = meta.clone();
+        reserve["pending"] = true.into();
+        let runner = format!("\"$LDIR/{id}.run.sh\"");
+        let mut stage = expand(
+            include_str!("worker/stage.sh"),
+            &[
+                ("force_flag", force),
+                ("excl_flag", exclusive),
+                ("max_jobs", h.max_jobs.max(1).to_string()),
+                ("q_job_id", quote(id)),
+                ("q_reserve_meta", quote(&reserve.to_string())),
+                ("remote_out", format!("\"$STATE/out/{id}\"")),
+                ("remote_starting", format!("\"$JDIR/{id}.starting\"")),
+                ("remote_runner", runner.clone()),
+                ("eof_tok", format!("__FLEET_EOF_{}__", nonce(16)?)),
+                ("wrapper", wrapper),
+            ],
+        )?;
+        if !rex::requested(c, h) {
+            stage.push_str(&format!(
+                "( trap '' HUP; exec sh {runner} ) >/dev/null 2>&1 </dev/null &\n"
+            ));
+        }
+        Ok(stage)
+    }
+}
+
+// Single pass. A placeholder-like value inside a user command is literal.
+fn expand(template: &str, values: &[(&str, String)]) -> Result<String> {
+    let mut s = String::new();
+    for (i, piece) in template.split("@@").enumerate() {
+        if i % 2 == 0 {
+            s.push_str(piece)
+        } else {
+            let (_, value) = values
+                .iter()
+                .find(|(k, _)| *k == piece)
+                .with_context(|| format!("Missing field {piece}"))?;
+            s.push_str(value);
+        }
+    }
+    Ok(s)
+}
+async fn choose(
+    c: &Client<'_>,
+    req: &Requirements,
+    skip: &HashSet<String>,
+    dir: &str,
+) -> Result<(HostConfig, String)> {
+    let target = value(c.a, "host");
+    if target != "auto" {
+        return Ok((c.host(target)?, "explicit".into()));
+    }
+    let rows = c
+        .monitor
+        .snapshot(Query {
+            affinity_dir: dir.into(),
+            ..Default::default()
+        })
+        .await?;
+    let h = req
+        .pick(
+            rows.iter()
+                .map(|r| &r.host)
+                .filter(|h| !skip.contains(&h.name)),
+        )
+        .map_err(anyhow::Error::msg)?;
+    Ok((c.host(&h.name)?, selection_reason(h)))
+}
+
+async fn exec(c: &Client<'_>) -> Result<u8> {
+    ensure!(
+        !c.monitor.is_demo(),
+        "Untracked commands are disabled in simulation"
+    );
+    let (h, _) = choose(
+        c,
+        &args::requirements(c.a).map_err(anyhow::Error::msg)?,
+        &HashSet::new(),
+        "",
+    )
+    .await?;
+    let script = format!(
+        "X_CWD={}\nX_CMD={}\nX_TIMEOUT={}\n{}",
+        quote(value(c.a, "cwd")),
+        quote(&command(c.a)?),
+        number(c.a, "timeout", 60),
+        include_str!("worker/exec.sh")
+    );
+    let mut ssh = c.ssh(&h, &script)?;
+    if c.a.get_flag("stdin") {
+        ssh.stdin(Stdio::inherit());
+    }
+    Ok(ssh.status().await?.code().unwrap_or(1) as u8)
+}
+
+pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> {
+    if name == "exec" {
+        return exec(c).await;
+    }
+    let a = c.a;
+    let plan = Plan::new(c).await?;
+    let auto = value(a, "host") == "auto";
+    let warm = plan
+        .copy
+        .as_ref()
+        .filter(|p| !p.isolated)
+        .map_or("", |p| &p.remote);
+    let waited = Instant::now();
+    let limit = Duration::from_secs(number(a, "wait-lock", 0));
+    let mut skip = HashSet::new();
+    let mut copies = HashMap::new();
+    loop {
+        c.stage = "select";
+        let (h, reason) = match choose(c, &plan.req, &skip, warm).await {
+            Ok(result) => result,
+            Err(_) if waited.elapsed() < limit => {
+                skip.clear();
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            Err(e) => {
+                if !skip.is_empty() {
+                    c.code = 75;
+                }
+                return Err(e);
+            }
+        };
+        if h.os == "linux"
+            && !a.get_flag("allow-mac-paths")
+            && (plan.command.contains("/Users/") || plan.cwd.starts_with("/Users/"))
+        {
+            c.code = 2;
+            c.stage = "validate";
+            bail!("macOS path on Linux. Use --allow-mac-paths to override")
+        }
+        c.stage = "sync";
+        let key = h.ssh.clone();
+        if let Some(copy) = &plan.copy
+            && !copies.contains_key(&key)
+        {
+            copies.insert(key.clone(), copy.send(c, &h).await?);
+        }
+        let copy = copies.get(&key).unwrap_or(&Value::Null);
+        if a.get_flag("dry-run") {
+            return plan.preview(c, &h, &reason, copy, out);
+        }
+        c.stage = "launch";
+        let mut meta = plan.resolve(copy);
+        let label = meta["label"].as_str().unwrap_or("job");
+        let id = format!(
+            "{}-{}-{}",
+            chrono::Local::now().format("%H%M%S"),
+            slug(label, 28),
+            nonce(4)?
+        );
+        meta["id"] = json!(id);
+        let script = plan.stage(&meta, &h, copy, c)?;
+        // The script may include profile values. Never expose them in local process arguments.
+        let result = capture(c.ssh(&h, "exec sh -s")?, Some(script.as_bytes()), 20)
+            .await
+            .with_context(|| {
+                format!("Uncertain launch on {}. Check {id} before retrying", h.name)
+            })?;
+        let stderr = text(&result.stderr);
+        let home = stderr
+            .lines()
+            .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
+        if result.status.code() == Some(75) && home.is_none() {
+            if auto {
+                skip.insert(h.name);
+                continue;
+            }
+            if waited.elapsed() < limit {
+                sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+            c.code = 75;
+            bail!("{stderr}")
+        }
+        let home = home.with_context(|| {
+            format!(
+                "Launch unconfirmed on {}. Check {id} before retrying: {stderr}",
+                h.name
+            )
+        })?;
+        if let Err(e) = jobs::record(c, &h, &id) {
+            eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
+        }
+        if a.get_flag("bg") {
+            let state = format!("{home}/.local/state/fleet");
+            let mut answer = json!({"ok":true,"host":h.name,"job_id":id,"launched_via":"nohup",
+                "rex_session":null,"rex_block":null,"log":format!("{state}/logs/{id}.log"),
+                "out_dir":format!("{state}/out/{id}"),"result":format!("{state}/results/{id}.json")});
+            for k in ["label", "project", "caller", "session", "cwd", "exclusive"] {
+                answer[k] = meta[k].clone();
+            }
+            if rex::requested(c, &h) {
+                rex::launch(c, &h, &id, &mut answer).await?;
+            }
+            c.emit(
+                out,
+                &answer,
+                format!(
+                    "Started {id} on {} ({})",
+                    h.name,
+                    answer["launched_via"].as_str().unwrap_or("detached")
+                ),
+            )?;
+            return Ok(0);
+        }
+        return follow(
+            c,
+            &h,
+            &id,
+            copy["isolated"] == true && !a.get_flag("keep"),
+            out,
+        )
+        .await;
+    }
+}
+async fn follow(
+    c: &mut Client<'_>,
+    h: &HostConfig,
+    id: &str,
+    removed: bool,
+    out: Writer<'_>,
+) -> Result<u8> {
+    c.stage = "wait";
+    c.extra = json!({"host":h.name,"job_id":id});
+    let quiet = c.json || c.a.get_flag("quiet");
+    if !quiet {
+        eprintln!("[fleet] {} {id}", h.name);
+    }
+    let mut term = signal(SignalKind::terminate())?;
+    let mut hup = signal(SignalKind::hangup())?;
+    let mut result = tokio::select! {
+        result=watch::wait(c,h,id,out,true)=>result?,
+        _=tokio::signal::ctrl_c()=>{
+            jobs::stop(c,h,id).await?;
+            eprintln!("fleet: killed {id} on {}",h.name);
+            return Ok(130)
+        },
+        _=term.recv()=>{eprintln!("fleet: detached {id} on {}",h.name);return Ok(143)},
+        _=hup.recv()=>{eprintln!("fleet: detached {id} on {}",h.name);return Ok(129)}
+    };
+    let rc = result["exit_code"].as_u64().context("Missing exit code")? as u8;
+    if let Some(dest) = c.a.get_one::<String>("pull") {
+        c.stage = "pull";
+        let data = transfer::pull(c, h, id, dest, 500, false).await?;
+        result["pulled"] = data["dest"].clone();
+    }
+    if c.json {
+        writeln!(out, "{result}")?;
+    } else if let Some(tail) = result["tail"].as_str().filter(|s| !s.is_empty()) {
+        writeln!(out, "{tail}")?;
+    }
+    if !quiet {
+        eprintln!("[fleet] {id} exit={rc}");
+        if result["stage"] == "setup" {
+            eprintln!("fleet: `setup` command failed");
+        }
+        if removed {
+            eprintln!(
+                "{}",
+                if rc == 0 {
+                    "one-off copy removed"
+                } else {
+                    "kept for inspection"
+                }
+            );
+        }
+    }
+    Ok(rc)
+}

@@ -1,6 +1,17 @@
-//! Native read-only CLI. All probes and selection rules live in fleet-core.
+//! Fleet Next uses the same monitor and resource selection as the desktop app.
 mod args;
+mod audit;
+mod client;
+mod commands;
+mod dashboard;
+mod demo;
+mod jobs;
+mod launch;
+mod project;
 mod render;
+mod toolchain;
+mod transfer;
+mod watch;
 
 use anyhow::Result;
 use clap::ArgMatches;
@@ -9,7 +20,7 @@ use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::process::ExitCode;
 
-fn error(output: &mut impl Write, as_json: bool, message: &str, code: u8) -> Result<u8> {
+fn error(output: &mut dyn Write, as_json: bool, message: &str, code: u8) -> Result<u8> {
     if as_json {
         writeln!(output, "{}", json!({"ok":false,"error":message}))?;
     } else {
@@ -27,7 +38,7 @@ fn broken_pipe(error: &anyhow::Error) -> bool {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let args = args::command().get_matches();
+    let args = args::parse();
     let as_json = args.get_flag("json");
     let mut output = io::stdout().lock();
     let result = run(&args, &mut output).await;
@@ -57,6 +68,8 @@ async fn run(args: &ArgMatches, output: &mut impl Write) -> Result<u8> {
     };
     let (name, cmd) = args.subcommand().expect("required command");
     match name {
+        "top" => dashboard::show(output, &monitor, cmd).await,
+        "init" => dashboard::init(output, &monitor, cmd),
         "hosts" => {
             let machines = monitor.hosts()?;
             if as_json {
@@ -76,7 +89,7 @@ async fn run(args: &ArgMatches, output: &mut impl Write) -> Result<u8> {
             Ok(req) => pick(output, &monitor, as_json, req).await,
             Err(msg) => error(output, as_json, msg, 2),
         },
-        _ => unreachable!(),
+        _ => client::dispatch(name, cmd, &monitor, output).await,
     }
 }
 

@@ -1,0 +1,248 @@
+//! Argument groups shared by the job and file commands.
+use clap::{Arg, ArgAction, Command, value_parser};
+
+fn flags(mut cmd: Command, names: &[&'static str]) -> Command {
+    for name in names {
+        cmd = cmd.arg(opt(name).action(ArgAction::SetTrue));
+    }
+    cmd
+}
+fn opt(key: &'static str) -> Arg {
+    let help = match key {
+        "host" => "Worker name or alias",
+        "bg" => "Detach after the worker accepts the job",
+        "need" => "Required capability for automatic selection (repeatable)",
+        "cwd" => "Working directory on the worker",
+        "sync" => "Copy a directory before running (defaults to the current directory)",
+        "git" => "Use tracked and non-ignored files from the Git working tree",
+        "ref" => "Copy a committed Git snapshot",
+        "no-rex" => "Launch over SSH even with --rex-bin",
+        "isolated" => "Use a unique worker directory",
+        "keep" => "Keep a successful one-off copy",
+        "include-env" => "Also copy .env and .env.* files",
+        "no-default-excludes" => "Include build directories. Secret and Git filters still apply",
+        "delete" => "Remove destination files missing from the source",
+        "dry-run" => "Preview the action without writing to the worker",
+        "pull" => "Download verified artifacts after a foreground run",
+        "tail" => "Return the last N lines instead of streaming output",
+        "timeout" => "Timeout in seconds",
+        "wait-lock" => "Wait for admission in seconds (600 if omitted)",
+        "cache" => "Enable shared package caches",
+        "no-profile" => "Ignore .fleet.json",
+        "no-setup" => "Skip the setup command from .fleet.json",
+        "exclusive" => "Reserve the entire worker",
+        "fast-single" => "Prefer high single-core performance",
+        "mine" => "Only show this session's jobs",
+        "history" => "Include N recent results per worker",
+        "last" => "Resolve the most recent job from the local index",
+        "lines" => "Number of log lines (default 80)",
+        "follow" => "Stream new log lines until the job finishes",
+        "grep" => "Only output matching lines (regular expression)",
+        "to" => "Base directory for downloads (default fleet-out)",
+        "max-mb" => "Maximum total download in MiB (default 500, 0 disables)",
+        "overwrite" => "Replace an existing directory after verifying the download",
+        "apply" => "Remove the listed files. The default is a preview",
+        "older-than" => "Minimum age in days (default 7)",
+        "keep-history" => "Number of history entries to retain (default 500)",
+        _ => return Arg::new(key).long(key),
+    };
+    Arg::new(key).long(key).help(help)
+}
+fn many(key: &'static str) -> Arg {
+    opt(key).action(ArgAction::Append)
+}
+fn number(key: &'static str) -> Arg {
+    opt(key).value_parser(value_parser!(u64))
+}
+fn optional(key: &'static str, default: &'static str) -> Arg {
+    opt(key).num_args(0..=1).default_missing_value(default)
+}
+fn hosts(cmd: Command) -> Command {
+    cmd.arg(Arg::new("hosts").num_args(0..))
+}
+fn job(name: &'static str, help: &'static str) -> Command {
+    flags(Command::new(name).about(help), &["last"]).arg(
+        Arg::new("ref")
+            .value_name("[HOST] JOB_ID")
+            .num_args(0..=if name == "pull" { 3 } else { 2 }),
+    )
+}
+fn launch(name: &'static str, help: &'static str) -> Command {
+    flags(
+        Command::new(name).about(help),
+        &["exclusive", "fast-single"],
+    )
+    .arg(opt("host").default_value("auto"))
+    .arg(opt("cwd"))
+    .arg(many("need"))
+    .arg(
+        opt("min-ram-gb")
+            .value_parser(value_parser!(f64))
+            .default_value("0"),
+    )
+    .arg(number("timeout"))
+    .arg(
+        Arg::new("cmd")
+            .num_args(1..)
+            .trailing_var_arg(true)
+            .required(true),
+    )
+}
+
+pub fn extend(base: Command) -> Command {
+    base.subcommand(flags(
+        Command::new("init").about("Create a starter catalog"),
+        &["force"],
+    ))
+    .subcommand(
+        flags(
+            hosts(
+                Command::new("top")
+                    .alias("watch")
+                    .about("Refresh status until interrupted"),
+            ),
+            &["no-rex"],
+        )
+        .arg(
+            opt("interval")
+                .short('i')
+                .value_parser(value_parser!(f64))
+                .default_value("3"),
+        )
+        .arg(number("timeout")),
+    )
+    .subcommand(
+        flags(
+            hosts(
+                Command::new("toolchain")
+                    .about("Compare or apply an explicit mise configuration")
+                    .arg(
+                        Arg::new("action")
+                            .required(true)
+                            .value_parser(["status", "apply"]),
+                    ),
+            ),
+            &["force"],
+        )
+        .arg(
+            opt("file")
+                .required(true)
+                .help("Path to a Fleet-managed mise file"),
+        )
+        .arg(number("timeout")),
+    )
+    .subcommand(
+        flags(
+            hosts(Command::new("jobs").about("List active and recent jobs")),
+            &["mine", "id-only"],
+        )
+        .arg(many("host"))
+        .arg(number("history").alias("limit")),
+    )
+    .subcommand(
+        job("logs", "Read a job log")
+            .arg(number("lines").short('n').alias("tail"))
+            .arg(opt("follow").short('f').action(ArgAction::SetTrue))
+            .arg(opt("grep")),
+    )
+    .subcommand(
+        flags(
+            job("wait", "Wait for a result. Timeout leaves the job running"),
+            &["verbose"],
+        )
+        .arg(number("timeout").help("Seconds. Use 0 for no limit"))
+        .arg(number("tail"))
+        .arg(opt("interval").hide(true).value_parser(value_parser!(f64))),
+    )
+    .subcommand(job("kill", "Stop one job by ID"))
+    .subcommand(
+        flags(
+            job("pull", "Verify and download a job's artifacts"),
+            &["overwrite"],
+        )
+        .arg(opt("to").aliases(["out", "dest"]))
+        .arg(number("max-mb")),
+    )
+    .subcommand(
+        flags(
+            Command::new("sync").about("Copy a directory to HOST[:DIR]"),
+            &[
+                "isolated",
+                "git",
+                "delete",
+                "force",
+                "include-env",
+                "no-default-excludes",
+                "init-cache",
+                "dry-run",
+            ],
+        )
+        .arg(Arg::new("local").required(true))
+        .arg(Arg::new("target").required(true))
+        .arg(opt("ref"))
+        .arg(many("exclude")),
+    )
+    .subcommand(
+        flags(
+            launch("run", "Start a tracked job. Put the command after --"),
+            &[
+                "isolated",
+                "keep",
+                "allow-mac-paths",
+                "cache",
+                "bg",
+                "no-rex",
+                "no-profile",
+                "no-setup",
+                "force",
+                "dry-run",
+                "quiet",
+            ],
+        )
+        .arg(opt("label").alias("tag"))
+        .arg(optional("sync", "."))
+        .arg(opt("ref"))
+        .arg(optional("pull", "fleet-out"))
+        .arg(number("tail"))
+        .arg(optional("wait-lock", "600").value_parser(value_parser!(u64)))
+        .arg(opt("project"))
+        .arg(opt("branch"))
+        .arg(opt("caller")),
+    )
+    .subcommand(flags(
+        launch("exec", "Run an untracked foreground command"),
+        &["stdin"],
+    ))
+    .subcommand(
+        flags(
+            hosts(Command::new("clean").about("Audit containers, storage and sync issues")),
+            &["mutagen-only"],
+        )
+        .arg(number("timeout")),
+    )
+    .subcommand(
+        hosts(Command::new("doctor").about("Check tool versions and local rsync"))
+            .arg(number("timeout")),
+    )
+    .subcommand(
+        flags(
+            hosts(Command::new("gc").about("Report old files. Use --apply to delete")),
+            &["apply"],
+        )
+        .arg(number("older-than"))
+        .arg(number("keep-history")),
+    )
+    .subcommand(
+        flags(
+            Command::new("container").about("Act on revalidated full container IDs"),
+            &["confirm"],
+        )
+        .arg(
+            Arg::new("action")
+                .required(true)
+                .value_parser(["stop", "remove"]),
+        )
+        .arg(Arg::new("host").required(true))
+        .arg(Arg::new("ids").num_args(1..).required(true)),
+    )
+}

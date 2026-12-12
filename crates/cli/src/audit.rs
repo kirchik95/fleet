@@ -1,0 +1,336 @@
+//! Audits run concurrently. All destructive actions require explicit, validated targets.
+mod doctor;
+use crate::{args, client::*, demo};
+use anyhow::{Context, Result, bail, ensure};
+use fleet_core::monitor::Query;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::time::Duration;
+use tokio::{process::Command, task::JoinSet};
+
+pub(crate) async fn batch(
+    c: &Client<'_>,
+    names: &[String],
+    script: &str,
+    secs: u64,
+) -> Result<Vec<(String, Result<String>)>> {
+    let mut tasks = JoinSet::new();
+    for (i, h) in c.hosts(names)?.into_iter().enumerate() {
+        let cmd = c.ssh(&h, script)?;
+        tasks.spawn(async move { (i, h.name, capture(cmd, None, secs).await.and_then(checked)) });
+    }
+    let mut rows = Vec::new();
+    while let Some(r) = tasks.join_next().await {
+        rows.push(r?);
+    }
+    rows.sort_by_key(|r| r.0);
+    Ok(rows.into_iter().map(|(_, h, s)| (h, s)).collect())
+}
+pub async fn run(c: &Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> {
+    match name {
+        "container" => container(c, out).await,
+        "clean" => clean(c, out).await,
+        "doctor" if !c.monitor.is_demo() => doctor::run(c, out).await,
+        "gc" if !c.monitor.is_demo() => gc(c, out).await,
+        _ => bail!("{name} needs an explicit --config and --ssh"),
+    }
+}
+
+async fn container(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    let target = value(c.a, "host");
+    let ids: BTreeSet<_> = args::strings(c.a, "ids").into_iter().collect();
+    let remove = value(c.a, "action") == "remove";
+    ensure!(
+        !remove || c.a.get_flag("confirm"),
+        "Removal requires --confirm"
+    );
+    ensure!(
+        ids.iter().all(|id| id.len() == 64
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+        "Expected full container IDs"
+    );
+    let _guard = if c.monitor.is_demo() {
+        Some(demo::lock(c)?)
+    } else {
+        None
+    };
+    let mut hosts = c.hosts(&[])?.into_iter().filter(|h| h.ssh == target);
+    let host = hosts.next().context("Missing container target")?;
+    ensure!(hosts.next().is_none(), "Ambiguous container target");
+    let rows = c
+        .monitor
+        .snapshot(Query {
+            names: vec![host.name.clone()],
+            ..Default::default()
+        })
+        .await?;
+    let h = &rows.first().context("Missing container target")?.host;
+    ensure!(
+        h.reachable
+            && h.ssh == host.ssh
+            && ids.iter().all(|id| h
+                .containers
+                .iter()
+                .any(|v| !v.protected && v.id == *id && v.stale == remove)),
+        "Container selection changed. Refresh and select again"
+    );
+    let count = ids.len();
+    if c.monitor.is_demo() {
+        let mut state = demo::state(c)?;
+        for id in ids {
+            state["containers"][id] = if remove { "removed" } else { "stopped" }.into();
+        }
+        demo::save(c, &state)?;
+    } else {
+        let verb = if remove { "rm -f" } else { "stop" };
+        let script = format!(
+            "export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH\ndocker {verb} {}",
+            ids.into_iter().collect::<Vec<_>>().join(" ")
+        );
+        checked(c.remote(&host, &script, 30).await?)?;
+    }
+    c.emit(out, &json!({"ok":true,"count":count}), count)?;
+    Ok(0)
+}
+
+fn mb(kb: u64) -> f64 {
+    (kb as f64 / 102.4).round() / 10.0
+}
+fn work_path(s: &str) -> String {
+    format!("~/fleet-work/{}", s.rsplit('/').next().unwrap_or(""))
+}
+async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    let names = args::strings(c.a, "hosts");
+    let apply = c.a.get_flag("apply");
+    let days = number(c.a, "older-than", 7);
+    ensure!(days <= 365000, "Invalid --older-than");
+    let keep = number(c.a, "keep-history", 500).max(1);
+    let script = format!(
+        "GC_DAYS={days}\nGC_APPLY={}\nGC_KEEP_HIST={keep}\n{}",
+        u8::from(apply),
+        include_str!("worker/gc.sh")
+    );
+    let mut rows = vec![];
+    for (host, r) in batch(c, &names, &script, 120).await? {
+        let mut row = json!({"host":host,"reachable":r.is_ok(),"error":null,"logs":0,"results":0,
+            "out_dirs":0,"work_dirs":[],"history_lines":0,"freed_mb":0.0,"failed":[]});
+        let mut total = 0u64;
+        match r {
+            Err(e) => row["error"] = e.to_string().into(),
+            Ok(text) => {
+                for line in text.lines() {
+                    let fields: Vec<_> = line.splitn(3, '\t').collect();
+                    let [kind, kb, path] = fields.as_slice() else {
+                        continue;
+                    };
+                    let Ok(n) = kb.parse::<u64>() else { continue };
+                    let key = match *kind {
+                        "HIST" => {
+                            row["history_lines"] = n.into();
+                            continue;
+                        }
+                        "FAILED" => {
+                            row["failed"]
+                                .as_array_mut()
+                                .unwrap()
+                                .push(work_path(path).into());
+                            continue;
+                        }
+                        "LOG" => "logs",
+                        "RESULT" => "results",
+                        "OUT" => "out_dirs",
+                        "WORK" => "work_dirs",
+                        _ => continue,
+                    };
+                    total = total.saturating_add(n);
+                    if key == "work_dirs" {
+                        row[key]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"path":work_path(path),"size_mb":mb(n)}));
+                    } else {
+                        row[key] = (row[key].as_u64().unwrap_or(0) + 1).into();
+                    }
+                }
+            }
+        }
+        row["freed_mb"] = mb(total).into();
+        if !c.json {
+            if let Some(err) = row["error"].as_str() {
+                writeln!(out, "{host} unavailable: {err}")?
+            } else {
+                writeln!(
+                    out,
+                    "{host} {} {} MB, {} logs, {} results, {} output directories, {} work directories",
+                    if apply { "removed" } else { "would remove" },
+                    row["freed_mb"],
+                    row["logs"],
+                    row["results"],
+                    row["out_dirs"],
+                    row["work_dirs"].as_array().unwrap().len()
+                )?;
+            }
+        }
+        rows.push(row);
+    }
+    if c.json {
+        writeln!(
+            out,
+            "{}",
+            json!({"ok":true,"applied":apply,"older_than_days":days,"hosts":rows})
+        )?;
+    }
+    Ok(0)
+}
+
+async fn mutagen(c: &Client<'_>) -> Result<Vec<Value>> {
+    let Some(bin) = c.path("mutagen-bin") else {
+        return Ok(vec![]);
+    };
+    let mut command = Command::new(bin);
+    command.args(["sync", "list"]);
+    let text = checked(capture(command, None, 6).await?)?;
+    let mut issues = vec![];
+    let mut current = Value::Null;
+    for line in text.lines().chain(["Name:"]) {
+        let Some((key, value)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "Name" => {
+                if current["conflicts"].as_u64().unwrap_or(0) > 0 || current["connected"] == false {
+                    issues.push(current);
+                }
+                current = json!({"name":value,"conflicts":0,"status":"","connected":true});
+            }
+            "Conflicts" => current["conflicts"] = value.parse::<u64>().unwrap_or(0).into(),
+            "Status" => current["status"] = value.into(),
+            "Connected" => current["connected"] = (value != "No").into(),
+            _ => (),
+        }
+    }
+    Ok(issues)
+}
+fn reclaimable_gb(s: &str) -> f64 {
+    let value = s
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_uppercase();
+    for (unit, factor) in [
+        ("TB", 1000.),
+        ("GB", 1.),
+        ("MB", 0.001),
+        ("KB", 0.000001),
+        ("B", 1e-9),
+    ] {
+        if let Some(raw) = value.strip_suffix(unit) {
+            return (raw.parse::<f64>().unwrap_or_default() * factor * 100.).round() / 100.;
+        }
+    }
+    0.
+}
+async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    let names = args::strings(c.a, "hosts");
+    let timeout = number(c.a, "timeout", 6);
+    let issues = mutagen(c).await?;
+    let mut data = json!({"ok":true,"mutagen_issues":issues});
+    if c.a.get_flag("mutagen-only") {
+        ensure!(
+            c.json && names.is_empty(),
+            "--mutagen-only requires --json without host filters"
+        );
+        writeln!(out, "{data}")?;
+        return Ok(0);
+    }
+    let rows = c
+        .monitor
+        .snapshot(Query {
+            names,
+            timeout: Duration::from_secs(timeout),
+            ..Default::default()
+        })
+        .await?;
+    let mut stale = vec![];
+    let mut warnings = vec![];
+    let mut live = vec![];
+    for h in rows.iter().map(|r| &r.host).filter(|h| h.reachable) {
+        live.push(h.name.clone());
+        for v in &h.stale_containers {
+            stale.push(json!({"id":v.id,"host":h.name,"name":v.name,"status":v.status,"age_hours":v.age_hours}));
+        }
+        if h.disk_free_gb < 25.0 {
+            warnings.push(json!({"host":h.name,"disk_free_gb":h.disk_free_gb,"disk_used_pct":h.disk_used_pct}));
+        }
+    }
+    let mut state = vec![];
+    let mut work = vec![];
+    let mut docker = vec![];
+    if !live.is_empty() && !c.monitor.is_demo() {
+        let script = concat!(
+            include_str!("worker/storage.sh"),
+            r#"
+echo "===DF==="
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null || true
+"#
+        );
+        for (h, result) in batch(c, &live, script, timeout.max(20)).await? {
+            let Ok(text) = result else { continue };
+            let mut section = "";
+            let mut usage = json!({"host":h,"total_mb":0,"logs_mb":0,"out_mb":0});
+            for line in text.lines() {
+                if line.starts_with("===") {
+                    section = line;
+                    continue;
+                }
+                let Some((k, v)) = line.split_once('\t') else {
+                    continue;
+                };
+                match section {
+                    "===STATE_DU===" => {
+                        usage[format!("{k}_mb")] = mb(v.parse().unwrap_or(0)).into()
+                    }
+                    "===WORK_DU===" => work.push(
+                        json!({"host":h,"path":work_path(v),"size_mb":mb(k.parse().unwrap_or(0))}),
+                    ),
+                    "===DF===" => {
+                        if let Some((size, free)) = v.split_once('\t') {
+                            docker.push(json!({"host":h,"type":k,"size":size,"reclaimable":free,"reclaimable_gb":reclaimable_gb(free)}));
+                        }
+                    }
+                    _ => (),
+                }
+            }
+            if usage["total_mb"] != 0 {
+                state.push(usage);
+            }
+        }
+    }
+    data["state_usage"] = state.into();
+    data["work_dirs"] = work.into();
+    data["docker_usage"] = docker.into();
+    data["stale_containers"] = stale.into();
+    data["disk_warnings"] = warnings.into();
+    if c.json {
+        writeln!(out, "{data}")?;
+    } else {
+        for key in [
+            "stale_containers",
+            "disk_warnings",
+            "mutagen_issues",
+            "state_usage",
+            "work_dirs",
+            "docker_usage",
+        ] {
+            writeln!(out, "{key} {}", data[key].as_array().unwrap().len())?;
+            for item in data[key].as_array().unwrap() {
+                writeln!(out, "  {item}")?;
+            }
+        }
+    }
+    Ok(0)
+}

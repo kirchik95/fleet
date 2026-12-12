@@ -19,7 +19,11 @@ impl Ssh {
         validate_ssh_target(&host.ssh)?;
         let timeout = query.timeout.as_secs().min(5);
         // Only a parsed, unsigned history count can be inserted into the read-only script.
-        let script = format!("HIST_N={}\nAFF_DIR=''\n{PROBE}", query.history);
+        let script = format!(
+            "HIST_N={}\nAFF_DIR='{}'\n{PROBE}",
+            query.history,
+            query.affinity_dir.replace('\'', "'\"'\"'")
+        );
         let remote = format!("sh -c '{}'", script.replace('\'', "'\"'\"'"));
         let mut ssh = Command::new(&self.ssh);
         ssh.args([

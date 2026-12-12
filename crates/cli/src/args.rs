@@ -19,9 +19,9 @@ fn path(name: &'static str, help: &'static str) -> Arg {
 }
 
 pub fn command() -> Command {
-    Command::new("fleet-next-rs")
+    let base = Command::new("fleet-next-rs")
         .version(env!("CARGO_PKG_VERSION"))
-        .about("Read-only Fleet Next. Defaults to offline demo workers. Ignores FLEET_* variables.")
+        .about("Fleet Next. Offline simulation by default. Remote changes require --allow-write.")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .arg(path(
@@ -110,16 +110,41 @@ pub fn command() -> Command {
                     "Require a worker with no active or starting jobs",
                 )),
         )
+        .arg(path("state-dir", "Separate job index directory").requires("config"))
+        .arg(path("rsync-bin", "Explicit rsync executable").requires("config"))
+        .arg(path("mutagen-bin", "Optional local Mutagen executable").requires("config"))
+        .arg(
+            Arg::new("session")
+                .long("session")
+                .help("Scope --last and --mine to one caller session")
+                .global(true)
+                .requires("config"),
+        )
+        .arg(
+            flag(
+                "allow-write",
+                "Allow operations that change a remote worker",
+            )
+            .global(true)
+            .requires("ssh"),
+        );
+    crate::commands::extend(base)
 }
 
 pub fn monitor(args: &ArgMatches) -> Result<Monitor, &'static str> {
+    if args.contains_id("config")
+        && std::env::current_exe()
+            .is_ok_and(|exe| exe.ends_with("Contents/Resources/cli/fleet-next"))
+    {
+        return Err("The app's private simulator cannot connect to external catalogs");
+    }
     let Some(catalog) = args.get_one::<PathBuf>("config") else {
         return Ok(Monitor::next_demo());
     };
     let ssh = match args.get_one::<PathBuf>("ssh") {
         Some(bin) => bin.clone(),
-        None if args.subcommand_name() == Some("hosts") => PathBuf::new(),
-        None => return Err("Use --ssh with --config for read-only worker probes"),
+        None if matches!(args.subcommand_name(), Some("hosts" | "init")) => PathBuf::new(),
+        None => return Err("Use --ssh with --config for remote workers"),
     };
     Ok(Monitor::read_only(
         catalog.clone(),
@@ -128,7 +153,7 @@ pub fn monitor(args: &ArgMatches) -> Result<Monitor, &'static str> {
     ))
 }
 
-fn strings(args: &ArgMatches, key: &str) -> Vec<String> {
+pub fn strings(args: &ArgMatches, key: &str) -> Vec<String> {
     args.get_many::<String>(key)
         .into_iter()
         .flatten()
@@ -149,6 +174,7 @@ pub fn query(args: &ArgMatches) -> Result<Query, &'static str> {
     let mut names = strings(args, "hosts");
     names.extend(strings(args, "host"));
     Ok(Query {
+        affinity_dir: String::new(),
         history: if json {
             (*args.get_one::<i64>("history").unwrap()).max(0) as usize
         } else {
@@ -177,4 +203,43 @@ pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
         exclusive: args.get_flag("exclusive"),
         min_ram_gb,
     })
+}
+
+/// Keep useful corrections for misspelled long options without touching command payloads.
+pub fn parse() -> ArgMatches {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let mut cli = command();
+    match cli.try_get_matches_from_mut(std::env::args_os()) {
+        Ok(a) => a,
+        Err(e) => {
+            if e.kind() == ErrorKind::UnknownArgument
+                && let Some(ContextValue::String(raw)) = e.get(ContextKind::InvalidArg)
+                && let Some(arg) = raw.strip_prefix("--")
+                && let Some(sub) = std::env::args_os()
+                    .skip(1)
+                    .find_map(|s| cli.find_subcommand(&s))
+                && let Some(suggested) = sub
+                    .get_arguments()
+                    .filter_map(|a| a.get_long())
+                    .find(|s| near(arg, s))
+            {
+                eprintln!("unknown argument {raw}, did you mean --{suggested}?");
+                eprintln!(
+                    "usage: fleet-next-rs {} [OPTIONS] (see --help)",
+                    sub.get_name()
+                );
+                std::process::exit(2)
+            }
+            e.exit()
+        }
+    }
+}
+
+fn near(a: &str, b: &str) -> bool {
+    if !a.is_ascii() || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let (a, b) = if a.len() < b.len() { (b, a) } else { (a, b) };
+    let same = a.bytes().zip(b.bytes()).take_while(|(l, r)| l == r).count();
+    a.get(same + 1..).is_some_and(|tail| b.ends_with(tail))
 }

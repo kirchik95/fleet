@@ -10,4 +10,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context"] }
 fleet-core = { path = "../core" }
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+globset = "0.4"
+regex = "1"
+sha2 = "0.11"
+tempfile = "3"
+serde.workspace = true

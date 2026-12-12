@@ -1,0 +1,320 @@
+use crate::{args, client::*, demo, transfer, watch};
+use anyhow::{Context, Result, bail, ensure};
+use clap::ArgMatches;
+use fleet_core::{
+    HostConfig,
+    monitor::{Query, timestamp},
+};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::task::JoinSet;
+
+pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    let mut names = args::strings(c.a, "hosts");
+    names.extend(args::strings(c.a, "host"));
+    let query = Query {
+        names,
+        history: number(c.a, "history", 0) as usize,
+        timeout: Duration::from_secs(5),
+        ..Default::default()
+    };
+    let selected = |j: &&Value| {
+        !c.a.get_flag("mine")
+            || if c.session().is_empty() {
+                j["caller"] == c.caller()
+            } else {
+                j["session"] == c.session()
+            }
+    };
+    let rows = c.monitor.snapshot(query).await?;
+    let mut data = Vec::new();
+    let mut any = false;
+    for row in &rows {
+        let h = &row.host;
+        let jobs: Vec<_> = row.raw_jobs().iter().filter(selected).collect();
+        let history: Vec<_> = row.raw_history().iter().filter(selected).collect();
+        if c.json {
+            data.push(json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history}));
+        } else if c.a.get_flag("id-only") {
+            for j in jobs {
+                if rows.len() > 1 {
+                    write!(out, "{} ", h.name)?;
+                }
+                writeln!(out, "{}", j["id"].as_str().unwrap_or_default())?;
+            }
+        } else {
+            for j in jobs.iter().chain(&history) {
+                any = true;
+                let state = j["exit_code"]
+                    .as_i64()
+                    .map(|rc| format!("exit={rc}"))
+                    .unwrap_or("running".into());
+                writeln!(
+                    out,
+                    "{}  {}  {state}  {}",
+                    h.name,
+                    j["id"].as_str().unwrap_or("?"),
+                    j["label"].as_str().unwrap_or("")
+                )?;
+            }
+        }
+    }
+    if c.json {
+        writeln!(out, "{}", json!({"ok":true,"hosts":data}))?;
+    } else if !any && !c.a.get_flag("id-only") {
+        writeln!(out, "No active jobs.")?;
+    }
+    Ok(0)
+}
+
+fn index(c: &Client<'_>) -> Result<PathBuf> {
+    let root = if let Some(dir) = c.path("state-dir") {
+        dir.to_owned()
+    } else {
+        let home = std::env::var_os("HOME").context("Missing HOME")?;
+        PathBuf::from(home).join(".config/fleet-next/index")
+    };
+    let path = root.join("jobs.jsonl");
+    ensure!(
+        !root.is_symlink() && !path.is_symlink(),
+        "Refusing a linked job index"
+    );
+    Ok(path)
+}
+
+pub fn record(c: &Client<'_>, host: &HostConfig, id: &str) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = index(c)?;
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    let mut file = OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    file.lock()?;
+    writeln!(
+        file,
+        "{}",
+        json!({"id":id,"host":host.name,"ssh":host.ssh,
+        "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?})
+    )?;
+    Ok(())
+}
+
+fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
+    if c.monitor.is_demo() {
+        let mut state = demo::state(c)?;
+        return Ok(std::mem::take(state["jobs"].as_array_mut().unwrap()));
+    }
+    let file = match File::open(index(c)?) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.into()),
+    };
+    let config = json!(c.monitor.path().canonicalize()?);
+    let mut rows = Vec::new();
+    for line in BufReader::new(file).lines() {
+        if let Ok(entry) = serde_json::from_str::<Value>(&line?)
+            && entry["config"] == config
+        {
+            rows.push(entry);
+        }
+    }
+    Ok(rows)
+}
+
+async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
+    ensure!(!c.monitor.is_demo(), "Unknown simulation job");
+    let script = format!(
+        r#"S="$HOME/.local/state/fleet"
+[ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
+    );
+    let mut pending = JoinSet::new();
+    for h in c.hosts(&[])? {
+        let cmd = c.ssh(&h, &script)?;
+        pending.spawn(async move {
+            capture(cmd, None, 6)
+                .await
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|_| h)
+        });
+    }
+    let mut found = None;
+    while let Some(res) = pending.join_next().await {
+        if let Some(h) = res? {
+            ensure!(
+                found.is_none(),
+                "Multiple workers know this ID. Specify a host."
+            );
+            found = Some(h);
+        }
+    }
+    found.with_context(|| format!("Job {id} not found on any host"))
+}
+
+async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Option<String>)> {
+    let mut refs = args::strings(c.a, "ref").into_iter().peekable();
+    let last = c.a.get_flag("last");
+    let (host, id) = if last {
+        ensure!(
+            action != "kill" || !c.session().is_empty(),
+            "kill --last requires --session"
+        );
+        let entry = entries(c)?
+            .into_iter()
+            .rev()
+            .find(|j| c.session().is_empty() || j["session"] == c.session())
+            .context("No recent job for this session")?;
+        let host = c.host(entry["host"].as_str().context("Missing host")?)?;
+        ensure!(
+            c.monitor.is_demo() || entry["ssh"] == host.ssh,
+            "Worker alias changed. Specify an explicit ID."
+        );
+        (
+            host,
+            entry["id"].as_str().context("Missing job ID")?.to_owned(),
+        )
+    } else {
+        let first = refs.next().context("Job ID is required (or pass --last)")?;
+        if refs.peek().is_some() && c.monitor.hosts()?.iter().any(|h| h.matches(&first)) {
+            (c.host(&first)?, refs.next().unwrap())
+        } else {
+            ensure!(
+                refs.len() <= usize::from(action == "pull"),
+                "Unknown host: {first}"
+            );
+            validate_id(&first)?;
+            let found = entries(c)?
+                .into_iter()
+                .rev()
+                .find(|j| j["id"] == first)
+                .and_then(|e| {
+                    c.host(e["host"].as_str()?)
+                        .ok()
+                        .filter(|h| c.monitor.is_demo() || e["ssh"] == h.ssh)
+                });
+            (
+                match found {
+                    Some(h) => h,
+                    None => locate(c, &first).await?,
+                },
+                first,
+            )
+        }
+    };
+    validate_id(&id)?;
+    let dest = if action == "pull" { refs.next() } else { None };
+    ensure!(refs.next().is_none(), "Too many arguments");
+    Ok((host, id, dest))
+}
+
+pub fn filter(a: &ArgMatches) -> Result<Option<Regex>> {
+    a.get_one::<String>("grep")
+        .map(|s| Regex::new(s))
+        .transpose()
+        .context("Invalid --grep")
+}
+pub async fn stop(c: &Client<'_>, h: &HostConfig, id: &str) -> Result<String> {
+    validate_id(id)?;
+    if c.monitor.is_demo() {
+        demo::stop(c, &h.name, id)?;
+        return Ok("simulated".into());
+    }
+    let script = include_str!("worker/kill.sh").replace("@@q_jid@@", &quote(id));
+    checked(c.remote(h, &script, 30).await?).context("Cannot stop job")
+}
+pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result<u8> {
+    let (h, id, dest) = resolve(c, action).await?;
+    c.stage = match action {
+        "kill" => "kill",
+        "pull" => "pull",
+        "wait" => "wait",
+        _ => "logs",
+    };
+    match action {
+        "kill" => {
+            let detail = stop(c, &h, &id).await?;
+            let mut data = json!({"ok":true,"host":h.name,"job_id":id,"detail":detail});
+            if c.monitor.is_demo() {
+                data["simulated"] = true.into();
+            }
+            c.emit(out, &data, format!("Killed {id} on {} ({detail})", h.name))?;
+        }
+        "pull" => {
+            ensure!(!c.monitor.is_demo(), "Simulated jobs have no artifacts");
+            let to = c.a.get_one::<String>("to");
+            ensure!(
+                to.is_none() || dest.is_none(),
+                "Specify only one destination"
+            );
+            let dest = to.or(dest.as_ref()).map_or("fleet-out", String::as_str);
+            let result = transfer::pull(
+                c,
+                &h,
+                &id,
+                dest,
+                number(c.a, "max-mb", 500),
+                c.a.get_flag("overwrite"),
+            )
+            .await?;
+            c.emit(out, &result, result["dest"].as_str().unwrap_or(""))?;
+        }
+        _ if c.monitor.is_demo() => {
+            return demo::observe(c, &h.name, &id, action == "logs", out).await;
+        }
+        "logs" => return watch::logs(c, &h, &id, out).await,
+        "wait" => {
+            let result = watch::wait(c, &h, &id, out, false).await?;
+            let rc = result["exit_code"].as_u64().unwrap_or(124) as u8;
+            let info = if result["status"] == "timeout" {
+                format!("Timeout waiting for {id} on {} (still running)", h.name)
+            } else {
+                format!("Finished {id} on {}: exit={rc}", h.name)
+            };
+            c.emit(out, &result, info)?;
+            if !c.json
+                && let Some(s) = result["tail"].as_str().filter(|t| !t.is_empty())
+            {
+                writeln!(out, "--- tail ---\n{s}")?;
+            }
+            return Ok(rc);
+        }
+        _ => bail!("Unknown command"),
+    }
+    Ok(0)
+}
+pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> Result<Value> {
+    let rc = job["exit_code"]
+        .as_u64()
+        .filter(|rc| *rc <= 255)
+        .context("Invalid worker exit code")?;
+    ensure!(job["id"] == id, "Unexpected job in worker result");
+    let count = job["artifacts"].as_array().map_or(0, Vec::len);
+    if !verbose {
+        job.as_object_mut().unwrap().remove("artifacts");
+    }
+    let out_dir = job["out_dir"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("~/.local/state/fleet/out/{id}"));
+    let mut data = json!({"ok":rc==0,"host":h,"job_id":id,"status":"finished","exit_code":rc,
+        "duration_s":job["duration_s"].as_i64().unwrap_or_default(),"artifacts_count":count,"out_dir":out_dir,"tail":tail});
+    if rc != 0 {
+        data["stage"] = job["failed_stage"].as_str().unwrap_or("run").into();
+    }
+    if rc == 124 && job["timeout_s"].as_u64().unwrap_or(0) > 0 {
+        data["timed_out"] = true.into();
+    }
+    for key in ["commit", "dirty"] {
+        if let Some(v) = job.get(key) {
+            data[key] = v.clone();
+        }
+    }
+    data["job"] = job;
+    Ok(data)
+}

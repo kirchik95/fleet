@@ -461,6 +461,8 @@ exec /bin/sh -c "$*"
 class FleetIntegrationTests(unittest.TestCase):
     """End-to-end CLI tests against local fake workers (no network, no real SSH)."""
 
+    program = "fleet"
+
     def setUp(self):
         self._td = tempfile.TemporaryDirectory()
         self.root = Path(self._td.name).resolve()
@@ -917,7 +919,7 @@ class FleetIntegrationTests(unittest.TestCase):
         bad = self.fleet("pull", job_id, "--too", str(dest))
         self.assertEqual(bad.returncode, 2)
         self.assertIn("did you mean --to", bad.stderr)
-        self.assertIn("usage: fleet pull", bad.stderr)
+        self.assertIn(f"usage: {self.program} pull", bad.stderr)
 
     def test_blocked_local_ssh_is_not_reported_as_offline(self):
         shim = self.root / "blocked-ssh"

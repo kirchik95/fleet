@@ -29,7 +29,7 @@ pub struct Machine {
 }
 
 impl Machine {
-    fn matches(&self, alias: &str) -> bool {
+    pub fn matches(&self, alias: &str) -> bool {
         let c = &self.config;
         let name = alias.trim();
         !name.is_empty()
@@ -71,6 +71,7 @@ impl Machine {
 pub struct Query {
     pub names: Vec<String>,
     pub history: usize,
+    pub affinity_dir: String,
     pub include_rex: bool,
     pub deferred: Vec<(String, String)>,
     pub timeout: Duration,
@@ -81,6 +82,7 @@ impl Default for Query {
         Self {
             names: Vec::new(),
             history: 0,
+            affinity_dir: String::new(),
             include_rex: false,
             deferred: Vec::new(),
             timeout: Duration::from_secs(6),
@@ -110,6 +112,10 @@ impl Reading {
         row["jobs"] = Value::Array(self.jobs.clone());
         row["history"] = Value::Array(self.history.clone());
         row
+    }
+
+    pub fn raw_history(&self) -> &[Value] {
+        &self.history
     }
 
     pub fn raw_jobs(&self) -> &[Value] {
@@ -148,7 +154,7 @@ impl Monitor {
     pub fn path(&self) -> &Path {
         &self.catalog
     }
-    pub(crate) fn is_demo(&self) -> bool {
+    pub fn is_demo(&self) -> bool {
         self.remote.is_none()
     }
 

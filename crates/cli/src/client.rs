@@ -1,0 +1,227 @@
+//! Explicit transport boundary. No process settings come from a live Fleet shell.
+use crate::{audit, demo, jobs, launch, transfer};
+use anyhow::{Context, Result, bail, ensure};
+use clap::ArgMatches;
+use fleet_core::{HostConfig, hosts_config::validate_ssh_target, monitor::Monitor};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::time::Duration;
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
+
+pub type Writer<'a> = &'a mut dyn Write;
+pub fn value<'a>(a: &'a ArgMatches, k: &str) -> &'a str {
+    a.get_one::<String>(k)
+        .map(String::as_str)
+        .unwrap_or_default()
+}
+pub fn number(a: &ArgMatches, k: &str, default: u64) -> u64 {
+    a.get_one::<u64>(k).copied().unwrap_or(default)
+}
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+pub fn nonce(bytes: usize) -> Result<String> {
+    let mut random = vec![0u8; bytes];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
+    Ok(random.into_iter().map(|b| format!("{b:02x}")).collect())
+}
+pub fn validate_id(id: &str) -> Result<()> {
+    ensure!(
+        id.len() <= 128
+            && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+            && id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
+        "Invalid job_id: {id:?}"
+    );
+    Ok(())
+}
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+pub fn checked(output: Output) -> Result<String> {
+    ensure!(
+        output.status.success(),
+        "{} ({})",
+        text(&output.stderr),
+        output.status
+    );
+    Ok(text(&output.stdout))
+}
+
+pub struct Client<'a> {
+    pub monitor: &'a Monitor,
+    pub a: &'a ArgMatches,
+    pub json: bool,
+    pub stage: &'static str,
+    pub code: u8,
+    pub extra: Value,
+}
+impl Client<'_> {
+    pub fn path(&self, key: &str) -> Option<&Path> {
+        self.a.get_one::<PathBuf>(key).map(PathBuf::as_path)
+    }
+    pub fn rsync(&self) -> &Path {
+        self.path("rsync-bin").unwrap_or(Path::new("rsync"))
+    }
+    pub fn session(&self) -> &str {
+        value(self.a, "session")
+    }
+    pub fn caller(&self) -> &str {
+        if self.monitor.is_demo() {
+            "fleet-next"
+        } else {
+            self.a
+                .try_get_one::<String>("caller")
+                .ok()
+                .flatten()
+                .map(String::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("user")
+        }
+    }
+    pub fn hosts(&self, names: &[String]) -> Result<Vec<HostConfig>> {
+        let catalog = self.monitor.hosts()?;
+        for name in names {
+            match catalog.iter().filter(|h| h.matches(name)).count() {
+                0 => bail!("Unknown host: {name}"),
+                1 => (),
+                _ => bail!("Ambiguous host: {name}"),
+            }
+        }
+        Ok(catalog
+            .into_iter()
+            .filter(|h| names.is_empty() || names.iter().any(|n| h.matches(n)))
+            .map(|h| h.config)
+            .collect())
+    }
+    pub fn host(&self, name: &str) -> Result<HostConfig> {
+        self.hosts(&[name.into()])?.pop().context("Missing worker")
+    }
+    pub fn ssh(&self, h: &HostConfig, script: &str) -> Result<Command> {
+        validate_ssh_target(&h.ssh)?;
+        let mut cmd = Command::new(
+            self.path("ssh")
+                .context("No remote transport in simulation")?,
+        );
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::null())
+            .args([
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=5",
+                "-o",
+                "ServerAliveInterval=15",
+            ])
+            .arg(&h.ssh)
+            .arg(format!("sh -c {}", quote(script)));
+        Ok(cmd)
+    }
+    pub async fn remote(&self, h: &HostConfig, script: &str, secs: u64) -> Result<Output> {
+        capture(self.ssh(h, script)?, None, secs).await
+    }
+    pub fn emit(&self, out: Writer<'_>, data: &Value, human: impl std::fmt::Display) -> Result<()> {
+        if self.json {
+            writeln!(out, "{data}")?
+        } else {
+            writeln!(out, "{human}")?
+        }
+        Ok(())
+    }
+}
+
+pub async fn capture(mut cmd: Command, input: Option<&[u8]>, secs: u64) -> Result<Output> {
+    cmd.kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    let mut child = cmd.spawn()?;
+    let stdin = child.stdin.take();
+    let write = async {
+        if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
+            pipe.write_all(bytes).await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    let (result, sent) = timeout(Duration::from_secs(secs), async {
+        tokio::join!(child.wait_with_output(), write)
+    })
+    .await
+    .context("Command timed out")?;
+    let result = result?;
+    if result.status.success() {
+        sent?;
+    }
+    Ok(result)
+}
+
+pub async fn dispatch(
+    name: &str,
+    a: &ArgMatches,
+    monitor: &Monitor,
+    out: Writer<'_>,
+) -> Result<u8> {
+    let mut c = Client {
+        monitor,
+        a,
+        json: a.get_flag("json"),
+        stage: "validate",
+        code: 1,
+        extra: json!({}),
+    };
+    let changes = match name {
+        "run" | "sync" => !a.get_flag("dry-run"),
+        "kill" | "container" | "exec" => true,
+        "gc" => a.get_flag("apply"),
+        "toolchain" => value(a, "action") == "apply",
+        _ => false,
+    };
+    if changes && !monitor.is_demo() && !a.get_flag("allow-write") {
+        return crate::error(
+            out,
+            c.json,
+            "Remote changes require --allow-write with --config and --ssh",
+            2,
+        );
+    }
+    let result = match name {
+        "toolchain" => crate::toolchain::run(&mut c, out).await,
+        "jobs" => jobs::list(&c, out).await,
+        "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,
+        "run" if monitor.is_demo() => demo::start(&c, out).await,
+        "sync" if monitor.is_demo() => {
+            writeln!(out, "{}", json!({"ok":true,"simulated":true}))?;
+            Ok(0)
+        }
+        "run" | "exec" => launch::run(&mut c, name, out).await,
+        "sync" => transfer::sync(&mut c, out).await,
+        "doctor" | "clean" | "gc" | "container" => audit::run(&c, name, out).await,
+        _ => unreachable!(),
+    };
+    match result {
+        Err(err) if !crate::broken_pipe(&err) => {
+            let reason = format!("{err:#}");
+            let mut payload = c.extra.take();
+            payload["ok"] = false.into();
+            payload["error"] = reason.clone().into();
+            payload["stage"] = c.stage.into();
+            if c.code == 75 {
+                payload["status"] = "busy".into();
+            }
+            if c.json {
+                writeln!(out, "{payload}")?
+            } else {
+                eprintln!("fleet: {reason}")
+            }
+            Ok(c.code)
+        }
+        r => r,
+    }
+}

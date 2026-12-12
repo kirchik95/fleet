@@ -1,0 +1,120 @@
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+STATE="$HOME/.local/state/fleet"
+JOB_ID=@@q_jid@@
+JF="$STATE/jobs/$JOB_ID.json"
+PF="$STATE/jobs/$JOB_ID.pgid"
+SF="$STATE/jobs/$JOB_ID.starting"
+RF="$STATE/logs/$JOB_ID.run.sh"
+RESF="$STATE/results/$JOB_ID.json"
+OUTD="$STATE/out/$JOB_ID"
+EXCL="$STATE/exclusive.lock"
+HIST="$STATE/history.jsonl"
+
+FOUND=0
+[ -f "$JF" ] && FOUND=1
+[ -f "$SF" ] && FOUND=1
+if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = "$JOB_ID" ]; then
+  FOUND=1
+fi
+if [ "$FOUND" != "1" ]; then
+  echo "NOT_FOUND"
+  exit 1
+fi
+
+JOB_SNAPSHOT=""
+JPID=""
+if [ -f "$JF" ]; then
+  JOB_SNAPSHOT="$(tr -d '\n' < "$JF" 2>/dev/null || true)"
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" | head -n 1)"
+fi
+CPGID="$(cat "$PF" 2>/dev/null || true)"
+
+# A missing PID is possible while a job is starting. Never signal pid 0, pid 1 or a malformed group.
+for pid in "$JPID" "$CPGID"; do
+  case "$pid" in "") continue ;; 0*|1|*[!0-9]*) echo "Invalid job PID" >&2; exit 2 ;; esac
+done
+if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+  runner="$(ps -p "$JPID" -o command= 2>/dev/null || true)"
+  case "$runner" in *"/logs/$JOB_ID.run.sh"*) ;; *) echo "Stale job PID" >&2; exit 2 ;; esac
+fi
+DOCKER_REMOVED=0
+if command -v docker >/dev/null 2>&1; then
+  DCIDS="$(docker ps -q --filter "label=fleet.job=$JOB_ID" 2>/dev/null || true)"
+  if [ -n "$DCIDS" ]; then
+    docker rm -f $DCIDS >/dev/null 2>&1 || true
+    DOCKER_REMOVED="$(printf '%s\n' "$DCIDS" | wc -l | tr -d ' ')"
+  fi
+fi
+
+if [ -n "$CPGID" ]; then
+  kill -TERM "-$CPGID" 2>/dev/null || true
+fi
+if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+  pkill -TERM -P "$JPID" 2>/dev/null || true
+  kill -TERM "$JPID" 2>/dev/null || true
+fi
+
+WAIT_I=0
+while [ "$WAIT_I" -lt 10 ]; do
+  ALIVE=0
+  [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null && ALIVE=1
+  [ -n "$CPGID" ] && kill -0 "-$CPGID" 2>/dev/null && ALIVE=1
+  [ "$ALIVE" = "0" ] && break
+  sleep 0.2
+  WAIT_I=$((WAIT_I + 1))
+done
+
+if [ -n "$CPGID" ] && kill -0 "-$CPGID" 2>/dev/null; then
+  kill -KILL "-$CPGID" 2>/dev/null || true
+fi
+if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+  pkill -KILL -P "$JPID" 2>/dev/null || true
+  kill -KILL "$JPID" 2>/dev/null || true
+fi
+
+if [ -d "$EXCL" ]; then
+  LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+  LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
+  if [ "$LJOB" = "$JOB_ID" ]; then
+    rm -rf "$EXCL" 2>/dev/null || true
+  fi
+fi
+
+END_TS="$(date +%s)"
+if [ -n "$JOB_SNAPSHOT" ]; then
+  ST_TS="$(printf '%s' "$JOB_SNAPSHOT" | sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+  [ -z "$ST_TS" ] && ST_TS="$END_TS"
+  DUR=$((END_TS - ST_TS))
+  if [ ! -f "$RESF" ]; then
+    mkdir -p "$STATE/results"
+    chmod 700 "$STATE/results" 2>/dev/null || true
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - "$RESF" "$JOB_SNAPSHOT" "$END_TS" "$DUR" "$OUTD" <<'__FLEET_KILL_RES__' || true
+import json, os, sys
+resf, snap, end_s, dur_s, outd = sys.argv[1:6]
+meta = json.loads(snap)
+meta.update({
+    "schema_version": 1,
+    "finished_at": int(end_s),
+    "duration_s": int(dur_s),
+    "exit_code": 137,
+    "out_dir": outd,
+    "result": resf,
+    "artifacts": [],
+})
+tmp = resf + ".tmp." + str(os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    print(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), file=f)
+os.chmod(tmp, 0o600)
+os.replace(tmp, resf)
+__FLEET_KILL_RES__
+    fi
+  fi
+  if ! grep -Fq "\"$JOB_ID\"" "$HIST" 2>/dev/null; then
+    SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
+    printf '%s,"finished_at":%s,"duration_s":%s,"exit_code":137}\n' "$SNAP_PRE" "$END_TS" "$DUR" >> "$HIST"
+  fi
+fi
+
+rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" 2>/dev/null || true
+echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"

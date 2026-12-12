@@ -199,7 +199,12 @@ echo 'CORES=8'
                               "started_at":10,"stopped_at":20,"exclusive":False}],"containers":{}}))
         self.compare("status", "demo-linux", "--json", "--history", "12", demo=True)
         self.compare("status", "demo-mac", "--json", "--stream", demo=True)
-        self.request([BIN, "run", "--host", "demo-mac", "--", "whoami"], 2)
+        raw, _ = self.request([BIN, "run", "--host", "demo-mac", "--bg", "--json", "--", "touch escaped"])
+        job = json.loads(raw)
+        self.assertTrue(job["simulated"])
+        self.request([BIN, "kill", job["host"], job["job_id"], "--json"])
+        self.request([BIN, "wait", "--last", "--json"], 130)
+        self.request([*self.rust, "kill", "mini", "unknown", "--json"], 2)
         for marker in ["calls", "escaped", "index"]:
             self.assertFalse((self.root / marker).exists())
 

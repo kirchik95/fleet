@@ -1,0 +1,110 @@
+set -e
+umask 077
+STATE="$HOME/.local/state/fleet"
+JDIR="$STATE/jobs"
+LDIR="$STATE/logs"
+RES_DIR="$STATE/results"
+EXCL="$STATE/exclusive.lock"
+ADMIT="$STATE/admit.lock"
+for path in "$STATE" "$JDIR" "$LDIR" "$RES_DIR" "$STATE/out" "$EXCL" "$ADMIT"; do
+  [ ! -L "$path" ] || { echo "Refusing a linked state directory" >&2; exit 2; }
+done
+mkdir -p "$JDIR" "$LDIR" "$RES_DIR"
+chmod 700 "$STATE" "$JDIR" "$LDIR" "$RES_DIR" 2>/dev/null || true
+
+ADMIT_TRY=0
+ADMIT_GOT=0
+while [ "$ADMIT_TRY" -lt 50 ]; do
+  if mkdir "$ADMIT" 2>/dev/null; then
+    printf '%s' "$(date +%s)" > "$ADMIT/ts"
+    ADMIT_GOT=1
+    break
+  fi
+  ATS="$(cat "$ADMIT/ts" 2>/dev/null || true)"
+  NOW_A="$(date +%s)"
+  if [ -n "$ATS" ] && [ $((NOW_A - ATS)) -ge 15 ]; then
+    rm -rf "$ADMIT" 2>/dev/null || true
+  fi
+  sleep 0.1
+  ADMIT_TRY=$((ADMIT_TRY + 1))
+done
+if [ "$ADMIT_GOT" != "1" ]; then
+  echo "FLEET_BUSY: admission lock timeout" >&2
+  exit 75
+fi
+release_admit() { rm -rf "$ADMIT" 2>/dev/null || true; }
+trap release_admit EXIT INT TERM
+
+NOW_S="$(date +%s)"
+ACTIVE_JOBS=0
+for f in "$JDIR"/*.json; do
+  [ -f "$f" ] || continue
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+  else
+    rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
+  fi
+done
+for sf in "$JDIR"/*.starting; do
+  [ -f "$sf" ] || continue
+  STS="$(cat "$sf" 2>/dev/null || true)"
+  if [ -n "$STS" ] && [ $((NOW_S - STS)) -lt 30 ]; then
+    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+  else
+    rm -f "$sf" "${sf%.starting}.claim" 2>/dev/null || true
+  fi
+done
+if [ -d "$EXCL" ]; then
+  LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
+  LPTS="$(cat "$EXCL/pending_ts" 2>/dev/null || true)"
+  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    if [ "@@force_flag@@" != "1" ]; then
+      echo "FLEET_LOCKED: active exclusive lock (pid=$LPID)" >&2
+      exit 75
+    fi
+  elif [ -n "$LPTS" ] && [ $((NOW_S - LPTS)) -lt 30 ]; then
+    if [ "@@force_flag@@" != "1" ]; then
+      echo "FLEET_LOCKED: another exclusive job is starting" >&2
+      exit 75
+    fi
+  else
+    rm -rf "$EXCL" 2>/dev/null || true
+  fi
+fi
+
+if [ "@@force_flag@@" != "1" ]; then
+  if [ "@@excl_flag@@" = "1" ]; then
+    if [ "$ACTIVE_JOBS" -gt 0 ]; then
+      echo "FLEET_BUSY: $ACTIVE_JOBS active job(s), cannot start --exclusive" >&2
+      exit 75
+    fi
+  else
+    if [ "$ACTIVE_JOBS" -ge @@max_jobs@@ ]; then
+      echo "FLEET_BUSY: slots full ($ACTIVE_JOBS/@@max_jobs@@)" >&2
+      exit 75
+    fi
+  fi
+fi
+
+# Reserve only a fresh ID. Do not truncate a job left by a different client.
+for path in @@remote_runner@@ @@remote_starting@@ @@remote_out@@ "$RES_DIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.json; do
+  if [ -e "$path" ] || [ -L "$path" ]; then echo "Job ID already exists" >&2; exit 2; fi
+done
+if [ "@@excl_flag@@" = "1" ]; then
+  mkdir -p "$EXCL"
+  printf '%s' @@q_job_id@@ > "$EXCL/job_id"
+  printf '%s' "$NOW_S" > "$EXCL/pending_ts"
+  printf '%s' @@q_reserve_meta@@ > "$EXCL/meta"
+fi
+mkdir -p "$STATE/out"
+mkdir @@remote_out@@
+chmod 700 @@remote_out@@ 2>/dev/null || true
+printf '%s' "$NOW_S" > @@remote_starting@@
+cat > @@remote_runner@@ <<'@@eof_tok@@'
+@@wrapper@@
+@@eof_tok@@
+chmod 700 @@remote_runner@@
+release_admit
+trap - EXIT INT TERM
+printf '__FLEET__ STAGED %s\n' "$HOME" >&2
