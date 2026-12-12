@@ -31,7 +31,7 @@ struct TargetIvars {
 define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
-    #[name = "FleetStatusBarTarget"]
+    #[name = "FleetNextStatusBarTarget"]
     #[ivars = TargetIvars]
     struct StatusBarTarget;
 
@@ -148,7 +148,7 @@ fn build_status_bar_icon() -> Retained<NSImage> {
 
     let image = NSImage::imageWithSize_flipped_drawingHandler(size, true, &handler);
     image.setTemplate(true);
-    image.setAccessibilityDescription(Some(&NSString::from_str("Fleet")));
+    image.setAccessibilityDescription(Some(&NSString::from_str("Fleet Next")));
     image
 }
 
@@ -183,7 +183,7 @@ impl StatusBarController {
             _target: target,
             current_tooltip: String::new(),
         };
-        controller.set_tooltip("Fleet …");
+        controller.set_tooltip("Fleet Next …");
         Some((controller, rx))
     }
 
@@ -222,7 +222,7 @@ mod tests {
                 .accessibilityDescription()
                 .map(|s| s.to_string())
                 .as_deref(),
-            Some("Fleet")
+            Some("Fleet Next")
         );
         let tiff = image
             .TIFFRepresentation()

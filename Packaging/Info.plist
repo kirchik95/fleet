@@ -10,17 +10,17 @@
         <string>ru</string>
     </array>
     <key>CFBundleDisplayName</key>
-    <string>Fleet</string>
+    <string>Fleet Next</string>
     <key>CFBundleExecutable</key>
-    <string>Fleet</string>
+    <string>FleetNext</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>io.github.kirchik95.fleet</string>
+    <string>io.github.kirchik95.fleet.next</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Fleet</string>
+    <string>Fleet Next</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

@@ -1,8 +1,8 @@
 use fleet_core::{Language, ThemePreference};
 use objc2_foundation::{NSString, NSUserDefaults};
 
-const KEY_LANGUAGE: &str = "fleet.language";
-const KEY_THEME: &str = "fleet.theme";
+const KEY_LANGUAGE: &str = "fleet.next.language";
+const KEY_THEME: &str = "fleet.next.theme";
 
 pub fn load_language() -> Language {
     let defaults = NSUserDefaults::standardUserDefaults();
