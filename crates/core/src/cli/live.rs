@@ -140,18 +140,15 @@ mod tests {
         let dashboard = client(home.path());
         let path = home.path().join("shared hosts.json");
         assert_eq!(dashboard.catalog(), path);
-        let env = dashboard
-            .fleet_cmd()
-            .args(["FLEET_CONFIG", "FLEET_STATE_DIR"])
-            .output()
-            .await
-            .unwrap();
-        assert!(env.status.success());
         let state = home.path().join("shared state");
-        assert_eq!(
-            String::from_utf8(env.stdout).unwrap(),
-            format!("{}\n{}\n", path.display(), state.display())
-        );
+        for (key, expected) in [("FLEET_CONFIG", path), ("FLEET_STATE_DIR", state)] {
+            let value = dashboard.fleet_cmd().arg(key).output().await.unwrap();
+            assert!(value.status.success());
+            assert_eq!(
+                String::from_utf8(value.stdout).unwrap(),
+                format!("{}\n", expected.display())
+            );
+        }
         assert!(!home.path().join(".config/fleet-next-live").exists());
     }
 
