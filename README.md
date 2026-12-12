@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** now includes a [native Rust CLI and dashboard](RUST-CLI.md). Open `dist/rust/Fleet Next.app` or run `./dist/rust/fleet-next-rs status` for the offline demo. The [previous preview](NEXT.md) remains available. The instructions below describe the original Fleet release.
+> **Fleet Next** includes a [Rust CLI and dashboard](RUST-CLI.md). Run `bash Packaging/build-app.sh --release` to build both. Open `dist/release/Fleet Next.app` or run `./dist/release/fleet-next-rs status` for the offline demo. Only the standalone CLI can connect to real workers. The instructions below describe the original Fleet release.
 
 **Offload heavy builds, test suites, benchmarks, and Docker workloads from your laptop to your remote SSH machines — with zero background daemons.**
 

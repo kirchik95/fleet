@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** использует [общую библиотеку Rust](RUST-CLI.md) для опроса машин. Откройте `dist/rust/Fleet Next.app` или запустите `./dist/rust/fleet-next-rs status`. Доступна и [предыдущая сборка](NEXT.md). Инструкции ниже относятся к исходной версии Fleet.
+> **Fleet Next** включает [приложение и CLI на Rust](RUST-CLI.md). Для сборки запустите `bash Packaging/build-app.sh --release`. Откройте `dist/release/Fleet Next.app` или запустите `./dist/release/fleet-next-rs status`. К рабочим машинам может подключиться только отдельный CLI. Инструкции ниже относятся к исходной версии Fleet.
 
 **Вынос тяжёлых сборок, тестов, бенчмарков и Docker-стеков с ноутбука на удалённые SSH-машины без фоновых демонов.**
 
