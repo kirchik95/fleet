@@ -76,7 +76,7 @@ async fn live_run_task_and_stream_logs() {
     }
     streamer.await.unwrap().unwrap();
     assert!(
-        text.contains("first") && text.contains("last"),
+        text.contains("[simulation] done"),
         "log was: {text:?}"
     );
 }

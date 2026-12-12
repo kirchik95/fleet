@@ -20,10 +20,19 @@ const WORKERS: [&str; 2] = ["w1", "w2"];
 /// Fake `docker`: one old container, an empty job filter, and one `system df` row.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 case "$1 $2" in
-  "ps --format") echo 'fleet-contract-old|Up 3 days|3 days ago|alpine:3' ;;
+  "ps --format") echo 'fleet-contract-old|Up 3 days|3 days ago|alpine:3|aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' ;;
   "system df") printf 'Images\t1GB\t512MB (50%%)\n' ;;
 esac
 exit 0
+"#;
+
+/// Keep process fixtures independent of the test machine's load and process visibility.
+const FAKE_PS: &str = r#"#!/bin/sh
+case "$*" in
+  *pid=,pcpu=*) echo '420 16.0 0.1 00:01 cargo cargo test' ;;
+  *pcpu=*) echo 16.0 ;;
+  *) exec /bin/ps "$@" ;;
+esac
 "#;
 
 /// Fake `df`: a nearly full disk (5 GB free), so `fleet clean` reports a disk warning.
@@ -95,6 +104,7 @@ impl FakeFleet {
         let root = root.canonicalize().unwrap();
 
         for w in WORKERS {
+            write_exec(&root.join("workers").join(w).join(".fake/ps"), FAKE_PS);
             write_exec(
                 &root.join("workers").join(w).join(".fake/docker"),
                 FAKE_DOCKER,

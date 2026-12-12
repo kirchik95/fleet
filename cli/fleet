@@ -595,6 +595,7 @@ def _empty_host_status(host: dict[str, Any]) -> dict[str, Any]:
         "max_jobs": max(1, int(host.get("max_jobs", 2))),
         "min_free_disk_gb": float(host.get("min_free_disk_gb", 15.0)),
         "exclusive_lock": None,
+        "starting_jobs": 0,
         "jobs": [],
         "history": [],
         "affinity": False,
@@ -645,7 +646,7 @@ def _parse_metadata(lines: list[str], result: dict[str, Any]) -> int:
                 pass
         elif line.startswith("LOAD="):
             parts = line.split("=", 1)[1].replace(",", ".").split()
-            result["load"] = [round(float(x), 2) for x in parts[:3]]
+            result["load"] = [round(float(x), 2) for x in (parts + ["0"] * 3)[:3]]
         elif line.startswith("MemTotal:"):
             mem_total_kb = int(line.split()[1])
         elif line.startswith("MemAvailable:"):
