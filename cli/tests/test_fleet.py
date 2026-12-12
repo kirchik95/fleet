@@ -158,6 +158,90 @@ class FleetUnitTests(unittest.TestCase):
             "ok", "stale_containers", "disk_warnings", "mutagen_issues", "state_usage", "work_dirs", "docker_usage",
         })
 
+    def test_run_reuses_copy_after_slot_rejection_and_records_only_admitted_job(self):
+        args = self.mod.build_parser().parse_args([
+            "run", "--host", "linux-box", "--sync", ".", "--ref", "HEAD", "--cwd", "sub",
+            "--bg", "--no-rex", "--wait-lock", "60", "--json", "--", "build",
+        ])
+        profile = {"env": {"VAR": "val"}, "setup": "prepare", "sync": {"exclude": ["skip"]}}
+        git = {"project": "test", "branch": "main", "toplevel": str(Path.cwd())}
+        copy = {"mode": "ref", "remote": "/tmp/copy", "duration_s": 1, "ref_sha": "a" * 40}
+        replies = [(75, "", "slots full", "ssh"), (0, "", "__FLEET__ STAGED /home/test", "ssh")]
+        with mock.patch.object(self.mod, "_STAGE", ""), \
+                mock.patch.object(self.mod, "detect_git_context", return_value=git), \
+                mock.patch.object(self.mod, "load_profile", return_value=(profile, Path(".fleet.json"))), \
+                mock.patch.object(self.mod, "sync_tree", return_value=copy) as sync, \
+                mock.patch.object(self.mod, "remote_exec", side_effect=replies) as start, \
+                mock.patch.object(self.mod, "index_record") as record, \
+                mock.patch.object(self.mod, "build_remote_wrapper", return_value="stub") as wrapper, \
+                mock.patch("time.sleep") as wait, mock.patch("builtins.print") as output:
+            self.assertEqual(self.mod.cmd_run(args, self.mod.EXAMPLE_HOSTS), 0)
+        sync.assert_called_once()
+        self.assertEqual(sync.call_args.kwargs["exclude"], ["skip"])
+        self.assertTrue(sync.call_args.kwargs["isolated"])
+        self.assertFalse(sync.call_args.kwargs["dry_run"])
+        wait.assert_called_once()
+        self.assertEqual(start.call_count, 2)
+        record.assert_called_once()
+        self.assertEqual(wrapper.call_args.kwargs["setup_cmd"], "prepare")
+        self.assertEqual(wrapper.call_args.kwargs["env_vars"], {"VAR": "val"})
+        self.assertEqual(wrapper.call_args.kwargs["meta"]["commit"], copy["ref_sha"])
+        self.assertTrue(wrapper.call_args.kwargs["rm_work_dir"])
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual(result["cwd"], "/tmp/copy/sub")
+        self.assertEqual(result["job_id"], record.call_args.args[0]["id"])
+        self.assertTrue(result["log"].startswith("/home/test/"))
+
+    def test_run_reconnects_at_last_offset_and_keeps_job_exit_code(self):
+        args = self.mod.build_parser().parse_args([
+            "run", "--host", "linux-box", "--no-profile", "--quiet", "--", "build",
+        ])
+
+        def start(host, script, *, stream, on_staged):
+            self.assertTrue(stream)
+            on_staged()
+            return {"staged": True, "rc": 255, "status": "TRANSPORT", "bytes": 7}
+
+        replies = [
+            {"status": "TRANSPORT", "bytes": 3},
+            {"status": "DONE", "meta": {"exit_code": 4}},
+        ]
+        git = {"project": "test", "branch": "main"}
+        with mock.patch.object(self.mod, "_STAGE", ""), \
+                mock.patch.object(self.mod, "detect_git_context", return_value=git), \
+                mock.patch.object(self.mod, "index_record") as record, \
+                mock.patch.object(self.mod, "run_watch_ssh", side_effect=start), \
+                mock.patch.object(self.mod, "watch_job", side_effect=replies) as follow, \
+                mock.patch("time.sleep"):
+            self.assertEqual(self.mod.cmd_run(args, self.mod.EXAMPLE_HOSTS), 4)
+        record.assert_called_once()
+        self.assertEqual([call.kwargs["off"] for call in follow.call_args_list], [7, 10])
+
+    def test_run_preview_uses_the_same_profile_and_copy_settings(self):
+        args = self.mod.build_parser().parse_args([
+            "run", "--host", "linux-box", "--sync", ".", "--dry-run", "--json", "--", "build",
+        ])
+        git = {"project": "test", "branch": "main", "toplevel": str(Path.cwd())}
+        profile = {"env": {"VAR": "private-value"}, "setup": "prepare", "cwd": "sub"}
+        copy = {"remote": "~/fleet-work/test", "mode": "git", "isolated": False}
+        with mock.patch.object(self.mod, "_STAGE", ""), \
+                mock.patch.object(self.mod, "detect_git_context", return_value=git), \
+                mock.patch.object(self.mod, "load_profile", return_value=(profile, Path(".fleet.json"))), \
+                mock.patch.object(self.mod, "detect_git_revision", return_value={"commit": "abc", "dirty": True}), \
+                mock.patch.object(self.mod, "sync_tree", return_value=copy) as sync, \
+                mock.patch.object(self.mod, "_start_run") as start, mock.patch("builtins.print") as output:
+            self.assertEqual(self.mod.cmd_run(args, self.mod.EXAMPLE_HOSTS), 0)
+        start.assert_not_called()
+        sync.assert_called_once()
+        self.assertTrue(sync.call_args.kwargs["dry_run"])
+        self.assertTrue(sync.call_args.kwargs["git"])
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual(result["cwd"], "~/fleet-work/test/sub")
+        self.assertEqual(result["commit"], "abc")
+        self.assertEqual(result["setup"], "prepare")
+        self.assertEqual(result["env"], ["VAR"])
+        self.assertNotIn("private-value", output.call_args.args[0])
+
     def test_sync_excludes_worktree_git_file_and_secrets(self):
         self.assertIn(".git", self.mod.DEFAULT_SYNC_EXCLUDES)
         self.assertNotIn(".git/", self.mod.DEFAULT_SYNC_EXCLUDES)
