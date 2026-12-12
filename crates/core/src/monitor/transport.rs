@@ -1,5 +1,8 @@
 use super::Query;
-use crate::{HostConfig, RexBlock, hosts_config::validate_ssh_target};
+use crate::{
+    HostConfig, RexBlock,
+    hosts_config::{valid_rex_alias, validate_ssh_target},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -78,7 +81,7 @@ impl Ssh {
 
     pub async fn blocks(&self, alias: &str) -> Vec<RexBlock> {
         let Some(bin) = &self.rex else { return vec![] };
-        if validate_ssh_target(alias).is_err() {
+        if !valid_rex_alias(alias) {
             return vec![];
         }
         let mut cmd = Command::new(bin);

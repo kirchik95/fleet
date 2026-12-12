@@ -355,6 +355,14 @@ pub fn validate_host_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Rex display names are passed as a single argument to -S. Internal spaces are valid.
+pub fn valid_rex_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias == alias.trim()
+        && !alias.starts_with('-')
+        && !alias.chars().any(char::is_control)
+}
+
 pub fn validate_ssh_target(ssh: &str) -> Result<()> {
     if ssh.is_empty() {
         bail!("SSH alias or host is required");
@@ -777,6 +785,11 @@ Host gpu-box
         assert!(validate_host_name("ok_host-1.local").is_ok());
         assert!(validate_ssh_target("-oProxyCommand=bad").is_err());
         assert!(validate_ssh_target("user@host.local").is_ok());
+        assert!(validate_ssh_target("Mac mini 1").is_err());
+        assert!(valid_rex_alias("Mac mini 1"));
+        for invalid in ["", "  ", "-S", "  -s", "mac\nmini", "mac\0"] {
+            assert!(!valid_rex_alias(invalid));
+        }
     }
 
     #[test]

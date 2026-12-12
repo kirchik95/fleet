@@ -1,7 +1,7 @@
 //! Optional background launcher. Never send text to a user's existing pane.
 use crate::client::{Client, capture, checked};
 use anyhow::{Context, Result};
-use fleet_core::{HostConfig, hosts_config::validate_ssh_target};
+use fleet_core::{HostConfig, hosts_config::valid_rex_alias};
 use serde_json::Value;
 use tokio::process::Command;
 
@@ -9,8 +9,7 @@ pub fn requested(c: &Client<'_>, host: &HostConfig) -> bool {
     c.a.get_flag("bg")
         && !c.a.get_flag("no-rex")
         && c.path("rex-bin").is_some()
-        && !host.rex.is_empty()
-        && validate_ssh_target(&host.rex).is_ok()
+        && valid_rex_alias(&host.rex)
 }
 async fn invoke(c: &Client<'_>, host: &HostConfig, args: &[&str]) -> Result<String> {
     let mut cmd = Command::new(c.path("rex-bin").context("Missing Rex executable")?);

@@ -28,20 +28,14 @@ pub fn command() -> Command {
             "config",
             "Use this explicit catalog instead of the demo. Polling also requires --ssh.",
         ))
-        .arg(
-            path(
-                "ssh",
-                "Transport executable for the selected catalog, e.g. /usr/bin/ssh",
-            )
-            .requires("config"),
-        )
-        .arg(
-            path(
-                "rex-bin",
-                "Optional Rex executable for the selected catalog",
-            )
-            .requires("config"),
-        )
+        .arg(path(
+            "ssh",
+            "Transport executable for the selected catalog, e.g. /usr/bin/ssh",
+        ))
+        .arg(path(
+            "rex-bin",
+            "Optional Rex executable for the selected catalog",
+        ))
         .arg(flag("json", "Print JSON").global(true))
         .subcommand(
             Command::new("hosts")
@@ -110,28 +104,31 @@ pub fn command() -> Command {
                     "Require a worker with no active or starting jobs",
                 )),
         )
-        .arg(path("state-dir", "Separate job index directory").requires("config"))
-        .arg(path("rsync-bin", "Explicit rsync executable").requires("config"))
-        .arg(path("mutagen-bin", "Optional local Mutagen executable").requires("config"))
+        .arg(path("state-dir", "Separate job index directory"))
+        .arg(path("rsync-bin", "Explicit rsync executable"))
+        .arg(path("mutagen-bin", "Optional local Mutagen executable"))
         .arg(
             Arg::new("session")
                 .long("session")
                 .help("Scope --last and --mine to one caller session")
-                .global(true)
-                .requires("config"),
+                .global(true),
         )
         .arg(
             flag(
                 "allow-write",
                 "Allow operations that change a remote worker",
             )
-            .global(true)
-            .requires("ssh"),
+            .global(true),
         );
     crate::commands::extend(base)
 }
 
 pub fn monitor(args: &ArgMatches) -> Result<Monitor, &'static str> {
+    // Validate after clap merges globals from both sides of the subcommand.
+    // A subcommand-local requires() cannot see every option supplied to its parent.
+    if args.get_flag("allow-write") && !args.contains_id("ssh") {
+        return Err("--allow-write requires --config and --ssh");
+    }
     if args.contains_id("config")
         && std::env::current_exe()
             .is_ok_and(|exe| exe.ends_with("Contents/Resources/cli/fleet-next"))
@@ -139,6 +136,19 @@ pub fn monitor(args: &ArgMatches) -> Result<Monitor, &'static str> {
         return Err("The app's private simulator cannot connect to external catalogs");
     }
     let Some(catalog) = args.get_one::<PathBuf>("config") else {
+        if [
+            "ssh",
+            "rex-bin",
+            "state-dir",
+            "rsync-bin",
+            "mutagen-bin",
+            "session",
+        ]
+        .iter()
+        .any(|key| args.contains_id(key))
+        {
+            return Err("Remote settings require an explicit --config");
+        }
         return Ok(Monitor::next_demo());
     };
     let ssh = match args.get_one::<PathBuf>("ssh") {

@@ -224,6 +224,30 @@ echo 'CORES=8'
         self.request([BIN, "status", "--ssh", str(self.ssh)], 2)
         self.assertFalse((self.root / "calls").exists())
 
+    def test_remote_options_work_across_subcommand_boundary(self):
+        catalog = ["--config", str(self.config)]
+        transport = ["--ssh", str(self.ssh)]
+        for start, end in [(catalog + transport, ["--allow-write"]),
+                           (catalog, transport + ["--allow-write"]),
+                           (["--allow-write"], catalog + transport)]:
+            data, _ = self.request([BIN, *start, "run", *end, "--host", "mini",
+                                    "--no-profile", "--dry-run", "--json", "--", "true"])
+            plan = json.loads(data)
+            self.assertTrue(plan["dry_run"])
+            self.assertEqual(plan["host"], "mini")
+        for options in [[], catalog, transport]:
+            self.request([BIN, *options, "run", "--allow-write", "--", "true"], 2)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse((self.root / ".config/fleet-next/simulation.json").exists())
+
+    def test_rex_display_name_can_contain_spaces(self):
+        config = json.loads(self.config.read_text())
+        config[1]["rex"] = "Mock Mac mini"
+        self.config.write_text(json.dumps(config))
+        self.script("rex", REX.replace("#!/bin/sh", '#!/bin/sh\ntest "$2" = "Mock Mac mini" || exit 4'))
+        data, _ = self.request([*self.rust, "status", "--json", "--rex", "mini"])
+        self.assertTrue(json.loads(data)["hosts"][0]["rex_blocks"])
+
 
 if __name__ == "__main__":
     BIN = str(Path(sys.argv.pop(1)).resolve())

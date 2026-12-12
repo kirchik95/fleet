@@ -98,11 +98,11 @@ class Migration(unittest.TestCase):
     def test_rex_and_ssh_fallback_cannot_duplicate_a_job(self):
         catalog = Path(self.env["FLEET_CONFIG"])
         workers = json.loads(catalog.read_text())
-        workers[0]["rex"] = "mock-rex"
+        workers[0]["rex"] = "Mock Mac mini"
         catalog.write_text(json.dumps(workers))
         rex = self.root / "fake-rex"
         rex.write_text("""#!/bin/sh
-test "$1" = -S && test "$2" = mock-rex || exit 3
+test "$1" = -S && test "$2" = "Mock Mac mini" || exit 3
 shift 4
 if [ "$1" = session ]; then
     echo '{"sessions":[{"label":"fleet","session_id":"abc"}]}'
