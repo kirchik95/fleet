@@ -60,10 +60,7 @@ async fn live_run_task_and_stream_logs() {
         fast_single: false,
         sync_local_dir: None,
     };
-    let resp = client
-        .run_task(&req)
-        .await
-        .expect("fleet run should start");
+    let resp = client.run_task(&req).await.expect("fleet run should start");
     assert!(!resp.job_id.is_empty());
 
     // The stream must deliver the whole log and end by itself when the job ends.
@@ -75,8 +72,5 @@ async fn live_run_task_and_stream_logs() {
         text.push_str(&chunk);
     }
     streamer.await.unwrap().unwrap();
-    assert!(
-        text.contains("[simulation] done"),
-        "log was: {text:?}"
-    );
+    assert!(text.contains("[simulation] done"), "log was: {text:?}");
 }

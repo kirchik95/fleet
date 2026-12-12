@@ -143,10 +143,10 @@ fn register_keybindings(cx: &mut App) {
 fn install_menus(lang: Language, cx: &mut App) {
     cx.set_menus(vec![
         Menu {
-            name: "Fleet".into(),
+            name: "Fleet Next".into(),
             items: vec![
                 MenuItem::action(
-                    L10n::pick(lang, "Открыть Fleet", "Open Fleet"),
+                    L10n::pick(lang, "Открыть Fleet Next", "Open Fleet Next"),
                     OpenMainWindow,
                 ),
                 MenuItem::action(
@@ -162,7 +162,10 @@ fn install_menus(lang: Language, cx: &mut App) {
                     ToggleLanguage,
                 ),
                 MenuItem::separator(),
-                MenuItem::action(L10n::pick(lang, "Выйти из Fleet", "Quit Fleet"), Quit),
+                MenuItem::action(
+                    L10n::pick(lang, "Выйти из Fleet Next", "Quit Fleet Next"),
+                    Quit,
+                ),
             ],
             disabled: false,
         },

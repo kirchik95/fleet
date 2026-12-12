@@ -16,7 +16,11 @@ enum Reader {
 }
 
 #[derive(Default)]
-pub(super) struct LogSession {
+pub(crate) struct LogSession {
+    pub(crate) key: Option<(String, String)>,
+    pub(crate) pinned: bool,
+    pub(crate) text: String,
+    pub(crate) loading: bool,
     window_open: bool,
     generation: u64,
     reader: Reader,
@@ -54,21 +58,21 @@ impl FleetController {
 
     pub(super) fn reset_log(&mut self) {
         self.log.cancel();
-        self.active_log_pinned = false;
-        self.active_log_key = None;
-        self.active_log_text.clear();
-        self.active_log_loading = false;
+        self.log.pinned = false;
+        self.log.key = None;
+        self.log.text.clear();
+        self.log.loading = false;
     }
 
     /// The reader belongs to the currently visible job. Abort even when no bytes arrive.
     pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
         if !self.log.window_open || self.dock_tab != DockTab::LiveLog {
             self.log.cancel();
-            self.active_log_loading = false;
+            self.log.loading = false;
             return;
         }
-        let target = if self.active_log_pinned {
-            self.active_log_key.clone()
+        let target = if self.log.pinned {
+            self.log.key.clone()
         } else {
             self.selected_host_data().and_then(|host| {
                 let id = host.jobs.first().map(|j| &j.id).or_else(|| {
@@ -93,10 +97,10 @@ impl FleetController {
             return;
         };
         let running = host.jobs.iter().any(|job| job.id == key.1);
-        if self.active_log_key.as_ref() != Some(&key) {
+        if self.log.key.as_ref() != Some(&key) {
             self.log.cancel();
-            self.active_log_text.clear();
-            self.active_log_key = Some(key.clone());
+            self.log.text.clear();
+            self.log.key = Some(key.clone());
         }
 
         match (&self.log.reader, running) {
@@ -109,7 +113,7 @@ impl FleetController {
     fn start_log_stream(&mut self, key: (String, String), cx: &mut Context<Self>) {
         self.log.cancel();
         let generation = self.log.generation;
-        self.active_log_loading = self.active_log_text.is_empty();
+        self.log.loading = self.log.text.is_empty();
 
         let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(2);
         let client = self.client.clone();
@@ -129,10 +133,10 @@ impl FleetController {
                             return false;
                         }
                         if first {
-                            ctrl.active_log_text.clear();
+                            ctrl.log.text.clear();
                         }
-                        append_tail(&mut ctrl.active_log_text, &chunk);
-                        ctrl.active_log_loading = false;
+                        append_tail(&mut ctrl.log.text, &chunk);
+                        ctrl.log.loading = false;
                         cx.emit(AppEvent::LogUpdated);
                         true
                     })
@@ -148,7 +152,7 @@ impl FleetController {
             let _ = this.update(cx, |ctrl, cx| {
                 if ctrl.log.generation == generation {
                     ctrl.log.reader = Reader::Idle;
-                    ctrl.active_log_loading = false;
+                    ctrl.log.loading = false;
                     cx.emit(AppEvent::LogUpdated);
                 }
             });
@@ -157,7 +161,7 @@ impl FleetController {
     }
 
     fn fetch_log_once(&mut self, key: (String, String), cx: &mut Context<Self>) {
-        self.active_log_loading = true;
+        self.log.loading = true;
         self.log.cancel();
         let generation = self.log.generation;
         let client = self.client.clone();
@@ -175,12 +179,12 @@ impl FleetController {
                 if ctrl.log.generation != generation {
                     return;
                 }
-                ctrl.active_log_loading = false;
+                ctrl.log.loading = false;
                 ctrl.log.reader = Reader::Loaded;
                 match result {
                     Ok(mut text) => {
                         trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
-                        ctrl.active_log_text = text;
+                        ctrl.log.text = text;
                     }
                     Err(err) => {
                         let detail = err.to_string();
@@ -188,13 +192,13 @@ impl FleetController {
                         let missing =
                             detail.contains("log not found") || detail.contains("No such file");
                         // Retry on the next poll unless the user pinned this log.
-                        if !ctrl.active_log_pinned && !missing {
+                        if !ctrl.log.pinned && !missing {
                             ctrl.log.reader = Reader::Idle;
                         }
                         if missing {
-                            ctrl.active_log_text = L10n::log_removed(ctrl.language).to_string();
-                        } else if ctrl.active_log_text.is_empty() {
-                            ctrl.active_log_text = match ctrl.language {
+                            ctrl.log.text = L10n::log_removed(ctrl.language).to_string();
+                        } else if ctrl.log.text.is_empty() {
+                            ctrl.log.text = match ctrl.language {
                                 Language::Ru => format!("(лог недоступен: {detail})"),
                                 Language::En => format!("(log unavailable: {detail})"),
                             };
@@ -210,9 +214,9 @@ impl FleetController {
     pub fn inspect_job_log(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {
         self.dock_tab = DockTab::LiveLog;
         self.log.cancel();
-        self.active_log_key = Some((host, job_id));
-        self.active_log_pinned = true;
-        self.active_log_text.clear();
+        self.log.key = Some((host, job_id));
+        self.log.pinned = true;
+        self.log.text.clear();
         self.refresh_selected_log(cx);
         cx.notify();
     }

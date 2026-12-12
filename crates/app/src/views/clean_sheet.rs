@@ -109,7 +109,7 @@ fn header(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
                         .text_size(px(11.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text_secondary)
-                        .child(if ctrl.clean_loading || ctrl.is_polling {
+                        .child(if ctrl.cleanup.loading || ctrl.is_polling {
                             L10n::pick(lang, "Проверка…", "Scanning…")
                         } else {
                             L10n::pick(lang, "Обновить", "Re-scan")
@@ -131,8 +131,8 @@ fn containers(
     theme: &FleetTheme,
 ) -> Div {
     let lang = ctrl.language;
-    let stale = &ctrl.clean_audit.stale_containers;
-    let all_selected = !stale.is_empty() && ctrl.clean_selected.len() == stale.len();
+    let stale = &ctrl.cleanup.audit.stale_containers;
+    let all_selected = !stale.is_empty() && ctrl.cleanup.selected.len() == stale.len();
     let ctrl_toggle_all = controller.clone();
     div()
         .px(px(22.0))
@@ -207,7 +207,7 @@ fn containers(
                 .flex_col()
                 .children(stale.iter().enumerate().map(|(idx, item)| {
                     let key = item.key();
-                    let checked = ctrl.clean_selected.contains(&key);
+                    let checked = ctrl.cleanup.selected.contains(&key);
                     let ctrl_item = controller.clone();
                     let key_click = key;
                     let is_last = idx + 1 == stale.len();
@@ -289,7 +289,7 @@ fn mutagen_sessions(
     theme: &FleetTheme,
 ) -> Div {
     let lang = ctrl.language;
-    let mutagen = &ctrl.clean_audit.mutagen_issues;
+    let mutagen = &ctrl.cleanup.audit.mutagen_issues;
     div()
         .px(px(22.0))
         .py(px(16.0))
@@ -400,25 +400,28 @@ fn mutagen_sessions(
                 }))
                 .into_any_element()
         })
-        .when_some(ctrl.mutagen_inspect_text.as_ref(), |el, (name, text)| {
-            let body = inspected_lines(text, lang);
-            el.child(
-                div()
-                    .id("mutagen-inspect-output")
-                    .max_h(px(220.0))
-                    .overflow_y_scroll()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
-                    .bg(theme.surface_code)
-                    .border_1()
-                    .border_color(theme.border)
-                    .font_family(MONO_FONT)
-                    .text_size(px(10.5))
-                    .line_height(px(15.0))
-                    .text_color(theme.text_secondary)
-                    .child(format!("[{name}]\n{body}")),
-            )
-        })
+        .when_some(
+            ctrl.cleanup.mutagen_inspect_text.as_ref(),
+            |el, (name, text)| {
+                let body = inspected_lines(text, lang);
+                el.child(
+                    div()
+                        .id("mutagen-inspect-output")
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .p(px(10.0))
+                        .rounded(px(6.0))
+                        .bg(theme.surface_code)
+                        .border_1()
+                        .border_color(theme.border)
+                        .font_family(MONO_FONT)
+                        .text_size(px(10.5))
+                        .line_height(px(15.0))
+                        .text_color(theme.text_secondary)
+                        .child(format!("[{name}]\n{body}")),
+                )
+            },
+        )
 }
 
 fn inspected_lines(text: &str, lang: Language) -> String {
@@ -571,12 +574,12 @@ fn disks(ctrl: &FleetController, theme: &FleetTheme) -> Div {
 
 fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &FleetTheme) -> Div {
     let lang = ctrl.language;
-    let stale = &ctrl.clean_audit.stale_containers;
-    let selected_count = ctrl.clean_selected.len();
-    let confirm_delete = ctrl.clean_confirm_delete && selected_count > 0;
+    let stale = &ctrl.cleanup.audit.stale_containers;
+    let selected_count = ctrl.cleanup.selected.len();
+    let confirm_delete = ctrl.cleanup.confirm_delete && selected_count > 0;
     let ctrl_cancel_confirm = controller.clone();
     let ctrl_delete = controller.clone();
-    let can_delete = selected_count > 0 && !ctrl.clean_deleting && ctrl.can_change_containers();
+    let can_delete = selected_count > 0 && !ctrl.cleanup.deleting && ctrl.can_change_containers();
     div()
         .px(px(22.0))
         .py(px(14.0))
@@ -601,7 +604,7 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .when(confirm_delete && !ctrl.clean_deleting, |el| {
+                .when(confirm_delete && !ctrl.cleanup.deleting, |el| {
                     el.child(
                         div()
                             .id("clean-cancel-confirm-btn")
@@ -653,7 +656,7 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
                         } else {
                             theme.text_muted
                         })
-                        .child(if ctrl.clean_deleting {
+                        .child(if ctrl.cleanup.deleting {
                             L10n::pick(lang, "Удаление…", "Removing…").to_string()
                         } else if confirm_delete {
                             L10n::confirm_remove_containers_cta(lang, selected_count)
@@ -668,7 +671,7 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{Language, inspected_lines};
     #[test]
     fn mutagen_output_limits_preview_and_counts_remaining_lines() {
         let input = "строка\n".repeat(82);

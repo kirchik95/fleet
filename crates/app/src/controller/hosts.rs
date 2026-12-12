@@ -1,9 +1,24 @@
 use super::{ActiveModal, AppEvent, FleetController, HostsTab};
+use fleet_core::HostProbeInfo;
 use fleet_core::{
     HostConfig, L10n, Language, add_host_config, list_available_ssh_aliases, load_host_configs,
     remove_host_config,
 };
 use gpui_kit::Context;
+
+#[derive(Default)]
+pub(crate) struct HostEditor {
+    pub(crate) configs: Vec<HostConfig>,
+    pub(crate) saving: bool,
+    pub(super) generation: u64,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) tab: HostsTab,
+    pub(crate) confirm_delete: Option<String>,
+    pub(crate) probing: bool,
+    pub(super) probe_generation: u64,
+    pub(crate) probe_result: Option<Result<HostProbeInfo, String>>,
+    pub(crate) error: Option<String>,
+}
 
 enum ConfigEdit {
     Add(Box<HostConfig>),
@@ -12,12 +27,12 @@ enum ConfigEdit {
 
 impl FleetController {
     pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
-        self.hosts_modal_tab = tab;
-        self.hosts_confirm_delete = None;
-        self.host_probing = false;
-        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
-        self.host_probe_result = None;
-        self.hosts_form_error = None;
+        self.editor.tab = tab;
+        self.editor.confirm_delete = None;
+        self.editor.probing = false;
+        self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
+        self.editor.probe_result = None;
+        self.editor.error = None;
         self.reload_host_configs(cx);
         self.active_modal = ActiveModal::ManageHosts;
         cx.emit(AppEvent::ModalOpened(ActiveModal::ManageHosts));
@@ -25,11 +40,11 @@ impl FleetController {
     }
 
     pub fn set_hosts_modal_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
-        if self.hosts_modal_tab != tab {
+        if self.editor.tab != tab {
             self.clear_host_probe(cx);
-            self.hosts_modal_tab = tab;
-            self.hosts_confirm_delete = None;
-            self.hosts_form_error = None;
+            self.editor.tab = tab;
+            self.editor.confirm_delete = None;
+            self.editor.error = None;
             if tab == HostsTab::List {
                 self.reload_host_configs(cx);
             }
@@ -38,11 +53,11 @@ impl FleetController {
     }
 
     fn reload_host_configs(&mut self, cx: &mut Context<Self>) {
-        if self.hosts_saving {
+        if self.editor.saving {
             return;
         }
-        self.config_generation = self.config_generation.wrapping_add(1);
-        let generation = self.config_generation;
+        self.editor.generation = self.editor.generation.wrapping_add(1);
+        let generation = self.editor.generation;
         let load = self.runtime.spawn_blocking(|| {
             let configs = load_host_configs()?;
             let aliases = list_available_ssh_aliases(&configs);
@@ -51,20 +66,20 @@ impl FleetController {
         cx.spawn(async move |this, cx| {
             let result = load.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.config_generation != generation
+                if ctrl.editor.generation != generation
                     || ctrl.active_modal != ActiveModal::ManageHosts
                 {
                     return;
                 }
                 match result {
                     Ok((configs, aliases)) => {
-                        ctrl.host_configs = configs;
-                        ctrl.ssh_aliases = aliases;
+                        ctrl.editor.configs = configs;
+                        ctrl.editor.aliases = aliases;
                     }
                     Err(err) => {
-                        ctrl.host_configs.clear();
-                        ctrl.ssh_aliases.clear();
-                        ctrl.hosts_form_error = Some(err.to_string());
+                        ctrl.editor.configs.clear();
+                        ctrl.editor.aliases.clear();
+                        ctrl.editor.error = Some(err.to_string());
                     }
                 }
                 cx.notify();
@@ -74,17 +89,17 @@ impl FleetController {
     }
 
     pub fn clear_host_probe(&mut self, cx: &mut Context<Self>) {
-        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
-        self.host_probing = false;
-        self.host_probe_result = None;
-        self.hosts_form_error = None;
+        self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
+        self.editor.probing = false;
+        self.editor.probe_result = None;
+        self.editor.error = None;
         cx.notify();
     }
 
     pub fn probe_candidate_host(&mut self, ssh_target: String, cx: &mut Context<Self>) {
         let trimmed = ssh_target.trim().to_string();
         if trimmed.is_empty() {
-            self.hosts_form_error = Some(
+            self.editor.error = Some(
                 L10n::pick(
                     self.language,
                     "Укажите SSH-алиас или user@host для проверки",
@@ -96,11 +111,11 @@ impl FleetController {
             return;
         }
 
-        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
-        let generation = self.host_probe_gen;
-        self.host_probing = true;
-        self.host_probe_result = None;
-        self.hosts_form_error = None;
+        self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
+        let generation = self.editor.probe_generation;
+        self.editor.probing = true;
+        self.editor.probe_result = None;
+        self.editor.error = None;
         cx.notify();
 
         let client = self.client.clone();
@@ -112,17 +127,17 @@ impl FleetController {
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
 
             let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.host_probe_gen != generation {
+                if ctrl.editor.probe_generation != generation {
                     return;
                 }
-                ctrl.host_probing = false;
+                ctrl.editor.probing = false;
                 match result {
                     Ok(info) => {
-                        ctrl.host_probe_result = Some(Ok(info.clone()));
+                        ctrl.editor.probe_result = Some(Ok(info.clone()));
                         cx.emit(AppEvent::HostProbeFinished(info));
                     }
                     Err(err) => {
-                        ctrl.host_probe_result = Some(Err(err.to_string()));
+                        ctrl.editor.probe_result = Some(Err(err.to_string()));
                     }
                 }
                 cx.notify();
@@ -132,35 +147,33 @@ impl FleetController {
     }
 
     pub fn add_host(&mut self, config: HostConfig, cx: &mut Context<Self>) {
-        if self.hosts_modal_tab == HostsTab::Add && !self.host_probing {
+        if self.editor.tab == HostsTab::Add && !self.editor.probing {
             self.edit_host_config(ConfigEdit::Add(Box::new(config)), cx);
         }
     }
 
     pub fn request_remove_host(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.host_configs.len() <= 1
-            || self.hosts_saving
-            || self.hosts_modal_tab != HostsTab::List
+        if self.editor.configs.len() <= 1 || self.editor.saving || self.editor.tab != HostsTab::List
         {
             return;
         }
-        if self.hosts_confirm_delete.as_deref() != Some(name.as_str()) {
-            self.hosts_confirm_delete = Some(name);
-            self.hosts_form_error = None;
+        if self.editor.confirm_delete.as_deref() != Some(name.as_str()) {
+            self.editor.confirm_delete = Some(name);
+            self.editor.error = None;
             cx.notify();
             return;
         }
-        self.hosts_confirm_delete = None;
+        self.editor.confirm_delete = None;
         self.edit_host_config(ConfigEdit::Remove(name), cx);
     }
 
     fn edit_host_config(&mut self, edit: ConfigEdit, cx: &mut Context<Self>) {
-        if self.hosts_saving || self.active_modal != ActiveModal::ManageHosts {
+        if self.editor.saving || self.active_modal != ActiveModal::ManageHosts {
             return;
         }
-        self.hosts_saving = true;
-        self.config_generation = self.config_generation.wrapping_add(1);
-        let generation = self.config_generation;
+        self.editor.saving = true;
+        self.editor.generation = self.editor.generation.wrapping_add(1);
+        let generation = self.editor.generation;
         cx.notify();
         let write = self.runtime.spawn_blocking(move || {
             let (configs, name, added) = match edit {
@@ -176,13 +189,13 @@ impl FleetController {
         cx.spawn(async move |this, cx| {
             let result = write.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |ctrl, cx| {
-                ctrl.hosts_saving = false;
-                let editing = ctrl.config_generation == generation
+                ctrl.editor.saving = false;
+                let editing = ctrl.editor.generation == generation
                     && ctrl.active_modal == ActiveModal::ManageHosts;
                 match result {
                     Ok((configs, aliases, name, added)) => {
-                        ctrl.host_configs = configs;
-                        ctrl.ssh_aliases = aliases;
+                        ctrl.editor.configs = configs;
+                        ctrl.editor.aliases = aliases;
                         if added && editing {
                             ctrl.close_modal(cx);
                             ctrl.reset_log();
@@ -199,7 +212,8 @@ impl FleetController {
                                     .unwrap_or_default();
                             }
                             if ctrl
-                                .active_log_key
+                                .log
+                                .key
                                 .as_ref()
                                 .is_some_and(|(host, _)| host.eq_ignore_ascii_case(&name))
                             {
@@ -215,7 +229,7 @@ impl FleetController {
                         ctrl.set_toast(msg, false, cx);
                         ctrl.hosts_changed(cx);
                     }
-                    Err(err) if editing => ctrl.hosts_form_error = Some(err.to_string()),
+                    Err(err) if editing => ctrl.editor.error = Some(err.to_string()),
                     Err(err) => ctrl.set_toast(err.to_string(), true, cx),
                 }
                 cx.notify();
@@ -225,8 +239,8 @@ impl FleetController {
     }
 
     pub fn cancel_remove_host(&mut self, cx: &mut Context<Self>) {
-        if self.hosts_confirm_delete.is_some() {
-            self.hosts_confirm_delete = None;
+        if self.editor.confirm_delete.is_some() {
+            self.editor.confirm_delete = None;
             cx.notify();
         }
     }

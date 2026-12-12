@@ -33,10 +33,10 @@ pub fn render_hosts_sheet<V: 'static>(
 ) -> AnyElement {
     let ctrl = controller.read(cx);
     let lang = ctrl.language;
-    let tab = ctrl.hosts_modal_tab;
-    let saving = ctrl.hosts_saving;
-    let configs = &ctrl.host_configs;
-    let form_error = ctrl.hosts_form_error.as_ref();
+    let tab = ctrl.editor.tab;
+    let saving = ctrl.editor.saving;
+    let configs = &ctrl.editor.configs;
+    let form_error = ctrl.editor.error.as_ref();
     let cfg_path = hosts_config_path();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 

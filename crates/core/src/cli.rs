@@ -1,6 +1,4 @@
-use crate::hosts_config::{
-    HostProbeInfo, parse_new_host_probe, validate_ssh_target,
-};
+use crate::hosts_config::{HostProbeInfo, parse_new_host_probe, validate_ssh_target};
 use crate::models::{
     CleanAuditResponse, FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue,
 };
@@ -433,7 +431,9 @@ impl FleetClient {
     pub async fn probe_new_host(&self, ssh_target: &str) -> Result<HostProbeInfo> {
         let target = ssh_target.trim();
         validate_ssh_target(target)?;
-        if target == "demo-offline" { bail!("Simulated unreachable worker"); }
+        if target == "demo-offline" {
+            bail!("Simulated unreachable worker");
+        }
         let (os, arch, cpu, docker) = if target == "demo-mac" {
             ("Darwin", "arm64", "Apple M4", "")
         } else {

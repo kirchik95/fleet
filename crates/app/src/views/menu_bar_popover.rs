@@ -329,7 +329,7 @@ impl Render for MenuBarPopoverView {
                             .text_size(px(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.primary_btn_fg)
-                            .child(L10n::pick(lang, "Открыть Fleet", "Open Fleet"))
+                            .child(L10n::pick(lang, "Открыть Fleet Next", "Open Fleet Next"))
                             .child(
                                 div()
                                     .font_family(MONO_FONT)

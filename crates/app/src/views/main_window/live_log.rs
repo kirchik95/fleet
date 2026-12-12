@@ -31,13 +31,13 @@ impl Render for LiveLog {
         let ctrl = self.controller.read(cx);
         let theme = FleetTheme::resolve(window, ctrl.theme_preference);
         let lang = ctrl.language;
-        let lines = visible_tail(&ctrl.active_log_text);
+        let lines = visible_tail(&ctrl.log.text);
         if lines.trim().is_empty() {
             return div()
                 .text_size(px(11.5))
                 .font_family(MONO_FONT)
                 .text_color(theme.text_muted)
-                .child(if ctrl.active_log_loading {
+                .child(if ctrl.log.loading {
                     L10n::pick(lang, "Загрузка лога…", "Loading log…")
                 } else {
                     L10n::pick(
@@ -89,7 +89,7 @@ fn is_error_line(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{VISIBLE_LINES, visible_tail, is_error_line};
     #[test]
     fn handles_trailing_newlines_and_partial_utf8_lines() {
         let complete = "строка\r\n".repeat(VISIBLE_LINES);

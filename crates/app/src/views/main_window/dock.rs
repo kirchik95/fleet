@@ -24,7 +24,8 @@ impl MainWindowView {
 
         let right_hint = match active_tab {
             DockTab::LiveLog => ctrl
-                .active_log_key
+                .log
+                .key
                 .as_ref()
                 .map(|(name, id)| format!("{name} · {id}.log"))
                 .unwrap_or_else(|| {

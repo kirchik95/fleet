@@ -123,7 +123,7 @@ impl MainWindowView {
     }
 
     fn submit_add_host_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.read(cx).hosts_saving {
+        if self.controller.read(cx).editor.saving {
             return;
         }
         let cfg = self.add_host_form.build_config(cx);

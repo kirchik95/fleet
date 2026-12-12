@@ -164,8 +164,8 @@ impl FleetController {
         self.monitor.cancel();
         self.monitor.last_success = None;
         self.is_polling = false;
-        self.clean_selected.clear();
-        self.clean_confirm_delete = false;
+        self.cleanup.selected.clear();
+        self.cleanup.confirm_delete = false;
         self.sync_cleanup_findings();
         self.refresh_status(cx);
     }
@@ -217,8 +217,8 @@ impl FleetController {
                     }
                     Err(err) => {
                         ctrl.last_error = Some(err.to_string());
-                        ctrl.clean_confirm_delete = false;
-                        ctrl.clean_selected.clear();
+                        ctrl.cleanup.confirm_delete = false;
+                        ctrl.cleanup.selected.clear();
                     }
                 }
                 if std::mem::take(&mut ctrl.monitor.queued) {
@@ -251,9 +251,9 @@ impl FleetController {
         }
         if let Some(bar) = &mut self.status_bar {
             let tooltip = if self.hosts.is_empty() {
-                "Fleet …".to_string()
+                "Fleet Next …".to_string()
             } else {
-                format!("Fleet — {}", format_menu_bar_summary(&self.hosts))
+                format!("Fleet Next — {}", format_menu_bar_summary(&self.hosts))
             };
             bar.set_tooltip(&tooltip);
         }
@@ -285,7 +285,7 @@ impl FleetController {
                 job.duration_s,
                 job.exit_code,
             );
-            notify_user("Fleet", &text);
+            notify_user("Fleet Next · Demo", &text);
             last = Some((text, job.exit_code != 0));
         }
         self.monitor.history_primed_hosts.extend(reachable);

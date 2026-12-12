@@ -336,7 +336,7 @@ fn can_stop_container(host: &HostStatus, id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{HostStatus, can_stop_container};
     use fleet_core::DockerContainer;
 
     #[test]

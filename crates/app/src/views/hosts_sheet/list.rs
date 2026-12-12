@@ -12,10 +12,10 @@ pub(super) fn render_hosts_list_tab(
     theme: &FleetTheme,
 ) -> Div {
     let lang = ctrl.language;
-    let configs = &ctrl.host_configs;
+    let configs = &ctrl.editor.configs;
     let live_hosts = &ctrl.hosts;
-    let confirm_delete = ctrl.hosts_confirm_delete.as_deref();
-    let can_remove = !ctrl.hosts_saving && configs.len() > 1;
+    let confirm_delete = ctrl.editor.confirm_delete.as_deref();
+    let can_remove = !ctrl.editor.saving && configs.len() > 1;
 
     div()
         .flex()
@@ -226,7 +226,7 @@ pub(super) fn render_hosts_list_tab(
                         .font_family(MONO_FONT)
                         .text_size(px(10.5))
                         .text_color(theme.text_muted)
-                        .child(if ctrl.hosts_saving {
+                        .child(if ctrl.editor.saving {
                             L10n::pick(lang, "Сохранение…", "Saving…")
                         } else {
                             L10n::pick(lang, "Последняя", "Last host")

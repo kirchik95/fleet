@@ -3,7 +3,7 @@ use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{render_input_field, render_toggle_row};
-use fleet_core::{L10n, Language};
+use fleet_core::L10n;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -15,9 +15,9 @@ pub(super) fn render_add_host_tab<V: 'static>(
     cb: HostsSheetCallbacks<V>,
 ) -> Div {
     let lang = ctrl.language;
-    let ssh_aliases = &ctrl.ssh_aliases;
-    let probing = ctrl.host_probing;
-    let probe_result = ctrl.host_probe_result.as_ref();
+    let ssh_aliases = &ctrl.editor.aliases;
+    let probing = ctrl.editor.probing;
+    let probe_result = ctrl.editor.probe_result.as_ref();
     let on_pick_alias = cb.on_pick_alias;
     let on_probe = cb.on_probe;
     let on_set_os = cb.on_set_os;
@@ -32,7 +32,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
         .flex()
         .flex_col()
         .gap(px(13.0))
-        // Quick-pick aliases from ~/.ssh/config
+        // Only the built-in demo catalog
         .when(!ssh_aliases.is_empty(), |el| {
             el.child(
                 div()

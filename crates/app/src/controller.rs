@@ -5,14 +5,12 @@ mod logs;
 mod monitor;
 
 use fleet_core::{
-    CleanAuditResponse, FleetClient, FleetJob, HistoryJob, HostConfig, HostProbeInfo, HostStatus,
-    Language, ThemePreference,
+    FleetClient, FleetJob, HistoryJob, HostProbeInfo, HostStatus, Language, ThemePreference,
 };
 use fleet_macos::{
     StatusBarController, load_language, load_theme_preference, save_language, save_theme_preference,
 };
 use gpui_kit::{Context, EventEmitter};
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::runtime::Runtime;
@@ -24,8 +22,9 @@ pub enum DockTab {
     RexTabs,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HostsTab {
+    #[default]
     List,
     Add,
 }
@@ -74,36 +73,13 @@ pub struct FleetController {
     pub show_protected_containers: bool,
 
     // Live log cache for the currently inspected job
-    pub active_log_key: Option<(String, String)>,
-    pub active_log_pinned: bool,
-    pub active_log_text: String,
-    pub active_log_loading: bool,
-    log: logs::LogSession,
+    pub(crate) log: logs::LogSession,
 
     // History cache (arrives with every status poll)
     pub history: Vec<HistoryJob>,
-    // Hygiene / Clean cache
-    pub clean_audit: CleanAuditResponse,
-    pub clean_selected: HashSet<String>,
-    pub clean_confirm_delete: bool,
-    pub clean_loading: bool,
-    pub clean_deleting: bool,
-    mutagen_generation: u64,
-    pub mutagen_inspect_text: Option<(String, String)>,
+    pub(crate) editor: hosts::HostEditor,
+    pub(crate) cleanup: cleanup::CleanupState,
 
-    // Manage Hosts modal cache
-    pub host_configs: Vec<HostConfig>,
-    pub hosts_saving: bool,
-    config_generation: u64,
-    pub ssh_aliases: Vec<String>,
-    pub hosts_modal_tab: HostsTab,
-    pub hosts_confirm_delete: Option<String>,
-    pub host_probing: bool,
-    host_probe_gen: u64,
-    pub host_probe_result: Option<Result<HostProbeInfo, String>>,
-    pub hosts_form_error: Option<String>,
-
-    // Modal state
     pub active_modal: ActiveModal,
     pub run_task_default_host: String,
     pub busy_action: bool,
@@ -128,34 +104,15 @@ impl FleetController {
             language: load_language(),
             dock_tab: DockTab::LiveLog,
             show_protected_containers: false,
-            active_log_key: None,
-            active_log_pinned: false,
-            active_log_text: String::new(),
-            active_log_loading: false,
+            editor: Default::default(),
+            cleanup: Default::default(),
             log: logs::LogSession::default(),
             history: Vec::new(),
-            clean_audit: CleanAuditResponse::default(),
-            clean_selected: HashSet::new(),
-            clean_confirm_delete: false,
-            clean_loading: false,
-            clean_deleting: false,
-            mutagen_inspect_text: None,
-            host_configs: Vec::new(),
-            ssh_aliases: Vec::new(),
-            hosts_modal_tab: HostsTab::List,
-            hosts_confirm_delete: None,
-            host_probing: false,
-            host_probe_gen: 0,
-            host_probe_result: None,
-            hosts_form_error: None,
             active_modal: ActiveModal::None,
             run_task_default_host: "auto".to_string(),
             busy_action: false,
             toast: None,
             monitor: monitor::FleetMonitor::default(),
-            hosts_saving: false,
-            config_generation: 0,
-            mutagen_generation: 0,
         }
     }
 
@@ -172,11 +129,11 @@ impl FleetController {
     }
 
     pub fn total_stale_containers(&self) -> usize {
-        self.clean_audit.stale_containers.len()
+        self.cleanup.audit.stale_containers.len()
     }
 
     pub fn total_mutagen_issues(&self) -> usize {
-        self.clean_audit.mutagen_issues.len()
+        self.cleanup.audit.mutagen_issues.len()
     }
 
     pub fn total_hygiene_issues(&self) -> usize {
@@ -246,9 +203,9 @@ impl FleetController {
 
     pub fn open_clean_modal(&mut self, cx: &mut Context<Self>) {
         self.active_modal = ActiveModal::Clean;
-        self.clean_selected.clear();
-        self.clean_confirm_delete = false;
-        self.mutagen_inspect_text = None;
+        self.cleanup.selected.clear();
+        self.cleanup.confirm_delete = false;
+        self.cleanup.mutagen_inspect_text = None;
         self.refresh_status(cx);
         self.refresh_clean_audit(cx);
         cx.emit(AppEvent::ModalOpened(ActiveModal::Clean));
@@ -264,15 +221,15 @@ impl FleetController {
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         if self.active_modal != ActiveModal::None {
-            self.config_generation = self.config_generation.wrapping_add(1);
+            self.editor.generation = self.editor.generation.wrapping_add(1);
             self.active_modal = ActiveModal::None;
-            self.clean_confirm_delete = false;
-            self.mutagen_inspect_text = None;
-            self.mutagen_generation = self.mutagen_generation.wrapping_add(1);
-            self.hosts_confirm_delete = None;
-            self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
-            self.host_probing = false;
-            self.hosts_form_error = None;
+            self.cleanup.confirm_delete = false;
+            self.cleanup.mutagen_inspect_text = None;
+            self.cleanup.mutagen_generation = self.cleanup.mutagen_generation.wrapping_add(1);
+            self.editor.confirm_delete = None;
+            self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
+            self.editor.probing = false;
+            self.editor.error = None;
             cx.notify();
         }
     }

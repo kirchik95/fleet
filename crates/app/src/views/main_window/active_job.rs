@@ -16,7 +16,8 @@ impl MainWindowView {
         ctrl: &FleetController,
     ) -> Div {
         let selected = ctrl
-            .active_log_key
+            .log
+            .key
             .as_ref()
             .filter(|(name, _)| name == &host.name)
             .and_then(|(_, id)| host.jobs.iter().find(|job| &job.id == id));
