@@ -1,4 +1,5 @@
 """Exercise the same fleet commands that agents and SwiftBar use. No real workers."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,21 @@ class Compatibility(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         return result.stdout if raw else json.loads(result.stdout)
 
+    def test_all_python_command_and_option_spellings(self):
+        # Asking for help after each option also exercises hidden aliases.
+        parser = test_fleet.load_fleet_module().build_parser()
+        commands = next(a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+        for name, command in commands.items():
+            for action in command._actions:
+                for flag in action.option_strings:
+                    with self.subTest(command=name, flag=flag):
+                        args = [name, flag]
+                        if action.nargs != 0:
+                            args.extend(["1"] * (action.nargs if isinstance(action.nargs, int) else 1))
+                        if flag not in ("-h", "--help"):
+                            args.append("--help")
+                        self.assertIn("Usage:", self.cli(*args, raw=True))
+
     def test_missing_catalog_never_simulates_and_init_never_clobbers(self):
         self.catalog.unlink()
         error = self.cli("status", "--json", code=1)
@@ -70,6 +86,29 @@ class Compatibility(unittest.TestCase):
         fetched = self.cli("pull", *ref, "--json")
         self.assertEqual((Path(fetched["dest"]) / "a").read_bytes(), (project / "a.txt").read_bytes())
         self.assertEqual(self.cli("exec", "--host", "w1", "--", "echo ok", raw=True), "ok\n")
+
+    def test_build_output_opt_in_keeps_key_and_git_filters(self):
+        project = self.fixture.make_repo()
+        (project / "target").mkdir()
+        (project / "target/output").write_text("binary")
+        for item in (".env", ".envrc", ".env.local", "test.key", "test.pem", "test.p12"):
+            (project / item).write_text("test data")
+        for flags, env_files in [([], set()), (["--include-env"], {".env", ".env.local"})]:
+            with self.subTest(flags=flags):
+                result = self.cli("sync", str(project), "w1", "--isolated",
+                                  "--no-default-excludes", *flags, "--json")
+                files = {str(f.relative_to(Path(result["remote"])))
+                         for f in Path(result["remote"]).rglob("*") if f.is_file()}
+                self.assertEqual(files, {"a.txt", "b.txt", "target/output"} | env_files)
+
+    def test_old_nonzero_exit_code_and_artifact_verification(self):
+        self.env["FLEET_SESSION"] = self.fixture.env["FLEET_SESSION"] = "mixed"
+        job = self.fixture.start_bg("w2", 'echo marker > "$FLEET_OUT/item"; exit 42')
+        result = self.cli("wait", "--last", "--verbose", "--json", code=42)
+        self.assertEqual((result["job_id"], result["exit_code"]), (job, 42))
+        target = self.root / "artifacts"
+        pulled = self.cli("pull", "--last", "--dest", str(target), "--json")
+        self.assertEqual((Path(pulled["dest"]) / "item").read_text(), "marker\n")
 
     def test_index_works_in_both_directions(self):
         self.env["FLEET_SESSION"] = self.fixture.env["FLEET_SESSION"] = "migration"
