@@ -1,10 +1,197 @@
 #!/usr/bin/env bash
+# Install Rust from a local build. The simulator is never an installation source.
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-# The isolated branch must not install a symlink over the working Fleet CLI.
-case "${1:-}" in
-  --app) exec "$ROOT/Packaging/build-app.sh" ;;
-  --live) exec "$ROOT/Packaging/build-app.sh" --live ;;
-  *) printf '%s\n' "Use ./install.sh --app for the simulator or ./install.sh --live for real workers. Both builds stay in dist/." ;;
-esac
+cd "$ROOT"
+app=0
+skill=0
+update_skill=0
+prebuilt=0
+usage() {
+  cat <<'HELP'
+Usage: ./install.sh [--app] [--skill | --update-skill] [--from-dist]
+  Default         Build and install the Rust fleet command.
+  --app           Also install Fleet Next Live in ~/Applications on macOS.
+  --skill         Install remote-hosts. Keep existing custom instructions.
+  --update-skill  Back up and replace the installed SKILL.md.
+  --from-dist     Use the verified build in dist/compat instead of building.
+  --live          Build the live package only, without installing.
+  --preview       Build the simulator only, without installing.
+HELP
+}
+if [ "$#" = 1 ]; then
+  case "$1" in
+    --live|--preview) exec "$ROOT/Packaging/build-app.sh" "$1" ;;
+  esac
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --app) app=1 ;;
+    --skill) skill=1 ;;
+    --update-skill) skill=1; update_skill=1 ;;
+    --from-dist) prebuilt=1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+
+die() { echo "$*" >&2; exit 1; }
+home_bin="$HOME/.local/bin"
+brew_bin="${FLEET_HOMEBREW_BIN-/opt/homebrew/bin}"
+skill_dir="$HOME/.agents/skills/remote-hosts"
+store="$HOME/.local/share/fleet"
+bundle="Fleet Next Live.app"
+dest="$HOME/Applications/$bundle"
+package="$ROOT/dist/compat"
+if [ "$app" = 1 ]; then
+  [ "$(uname -s)" = Darwin ] || die "Fleet Next Live requires macOS"
+  [ ! -L "$dest" ] || die "Refusing to replace a linked application"
+  if [ -e "$dest" ]; then
+    id="$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")"
+    [ "$id" = io.github.kirchik95.fleet.next.live ] || die "Unexpected application at $dest"
+    running="$(ps -axww -o comm=)"
+    if grep -Fxq "$dest/Contents/MacOS/FleetLive" <<<"$running"; then
+      die "Quit Fleet Next Live before updating the installed app"
+    fi
+  fi
+fi
+
+if [ "$prebuilt" = 1 ] || [ "$app" = 1 ]; then
+  if [ "$prebuilt" = 0 ]; then "$ROOT/Packaging/build-app.sh" --live; fi
+  (cd "$package" && shasum -a 256 -c SHA256SUMS)
+  binary="$package/fleet"
+  if [ "$app" = 1 ]; then
+    codesign --verify --deep --strict "$package/$bundle"
+    cmp "$binary" "$package/$bundle/Contents/Resources/cli/fleet"
+    "$ROOT/Packaging/check-live.sh" "$package"
+  fi
+else
+  cargo build --locked --release --bin fleet
+  binary="${CARGO_TARGET_DIR:-$ROOT/target}/release/fleet"
+fi
+[ -f "$binary" ] && [ -x "$binary" ] && [ ! -L "$binary" ] || die "Missing Rust CLI"
+version="$("$binary" --version)"
+expected="$(awk -F '"' '/^version = "/ {print $2; exit}' Cargo.toml)"
+[ "$version" = "fleet $expected" ] || die "Expected fleet $expected, got $version. Rebuild before installing."
+if [ "$app" = 1 ]; then
+  app_version="$(plutil -extract CFBundleShortVersionString raw "$package/$bundle/Contents/Info.plist")"
+  [ "$app_version" = "$expected" ] || die "App and CLI versions differ"
+fi
+digest="$(shasum -a 256 "$binary" | cut -c1-16)"
+release="$store/releases/${version#fleet }-$digest"
+program="$release/fleet"
+
+links=("$home_bin/fleet")
+if [ -n "$brew_bin" ] && [ -d "$brew_bin" ] && [ "$brew_bin" != "$home_bin" ]; then
+  if [ -w "$brew_bin" ]; then
+    links+=("$brew_bin/fleet")
+  elif [ -e "$brew_bin/fleet" ] || [ -L "$brew_bin/fleet" ]; then
+    die "Cannot update $brew_bin/fleet"
+  fi
+fi
+if [ "$skill" = 1 ] || [ -L "$skill_dir/scripts/fleet" ]; then
+  links+=("$skill_dir/scripts/fleet")
+fi
+# Validate all destinations before replacing even the first link.
+previous=()
+for link in "${links[@]}"; do
+  if [ -L "$link" ]; then
+    old="$(readlink "$link")"
+    case "$old" in
+      "$store"/releases/*/fleet|"$ROOT/cli/fleet"|"$home_bin/fleet") ;;
+      *) die "Unmanaged link at $link" ;;
+    esac
+    [ ! -d "$link" ] || die "Unexpected directory at $link"
+  else
+    [ ! -e "$link" ] || die "Existing file at $link"
+    old=""
+  fi
+  previous+=("$old")
+done
+mkdir -p "$release" "$home_bin"
+[ ! -L "$program" ] || die "Unexpected link at $program"
+if [ ! -e "$program" ]; then
+  staged="$(mktemp "$release/.fleet.XXXXXXXX")"
+  install -m 755 "$binary" "$staged"
+  mv "$staged" "$program"
+fi
+cmp "$program" "$binary"
+if [ "$skill" = 1 ]; then
+  mkdir -p "$skill_dir/scripts"
+  file="$skill_dir/SKILL.md"
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    cp skill/SKILL.md "$file"
+  elif ! cmp -s skill/SKILL.md "$file"; then
+    if [ "$update_skill" = 1 ]; then
+      [ -f "$file" ] && [ ! -L "$file" ] || die "Unexpected skill file"
+      cp -p "$file" "$(mktemp "$file.bak.XXXXXXXX")"
+      cp skill/SKILL.md "$file"
+    else
+      echo "Keeping custom $file"
+    fi
+  fi
+  for agent in .claude .cursor .gemini; do
+    target="$HOME/$agent/skills/remote-hosts"
+    if [ -d "$HOME/$agent" ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
+      mkdir -p "$(dirname "$target")"
+      ln -s "$skill_dir" "$target"
+    fi
+  done
+fi
+if [ ! -e "$HOME/.config/fleet/hosts.json" ] && [ -z "${FLEET_CONFIG:-}" ]; then
+  (umask 077; "$program" init)
+fi
+
+# Replace each link with rename(2). Already running clients keep their executable.
+point() {
+  local link="$1" to="$2" tmp
+  tmp="$(mktemp -d "$(dirname "$link")/.fleet-link.XXXXXXXX")"
+  ln -s "$to" "$tmp/fleet"
+  mv -f "$tmp/fleet" "$link"
+  rmdir "$tmp"
+}
+changed=0
+old_app=""
+new_app=""
+restore() {
+  local i
+  for ((i=changed-1; i>=0; i--)); do
+    if [ "$(readlink "${links[i]}")" = "$program" ]; then
+      if [ -n "${previous[i]}" ]; then
+        point "${links[i]}" "${previous[i]}"
+      else
+        unlink "${links[i]}"
+      fi
+    fi
+  done
+  if [ -n "$old_app" ] && [ -d "$old_app" ] && [ ! -e "$dest" ]; then
+    mv "$old_app" "$dest"
+  fi
+}
+trap restore EXIT
+if [ "$app" = 1 ]; then
+  mkdir -p "$HOME/Applications" "$store/rollback"
+  new_app="$(mktemp -d "$HOME/Applications/.fleet.XXXXXXXX")"
+  ditto "$package/$bundle" "$new_app/$bundle"
+  codesign --verify --deep --strict "$new_app/$bundle"
+fi
+for link in "${links[@]}"; do
+  if [ -n "${previous[changed]}" ]; then
+    [ "$(readlink "$link")" = "${previous[changed]}" ] || die "Link changed: $link"
+  else
+    [ ! -e "$link" ] && [ ! -L "$link" ] || die "File appeared: $link"
+  fi
+  point "$link" "$program"
+  changed=$((changed + 1))
+done
+if [ "$app" = 1 ]; then
+  if [ -d "$dest" ]; then
+    old_app="$(mktemp -d "$store/rollback/app.XXXXXXXX")/$bundle"
+    mv "$dest" "$old_app"
+    echo "Previous app saved at $old_app"
+  fi
+  mv "$new_app/$bundle" "$dest"
+fi
+trap - EXIT
+if [ -n "$new_app" ]; then rmdir "$new_app"; fi
+echo "Installed $version at $program"

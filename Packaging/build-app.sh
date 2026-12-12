@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-usage() { echo "Usage: $0 [--release|--live]" >&2; exit 2; }
+usage() { echo "Usage: $0 [--live|--preview|--release]" >&2; exit 2; }
 [ "$#" -le 1 ] || usage
 
 # Keep the preview and the real dashboard separate, including their bundle IDs.
@@ -12,9 +12,8 @@ EXECUTABLE=FleetNext
 STANDALONE=fleet-next-rs
 PRIVATE=fleet-next
 case "${1:-}" in
-  "") DEST="$ROOT/dist/native" ;;
-  --release) DEST="$ROOT/dist/release" ;;
-  --live)
+  --preview|--release) DEST="$ROOT/dist/release" ;;
+  ""|--live)
     DEST="$ROOT/dist/compat"
     NAME="Fleet Next Live"
     EXECUTABLE=FleetLive
