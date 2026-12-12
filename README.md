@@ -50,7 +50,7 @@ Laptop (IDE, git, coding agents, Fleet.app)
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
 - **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty` (the copy also held uncommitted files). A failed run names its step in `--json` as `stage`: `run` and `setup` are the job, `select`, `sync`, `launch`, `watch`, and `pull` are `fleet` or the connection.
 - **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, the local `rsync` (a functional test of the sync flags), stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
-- **Native macOS UI (`Fleet.app`):** live Menu Bar summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
+- **Native macOS UI (`Fleet.app`):** Menu Bar icon with live hover summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
 
 ## Quick Start
 
@@ -234,6 +234,7 @@ The app announces every job that ran for 20 seconds or longer: a toast in the wi
 - `⌘P` — pause / resume adaptive polling
 - `⌘N` — open `Run Task` sheet
 - `⌘K` — open `Clean & Hygiene` sheet
+- `⌘,` — open `Manage Machines` sheet (add / remove hosts in `hosts.json`)
 - `⌘T` — cycle theme (`Auto` / `Light` / `Dark`)
 - `⌘L` — switch language (`EN` / `RU`)
 - `⌘0` — open main window

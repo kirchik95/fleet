@@ -1,6 +1,7 @@
 use fleet_core::{
-    CleanAuditResponse, FleetClient, FleetJob, HistoryJob, HostStatus, L10n, Language,
-    RunTaskRequest, ThemePreference, format_menu_bar_summary,
+    CleanAuditResponse, FleetClient, FleetJob, HistoryJob, HostConfig, HostProbeInfo, HostStatus,
+    L10n, Language, RunTaskRequest, ThemePreference, add_host_config, format_menu_bar_summary,
+    list_available_ssh_aliases, load_host_configs, remove_host_config,
 };
 use fleet_macos::{
     StatusBarController, load_language, load_theme_preference, notify_user, save_language,
@@ -26,10 +27,17 @@ pub enum DockTab {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostsTab {
+    List,
+    Add,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
     Clean,
     RunTask,
+    ManageHosts,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +46,7 @@ pub enum AppEvent {
     ThemeChanged,
     LanguageChanged,
     ModalOpened(ActiveModal),
+    HostProbeFinished(HostProbeInfo),
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +100,16 @@ pub struct FleetController {
     pub clean_deleting: bool,
     pub mutagen_inspect_text: Option<(String, String)>,
 
+    // Manage Hosts modal cache
+    pub host_configs: Vec<HostConfig>,
+    pub ssh_aliases: Vec<String>,
+    pub hosts_modal_tab: HostsTab,
+    pub hosts_confirm_delete: Option<String>,
+    pub host_probing: bool,
+    host_probe_gen: u64,
+    pub host_probe_result: Option<Result<HostProbeInfo, String>>,
+    pub hosts_form_error: Option<String>,
+
     // Modal state
     pub active_modal: ActiveModal,
     pub run_task_default_host: String,
@@ -134,6 +153,14 @@ impl FleetController {
             clean_loading: false,
             clean_deleting: false,
             mutagen_inspect_text: None,
+            host_configs: Vec::new(),
+            ssh_aliases: Vec::new(),
+            hosts_modal_tab: HostsTab::List,
+            hosts_confirm_delete: None,
+            host_probing: false,
+            host_probe_gen: 0,
+            host_probe_result: None,
+            hosts_form_error: None,
             active_modal: ActiveModal::None,
             run_task_default_host: "auto".to_string(),
             busy_action: false,
@@ -318,11 +345,184 @@ impl FleetController {
         cx.notify();
     }
 
+    pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+        self.hosts_modal_tab = tab;
+        self.hosts_confirm_delete = None;
+        self.host_probing = false;
+        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
+        self.host_probe_result = None;
+        self.hosts_form_error = None;
+        self.reload_host_configs();
+        self.active_modal = ActiveModal::ManageHosts;
+        cx.emit(AppEvent::ModalOpened(ActiveModal::ManageHosts));
+        cx.notify();
+    }
+
+    pub fn set_hosts_modal_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+        if self.hosts_modal_tab != tab {
+            self.hosts_modal_tab = tab;
+            self.hosts_confirm_delete = None;
+            self.hosts_form_error = None;
+            if tab == HostsTab::List {
+                self.reload_host_configs();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn reload_host_configs(&mut self) {
+        match load_host_configs() {
+            Ok(configs) => {
+                self.ssh_aliases = list_available_ssh_aliases(&configs);
+                self.host_configs = configs;
+            }
+            Err(err) => {
+                self.hosts_form_error = Some(err.to_string());
+                self.ssh_aliases = list_available_ssh_aliases(&[]);
+            }
+        }
+    }
+
+    pub fn clear_host_probe(&mut self, cx: &mut Context<Self>) {
+        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
+        self.host_probing = false;
+        self.host_probe_result = None;
+        self.hosts_form_error = None;
+        cx.notify();
+    }
+
+    pub fn probe_candidate_host(&mut self, ssh_target: String, cx: &mut Context<Self>) {
+        let trimmed = ssh_target.trim().to_string();
+        if trimmed.is_empty() {
+            self.hosts_form_error = Some(
+                L10n::pick(
+                    self.language,
+                    "Укажите SSH-алиас или user@host для проверки",
+                    "Enter an SSH alias or user@host to probe",
+                )
+                .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+
+        self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
+        let generation = self.host_probe_gen;
+        self.host_probing = true;
+        self.host_probe_result = None;
+        self.hosts_form_error = None;
+        cx.notify();
+
+        let client = self.client.clone();
+        let rt = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            let result = rt
+                .spawn(async move { client.probe_new_host(&trimmed).await })
+                .await
+                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
+
+            let _ = this.update(cx, |ctrl, cx| {
+                if ctrl.host_probe_gen != generation {
+                    return;
+                }
+                ctrl.host_probing = false;
+                match result {
+                    Ok(info) => {
+                        ctrl.host_probe_result = Some(Ok(info.clone()));
+                        cx.emit(AppEvent::HostProbeFinished(info));
+                    }
+                    Err(err) => {
+                        ctrl.host_probe_result = Some(Err(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn add_host(&mut self, config: HostConfig, cx: &mut Context<Self>) {
+        let added_name = config.name.trim().to_string();
+        match add_host_config(config) {
+            Ok(configs) => {
+                self.ssh_aliases = list_available_ssh_aliases(&configs);
+                self.host_configs = configs;
+                self.hosts_form_error = None;
+                self.host_probe_result = None;
+                self.active_modal = ActiveModal::None;
+                if !added_name.is_empty() {
+                    self.selected_host = added_name.clone();
+                }
+                let msg = match self.language {
+                    Language::Ru => format!("Добавлена машина {added_name}"),
+                    Language::En => format!("Added machine {added_name}"),
+                };
+                self.set_toast(msg, false, cx);
+                self.refresh_status(cx);
+            }
+            Err(err) => {
+                self.hosts_form_error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn request_remove_host(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.host_configs.len() <= 1 {
+            return;
+        }
+        if self.hosts_confirm_delete.as_deref() != Some(name.as_str()) {
+            self.hosts_confirm_delete = Some(name);
+            self.hosts_form_error = None;
+            cx.notify();
+            return;
+        }
+        self.hosts_confirm_delete = None;
+        match remove_host_config(&name) {
+            Ok(configs) => {
+                self.ssh_aliases = list_available_ssh_aliases(&configs);
+                self.host_configs = configs;
+                self.hosts_form_error = None;
+                self.hosts.retain(|h| !h.name.eq_ignore_ascii_case(&name));
+                if self.selected_host.eq_ignore_ascii_case(&name) {
+                    self.selected_host = self
+                        .hosts
+                        .first()
+                        .map(|h| h.name.clone())
+                        .or_else(|| self.host_configs.first().map(|h| h.name.clone()))
+                        .unwrap_or_default();
+                }
+                let msg = match self.language {
+                    Language::Ru => format!("Удалена машина {name}"),
+                    Language::En => format!("Removed machine {name}"),
+                };
+                self.set_toast(msg, false, cx);
+                self.refresh_status(cx);
+                self.refresh_clean_audit(cx);
+            }
+            Err(err) => {
+                self.hosts_form_error = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn cancel_remove_host(&mut self, cx: &mut Context<Self>) {
+        if self.hosts_confirm_delete.is_some() {
+            self.hosts_confirm_delete = None;
+            cx.notify();
+        }
+    }
+
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         if self.active_modal != ActiveModal::None {
             self.active_modal = ActiveModal::None;
             self.clean_confirm_delete = false;
             self.mutagen_inspect_text = None;
+            self.hosts_confirm_delete = None;
+            self.host_probe_gen = self.host_probe_gen.wrapping_add(1);
+            self.host_probing = false;
+            self.hosts_form_error = None;
             cx.notify();
         }
     }
@@ -387,8 +587,12 @@ impl FleetController {
                             ctrl.selected_host = first.name.clone();
                         }
                         if let Some(sb) = &mut ctrl.status_bar {
-                            let summary = format_menu_bar_summary(&ctrl.hosts);
-                            sb.set_title(&summary);
+                            let tooltip = if ctrl.hosts.is_empty() {
+                                "Fleet …".to_string()
+                            } else {
+                                format!("Fleet — {}", format_menu_bar_summary(&ctrl.hosts))
+                            };
+                            sb.set_tooltip(&tooltip);
                         }
                         if ctrl.dock_tab == DockTab::LiveLog {
                             ctrl.refresh_selected_log(cx);

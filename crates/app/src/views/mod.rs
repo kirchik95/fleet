@@ -1,4 +1,5 @@
 pub mod clean_sheet;
+pub mod hosts_sheet;
 pub mod main_window;
 pub mod menu_bar_popover;
 pub mod run_task_sheet;

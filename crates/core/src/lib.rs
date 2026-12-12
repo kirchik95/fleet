@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod format;
+pub mod hosts_config;
 pub mod l10n;
 pub mod models;
 
@@ -7,6 +8,11 @@ pub use cli::{FleetClient, RunTaskRequest, RunTaskResponse, StatusSnapshot, take
 pub use format::{
     compact_cmd, format_duration, format_duration_compact, format_gb_short,
     format_menu_bar_summary, pick_auto_host_preview,
+};
+pub use hosts_config::{
+    HostConfig, HostProbeInfo, add_host_config, add_host_config_to, default_capabilities,
+    derive_short_name, hosts_config_path, list_available_ssh_aliases, load_host_configs,
+    load_host_configs_from, remove_host_config, remove_host_config_from, save_host_configs_to,
 };
 pub use l10n::{L10n, Language};
 pub use models::*;

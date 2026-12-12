@@ -1,11 +1,14 @@
 use crate::actions::{
-    CloseModal, CycleTheme, OpenCleanSheet, OpenRunTaskSheet, RefreshNow, ToggleAutoRefresh,
-    ToggleLanguage,
+    CloseModal, CycleTheme, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet, RefreshNow,
+    ToggleAutoRefresh, ToggleLanguage,
 };
 use crate::assets::icons;
-use crate::controller::{ActiveModal, AppEvent, DockTab, FleetController};
+use crate::controller::{ActiveModal, AppEvent, DockTab, FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
+use crate::views::hosts_sheet::{
+    AddHostFormState, HostsSheetCallbacks, render_hosts_sheet, subscribe_add_host_inputs,
+};
 use crate::views::run_task_sheet::{
     RunTaskCallbacks, RunTaskFormState, render_run_task_sheet, subscribe_run_task_inputs,
 };
@@ -21,6 +24,7 @@ pub struct MainWindowView {
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     run_form: RunTaskFormState,
+    add_host_form: AddHostFormState,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -31,6 +35,7 @@ impl MainWindowView {
         cx: &mut Context<Self>,
     ) -> Self {
         let run_form = RunTaskFormState::new(window, cx);
+        let add_host_form = AddHostFormState::new(window, cx);
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
@@ -39,6 +44,13 @@ impl MainWindowView {
             window,
             cx,
             Self::submit_run_form,
+        ));
+        subscriptions.extend(subscribe_add_host_inputs(
+            &add_host_form,
+            window,
+            cx,
+            Self::on_host_caps_edited,
+            Self::submit_add_host_form,
         ));
 
         let ctrl_theme = controller.clone();
@@ -62,6 +74,14 @@ impl MainWindowView {
                         this.controller.read(cx).run_task_default_host.clone();
                     cx.notify();
                 }
+                AppEvent::ModalOpened(ActiveModal::ManageHosts) => {
+                    this.add_host_form.reset(window, cx);
+                    cx.notify();
+                }
+                AppEvent::HostProbeFinished(info) => {
+                    this.add_host_form.apply_probe(info, window, cx);
+                    cx.notify();
+                }
                 _ => {}
             },
         ));
@@ -75,6 +95,7 @@ impl MainWindowView {
             controller,
             focus_handle,
             run_form,
+            add_host_form,
             _subscriptions: subscriptions,
         }
     }
@@ -83,6 +104,17 @@ impl MainWindowView {
         let req = self.run_form.build_request(cx);
         self.controller
             .update(cx, |ctrl, cx| ctrl.submit_run_task(req, cx));
+    }
+
+    fn on_host_caps_edited(&mut self, cx: &mut Context<Self>) {
+        self.add_host_form.caps_manually_edited = true;
+        cx.notify();
+    }
+
+    fn submit_add_host_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let cfg = self.add_host_form.build_config(cx);
+        self.controller
+            .update(cx, |ctrl, cx| ctrl.add_host(cfg, cx));
     }
 
     fn render_titlebar(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
@@ -377,6 +409,8 @@ impl MainWindowView {
         let mutagen_n = ctrl.total_mutagen_issues();
         let issues_n = ctrl.total_hygiene_issues();
         let ctrl_hygiene = self.controller.clone();
+        let ctrl_manage_hosts = self.controller.clone();
+        let ctrl_add_host = self.controller.clone();
 
         div()
             .w(px(276.0))
@@ -409,10 +443,58 @@ impl MainWindowView {
                     )
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.0))
-                            .text_color(theme.text_muted)
-                            .child("HC / REX"),
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("sidebar-manage-hosts-btn")
+                                    .h(px(22.0))
+                                    .px(px(7.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface_card)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.surface_hover))
+                                    .flex()
+                                    .items_center()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.text_secondary)
+                                    .child(L10n::pick(lang, "Настроить", "Manage"))
+                                    .on_click(move |_, _, cx| {
+                                        ctrl_manage_hosts.update(cx, |c, cx| {
+                                            c.open_hosts_modal(HostsTab::List, cx)
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("sidebar-add-host-btn")
+                                    .size(px(22.0))
+                                    .rounded(px(5.0))
+                                    .bg(theme.surface_card)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme.surface_hover))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path(icons::PLUS)
+                                            .size(px(10.5))
+                                            .text_color(theme.text_secondary),
+                                    )
+                                    .on_click(move |_, _, cx| {
+                                        ctrl_add_host.update(cx, |c, cx| {
+                                            c.open_hosts_modal(HostsTab::Add, cx)
+                                        });
+                                    }),
+                            ),
                     ),
             )
             // Host cards list
@@ -803,13 +885,17 @@ impl MainWindowView {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let Some(host) = ctrl.selected_host_data().cloned() else {
+            let has_error = ctrl.last_error.is_some();
+            let ctrl_empty_add = self.controller.clone();
             return div()
                 .flex_1()
                 .h_full()
                 .bg(theme.surface)
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap(px(12.0))
                 .child(
                     div()
                         .font_family(MONO_FONT)
@@ -828,7 +914,26 @@ impl MainWindowView {
                             )
                             .to_string()
                         }),
-                );
+                )
+                .when(has_error, |el| {
+                    el.child(
+                        div()
+                            .id("empty-add-host-btn")
+                            .px(px(13.0))
+                            .py(px(7.0))
+                            .rounded(px(7.0))
+                            .bg(theme.primary_btn_bg)
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.primary_btn_fg)
+                            .child(L10n::pick(lang, "+ Добавить машину", "+ Add Machine"))
+                            .on_click(move |_, _, cx| {
+                                ctrl_empty_add
+                                    .update(cx, |c, cx| c.open_hosts_modal(HostsTab::Add, cx));
+                            }),
+                    )
+                });
         };
 
         div()
@@ -2231,6 +2336,61 @@ impl Render for MainWindowView {
                     on_submit: Self::submit_run_form,
                 },
             )),
+            ActiveModal::ManageHosts => Some(render_hosts_sheet(
+                &self.controller,
+                &self.add_host_form,
+                &theme,
+                cx,
+                HostsSheetCallbacks {
+                    on_pick_alias: |this, alias, window, cx| {
+                        this.add_host_form.select_ssh_alias(&alias, window, cx);
+                        this.controller
+                            .update(cx, |ctrl, cx| ctrl.clear_host_probe(cx));
+                        cx.notify();
+                    },
+                    on_probe: |this, cx| {
+                        let ssh = this.add_host_form.ssh_input.read(cx).value().to_string();
+                        this.controller
+                            .update(cx, |ctrl, cx| ctrl.probe_candidate_host(ssh, cx));
+                    },
+                    on_set_os: |this, os, window, cx| {
+                        let is_mac = os == "macos";
+                        this.add_host_form.os = os;
+                        this.add_host_form.arch = if is_mac {
+                            "arm64".to_string()
+                        } else {
+                            "x86_64".to_string()
+                        };
+                        if this.add_host_form.max_jobs == 4 && is_mac {
+                            this.add_host_form.max_jobs = 2;
+                        } else if this.add_host_form.max_jobs == 2 && !is_mac {
+                            this.add_host_form.max_jobs = 4;
+                        }
+                        this.add_host_form.sync_default_caps(window, cx);
+                        cx.notify();
+                    },
+                    on_set_arch: |this, arch, window, cx| {
+                        this.add_host_form.arch = arch;
+                        this.add_host_form.sync_default_caps(window, cx);
+                        cx.notify();
+                    },
+                    on_set_docker: |this, docker, window, cx| {
+                        this.add_host_form.docker = docker;
+                        this.add_host_form.sync_default_caps(window, cx);
+                        cx.notify();
+                    },
+                    on_adjust_slots: |this, delta, cx| {
+                        let next = (this.add_host_form.max_jobs as i32 + delta).clamp(1, 16) as u32;
+                        this.add_host_form.max_jobs = next;
+                        cx.notify();
+                    },
+                    on_toggle_primary: |this, cx| {
+                        this.add_host_form.primary = !this.add_host_form.primary;
+                        cx.notify();
+                    },
+                    on_submit: Self::submit_add_host_form,
+                },
+            )),
         };
 
         div()
@@ -2249,6 +2409,10 @@ impl Render for MainWindowView {
             .on_action(cx.listener(|this, _: &OpenRunTaskSheet, _, cx| {
                 this.controller
                     .update(cx, |c, cx| c.open_run_task_modal(None, cx));
+            }))
+            .on_action(cx.listener(|this, _: &OpenHostsSheet, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
             }))
             .on_action(cx.listener(|this, _: &CloseModal, _, cx| {
                 this.controller.update(cx, |c, cx| c.close_modal(cx));

@@ -1,0 +1,796 @@
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn default_max_jobs() -> u32 {
+    2
+}
+
+fn default_busy_cpu_pct() -> f64 {
+    400.0
+}
+
+fn default_min_free_ram_gb() -> f64 {
+    2.5
+}
+
+fn default_min_free_disk_gb() -> f64 {
+    15.0
+}
+
+fn default_overflow_priority() -> u32 {
+    10
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HostConfig {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub short_name: String,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub ssh: String,
+    #[serde(default)]
+    pub rex: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cpu_model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub docker: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub role: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub protected_containers: Vec<String>,
+    #[serde(default)]
+    pub protected_services: Vec<String>,
+    #[serde(default = "default_max_jobs")]
+    pub max_jobs: u32,
+    #[serde(default = "default_busy_cpu_pct")]
+    pub busy_cpu_pct: f64,
+    #[serde(default = "default_min_free_ram_gb")]
+    pub min_free_ram_gb: f64,
+    #[serde(default = "default_min_free_disk_gb")]
+    pub min_free_disk_gb: f64,
+    #[serde(default = "default_overflow_priority")]
+    pub overflow_priority: u32,
+    /// Preserves custom keys that may already exist in `hosts.json`.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            short_name: String::new(),
+            primary: false,
+            aliases: Vec::new(),
+            ssh: String::new(),
+            rex: String::new(),
+            os: "linux".to_string(),
+            arch: "x86_64".to_string(),
+            cpu_model: String::new(),
+            docker: String::new(),
+            role: String::new(),
+            capabilities: Vec::new(),
+            protected_containers: Vec::new(),
+            protected_services: Vec::new(),
+            max_jobs: default_max_jobs(),
+            busy_cpu_pct: default_busy_cpu_pct(),
+            min_free_ram_gb: default_min_free_ram_gb(),
+            min_free_disk_gb: default_min_free_disk_gb(),
+            overflow_priority: 0,
+            extra: serde_json::Map::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HostProbeInfo {
+    pub os: String,
+    pub arch: String,
+    pub cores: u32,
+    pub cpu_model: String,
+    pub ram_total_gb: f64,
+    pub docker: String,
+    pub has_rsync: bool,
+    pub capabilities: Vec<String>,
+    pub suggested_max_jobs: u32,
+}
+
+/// Resolves the `hosts.json` path matching `cli/fleet::get_config_path()`.
+pub fn hosts_config_path() -> PathBuf {
+    if let Ok(raw) = std::env::var("FLEET_CONFIG") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return expand_tilde(trimmed);
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    PathBuf::from(home)
+        .join(".config")
+        .join("fleet")
+        .join("hosts.json")
+}
+
+fn expand_tilde(path: &str) -> PathBuf {
+    if path == "~" {
+        return PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest);
+    }
+    PathBuf::from(path)
+}
+
+pub fn load_host_configs() -> Result<Vec<HostConfig>> {
+    load_host_configs_from(&hosts_config_path())
+}
+
+pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let text =
+        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
+    let mut hosts: Vec<HostConfig> = serde_json::from_str(&text)
+        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    for h in &mut hosts {
+        if h.ssh.trim().is_empty() {
+            h.ssh = h.name.clone();
+        }
+        if h.os.trim().is_empty() {
+            h.os = "linux".to_string();
+        }
+    }
+    Ok(hosts)
+}
+
+pub fn save_host_configs_to(path: &Path, hosts: &[HostConfig]) -> Result<()> {
+    if hosts.is_empty() {
+        bail!("hosts.json must contain at least one machine");
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let mut json = serde_json::to_string_pretty(hosts).context("Serialize hosts.json")?;
+    json.push('\n');
+
+    let tmp_name = format!(
+        ".{}.tmp.{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("hosts.json"),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, json.as_bytes())
+        .with_context(|| format!("Failed to write {}", tmp_path.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+    }
+
+    fs::rename(&tmp_path, path).with_context(|| format!("Failed to replace {}", path.display()))?;
+    Ok(())
+}
+
+pub fn add_host_config(new_host: HostConfig) -> Result<Vec<HostConfig>> {
+    add_host_config_to(&hosts_config_path(), new_host)
+}
+
+pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostConfig>> {
+    host.name = host.name.trim().to_string();
+    host.ssh = host.ssh.trim().to_string();
+    host.short_name = host.short_name.trim().to_string();
+    host.rex = host.rex.trim().to_string();
+    host.role = host.role.trim().to_string();
+    host.cpu_model = host.cpu_model.trim().to_string();
+    host.docker = host.docker.trim().to_string();
+    host.os = host.os.trim().to_ascii_lowercase();
+    host.arch = host.arch.trim().to_ascii_lowercase();
+
+    validate_host_name(&host.name)?;
+    if host.ssh.is_empty() {
+        host.ssh = host.name.clone();
+    }
+    validate_ssh_target(&host.ssh)?;
+
+    let mut hosts = load_host_configs_from(path)?;
+    if hosts
+        .iter()
+        .any(|existing| existing.name.eq_ignore_ascii_case(&host.name))
+    {
+        bail!("Host '{}' already exists in hosts.json", host.name);
+    }
+
+    if host.short_name.is_empty() {
+        host.short_name = derive_short_name(&host.name);
+    }
+    if host.os.is_empty() {
+        host.os = "linux".to_string();
+    }
+    let is_linux = host.os == "linux";
+    if host.arch.is_empty() {
+        host.arch = if is_linux {
+            "x86_64".to_string()
+        } else {
+            "arm64".to_string()
+        };
+    }
+    if host.max_jobs == 0 {
+        host.max_jobs = if is_linux { 4 } else { 2 };
+    }
+    if host.busy_cpu_pct <= 0.0 {
+        host.busy_cpu_pct = if is_linux { 700.0 } else { 400.0 };
+    }
+    if host.min_free_ram_gb <= 0.0 {
+        host.min_free_ram_gb = if is_linux { 4.0 } else { 2.5 };
+    }
+    if host.min_free_disk_gb <= 0.0 {
+        host.min_free_disk_gb = 15.0;
+    }
+
+    // Deduplicate and clean capabilities
+    let mut seen_caps = HashSet::new();
+    host.capabilities = host
+        .capabilities
+        .into_iter()
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| !c.is_empty() && seen_caps.insert(c.clone()))
+        .collect();
+    if host.capabilities.is_empty() {
+        host.capabilities = default_capabilities(&host.os, &host.arch, &host.docker, 0.0);
+    }
+
+    if host.primary {
+        for existing in &mut hosts {
+            existing.primary = false;
+        }
+        if host.overflow_priority == 0 {
+            host.overflow_priority = 10;
+        }
+    } else if host.overflow_priority == 0 {
+        let next_prio = hosts
+            .iter()
+            .filter(|h| !h.primary)
+            .map(|h| h.overflow_priority)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        host.overflow_priority = next_prio;
+    }
+
+    hosts.push(host);
+    save_host_configs_to(path, &hosts)?;
+    Ok(hosts)
+}
+
+pub fn remove_host_config(name: &str) -> Result<Vec<HostConfig>> {
+    remove_host_config_from(&hosts_config_path(), name)
+}
+
+pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig>> {
+    let target = name.trim();
+    if target.is_empty() {
+        bail!("Host name is empty");
+    }
+    let mut hosts = load_host_configs_from(path)?;
+    if hosts.len() <= 1 {
+        bail!("Cannot remove the last machine from hosts.json");
+    }
+    let before = hosts.len();
+    hosts.retain(|h| !h.name.eq_ignore_ascii_case(target));
+    if hosts.len() == before {
+        bail!("Host '{target}' not found in hosts.json");
+    }
+    save_host_configs_to(path, &hosts)?;
+    Ok(hosts)
+}
+
+pub fn validate_host_name(name: &str) -> Result<()> {
+    if name.is_empty() {
+        bail!("Host name is required");
+    }
+    if name.len() > 64 {
+        bail!("Host name must be 64 characters or fewer");
+    }
+    if name.starts_with('-') {
+        bail!("Host name cannot start with '-'");
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        bail!("Host name may contain only ASCII letters, digits, '.', '_', '-'");
+    }
+    Ok(())
+}
+
+pub fn validate_ssh_target(ssh: &str) -> Result<()> {
+    if ssh.is_empty() {
+        bail!("SSH alias or host is required");
+    }
+    if ssh.starts_with('-') {
+        bail!("SSH target cannot start with '-'");
+    }
+    if ssh.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("SSH target cannot contain whitespace");
+    }
+    Ok(())
+}
+
+/// Derives a compact 2–3 character uppercase menu-bar/badge code from a host name.
+/// Examples: `mac4` -> `M4`, `worker-3` -> `W3`, `gpu-box` -> `GPU`, `homepc` -> `HOM`.
+pub fn derive_short_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return "HST".to_string();
+    }
+    let trailing_digits: String = trimmed
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if !trailing_digits.is_empty()
+        && trailing_digits.len() <= 2
+        && let Some(first_alpha) = trimmed.chars().find(|c| c.is_ascii_alphabetic())
+    {
+        return format!("{}{}", first_alpha.to_ascii_uppercase(), trailing_digits);
+    }
+    let letters: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if letters.is_empty() {
+        "HST".to_string()
+    } else {
+        letters
+    }
+}
+
+pub fn default_capabilities(os: &str, arch: &str, docker: &str, ram_total_gb: f64) -> Vec<String> {
+    let mut caps = Vec::new();
+    if !os.is_empty() {
+        caps.push(os.to_ascii_lowercase());
+    }
+    if !arch.is_empty() {
+        caps.push(arch.to_ascii_lowercase());
+    }
+    if !docker.is_empty() {
+        caps.push("docker".to_string());
+    }
+    if os.eq_ignore_ascii_case("macos") && arch.eq_ignore_ascii_case("arm64") {
+        caps.push("fast-single-core".to_string());
+    }
+    if ram_total_gb >= 32.0 {
+        caps.push("heavy-ram".to_string());
+    }
+    caps
+}
+
+/// Parses concrete (non-wildcard, non-negated) `Host` aliases from SSH config text.
+pub fn parse_ssh_config_aliases(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw_line in content.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        if !key.eq_ignore_ascii_case("Host") {
+            continue;
+        }
+        for token in parts {
+            if token.starts_with('!') || token.contains('*') || token.contains('?') {
+                continue;
+            }
+            let lower = token.to_ascii_lowercase();
+            if seen.insert(lower) {
+                out.push(token.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Lists concrete SSH aliases from `~/.ssh/config` (and one level of `Include`),
+/// excluding hosts already present in `configured`.
+pub fn list_available_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
+    let home = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => PathBuf::from(h),
+        _ => return Vec::new(),
+    };
+    let ssh_dir = home.join(".ssh");
+    let config_path = ssh_dir.join("config");
+    let Ok(main_text) = fs::read_to_string(&config_path) else {
+        return Vec::new();
+    };
+
+    let mut existing: HashSet<String> = HashSet::new();
+    for h in configured {
+        existing.insert(h.name.to_ascii_lowercase());
+        existing.insert(h.ssh.to_ascii_lowercase());
+        for alias in &h.aliases {
+            existing.insert(alias.to_ascii_lowercase());
+        }
+    }
+
+    let mut aliases = parse_ssh_config_aliases(&main_text);
+
+    // Also inspect simple `Include <path>` directives inside ~/.ssh/config.
+    for raw_line in main_text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let mut parts = line.split_whitespace();
+        if !parts
+            .next()
+            .is_some_and(|k| k.eq_ignore_ascii_case("Include"))
+        {
+            continue;
+        }
+        for pattern in parts {
+            let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
+                expand_tilde(pattern)
+            } else {
+                ssh_dir.join(pattern)
+            };
+            if resolved.is_file()
+                && let Ok(inc_text) = fs::read_to_string(&resolved)
+            {
+                aliases.extend(parse_ssh_config_aliases(&inc_text));
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    aliases
+        .into_iter()
+        .filter(|a| {
+            let low = a.to_ascii_lowercase();
+            !existing.contains(&low) && seen.insert(low)
+        })
+        .collect()
+}
+
+/// Read-only POSIX shell probe used when adding a new host from Fleet.app.
+pub const NEW_HOST_PROBE_SCRIPT: &str = r#"
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+OS="$(uname -s 2>/dev/null || echo unknown)"
+ARCH="$(uname -m 2>/dev/null || echo unknown)"
+if [ "$OS" = "Darwin" ]; then
+  CORES="$(sysctl -n hw.ncpu 2>/dev/null || echo 1)"
+  MEM_BYTES="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
+  CPU="$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo '')"
+else
+  CORES="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)"
+  MEM_KB="$(awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || echo 0)"
+  MEM_BYTES="$((MEM_KB * 1024))"
+  CPU="$(awk -F: '/^model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}' /proc/cpuinfo 2>/dev/null || echo '')"
+fi
+DOCKER=""
+if command -v docker >/dev/null 2>&1; then
+  CTX="$(docker context show 2>/dev/null || echo '')"
+  case "$CTX" in
+    *colima*) DOCKER="colima" ;;
+    *desktop*) DOCKER="docker-desktop" ;;
+    *)
+      if [ "$OS" = "Darwin" ]; then
+        if command -v colima >/dev/null 2>&1; then DOCKER="colima"; else DOCKER="docker-desktop"; fi
+      else
+        DOCKER="native"
+      fi
+      ;;
+  esac
+fi
+RSYNC=0
+if command -v rsync >/dev/null 2>&1; then RSYNC=1; fi
+printf 'OS=%s\nARCH=%s\nCORES=%s\nMEM_BYTES=%s\nCPU=%s\nDOCKER=%s\nRSYNC=%s\n' \
+  "$OS" "$ARCH" "$CORES" "$MEM_BYTES" "$CPU" "$DOCKER" "$RSYNC"
+"#;
+
+pub fn parse_new_host_probe(stdout: &str) -> Result<HostProbeInfo> {
+    let mut raw_os = String::new();
+    let mut raw_arch = String::new();
+    let mut cores: u32 = 0;
+    let mut mem_bytes: u64 = 0;
+    let mut raw_cpu = String::new();
+    let mut docker = String::new();
+    let mut has_rsync = false;
+
+    for line in stdout.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let v = v.trim();
+        match k.trim() {
+            "OS" => raw_os = v.to_string(),
+            "ARCH" => raw_arch = v.to_string(),
+            "CORES" => cores = v.parse().unwrap_or(0),
+            "MEM_BYTES" => mem_bytes = v.parse().unwrap_or(0),
+            "CPU" => raw_cpu = v.to_string(),
+            "DOCKER" => docker = v.to_string(),
+            "RSYNC" => has_rsync = v == "1",
+            _ => {}
+        }
+    }
+
+    if raw_os.is_empty() {
+        bail!("Unexpected probe output from remote host");
+    }
+
+    let os = match raw_os.to_ascii_lowercase().as_str() {
+        "darwin" => "macos".to_string(),
+        "linux" => "linux".to_string(),
+        other => other.to_string(),
+    };
+    let arch = match raw_arch.to_ascii_lowercase().as_str() {
+        "aarch64" | "arm64" => "arm64".to_string(),
+        "x86_64" | "amd64" => "x86_64".to_string(),
+        other => other.to_string(),
+    };
+    let cores = cores.max(1);
+    let ram_total_gb = (mem_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+    let cpu_model = shorten_cpu_model(&raw_cpu, cores);
+    let capabilities = default_capabilities(&os, &arch, &docker, ram_total_gb);
+    let suggested_max_jobs = if os == "linux" {
+        (cores / 3).clamp(2, 6)
+    } else {
+        (cores / 4).clamp(2, 4)
+    };
+
+    Ok(HostProbeInfo {
+        os,
+        arch,
+        cores,
+        cpu_model,
+        ram_total_gb,
+        docker,
+        has_rsync,
+        capabilities,
+        suggested_max_jobs,
+    })
+}
+
+fn shorten_cpu_model(raw: &str, cores: u32) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return format!("{cores}c");
+    }
+    if let Some(rest) = trimmed.strip_prefix("Apple ") {
+        return rest.trim().to_string();
+    }
+    for token in trimmed.split_whitespace() {
+        if token.starts_with("i9-")
+            || token.starts_with("i7-")
+            || token.starts_with("i5-")
+            || token.starts_with("i3-")
+        {
+            return token.trim_end_matches(',').to_string();
+        }
+    }
+    let cleaned = trimmed
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("CPU ", "");
+    let compact: Vec<&str> = cleaned.split_whitespace().take(3).collect();
+    if compact.is_empty() {
+        format!("{cores}c")
+    } else {
+        compact.join(" ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config_path(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "fleet-hosts-config-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("hosts.json")
+    }
+
+    #[test]
+    fn add_and_remove_hosts_preserves_extra_fields_and_blocks_last_removal() {
+        let path = temp_config_path("crud");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            r#"[
+  {
+    "name": "homepc",
+    "short_name": "PC",
+    "primary": true,
+    "ssh": "homepc",
+    "os": "linux",
+    "arch": "x86_64",
+    "max_jobs": 5,
+    "custom_tag": "keep-me"
+  }
+]"#,
+        )
+        .unwrap();
+
+        let added = add_host_config_to(
+            &path,
+            HostConfig {
+                name: "mac4".to_string(),
+                ssh: "mac4".to_string(),
+                os: "macos".to_string(),
+                arch: "arm64".to_string(),
+                docker: "colima".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("add mac4");
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[1].short_name, "M4");
+        assert_eq!(added[1].overflow_priority, 1);
+        assert!(added[1].capabilities.contains(&"macos".to_string()));
+        assert!(added[1].capabilities.contains(&"docker".to_string()));
+        assert_eq!(
+            added[0].extra.get("custom_tag").and_then(|v| v.as_str()),
+            Some("keep-me")
+        );
+
+        // Duplicate name rejected (case-insensitive)
+        assert!(
+            add_host_config_to(
+                &path,
+                HostConfig {
+                    name: "MAC4".to_string(),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+
+        let after_remove = remove_host_config_from(&path, "mac4").expect("remove mac4");
+        assert_eq!(after_remove.len(), 1);
+        assert_eq!(after_remove[0].name, "homepc");
+        assert_eq!(
+            after_remove[0]
+                .extra
+                .get("custom_tag")
+                .and_then(|v| v.as_str()),
+            Some("keep-me")
+        );
+
+        // Last remaining host cannot be removed
+        assert!(remove_host_config_from(&path, "homepc").is_err());
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn derives_compact_short_names() {
+        assert_eq!(derive_short_name("mac4"), "M4");
+        assert_eq!(derive_short_name("worker-12"), "W12");
+        assert_eq!(derive_short_name("gpu-box"), "GPU");
+        assert_eq!(derive_short_name("homepc"), "HOM");
+    }
+
+    #[test]
+    fn parses_ssh_config_aliases_without_wildcards() {
+        let cfg = r#"
+# Comment
+Host *
+  ServerAliveInterval 15
+
+Host homepc mac1 !blocked-host *.internal
+  ControlMaster auto
+
+Host gpu-box
+  HostName 10.0.0.5
+"#;
+        assert_eq!(
+            parse_ssh_config_aliases(cfg),
+            vec!["homepc", "mac1", "gpu-box"]
+        );
+    }
+
+    #[test]
+    fn parses_macos_and_linux_probe_outputs() {
+        let mac = parse_new_host_probe(
+            "OS=Darwin\nARCH=arm64\nCORES=10\nMEM_BYTES=17179869184\nCPU=Apple M4\nDOCKER=colima\nRSYNC=1\n",
+        )
+        .expect("parse mac");
+        assert_eq!(mac.os, "macos");
+        assert_eq!(mac.arch, "arm64");
+        assert_eq!(mac.cores, 10);
+        assert_eq!(mac.cpu_model, "M4");
+        assert!((mac.ram_total_gb - 16.0).abs() < 0.1);
+        assert_eq!(mac.docker, "colima");
+        assert!(mac.has_rsync);
+        assert!(mac.capabilities.contains(&"fast-single-core".to_string()));
+
+        let linux = parse_new_host_probe(
+            "OS=Linux\nARCH=x86_64\nCORES=16\nMEM_BYTES=51539607552\nCPU=Intel(R) Core(TM) i9-9900 CPU @ 3.10GHz\nDOCKER=native\nRSYNC=1\n",
+        )
+        .expect("parse linux");
+        assert_eq!(linux.os, "linux");
+        assert_eq!(linux.cpu_model, "i9-9900");
+        assert!(linux.capabilities.contains(&"heavy-ram".to_string()));
+        assert_eq!(linux.suggested_max_jobs, 5);
+    }
+
+    #[test]
+    fn rejects_invalid_host_names_and_ssh_targets() {
+        assert!(validate_host_name("-bad").is_err());
+        assert!(validate_host_name("bad name").is_err());
+        assert!(validate_host_name("ok_host-1.local").is_ok());
+        assert!(validate_ssh_target("-oProxyCommand=bad").is_err());
+        assert!(validate_ssh_target("user@host.local").is_ok());
+    }
+
+    #[test]
+    fn generated_hosts_json_is_accepted_by_fleet_cli() {
+        let path = temp_config_path("cli-compat");
+        add_host_config_to(
+            &path,
+            HostConfig {
+                name: "gpu-box".to_string(),
+                ssh: "gpu-box".to_string(),
+                os: "linux".to_string(),
+                arch: "x86_64".to_string(),
+                docker: "native".to_string(),
+                primary: true,
+                max_jobs: 4,
+                ..Default::default()
+            },
+        )
+        .expect("write hosts.json");
+
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/fleet");
+        let out = std::process::Command::new("python3")
+            .arg(&cli)
+            .args(["hosts", "--json"])
+            .env("FLEET_CONFIG", &path)
+            .output()
+            .expect("run cli/fleet hosts --json");
+        assert!(
+            out.status.success(),
+            "fleet hosts failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&out.stdout).expect("parse fleet hosts json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["hosts"][0]["name"], "gpu-box");
+        assert_eq!(parsed["hosts"][0]["short_name"], "GPU");
+
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+}

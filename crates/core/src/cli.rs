@@ -1,3 +1,6 @@
+use crate::hosts_config::{
+    HostProbeInfo, NEW_HOST_PROBE_SCRIPT, parse_new_host_probe, validate_ssh_target,
+};
 use crate::models::{CleanAuditResponse, FleetStatusResponse, HistoryJob};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -193,7 +196,9 @@ impl FleetClient {
                 "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{rex_dir}:/usr/bin:/bin:/usr/sbin:/sbin:{existing_path}"
             )
         } else {
-            format!("/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{existing_path}")
+            format!(
+                "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:{existing_path}"
+            )
         };
 
         Self {
@@ -414,12 +419,9 @@ impl FleetClient {
                     let picked: PickResponse =
                         serde_json::from_slice(&pick_out.stdout).unwrap_or_default();
                     if !pick_out.status.success() || !picked.ok || picked.host.is_empty() {
-                        let msg = picked
-                            .error
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| {
-                                String::from_utf8_lossy(&pick_out.stderr).trim().to_string()
-                            });
+                        let msg = picked.error.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+                            String::from_utf8_lossy(&pick_out.stderr).trim().to_string()
+                        });
                         bail!("fleet pick failed: {msg}");
                     }
                     target_host = picked.host;
@@ -491,17 +493,12 @@ impl FleetClient {
             .await
             .context("Failed to execute `fleet run`")?;
 
-        let parsed: RunTaskResponse = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| {
-            RunTaskResponse {
+        let parsed: RunTaskResponse =
+            serde_json::from_slice(&out.stdout).unwrap_or_else(|_| RunTaskResponse {
                 ok: out.status.success(),
-                error: Some(
-                    String::from_utf8_lossy(&out.stderr)
-                        .trim()
-                        .to_string(),
-                ),
+                error: Some(String::from_utf8_lossy(&out.stderr).trim().to_string()),
                 ..Default::default()
-            }
-        });
+            });
         if !out.status.success() || !parsed.ok {
             let msg = parsed
                 .error
@@ -510,6 +507,42 @@ impl FleetClient {
             bail!("fleet run failed: {msg}");
         }
         Ok(parsed)
+    }
+
+    pub async fn probe_new_host(&self, ssh_target: &str) -> Result<HostProbeInfo> {
+        let target = ssh_target.trim();
+        validate_ssh_target(target)?;
+
+        let remote_cmd = format!("sh -c {}", shell_quote(NEW_HOST_PROBE_SCRIPT));
+        let mut cmd = self.tool_cmd("ssh");
+        cmd.kill_on_drop(true);
+        cmd.args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=5",
+            "--",
+            target,
+            &remote_cmd,
+        ]);
+
+        let out = tokio::time::timeout(Duration::from_secs(9), cmd.output())
+            .await
+            .map_err(|_| anyhow::anyhow!("SSH probe timed out after 9s ({target})"))?
+            .with_context(|| format!("Failed to execute ssh probe for {target}"))?;
+
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let detail = if err.is_empty() {
+                format!("exit code {}", out.status.code().unwrap_or(-1))
+            } else {
+                err
+            };
+            bail!("SSH failed ({target}): {detail}");
+        }
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        parse_new_host_probe(&stdout)
     }
 
     pub async fn inspect_mutagen(&self, session_name: &str) -> Result<String> {

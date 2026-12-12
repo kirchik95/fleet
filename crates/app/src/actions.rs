@@ -6,6 +6,7 @@ gpui_kit::actions!(
         RefreshNow,
         OpenCleanSheet,
         OpenRunTaskSheet,
+        OpenHostsSheet,
         CloseModal,
         CycleTheme,
         ToggleLanguage,

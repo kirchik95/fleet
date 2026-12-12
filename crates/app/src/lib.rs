@@ -122,6 +122,7 @@ fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshNow, None),
         KeyBinding::new("cmd-n", OpenRunTaskSheet, None),
         KeyBinding::new("cmd-k", OpenCleanSheet, None),
+        KeyBinding::new("cmd-,", OpenHostsSheet, None),
         KeyBinding::new("cmd-t", CycleTheme, None),
         KeyBinding::new("cmd-l", ToggleLanguage, None),
         KeyBinding::new("cmd-p", ToggleAutoRefresh, None),
@@ -164,6 +165,10 @@ fn install_menus(lang: Language, cx: &mut App) {
                 MenuItem::action(
                     L10n::pick(lang, "Очистка и гигиена…", "Clean & Hygiene…"),
                     OpenCleanSheet,
+                ),
+                MenuItem::action(
+                    L10n::pick(lang, "Управление машинами…", "Manage Machines…"),
+                    OpenHostsSheet,
                 ),
             ],
             disabled: false,

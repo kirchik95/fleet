@@ -203,7 +203,7 @@ impl Render for MenuBarPopoverView {
                             ),
                     ),
             )
-            // Menu bar summary strip
+            // Fleet summary strip
             .child(
                 div()
                     .px(px(14.0))
@@ -220,7 +220,7 @@ impl Render for MenuBarPopoverView {
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_muted)
-                            .child(L10n::pick(lang, "МЕНЮ-БАР", "MENU BAR")),
+                            .child(L10n::pick(lang, "СВОДКА", "SUMMARY")),
                     )
                     .child(
                         div()
