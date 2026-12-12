@@ -2,6 +2,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn default_max_jobs() -> u32 {
@@ -124,6 +125,7 @@ pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
 // Keep the original JSON for edits. Defaults such as busy_cpu_pct can depend on worker hardware.
 // Writing all deserialized defaults back would silently change unrelated hosts.
 fn read_catalog(path: &Path) -> Result<(Vec<serde_json::Value>, Vec<HostConfig>)> {
+    reject_linked_catalog(path)?;
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], vec![])),
@@ -152,13 +154,18 @@ pub fn save_host_configs_to(path: &Path, hosts: &[HostConfig]) -> Result<()> {
     write_catalog(path, hosts)
 }
 
+fn reject_linked_catalog(path: &Path) -> Result<()> {
+    if path.is_symlink() || path.parent().is_some_and(Path::is_symlink) {
+        bail!("Refusing to use a linked catalog");
+    }
+    Ok(())
+}
+
 fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     if hosts.is_empty() {
         bail!("hosts.json must contain at least one machine");
     }
-    if path.is_symlink() {
-        bail!("Refusing to overwrite a linked catalog");
-    }
+    reject_linked_catalog(path)?;
     if let Some(parent) = path.parent()
         && !parent.exists()
     {
@@ -182,16 +189,23 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
         std::process::id()
     );
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, json.as_bytes())
-        .with_context(|| format!("Failed to write {}", tmp_path.display()))?;
-
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-
-    fs::rename(&tmp_path, path).with_context(|| format!("Failed to replace {}", path.display()))?;
+    let mut file = options
+        .open(&tmp_path)
+        .with_context(|| format!("Failed to create {}", tmp_path.display()))?;
+    if let Err(err) = file
+        .write_all(json.as_bytes())
+        .and_then(|_| fs::rename(&tmp_path, path))
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err).with_context(|| format!("Failed to replace {}", path.display()));
+    }
     Ok(())
 }
 
@@ -585,6 +599,25 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&dir);
         dir.join("hosts.json")
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_linked_catalog_and_staging_file_without_touching_target() {
+        let path = temp_config_path("links");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let other = dir.join("other");
+        fs::write(&other, "[]").unwrap();
+        std::os::unix::fs::symlink(&other, &path).unwrap();
+        assert!(load_host_configs_from(&path).is_err());
+        assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
+        fs::remove_file(&path).unwrap();
+        let temp = dir.join(format!(".hosts.json.tmp.{}", std::process::id()));
+        std::os::unix::fs::symlink(&other, &temp).unwrap();
+        assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
+        assert_eq!(fs::read_to_string(other).unwrap(), "[]");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

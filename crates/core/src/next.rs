@@ -32,14 +32,18 @@ pub fn initialize_next() -> Result<()> {
     ensure!(dir.is_absolute(), "Fleet Next requires an absolute HOME");
     ensure!(next_cli().is_file(), "Fleet Next simulator is missing");
     ensure!(!dir.is_symlink(), "Refusing a linked simulator directory");
-    fs::create_dir_all(&dir)?;
+    let mut builder = fs::DirBuilder::new();
+    let mut options = fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        builder.mode(0o700);
+        options.mode(0o600);
+    }
+    builder.recursive(true).create(&dir)?;
     let path = dir.join("hosts.json");
     ensure!(!path.is_symlink(), "Refusing a linked simulator catalog");
-    match fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-    {
+    match options.create_new(true).write(true).open(&path) {
         Ok(mut file) => file.write_all(include_bytes!("../../../cli/next-hosts.json"))?,
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e).context("Create Fleet Next catalog"),

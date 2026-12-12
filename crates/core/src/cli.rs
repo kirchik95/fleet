@@ -62,21 +62,18 @@ struct SyncResponse {
 /// Takes the longest valid UTF-8 prefix out of `buf`.
 /// A multi-byte character cut by a read boundary stays in `buf` for the next call.
 pub fn take_utf8_prefix(buf: &mut Vec<u8>) -> String {
-    let valid = match std::str::from_utf8(buf) {
-        Ok(_) => buf.len(),
-        // An incomplete trailing character: wait for the rest of its bytes.
-        Err(e) if e.error_len().is_none() => e.valid_up_to(),
-        // Bytes that are not UTF-8 at all: replace them and move on.
-        Err(_) => {
-            let text = String::from_utf8_lossy(buf).into_owned();
-            buf.clear();
-            return text;
+    // The usual case transfers the allocation to the consumer without copying the log.
+    match String::from_utf8(std::mem::take(buf)) {
+        Ok(text) => text,
+        Err(err) => {
+            let invalid = err.utf8_error();
+            let mut bytes = err.into_bytes();
+            if invalid.error_len().is_none() {
+                *buf = bytes.split_off(invalid.valid_up_to());
+            }
+            String::from_utf8_lossy(&bytes).into_owned()
         }
-    };
-    let rest = buf.split_off(valid);
-    let text = String::from_utf8_lossy(buf).into_owned();
-    *buf = rest;
-    text
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -333,6 +330,7 @@ impl FleetClient {
             .take()
             .context("`fleet logs -f` has no stdout")?;
 
+        const MAX_BATCH: usize = 96 * 1024;
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = vec![0u8; 16 * 1024];
         // Batch output so a chatty job does not redraw the UI for every line.
@@ -347,9 +345,16 @@ impl FleetClient {
                         return Ok(());
                     }
                 }
-                read = stdout.read(&mut buf) => match read {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => pending.extend_from_slice(&buf[..n]),
+                read = stdout.read(&mut buf) => {
+                    let n = read.context("Read job log")?;
+                    if n == 0 {
+                        break;
+                    }
+                    pending.extend_from_slice(&buf[..n]);
+                    // Bound memory even if a single job fills the pipe between timer ticks.
+                    if pending.len() >= MAX_BATCH && tx.send(take_utf8_prefix(&mut pending)).await.is_err() {
+                        return Ok(());
+                    }
                 },
             }
         }
@@ -358,7 +363,10 @@ impl FleetClient {
                 .send(String::from_utf8_lossy(&pending).into_owned())
                 .await;
         }
-        let _ = child.0.wait().await;
+        let status = child.0.wait().await?;
+        if !status.success() {
+            bail!("Reading the job log failed ({status})");
+        }
         Ok(())
     }
 

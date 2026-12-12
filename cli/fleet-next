@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path.home() / ".config" / "fleet-next"
 CATALOG = ROOT / "hosts.json"
 STATE = ROOT / "simulation.json"
+LOCK = ROOT / "simulation.lock"
 DURATION = 24
 
 
@@ -160,6 +161,8 @@ def logs(args):
 
 
 def dispatch(args):
+    if args.subcmd == "clean" and args.mutagen_only:
+        return cli.cmd_clean(args, [])
     hosts = cli.load_hosts(json_mode=True)
     if getattr(args, "host_opt", None):
         args.hosts = list(args.hosts or []) + list(args.host_opt)
@@ -171,7 +174,7 @@ def dispatch(args):
     if args.subcmd == "sync":
         print(json.dumps({"ok": True, "simulated": True}))
         return 0
-    with (ROOT / "simulation.lock").open("a") as lock:
+    with LOCK.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.subcmd == "container":
             return cli.cmd_container(args, hosts)
@@ -192,12 +195,20 @@ def dispatch(args):
 
 if __name__ == "__main__":
     try:
-        if ROOT.is_symlink() or CATALOG.is_symlink() or STATE.is_symlink():
+        if any(path.is_symlink() for path in (ROOT, CATALOG, STATE, LOCK)):
             raise ValueError("Linked Fleet Next data is not allowed")
+        os.umask(0o077)
         ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
         if not CATALOG.exists():
-            with CATALOG.open("x") as f:
-                f.write((HERE / "next-hosts.json").read_text())
+            # Simultaneous status and audit clients must never read a partial seed.
+            with tempfile.NamedTemporaryFile(dir=ROOT) as seed:
+                seed.write((HERE / "next-hosts.json").read_bytes())
+                seed.flush()
+                try:
+                    os.link(seed.name, CATALOG)
+                except FileExistsError:
+                    if CATALOG.is_symlink():
+                        raise ValueError("Linked Fleet Next data is not allowed")
         cli = load_cli()
         parser = cli.build_parser()
         parser.prog = "fleet-next"

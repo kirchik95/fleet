@@ -118,9 +118,9 @@ impl FleetController {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(2);
         let client = self.client.clone();
         let (host, job_id) = key;
-        let stream = self.runtime.spawn(async move {
-            let _ = client.stream_logs(&host, &job_id, LOG_TAIL_LINES, tx).await;
-        });
+        let stream = self
+            .runtime
+            .spawn(async move { client.stream_logs(&host, &job_id, LOG_TAIL_LINES, tx).await });
 
         self.log.reader = Reader::Streaming(stream.abort_handle());
         cx.spawn(async move |this, cx| {
@@ -149,10 +149,16 @@ impl FleetController {
             }
             // The stream ended: the job finished or the connection broke.
             // The next status poll decides: stream again, or fetch the final log once.
+            let result = stream.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |ctrl, cx| {
                 if ctrl.log.generation == generation {
                     ctrl.log.reader = Reader::Idle;
                     ctrl.log.loading = false;
+                    if let Err(err) = result
+                        && ctrl.log.text.is_empty()
+                    {
+                        ctrl.log.text = err.to_string();
+                    }
                     cx.emit(AppEvent::LogUpdated);
                 }
             });
