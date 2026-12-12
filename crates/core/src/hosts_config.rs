@@ -872,13 +872,13 @@ Host gpu-box
         )
         .expect("write hosts.json");
 
-        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/fleet");
+        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/reference.py");
         let out = std::process::Command::new("python3")
             .arg(&cli)
             .args(["hosts", "--json"])
             .env("FLEET_CONFIG", &path)
             .output()
-            .expect("run cli/fleet hosts --json");
+            .expect("run Python reference hosts --json");
         assert!(
             out.status.success(),
             "fleet hosts failed: {}",

@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     #[test]
     fn embedded_probe_matches_the_standalone_python_driver() {
-        let python = include_str!("../../../../cli/fleet");
+        let python = include_str!("../../../../cli/reference.py");
         let body = python
             .split_once("PROBE_SCRIPT = r'''")
             .unwrap()

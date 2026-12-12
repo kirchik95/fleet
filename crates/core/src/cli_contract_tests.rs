@@ -1,4 +1,4 @@
-//! Contract tests between the Python `fleet` CLI (`cli/fleet`) and the serde types of this crate.
+//! Contract tests for the Python reference or the Rust binary selected with FLEET_TEST_CLI.
 //!
 //! Each test runs the real CLI against two fake workers on this machine: a fake `ssh` runs the
 //! "remote" command locally with HOME set to the worker directory. No network is used.
@@ -136,7 +136,9 @@ impl FakeFleet {
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let client = FleetClient {
             monitor: Monitor::read_only(root.join("hosts.json"), root.join("fake-ssh"), None),
-            fleet_bin: repo_root().join("cli/fleet"),
+            fleet_bin: std::env::var_os("FLEET_TEST_CLI")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| repo_root().join("cli/reference.py")),
             enriched_path: format!("{}:{path}", s(root.join("bin"))),
             extra_env: vec![
                 ("FLEET_CONFIG".into(), s(root.join("hosts.json"))),
@@ -355,6 +357,7 @@ async fn clean_audit_output_matches_rust_types() {
     }
     let parsed: CleanAuditResponse = assert_contract("fleet clean", &cli, &[]);
     assert!(parsed.ok);
+    assert!(!parsed.stale_containers[0].suggested_cmd.is_empty());
 
     let audit = fleet
         .client

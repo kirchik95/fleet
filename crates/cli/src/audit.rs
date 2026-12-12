@@ -260,7 +260,20 @@ async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     for h in rows.iter().map(|r| &r.host).filter(|h| h.reachable) {
         live.push(h.name.clone());
         for v in &h.stale_containers {
-            stale.push(json!({"id":v.id,"host":h.name,"name":v.name,"status":v.status,"age_hours":v.age_hours}));
+            // Use the full ID so Fleet can recheck the selection before removal.
+            let suggestion = if c.monitor.is_demo() || v.protected || v.id.len() != 64 {
+                String::new()
+            } else {
+                format!(
+                    "fleet container remove {} {} --confirm",
+                    quote(&h.ssh),
+                    quote(&v.id)
+                )
+            };
+            stale.push(json!({
+                "id": v.id, "host": h.name, "name": v.name, "status": v.status,
+                "age_hours": v.age_hours, "suggested_cmd": suggestion,
+            }));
         }
         if h.disk_free_gb < 25.0 {
             warnings.push(json!({"host":h.name,"disk_free_gb":h.disk_free_gb,"disk_used_pct":h.disk_used_pct}));
