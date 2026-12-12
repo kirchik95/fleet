@@ -7,7 +7,7 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
-Use the `fleet` executable selected by the operator's `PATH`. Both the Python version and the Rust compatibility build support these commands. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
+Use the `fleet` executable selected by the operator's `PATH`. The installed Rust CLI and Fleet Next Live share a worker catalog and job history. The legacy Python CLI can resume jobs by host and job ID. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
 
 **Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host.
 

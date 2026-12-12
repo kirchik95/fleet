@@ -1,11 +1,11 @@
 # Fleet Next на Rust. Сборка для симулятора
 
 Для работы с установленными навыками и реальными машинами откройте [инструкцию по переходу](MIGRATION.md).
-Этот документ описывает сборку `--release` и её отдельный CLI `fleet-next-rs`.
+Этот документ описывает сборку `--preview` и её отдельный CLI `fleet-next-rs`.
 
-Оптимизированная сборка для Mac с процессором Apple Silicon находится в `fleet-app-next/dist/release/`.
+Оптимизированная сборка для Mac с процессором Apple Silicon находится в `dist/release/`.
 Окно работает только с симулятором. Для подключения к рабочим машинам используйте отдельный CLI.
-Установленный Fleet использует прежний CLI. Сборка сохраняет системные ссылки и настройки Fleet.
+Сборка симулятора сохраняет системные ссылки и настройки рабочего Fleet.
 
 ```text
 Fleet Next.app -> fleet-core + встроенный CLI -> симулятор
@@ -107,16 +107,16 @@ CLI принимает общие параметры до и после имен
 
 ## Как повторить проверку
 
-Команда `bash Packaging/build-app.sh --release` собирает оба файла в отдельной папке.
+Команда `bash Packaging/build-app.sh --preview` собирает оба файла в отдельной папке.
 Скрипт проверяет подписи и запускает приложение без окна. При проверке он использует пустой профиль и исключает Python из `PATH`.
 Только после этих проверок скрипт заменяет содержимое `dist/release`. Если существовала предыдущая сборка, он показывает путь к ней.
-Без `--release` скрипт сохраняет сборку в `dist/native/`.
+Без параметров скрипт собирает рабочую версию в `dist/compat/`. Для симулятора также подходит прежний параметр `--release`.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
 cargo test --locked --release --workspace
-bash Packaging/build-app.sh --release
+bash Packaging/build-app.sh --preview
 cli=./dist/release/fleet-next-rs
 python3 -B -m unittest discover -s cli/tests -p 'test_*.py'
 python3 -B cli/tests/native_integration.py "$cli"
@@ -126,4 +126,4 @@ python3 -B cli/tests/measure_native.py "$cli"
 ```
 
 Сценарии запускают временные локальные машины. Для проверки остановки нужен доступ к `ps`.
-Чтобы вернуться к предыдущему варианту Next, закройте новое окно и откройте `dist/native/Fleet Next.app`.
+Чтобы вернуться к предыдущей сборке, закройте окно. Откройте `Fleet Next.app` в папке, которую указал скрипт.

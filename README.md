@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** has two separate builds. `bash Packaging/build-app.sh --live` builds the Rust `fleet` command and Fleet Next Live in `dist/compat/`. Both can run commands on real workers. See the [migration guide](MIGRATION.md) before enabling them. For the [simulator](RUST-CLI.md), use `bash Packaging/build-app.sh --release`. Both builds leave installed links unchanged. The instructions below describe the original Fleet release.
+> The Rust `fleet` command and Fleet Next Live share one worker catalog and job index. Read the [migration guide](MIGRATION.md) before upgrading. Run `./Packaging/build-app.sh --preview` to build the [simulator](RUST-CLI.md).
 
 **Offload heavy builds, test suites, benchmarks, and Docker workloads from your laptop to your remote SSH machines — with zero background daemons.**
 
@@ -10,20 +10,20 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png">
-    <img alt="Fleet.app — native macOS GPUI monitor" src="docs/screenshots/main-dark.png" width="100%">
+    <img alt="Fleet Next Live.app — native macOS GPUI monitor" src="docs/screenshots/main-dark.png" width="100%">
   </picture>
 </p>
 
 Fleet combines three lightweight pieces in one repository:
 
-1. **`cli/fleet`** — single-file Python 3 CLI (stdlib only) for probing worker load, auto-picking a free machine, running tracked jobs with atomic locking, syncing code, pulling SHA-256 verified artifacts, auditing Docker/Mutagen hygiene, and checking toolchain parity.
+1. **`fleet`** — the Rust CLI in `crates/cli/` selects workers, syncs code, launches tracked jobs, checks tool versions and verifies downloaded artifacts with SHA-256.
 2. **`skill/SKILL.md`** — ready-to-use agent skill for Claude Code, Codex, Cursor, and Antigravity so coding agents offload heavy commands with one call: `fleet run --sync -- <command>`.
-3. **`Fleet.app`** — native macOS Menu Bar + desktop monitor built in Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit) with light/dark themes, live logs, task launcher, and two-step hygiene cleanup.
+3. **`Fleet Next Live.app`** — native macOS Menu Bar + desktop monitor built in Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit) with light/dark themes, live logs, task launcher, and two-step hygiene cleanup.
 
 ## Architecture
 
 ```text
-Laptop (IDE, git, coding agents, Fleet.app)
+Laptop (IDE, git, coding agents, Fleet Next Live.app)
   │
   ├─ fleet run --sync -- <cmd>            one call: pick ▶ sync ▶ run ▶ result
   │     ├──▶ pick: one SSH probe per worker (ControlMaster socket, ~25–35 ms)
@@ -52,20 +52,19 @@ Laptop (IDE, git, coding agents, Fleet.app)
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
 - **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty` (the copy also held uncommitted files). A failed run names its step in `--json` as `stage`: `run` and `setup` are the job, `select`, `sync`, `launch`, `watch`, and `pull` are `fleet` or the connection.
 - **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, the local `rsync` (a functional test of the sync flags), stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
-- **Native macOS UI (`Fleet.app`):** Menu Bar icon with live hover summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
+- **Native macOS UI (`Fleet Next Live.app`):** Menu Bar icon with live hover summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
 
 ## Quick Start
 
 ### 1. Install the CLI (and optionally the agent skill & macOS app)
 
-```bash
-git clone https://github.com/kirchik95/fleet.git
-cd fleet
+Use a stable Rust toolchain from the project root. Workers need Python 3 and rsync.
 
+```bash
 # CLI + starter ~/.config/fleet/hosts.json
 ./install.sh
 
-# Or also install the agent skill and build dist/Fleet.app on macOS:
+# Quit Fleet Next Live before installing the skill and the app on macOS
 ./install.sh --skill --app
 ```
 
@@ -158,7 +157,7 @@ Keep one [mise](https://mise.jdx.dev) config for all workers. The file is `~/.co
 
 ```bash
 fleet toolchain status          # compare the workers with the file (read-only)
-fleet toolchain apply mac-worker # copy the file, install mise if absent, install the tools
+fleet toolchain apply mac-worker # install tools using mise already present on the worker
 ```
 
 `apply` writes `~/.config/mise/config.toml` on the worker and runs `mise install` as a tracked job. It keeps a mise config that it did not write (`--force` replaces it). Every job gets `~/.local/share/mise/shims` first in `PATH`, so jobs use the pinned versions. Tools from the OS package manager (Docker, PostgreSQL, git) stay as they are; `fleet doctor` reports them.
@@ -179,7 +178,7 @@ Put the defaults of a project next to its code. `fleet run` reads the file from 
 
 `setup` runs before the command on every `--sync` run. `"timeout": 900` stops a job after 900 seconds. `cache` points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 
-## macOS App (`Fleet.app`)
+## macOS App (`Fleet Next Live.app`)
 
 Requires macOS 14+ and a stable Rust toolchain.
 
@@ -214,18 +213,19 @@ Requires macOS 14+ and a stable Rust toolchain.
 </p>
 
 ```bash
-# Debug run
+# Build the CLI alongside the debug app
+cargo build --locked --bin fleet
 cargo run -p fleet-app
 
 # Menu bar only (no initial main window)
 cargo run -p fleet-app -- --silent
 
-# Build release bundle dist/Fleet.app
+# Build and open the live app
 ./Packaging/build-app.sh
-open dist/Fleet.app
+open "dist/compat/Fleet Next Live.app"
 
 # Package a binary that was built elsewhere (for example on a worker)
-FLEET_APP_BINARY=/path/to/Fleet ./Packaging/build-app.sh
+FLEET_APP_BINARY=/path/to/FleetLive FLEET_NATIVE_BINARY=/path/to/fleet ./Packaging/build-app.sh
 ```
 
 The app announces every job that ran for 20 seconds or longer: a toast in the window and a macOS notification.
@@ -247,11 +247,13 @@ The app announces every job that ran for 20 seconds or longer: a toast in the wi
 ```text
 .
 ├── cli/
-│   ├── fleet                  # Self-contained Python 3 CLI (stdlib only)
+│   ├── fleet                  # Rust CLI launcher
+│   ├── reference.py           # Python reference for compatibility tests
 │   └── tests/test_fleet.py    # Offline unit + integration tests (fake SSH)
 ├── skill/
 │   └── SKILL.md               # Generic AI coding agent skill
 ├── crates/
+│   ├── cli/                   # Rust worker CLI and simulator
 │   ├── core/                  # JSON models, scoring, async CLI client
 │   ├── macos/                 # NSStatusItem menu bar, defaults, workspace helpers
 │   └── app/                   # GPUI desktop UI & menu bar popover

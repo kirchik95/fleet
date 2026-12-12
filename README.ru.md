@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** поддерживает две сборки. Команда `bash Packaging/build-app.sh --live` собирает Rust CLI и Fleet Next Live в `dist/compat/`. Оба выполняют команды на рабочих машинах. Перед запуском прочитайте [инструкцию по переходу](MIGRATION.md). Для [симулятора](RUST-CLI.md) запустите `bash Packaging/build-app.sh --release`. Обе сборки сохраняют системные ссылки. Инструкции ниже относятся к исходной версии Fleet.
+> Команда `fleet` и приложение Fleet Next Live работают на Rust. Они используют общий каталог машин и историю задач. Перед обновлением прочитайте [инструкцию по переходу](MIGRATION.md). Для [симулятора](RUST-CLI.md) используйте `./Packaging/build-app.sh --preview`.
 
 **Вынос тяжёлых сборок, тестов, бенчмарков и Docker-стеков с ноутбука на удалённые SSH-машины без фоновых демонов.**
 
@@ -10,20 +10,20 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png">
-    <img alt="Fleet.app — нативный монитор для macOS на GPUI" src="docs/screenshots/main-dark.png" width="100%">
+    <img alt="Fleet Next Live.app — нативный монитор для macOS на GPUI" src="docs/screenshots/main-dark.png" width="100%">
   </picture>
 </p>
 
 Репозиторий объединяет три компонента:
 
-1. **`cli/fleet`** — однофайловая утилита на Python 3 (только стандартная библиотека). Она проверяет загрузку воркеров, выбирает свободную машину, ставит атомарные блокировки и переносит код. Также она скачивает артефакты с проверкой SHA-256 и сверяет версии инструментов.
+1. **`fleet`** — CLI на Rust. Он выбирает свободную машину, копирует код, запускает задачи и проверяет контрольные суммы результатов. Исходный код находится в `crates/cli/`.
 2. **`skill/SKILL.md`** — универсальный скилл для ИИ-агентов (Claude Code, Codex, Cursor, Antigravity), чтобы агенты отправляли тяжёлые команды одним вызовом: `fleet run --sync -- <команда>`.
-3. **`Fleet.app`** — нативное macOS-приложение на Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit). Включает виджет в Menu Bar, светлую и тёмную темы, просмотр логов, запуск задач и двухшаговую очистку контейнеров.
+3. **`Fleet Next Live.app`** — нативное macOS-приложение на Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit). Включает виджет в Menu Bar, светлую и тёмную темы, просмотр логов, запуск задач и двухшаговую очистку контейнеров.
 
 ## Архитектура
 
 ```text
-Ноутбук (IDE, git, ИИ-агенты, Fleet.app)
+Ноутбук (IDE, git, ИИ-агенты, Fleet Next Live.app)
   │
   ├─ fleet run --sync -- <cmd>            один вызов: выбор ▶ копия ▶ запуск ▶ результат
   │     ├──▶ выбор:  один SSH-опрос на воркер (сокет ControlMaster, ~25–35 мс)
@@ -52,20 +52,19 @@
 - **Проверенные артефакты (`$FLEET_OUT` и `fleet pull`).** Каждая задача получает папку `$FLEET_OUT` и атомарный манифест `results/<job_id>.json` с SHA-256. Команда `fleet pull` сверяет хеши, пропускает симлинки и не перезаписывает изменённую локальную копию без `--overwrite`.
 - **Результат привязан к коду.** После `--sync` манифест задачи хранит `commit` и `dirty` (копия содержала незакоммиченные файлы). При сбое `--json` называет шаг в поле `stage`: `run` и `setup` относятся к задаче, а `select`, `sync`, `launch`, `watch` и `pull` — к `fleet` или соединению.
 - **Диагностика (`fleet doctor`) и гигиена (`fleet clean`, `fleet gc`).** Команды `doctor` и `clean` только читают: сверяют версии инструментов, проверяют локальный `rsync` (рабочий тест флагов копирования), находят старые контейнеры (>24 ч), конфликты Mutagen и размер `~/fleet-work`. Команда `fleet gc` удаляет старые логи, результаты, артефакты и разовые рабочие папки. Без `--apply` она только показывает список.
-- **Нативный интерфейс для macOS (`Fleet.app`).** Показывает иконку в Menu Bar со сводкой при наведении (`PC:ok M1:1j M2:ok`), передаёт лог потоком и сообщает о завершении долгой задачи. Замедляет опрос в простое и поддерживает русский и английский языки.
+- **Нативный интерфейс для macOS (`Fleet Next Live.app`).** Показывает иконку в Menu Bar со сводкой при наведении (`PC:ok M1:1j M2:ok`), передаёт лог потоком и сообщает о завершении долгой задачи. Замедляет опрос в простое и поддерживает русский и английский языки.
 
 ## Быстрый старт
 
 ### 1. Установите CLI (и при желании скилл и приложение)
 
-```bash
-git clone https://github.com/kirchik95/fleet.git
-cd fleet
+Для сборки нужен стабильный Rust. Выполните команды в корне проекта. На рабочих машинах установите Python 3 и rsync.
 
+```bash
 # Только CLI и шаблон ~/.config/fleet/hosts.json
 ./install.sh
 
-# Или сразу установить скилл и собрать dist/Fleet.app на macOS:
+# Для установки навыка и приложения на macOS закройте Fleet Next Live и выполните эту команду
 ./install.sh --skill --app
 ```
 
@@ -158,7 +157,7 @@ fleet gc                               # какие старые данные з
 
 ```bash
 fleet toolchain status           # сверить воркеры с файлом (только чтение)
-fleet toolchain apply mac-worker  # скопировать файл, поставить mise при отсутствии, поставить инструменты
+fleet toolchain apply mac-worker  # установить инструменты через заранее установленный mise
 ```
 
 Команда `apply` записывает `~/.config/mise/config.toml` на воркере и запускает `mise install` как учтённую задачу. Чужой конфиг mise она не трогает (флаг `--force` заменяет его). Каждая задача получает `~/.local/share/mise/shims` первым в `PATH`, поэтому задачи используют закреплённые версии. Инструменты из системного менеджера пакетов (Docker, PostgreSQL, git) остаются прежними. Их версии показывает `fleet doctor`.
@@ -179,7 +178,7 @@ fleet toolchain apply mac-worker  # скопировать файл, поста�
 
 `fleet run` выполняет команду `setup` перед задачей при каждом запуске с `--sync`. Ключ `"timeout": 900` останавливает задачу через 900 секунд. Ключ `cache` направляет кеши Bundler, npm, Yarn, uv, pip и Cargo в `~/fleet-cache` на воркере.
 
-## Приложение для macOS (`Fleet.app`)
+## Приложение для macOS (`Fleet Next Live.app`)
 
 Требуются macOS 14+ и стабильный Rust.
 
@@ -214,18 +213,19 @@ fleet toolchain apply mac-worker  # скопировать файл, поста�
 </p>
 
 ```bash
-# Отладочный запуск
+# Сначала соберите CLI рядом с приложением
+cargo build --locked --bin fleet
 cargo run -p fleet-app
 
 # Запуск только в Menu Bar (без главного окна)
 cargo run -p fleet-app -- --silent
 
-# Сборка релизного бандла dist/Fleet.app
+# Соберите и откройте рабочее приложение
 ./Packaging/build-app.sh
-open dist/Fleet.app
+open "dist/compat/Fleet Next Live.app"
 
 # Упаковка бинарного файла, собранного в другом месте (например, на воркере)
-FLEET_APP_BINARY=/path/to/Fleet ./Packaging/build-app.sh
+FLEET_APP_BINARY=/path/to/FleetLive FLEET_NATIVE_BINARY=/path/to/fleet ./Packaging/build-app.sh
 ```
 
 Приложение сообщает о каждой задаче, которая работала 20 секунд или дольше: показывает сообщение в окне и уведомление macOS.
@@ -247,11 +247,13 @@ FLEET_APP_BINARY=/path/to/Fleet ./Packaging/build-app.sh
 ```text
 .
 ├── cli/
-│   ├── fleet                  # Python 3 CLI (без внешних зависимостей)
+│   ├── fleet                  # Запуск собранной версии Rust
+│   ├── reference.py           # Версия Python для тестов
 │   └── tests/test_fleet.py    # Офлайн-тесты: модульные и интеграционные (подставной SSH)
 ├── skill/
 │   └── SKILL.md               # Универсальный скилл для ИИ-агентов
 ├── crates/
+│   ├── cli/                   # Рабочий CLI на Rust и симулятор
 │   ├── core/                  # JSON-модели, выбор хоста, асинхронный клиент
 │   ├── macos/                 # Menu Bar (NSStatusItem), настройки, запуск терминалов
 │   └── app/                   # Интерфейс на GPUI и поповер Menu Bar
