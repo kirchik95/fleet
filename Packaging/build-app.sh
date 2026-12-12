@@ -20,7 +20,7 @@ done
 
 mkdir -p "$ROOT/dist"
 STAGE="$(mktemp -d "$ROOT/dist/.next.XXXXXX")"
-DEST="$ROOT/dist/rust"
+DEST="$ROOT/dist/native"
 APP_DIR="$STAGE/new/Fleet Next.app"
 CLI="$STAGE/new/fleet-next-rs"
 RES="$APP_DIR/Contents/Resources"
@@ -30,13 +30,12 @@ cp "$BINARY" "$APP_DIR/Contents/MacOS/FleetNext"
 cp "$NATIVE" "$CLI"
 cp "$ROOT/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/Packaging/AppIcon.icns" "$RES/AppIcon.icns"
-# Task execution, logs and cleanup still use the private Python simulator.
-cp "$ROOT/cli/fleet" "$ROOT/cli/fleet-next" "$ROOT/cli/next-hosts.json" "$RES/cli/"
+# The private CLI refuses real transports, even with explicit options.
+cp "$NATIVE" "$RES/cli/fleet-next"
 chmod +x "$CLI" "$APP_DIR/Contents/MacOS/FleetNext" "$RES/cli/fleet-next"
-chmod -x "$RES/cli/fleet"
 
 plutil -lint "$APP_DIR/Contents/Info.plist"
-for item in "$APP_DIR" "$CLI"; do
+for item in "$RES/cli/fleet-next" "$CLI" "$APP_DIR"; do
   codesign --force --sign - "$item"
   codesign --verify --strict "$item"
 done

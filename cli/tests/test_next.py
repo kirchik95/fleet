@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 NEXT = Path(__file__).resolve().parents[1] / "fleet-next"
+COMMAND = [sys.executable, str(NEXT)]
 
 
 class NextTests(unittest.TestCase):
@@ -34,7 +35,7 @@ class NextTests(unittest.TestCase):
         self.assertEqual(self.catalog.read_text(), '[{"name":"PRODUCTION"}]')
 
     def request(self, *args, error=False):
-        result = subprocess.run([sys.executable, str(NEXT), *args], env=self.env, cwd=self.root,
+        result = subprocess.run([*COMMAND, *args], env=self.env, cwd=self.root,
                                 capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode == 0, not error, result.stderr + result.stdout)
         return result.stdout
@@ -90,4 +91,7 @@ class NextTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--native"]:
+        COMMAND = [str(Path(sys.argv[2]).resolve(strict=True))]
+        del sys.argv[1:3]
     unittest.main()

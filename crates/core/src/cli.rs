@@ -307,7 +307,7 @@ impl FleetClient {
     }
 
     pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
-        // The simulator has no Mutagen sessions. Avoid waking a Python process on a timer.
+        // The simulator has no Mutagen sessions. Avoid launching a process on a timer.
         if self.monitor.is_demo() {
             return Ok(Vec::new());
         }

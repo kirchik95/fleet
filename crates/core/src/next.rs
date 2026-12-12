@@ -17,7 +17,16 @@ fn cli_location(executable: &Path) -> PathBuf {
     {
         return dir.with_file_name("Resources").join("cli/fleet-next");
     }
-    // Cargo development builds only. A packaged app with missing resources must fail closed.
+    // Use the sibling Cargo binary when built. Unit tests can run without the CLI package.
+    let mut dir = executable.parent().unwrap_or(Path::new("."));
+    if dir.ends_with("deps") {
+        dir = dir.parent().unwrap_or(dir);
+    }
+    let native = dir.join("fleet-next-rs");
+    if native.is_file() {
+        return native;
+    }
+    // Development fallback only. A packaged app with missing resources must fail closed.
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/fleet-next")
 }
 
