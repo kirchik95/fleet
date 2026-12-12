@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** includes a [Rust CLI and dashboard](RUST-CLI.md). Run `bash Packaging/build-app.sh --release` to build both. Open `dist/release/Fleet Next.app` or run `./dist/release/fleet-next-rs status` for the offline demo. Only the standalone CLI can connect to real workers. The instructions below describe the original Fleet release.
+> **Fleet Next** has two separate builds. `bash Packaging/build-app.sh --live` builds the Rust `fleet` command and Fleet Next Live in `dist/compat/`. Both can run commands on real workers. See the [migration guide](MIGRATION.md) before enabling them. For the [simulator](RUST-CLI.md), use `bash Packaging/build-app.sh --release`. Both builds leave installed links unchanged. The instructions below describe the original Fleet release.
 
 **Offload heavy builds, test suites, benchmarks, and Docker workloads from your laptop to your remote SSH machines — with zero background daemons.**
 

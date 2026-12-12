@@ -7,6 +7,8 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
+Use the `fleet` executable selected by the operator's `PATH`. Both the Python version and the Rust compatibility build support these commands. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
+
 **Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host.
 
 **Which command:**
@@ -103,7 +105,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet gc [hosts] [--older-than 7] [--apply]` | Remove old logs, results, artifacts, and one-off work dirs (root-owned leftovers go through Docker). Dry run unless `--apply` |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift. Also tests the local `rsync` with the flags that `fleet sync` uses |
 | `fleet toolchain status [hosts] [--json]` | Read-only: compares each worker with the pinned tool versions (`~/.config/fleet/mise.toml`). Exit code `1` when a worker differs |
-| `fleet toolchain apply <host> [<host> ...] [--force] [--json]` | Copies the pinned file to the worker and installs the tools with `mise`. Changes the tool versions that all jobs on that worker see. Run it only when the user asks |
+| `fleet toolchain apply <host> [<host> ...] [--force] [--json]` | Copies the pinned file and installs the tools with `mise`. Rust requires an existing `mise` installation on the worker. This changes tool versions for all jobs. Run it only when the user asks |
 
 **Exit codes & JSON:**
 
@@ -144,7 +146,8 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 1. Write reports, screenshots, or dumps into `$FLEET_OUT`. Retrieve them with `--pull` on a foreground run or with `fleet pull <host> <job_id>` later. Existing local files that differ are kept unless you pass `--overwrite`.
 2. Transfer environment files only when the job requires them. Select a trusted worker explicitly with `--host`. For `fleet run --sync`, `sync.include_env` must be a JSON boolean. Omitting it or setting it to `false` excludes all `.env*` files. Strings such as `"false"` fail validation.
-3. Setting `sync.include_env` to `true` or passing `--include-env` to standalone `fleet sync` permits `.env` and `.env.*` files such as `.env.local`. Other exclusions still apply, including `.envrc`, `.env-dev`, and key files. Review the file list with `--dry-run` before transfer. Standalone `fleet sync --no-default-excludes` disables the entire default filter.
+3. Setting `sync.include_env` to `true` or passing `--include-env` to standalone `fleet sync` permits `.env` and `.env.*` files such as `.env.local`. Other exclusions still apply, including `.envrc`, `.env-dev`, and key files. Review the file list with `--dry-run` before transfer.
+4. Avoid `fleet sync --no-default-excludes` for sensitive files. Python disables the default filter. Rust allows build directories and retains filters for Git data, keys and environment files. The explicit `--include-env` rule still applies on Rust.
 
 If a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutagen or development environment commands, follow it and wrap long runs in `fleet run`.
 

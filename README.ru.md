@@ -1,6 +1,6 @@
 # Fleet
 
-> **Fleet Next** включает [приложение и CLI на Rust](RUST-CLI.md). Для сборки запустите `bash Packaging/build-app.sh --release`. Откройте `dist/release/Fleet Next.app` или запустите `./dist/release/fleet-next-rs status`. К рабочим машинам может подключиться только отдельный CLI. Инструкции ниже относятся к исходной версии Fleet.
+> **Fleet Next** поддерживает две сборки. Команда `bash Packaging/build-app.sh --live` собирает Rust CLI и Fleet Next Live в `dist/compat/`. Оба выполняют команды на рабочих машинах. Перед запуском прочитайте [инструкцию по переходу](MIGRATION.md). Для [симулятора](RUST-CLI.md) запустите `bash Packaging/build-app.sh --release`. Обе сборки сохраняют системные ссылки. Инструкции ниже относятся к исходной версии Fleet.
 
 **Вынос тяжёлых сборок, тестов, бенчмарков и Docker-стеков с ноутбука на удалённые SSH-машины без фоновых демонов.**
 
