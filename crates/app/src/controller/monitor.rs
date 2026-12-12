@@ -1,0 +1,358 @@
+use super::{ActiveModal, DockTab, FleetController};
+use fleet_core::{HistoryJob, HostStatus, L10n, StatusSnapshot, format_menu_bar_summary};
+use fleet_macos::notify_user;
+use gpui_kit::Context;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
+use tokio::task::AbortHandle;
+
+const NOTIFY_MIN_DURATION_S: u64 = 20;
+const ACTIVE_SECONDS: u64 = 3;
+const IDLE_SECONDS: u64 = 15;
+const REX_SECONDS: u64 = 9;
+const MUTAGEN_SECONDS: u64 = 60;
+
+#[derive(Default)]
+pub(super) struct FleetMonitor {
+    started: bool,
+    generation: u64,
+    task: Option<AbortHandle>,
+    queued: bool,
+    pub(super) last_success: Option<Instant>,
+    last_status: Option<Instant>,
+    last_rex: Option<Instant>,
+    last_mutagen: Option<Instant>,
+    seen_finished: HashSet<(String, String)>,
+    history_primed_hosts: HashSet<String>,
+}
+
+impl FleetMonitor {
+    fn cancel(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.queued = false;
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+
+    fn should_notify(&mut self, job: &HistoryJob) -> bool {
+        job.duration_s >= NOTIFY_MIN_DURATION_S
+            && self
+                .seen_finished
+                .insert((job.host.clone(), job.id.clone()))
+            && self.history_primed_hosts.contains(&job.host)
+    }
+
+    pub(super) fn checking_mutagen(&mut self) {
+        self.last_mutagen = Some(Instant::now());
+    }
+}
+
+impl Drop for FleetMonitor {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn due(last: Option<Instant>, seconds: u64) -> bool {
+    last.is_none_or(|t| t.elapsed() >= Duration::from_secs(seconds))
+}
+
+/// Keep old cards in place while the corresponding workers are still responding.
+/// A successful end marker authorizes removals and final configuration order.
+#[derive(Default)]
+struct PollOrder(HashMap<String, usize>);
+
+impl PollOrder {
+    fn apply(
+        &mut self,
+        hosts: &mut Vec<HostStatus>,
+        index: usize,
+        mut host: HostStatus,
+        no_rex: bool,
+    ) {
+        self.0.insert(host.name.clone(), index);
+        if let Some(old) = hosts.iter_mut().find(|h| h.name == host.name) {
+            if no_rex && host.reachable && host.ssh == old.ssh && host.rex == old.rex {
+                host.rex_blocks = std::mem::take(&mut old.rex_blocks);
+            }
+            *old = host;
+        } else {
+            // On the first poll, insert new cards in configuration order.
+            let position = hosts
+                .iter()
+                .position(|other| self.0.get(&other.name).is_some_and(|&n| n > index))
+                .unwrap_or(hosts.len());
+            hosts.insert(position, host);
+        }
+    }
+
+    fn finish(self, hosts: &mut Vec<HostStatus>) {
+        hosts.retain(|host| self.0.contains_key(&host.name));
+        hosts.sort_by_key(|host| self.0[&host.name]);
+    }
+}
+
+impl FleetController {
+    pub fn start_polling(&mut self, cx: &mut Context<Self>) {
+        if self.monitor.started {
+            return;
+        }
+        self.monitor.started = true;
+        self.refresh_status_opts(true, cx);
+        self.refresh_clean_audit(cx);
+
+        let rt = self.runtime.clone();
+        cx.spawn(async move |this, cx| {
+            loop {
+                if rt
+                    .spawn(async { tokio::time::sleep(Duration::from_secs(ACTIVE_SECONDS)).await })
+                    .await
+                    .is_err()
+                    || this.update(cx, |ctrl, cx| ctrl.poll_due(cx)).is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn poll_due(&mut self, cx: &mut Context<Self>) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| toast.created_at.elapsed() > Duration::from_secs(5))
+        {
+            self.toast = None;
+            cx.notify();
+        }
+        if !self.auto_refresh {
+            return;
+        }
+        if due(self.monitor.last_mutagen, MUTAGEN_SECONDS) {
+            self.refresh_clean_audit(cx);
+        }
+        let active = self.active_modal != ActiveModal::None
+            || self
+                .hosts
+                .iter()
+                .any(|h| !h.jobs.is_empty() || h.starting_jobs > 0);
+        let interval = if active { ACTIVE_SECONDS } else { IDLE_SECONDS };
+        if !self.is_polling && due(self.monitor.last_status, interval) {
+            let include_rex = self.dock_tab == DockTab::RexTabs
+                && self.main_window_open()
+                && due(self.monitor.last_rex, REX_SECONDS);
+            self.refresh_status_opts(!include_rex, cx);
+        }
+    }
+
+    pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        if self.is_polling {
+            // Coalesce explicit requests. Timer ticks never add extra work.
+            self.monitor.queued = true;
+        } else {
+            let rex_visible = self.main_window_open() && self.dock_tab == DockTab::RexTabs;
+            self.refresh_status_opts(!rex_visible, cx);
+        }
+    }
+
+    /// The current process may have loaded a previous hosts.json. Ignore its queued rows.
+    pub(super) fn hosts_changed(&mut self, cx: &mut Context<Self>) {
+        self.monitor.cancel();
+        self.monitor.last_success = None;
+        self.is_polling = false;
+        self.clean_selected.clear();
+        self.clean_confirm_delete = false;
+        self.sync_cleanup_findings();
+        self.refresh_status(cx);
+    }
+
+    fn refresh_status_opts(&mut self, no_rex: bool, cx: &mut Context<Self>) {
+        self.is_polling = true;
+        self.monitor.last_status = Some(Instant::now());
+        if !no_rex {
+            self.monitor.last_rex = self.monitor.last_status;
+        }
+        let generation = self.monitor.generation;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let client = self.client.clone();
+        let task = self
+            .runtime
+            .spawn(async move { client.stream_status(no_rex, tx).await });
+        self.monitor.task = Some(task.abort_handle());
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let mut order = PollOrder::default();
+            while let Some((index, host)) = rx.recv().await {
+                let keep = this
+                    .update(cx, |ctrl, cx| {
+                        if ctrl.monitor.generation != generation {
+                            return false;
+                        }
+                        order.apply(&mut ctrl.hosts, index, host, no_rex);
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    task.abort();
+                    return;
+                }
+            }
+            let result = task.await.unwrap_or_else(|e| Err(e.into()));
+            let _ = this.update(cx, |ctrl, cx| {
+                if ctrl.monitor.generation != generation {
+                    return;
+                }
+                ctrl.monitor.task = None;
+                ctrl.is_polling = false;
+                match result {
+                    Ok(elapsed_ms) => {
+                        order.finish(&mut ctrl.hosts);
+                        ctrl.commit_status(elapsed_ms, cx);
+                    }
+                    Err(err) => {
+                        ctrl.last_error = Some(err.to_string());
+                        ctrl.clean_confirm_delete = false;
+                        ctrl.clean_selected.clear();
+                    }
+                }
+                if std::mem::take(&mut ctrl.monitor.queued) {
+                    ctrl.refresh_status(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn commit_status(&mut self, elapsed_ms: u64, cx: &mut Context<Self>) {
+        self.probe_ms = elapsed_ms;
+        self.monitor.last_success = Some(Instant::now());
+        self.last_error = None;
+        self.sync_cleanup_findings();
+        let history = StatusSnapshot::history_from(&self.hosts);
+        self.announce_finished_jobs(&history, cx);
+        self.history = history;
+        if !self
+            .hosts
+            .iter()
+            .any(|host| host.name == self.selected_host)
+        {
+            self.selected_host = self
+                .hosts
+                .first()
+                .map(|h| h.name.clone())
+                .unwrap_or_default();
+        }
+        if let Some(bar) = &mut self.status_bar {
+            let tooltip = if self.hosts.is_empty() {
+                "Fleet …".to_string()
+            } else {
+                format!("Fleet — {}", format_menu_bar_summary(&self.hosts))
+            };
+            bar.set_tooltip(&tooltip);
+        }
+        self.refresh_selected_log(cx);
+    }
+
+    fn announce_finished_jobs(&mut self, history: &[HistoryJob], cx: &mut Context<Self>) {
+        let reachable: Vec<String> = self
+            .hosts
+            .iter()
+            .filter(|h| h.reachable)
+            .map(|h| h.name.clone())
+            .collect();
+        let mut last: Option<(String, bool)> = None;
+        // Oldest first, so the toast shows the most recent result.
+        for job in history.iter().rev() {
+            if !self.monitor.should_notify(job) {
+                continue;
+            }
+            let name = if job.label.is_empty() {
+                job.id.as_str()
+            } else {
+                job.label.as_str()
+            };
+            let text = L10n::job_finished(
+                self.language,
+                name,
+                &job.host,
+                job.duration_s,
+                job.exit_code,
+            );
+            notify_user("Fleet", &text);
+            last = Some((text, job.exit_code != 0));
+        }
+        self.monitor.history_primed_hosts.extend(reachable);
+        if let Some((text, is_error)) = last {
+            self.set_toast(text, is_error, cx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleet_core::RexBlock;
+
+    fn host(name: &str) -> HostStatus {
+        HostStatus {
+            name: name.into(),
+            reachable: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn fast_cards_appear_before_slow_and_removed_hosts_drop_only_at_commit() {
+        let mut hosts = vec![];
+        let mut order = PollOrder::default();
+        order.apply(&mut hosts, 1, host("fast"), true);
+        assert_eq!(hosts[0].name, "fast");
+        order.apply(&mut hosts, 0, host("slow"), true);
+        assert_eq!(hosts[0].name, "slow");
+        order.finish(&mut hosts);
+        let mut next = PollOrder::default();
+        next.apply(&mut hosts, 0, host("fast"), true);
+        assert_eq!(hosts.len(), 2);
+        next.finish(&mut hosts);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "fast");
+    }
+
+    #[test]
+    fn lightweight_poll_preserves_rex_until_a_full_check() {
+        let mut old = host("a");
+        old.rex_blocks.push(RexBlock::default());
+        let mut hosts = vec![old];
+        PollOrder::default().apply(&mut hosts, 0, host("a"), true);
+        assert_eq!(hosts[0].rex_blocks.len(), 1);
+        PollOrder::default().apply(&mut hosts, 0, host("a"), false);
+        assert!(hosts[0].rex_blocks.is_empty());
+    }
+
+    #[test]
+    fn existing_history_is_silent_and_each_new_long_job_is_announced_once() {
+        let mut monitor = FleetMonitor::default();
+        let mut job = HistoryJob {
+            host: "a".into(),
+            id: "old".into(),
+            duration_s: 25,
+            ..Default::default()
+        };
+        assert!(!monitor.should_notify(&job));
+        monitor.history_primed_hosts.insert("a".into());
+        assert!(!monitor.should_notify(&job));
+        job.id = "new".into();
+        assert!(monitor.should_notify(&job));
+        assert!(!monitor.should_notify(&job));
+        job.id = "short".into();
+        job.duration_s = 1;
+        assert!(!monitor.should_notify(&job));
+    }
+}
