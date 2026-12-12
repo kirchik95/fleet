@@ -40,7 +40,7 @@ def main(binary):
         cfg.write_text(json.dumps([{"name": name} for name in ("slow", "fast1", "fast2", "fast3")]))
         env = dict(HOME=home, PATH="/usr/bin:/bin", FLEET_CONFIG=str(cfg),
                    FLEET_SSH=str(ssh), FLEET_STATE_DIR=str(root / "state"))
-        commands = {"Python": [sys.executable, "-B", str(ROOT / "cli/fleet")],
+        commands = {"Python": [sys.executable, "-B", str(ROOT / "cli/reference.py")],
                     "Rust": [str(binary), "--config", str(cfg), "--ssh", str(ssh)]}
         instant = FAKE_SSH.replace("sleep 0.02", ":").replace("sleep 0.35", ":")
         stream = ["status", "--json", "--stream", "--history", "12"]

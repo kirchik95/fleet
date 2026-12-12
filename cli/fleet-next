@@ -30,7 +30,7 @@ def load_cli():
             del os.environ[key]
     os.environ.update(FLEET_CONFIG=str(CATALOG), FLEET_STATE_DIR=str(ROOT / "index"),
                       FLEET_SSH="/usr/bin/false", FLEET_RSYNC="/usr/bin/false")
-    loader = importlib.machinery.SourceFileLoader("fleet_next_cli", str(HERE / "fleet"))
+    loader = importlib.machinery.SourceFileLoader("fleet_next_cli", str(HERE / "reference.py"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     module.REX_BIN = module.MUTAGEN_BIN = None

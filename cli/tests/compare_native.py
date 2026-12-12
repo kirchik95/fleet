@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-PYTHON = [sys.executable, "-B", str(ROOT / "cli/fleet")]
+PYTHON = [sys.executable, "-B", str(ROOT / "cli/reference.py")]
 DEMO = [sys.executable, "-B", str(ROOT / "cli/fleet-next")]
 
 CONFIG = [

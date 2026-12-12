@@ -179,8 +179,8 @@ pub fn render_hosts_sheet<V: 'static>(
                                 } else {
                                     L10n::pick(
                                         lang,
-                                        "Отдельный каталог Live",
-                                        "Separate Live catalog",
+                                        "Общий каталог Fleet и CLI",
+                                        "Shared Fleet and CLI catalog",
                                     )
                                 }),
                         )

@@ -22,6 +22,21 @@ pub fn user_path(home: &Path, key: &str, default: &str) -> PathBuf {
     }
 }
 
+/// All real clients use the same files, including the CLI embedded in the app.
+pub struct WorkerPaths {
+    pub catalog: PathBuf,
+    pub state: PathBuf,
+}
+
+impl WorkerPaths {
+    pub fn from_home(home: &Path) -> Self {
+        Self {
+            catalog: user_path(home, "FLEET_CONFIG", ".config/fleet/hosts.json"),
+            state: user_path(home, "FLEET_STATE_DIR", ".local/state/fleet"),
+        }
+    }
+}
+
 pub fn executable(path: &OsStr, name: &str) -> Option<PathBuf> {
     env::split_paths(path)
         .filter(|dir| dir.is_absolute())

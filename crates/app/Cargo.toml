@@ -1,6 +1,6 @@
 [package]
 name = "fleet-app"
-default-run = "FleetNext"
+default-run = "FleetLive"
 version.workspace = true
 edition.workspace = true
 

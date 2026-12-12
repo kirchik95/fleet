@@ -1,8 +1,8 @@
-//! Defaults of the installed Python command. Only the dedicated fleet executable
+//! Defaults of the installed fleet command. Only the dedicated fleet executable
 //! enters this module. The simulator never resolves the operator's environment.
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, Command};
-use fleet_core::workers::{executable, setting, user_path};
+use fleet_core::workers::{WorkerPaths, executable, setting, user_path};
 use std::env;
 use std::path::PathBuf;
 
@@ -10,8 +10,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     let home = PathBuf::from(env::var_os("HOME").context("Missing HOME")?);
     ensure!(home.is_absolute(), "Fleet requires an absolute HOME");
     let path = env::var_os("PATH").unwrap_or_default();
-    let catalog = user_path(&home, "FLEET_CONFIG", ".config/fleet/hosts.json");
-    let state = user_path(&home, "FLEET_STATE_DIR", ".local/state/fleet");
+    let WorkerPaths { catalog, state } = WorkerPaths::from_home(&home);
     let tools = user_path(&home, "FLEET_TOOLCHAIN", ".config/fleet/mise.toml");
     let ssh = setting("FLEET_SSH").unwrap_or_else(|| "ssh".to_owned());
     let rsync = setting("FLEET_RSYNC").unwrap_or_else(|| "rsync".to_owned());

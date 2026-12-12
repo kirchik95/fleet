@@ -84,7 +84,7 @@ class NextTests(unittest.TestCase):
     def test_internal_driver_does_not_discover_real_defaults(self):
         env = self.env.copy()
         del env["FLEET_SSH"]
-        result = subprocess.run([sys.executable, str(NEXT.with_name("fleet")), "status", "--json"],
+        result = subprocess.run([sys.executable, str(NEXT.with_name("reference.py")), "status", "--json"],
                                 env=env, cwd=self.root, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 2)
         self.assertIn("fleet-next", json.loads(result.stdout)["error"])

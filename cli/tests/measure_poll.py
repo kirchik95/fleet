@@ -77,7 +77,7 @@ def main():
         for trial in range(TRIALS):
             for name in (list(results) if trial % 2 == 0 else reversed(results)):
                 new = name == "next"
-                results[name].append(measure(root, ROOT / "cli/fleet" if new else before, new))
+                results[name].append(measure(root, ROOT / "cli/reference.py" if new else before, new))
         print(f"Medians of {TRIALS} trials, 3 x 20 ms, 1 x 350 ms")
         for name, trials in results.items():
             first, total, calls = map(median, zip(*trials))

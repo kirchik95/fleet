@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline unit tests for cli/fleet (CI-safe, no SSH required)."""
+"""Offline unit tests for the Python reference (CI-safe, no SSH required)."""
 
 import hashlib
 import importlib.machinery
@@ -15,7 +15,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-CLI_PATH = Path(__file__).resolve().parents[1] / "fleet"
+CLI_PATH = Path(__file__).resolve().parents[1] / "reference.py"
 
 
 def load_fleet_module():
