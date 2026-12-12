@@ -7,7 +7,7 @@ pub mod models;
 pub use cli::{FleetClient, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix};
 pub use format::{
     compact_cmd, format_duration, format_duration_compact, format_gb_short,
-    format_menu_bar_summary, pick_auto_host_preview,
+    format_menu_bar_summary, pick_auto_host_preview, pick_auto_host_preview_for,
 };
 pub use hosts_config::{
     HostConfig, HostProbeInfo, add_host_config, add_host_config_to, default_capabilities,

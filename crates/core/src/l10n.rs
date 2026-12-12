@@ -232,6 +232,13 @@ impl L10n {
         }
     }
 
+    pub fn containers_stopped(lang: Language, n: usize, host: &str) -> String {
+        match lang {
+            Language::Ru => format!("На машине {host} остановлено контейнеров: {n}"),
+            Language::En => format!("Stopped {n} container(s) on {host}"),
+        }
+    }
+
     pub fn containers_removed(lang: Language, n: usize, host: &str) -> String {
         match lang {
             Language::Ru => format!("Удалено контейнеров на {host}: {n}"),
@@ -242,7 +249,9 @@ impl L10n {
     pub fn log_removed(lang: Language) -> &'static str {
         match lang {
             Language::Ru => "Лог этой задачи удалён с машины. Запись осталась только в истории.",
-            Language::En => "The log of this job was removed from the host. Only the history entry remains.",
+            Language::En => {
+                "The log of this job was removed from the host. Only the history entry remains."
+            }
         }
     }
 

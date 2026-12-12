@@ -76,7 +76,7 @@ pub struct HostStatus {
     pub short_name: String,
     #[serde(default)]
     pub primary: bool,
-    #[serde(default)]
+    #[serde(default = "default_priority")]
     pub overflow_priority: u32,
     #[serde(default)]
     pub ssh: String,
@@ -122,12 +122,15 @@ pub struct HostStatus {
     pub disk_used_pct: u32,
     #[serde(default)]
     pub max_jobs: u32,
-    #[serde(default)]
+    #[serde(default = "default_disk_limit")]
     pub min_free_disk_gb: f64,
     #[serde(default)]
     pub exclusive_lock: Option<serde_json::Value>,
     #[serde(default)]
     pub jobs: Vec<FleetJob>,
+    /// A slot is already occupied while the worker starts the job.
+    #[serde(default)]
+    pub starting_jobs: u32,
     /// Recently finished jobs; filled when status is requested with `--history N`.
     #[serde(default)]
     pub history: Vec<HistoryJob>,
@@ -143,7 +146,18 @@ pub struct HostStatus {
     pub state: HostState,
 }
 
+fn default_priority() -> u32 {
+    5
+}
+fn default_disk_limit() -> f64 {
+    15.0
+}
+
 impl HostStatus {
+    pub fn occupied_slots(&self) -> usize {
+        self.jobs.len() + self.starting_jobs as usize
+    }
+
     pub fn is_linux_tower(&self) -> bool {
         self.os.eq_ignore_ascii_case("linux")
     }
@@ -208,21 +222,12 @@ impl HostStatus {
     }
 
     pub fn effective_max_jobs(&self) -> u32 {
-        if self.max_jobs > 0 {
-            self.max_jobs
-        } else if self.is_linux_tower() {
-            5
-        } else {
-            2
-        }
+        if self.max_jobs > 0 { self.max_jobs } else { 2 }
     }
 
     pub fn effective_min_free_disk_gb(&self) -> f64 {
-        if self.min_free_disk_gb > 0.0 {
-            self.min_free_disk_gb
-        } else {
-            15.0
-        }
+        // Zero is a valid explicit setting. Absent limits default during deserialization.
+        self.min_free_disk_gb
     }
 
     pub fn slots_label(&self) -> String {
@@ -231,7 +236,7 @@ impl HostStatus {
         } else if self.state == HostState::Exclusive {
             "LOCK".to_string()
         } else {
-            format!("{}/{}", self.jobs.len(), self.effective_max_jobs())
+            format!("{}/{}", self.occupied_slots(), self.effective_max_jobs())
         }
     }
 
@@ -333,6 +338,8 @@ pub struct FleetJob {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DockerContainer {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -451,6 +458,8 @@ impl CleanAuditResponse {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StaleContainerFinding {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     #[serde(default)]
     pub host: String,
     #[serde(default)]
@@ -465,7 +474,7 @@ pub struct StaleContainerFinding {
 
 impl StaleContainerFinding {
     pub fn key(&self) -> String {
-        format!("{}:{}", self.host, self.name)
+        format!("{}:{}", self.host, self.id)
     }
 }
 

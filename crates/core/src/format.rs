@@ -74,8 +74,8 @@ pub fn format_menu_bar_summary(hosts: &[HostStatus]) -> String {
                 format!("{short}:off")
             } else if h.state == HostState::Exclusive {
                 format!("{short}:EXCL")
-            } else if !h.jobs.is_empty() {
-                format!("{short}:{}j", h.jobs.len())
+            } else if h.occupied_slots() != 0 {
+                format!("{short}:{}j", h.occupied_slots())
             } else {
                 let cpu = h.sum_proc_cpu() as u32;
                 if cpu >= 15 {
@@ -95,12 +95,22 @@ pub fn pick_auto_host_preview<'a>(
     hosts: &'a [HostStatus],
     prefer_fast_single: bool,
 ) -> Option<&'a HostStatus> {
+    pick_auto_host_preview_for(hosts, prefer_fast_single, false)
+}
+
+/// Forecast only. The CLI rechecks the worker on admission and can use project affinity.
+pub fn pick_auto_host_preview_for(
+    hosts: &[HostStatus],
+    prefer_fast_single: bool,
+    exclusive: bool,
+) -> Option<&HostStatus> {
     let mut best: Option<(f64, &'a HostStatus)> = None;
     for h in hosts {
         let max_jobs = h.effective_max_jobs() as usize;
         if !h.reachable
             || h.state == HostState::Exclusive
-            || h.jobs.len() >= max_jobs
+            || h.occupied_slots() >= max_jobs
+            || (exclusive && h.occupied_slots() > 0)
             || h.disk_free_gb < h.effective_min_free_disk_gb()
         {
             continue;
@@ -113,19 +123,19 @@ pub fn pick_auto_host_preview<'a>(
             HostState::Busy => 10.0,
             HostState::Exclusive | HostState::Offline => 50.0,
         };
-        let job_pen = (h.jobs.len() as f64 / max_jobs as f64) * 4.0;
+        let job_pen = (h.occupied_slots() as f64 / max_jobs as f64) * 4.0;
         let proc_pen = h.sum_proc_cpu() / (cores * 25.0);
         let mut pref_pen = 0.0;
-        if prefer_fast_single && h.capabilities.iter().any(|c| c == "fast-single-core") {
+        if prefer_fast_single
+            && h.capabilities
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case("fast-single-core"))
+        {
             pref_pen -= 1.5;
-        } else if !prefer_fast_single && h.primary {
+        } else if h.primary {
             pref_pen -= 1.0;
         }
-        let prio_pen = if h.overflow_priority > 0 {
-            h.overflow_priority as f64 * 0.05
-        } else {
-            0.25
-        };
+        let prio_pen = h.overflow_priority as f64 * 0.05;
         let score = state_pen + load_ratio * 2.0 + job_pen + proc_pen + pref_pen + prio_pen;
         if best.is_none_or(|(b, _)| score < b) {
             best = Some((score, h));
@@ -229,6 +239,33 @@ mod tests {
         let hosts = vec![full_w3, low_disk_w1, ok_pc];
         let winner = pick_auto_host_preview(&hosts, true).expect("winner");
         assert_eq!(winner.name, "linux-box");
+    }
+
+    #[test]
+    fn reservations_and_exclusive_match_worker_admission() {
+        let mut h = sample_host("m", "M", HostState::Light);
+        h.max_jobs = 2;
+        h.starting_jobs = 1;
+        assert_eq!(h.slots_label(), "1/2");
+        assert!(pick_auto_host_preview_for(&[h.clone()], false, true).is_none());
+        assert!(pick_auto_host_preview(&[h.clone()], false).is_some());
+        h.jobs.push(FleetJob::default());
+        assert!(pick_auto_host_preview(&[h], false).is_none());
+    }
+
+    #[test]
+    fn missing_disk_limit_is_distinct_from_zero() {
+        let missing: HostStatus = serde_json::from_str("{}").unwrap();
+        let zero: HostStatus =
+            serde_json::from_str(r#"{"min_free_disk_gb":0,"overflow_priority":0}"#).unwrap();
+        assert_eq!(
+            (missing.min_free_disk_gb, missing.overflow_priority),
+            (15.0, 5)
+        );
+        assert_eq!(
+            (zero.effective_min_free_disk_gb(), zero.overflow_priority),
+            (0.0, 0)
+        );
     }
 
     #[test]
