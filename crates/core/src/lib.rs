@@ -16,3 +16,5 @@ pub use hosts_config::{
 };
 pub use l10n::{L10n, Language};
 pub use models::*;
+mod next;
+pub use next::initialize_next;

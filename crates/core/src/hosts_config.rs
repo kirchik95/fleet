@@ -108,29 +108,9 @@ pub struct HostProbeInfo {
     pub suggested_max_jobs: u32,
 }
 
-/// Resolves the `hosts.json` path matching `cli/fleet::get_config_path()`.
+/// Fleet Next has its own catalog, regardless of inherited production variables.
 pub fn hosts_config_path() -> PathBuf {
-    if let Ok(raw) = std::env::var("FLEET_CONFIG") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return expand_tilde(trimmed);
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home)
-        .join(".config")
-        .join("fleet")
-        .join("hosts.json")
-}
-
-fn expand_tilde(path: &str) -> PathBuf {
-    if path == "~" {
-        return PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    }
-    if let Some(rest) = path.strip_prefix("~/") {
-        return PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(rest);
-    }
-    PathBuf::from(path)
+    crate::next::next_config_dir().join("hosts.json")
 }
 
 pub fn load_host_configs() -> Result<Vec<HostConfig>> {
@@ -138,13 +118,25 @@ pub fn load_host_configs() -> Result<Vec<HostConfig>> {
 }
 
 pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let text =
-        fs::read_to_string(path).with_context(|| format!("Failed to read {}", path.display()))?;
-    let mut hosts: Vec<HostConfig> = serde_json::from_str(&text)
+    Ok(read_catalog(path)?.1)
+}
+
+// Keep the original JSON for edits. Defaults such as busy_cpu_pct can depend on worker hardware.
+// Writing all deserialized defaults back would silently change unrelated hosts.
+fn read_catalog(path: &Path) -> Result<(Vec<serde_json::Value>, Vec<HostConfig>)> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        Err(e) => return Err(e).with_context(|| format!("Failed to read {}", path.display())),
+    };
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&text)
         .with_context(|| format!("Failed to parse {}", path.display()))?;
+    let mut hosts: Vec<HostConfig> = rows
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
+        .collect::<Result<_, _>>()
+        .with_context(|| format!("Invalid host in {}", path.display()))?;
     for h in &mut hosts {
         if h.ssh.trim().is_empty() {
             h.ssh = h.name.clone();
@@ -153,14 +145,23 @@ pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
             h.os = "linux".to_string();
         }
     }
-    Ok(hosts)
+    Ok((rows, hosts))
 }
 
 pub fn save_host_configs_to(path: &Path, hosts: &[HostConfig]) -> Result<()> {
+    write_catalog(path, hosts)
+}
+
+fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     if hosts.is_empty() {
         bail!("hosts.json must contain at least one machine");
     }
-    if let Some(parent) = path.parent() {
+    if path.is_symlink() {
+        bail!("Refusing to overwrite a linked catalog");
+    }
+    if let Some(parent) = path.parent()
+        && !parent.exists()
+    {
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create {}", parent.display()))?;
         #[cfg(unix)]
@@ -215,7 +216,7 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     }
     validate_ssh_target(&host.ssh)?;
 
-    let mut hosts = load_host_configs_from(path)?;
+    let (mut rows, mut hosts) = read_catalog(path)?;
     if hosts
         .iter()
         .any(|existing| existing.name.eq_ignore_ascii_case(&host.name))
@@ -263,8 +264,11 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     }
 
     if host.primary {
-        for existing in &mut hosts {
-            existing.primary = false;
+        for (row, existing) in rows.iter_mut().zip(&mut hosts) {
+            if existing.primary {
+                row["primary"] = false.into();
+                existing.primary = false;
+            }
         }
         if host.overflow_priority == 0 {
             host.overflow_priority = 10;
@@ -280,8 +284,9 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
         host.overflow_priority = next_prio;
     }
 
+    rows.push(serde_json::to_value(&host)?);
     hosts.push(host);
-    save_host_configs_to(path, &hosts)?;
+    write_catalog(path, &rows)?;
     Ok(hosts)
 }
 
@@ -294,7 +299,7 @@ pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig
     if target.is_empty() {
         bail!("Host name is empty");
     }
-    let mut hosts = load_host_configs_from(path)?;
+    let (mut rows, mut hosts) = read_catalog(path)?;
     if hosts.len() <= 1 {
         bail!("Cannot remove the last machine from hosts.json");
     }
@@ -303,7 +308,12 @@ pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig
     if hosts.len() == before {
         bail!("Host '{target}' not found in hosts.json");
     }
-    save_host_configs_to(path, &hosts)?;
+    rows.retain(|row| {
+        !row["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case(target))
+    });
+    write_catalog(path, &rows)?;
     Ok(hosts)
 }
 
@@ -422,61 +432,16 @@ pub fn parse_ssh_config_aliases(content: &str) -> Vec<String> {
     out
 }
 
-/// Lists concrete SSH aliases from `~/.ssh/config` (and one level of `Include`),
-/// excluding hosts already present in `configured`.
+/// Suggestions only. Never read or expand the operator's SSH configuration in the simulator.
 pub fn list_available_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
-    let home = match std::env::var("HOME") {
-        Ok(h) if !h.is_empty() => PathBuf::from(h),
-        _ => return Vec::new(),
-    };
-    let ssh_dir = home.join(".ssh");
-    let config_path = ssh_dir.join("config");
-    let Ok(main_text) = fs::read_to_string(&config_path) else {
-        return Vec::new();
-    };
-
-    let mut existing: HashSet<String> = HashSet::new();
-    for h in configured {
-        existing.insert(h.name.to_ascii_lowercase());
-        existing.insert(h.ssh.to_ascii_lowercase());
-        for alias in &h.aliases {
-            existing.insert(alias.to_ascii_lowercase());
-        }
-    }
-
-    let mut aliases = parse_ssh_config_aliases(&main_text);
-
-    // Also inspect simple `Include <path>` directives inside ~/.ssh/config.
-    for raw_line in main_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        let mut parts = line.split_whitespace();
-        if !parts
-            .next()
-            .is_some_and(|k| k.eq_ignore_ascii_case("Include"))
-        {
-            continue;
-        }
-        for pattern in parts {
-            let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
-                expand_tilde(pattern)
-            } else {
-                ssh_dir.join(pattern)
-            };
-            if resolved.is_file()
-                && let Ok(inc_text) = fs::read_to_string(&resolved)
-            {
-                aliases.extend(parse_ssh_config_aliases(&inc_text));
-            }
-        }
-    }
-
-    let mut seen = HashSet::new();
-    aliases
+    ["demo-linux", "demo-mac", "demo-slow", "demo-offline"]
         .into_iter()
-        .filter(|a| {
-            let low = a.to_ascii_lowercase();
-            !existing.contains(&low) && seen.insert(low)
+        .filter(|alias| {
+            !configured
+                .iter()
+                .any(|h| h.name.eq_ignore_ascii_case(alias) || h.ssh.eq_ignore_ascii_case(alias))
         })
+        .map(str::to_string)
         .collect()
 }
 
@@ -692,6 +657,27 @@ mod tests {
         assert!(remove_host_config_from(&path, "homepc").is_err());
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn unrelated_catalog_edits_preserve_absent_fields() {
+        let path = temp_config_path("sparse");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = serde_json::json!([{"name":"old", "custom":{"a":1}, "min_free_disk_gb":0}]);
+        fs::write(&path, initial.to_string()).unwrap();
+        add_host_config_to(
+            &path,
+            HostConfig {
+                name: "new".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        remove_host_config_from(&path, "new").unwrap();
+        let updated: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(initial, updated);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

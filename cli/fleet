@@ -4131,6 +4131,31 @@ def _audit_host_docker(host: dict[str, Any], timeout: int = 20) -> list[dict[str
     return [{"host": host["name"], **row} for row in parse_docker_df(out)]
 
 
+def cmd_container(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
+    """Revalidate the immutable selection immediately before applying an explicit action."""
+    targets = [h for h in hosts if h["ssh"] == args.host]
+    if len(targets) != 1 or args.host.startswith("-"):
+        die("Container target is missing or ambiguous", json_mode=args.json)
+    ids = list(dict.fromkeys(args.ids))
+    if not all(re.fullmatch(r"[a-f0-9]{64}", cid) for cid in ids):
+        die("Expected full container IDs", json_mode=args.json)
+    removing = args.action == "remove"
+    if removing and not args.confirm:
+        die("Removal requires a separate confirmation", json_mode=args.json)
+    host = targets[0]
+    status = probe_host(host, include_rex=False)
+    allowed = {c["id"] for c in status["containers"] if not c["protected"] and c["stale"] == removing}
+    if not status["reachable"] or not set(ids).issubset(allowed):
+        die("Container selection changed, refresh and select again", json_mode=args.json)
+    verb = "rm -f" if removing else "stop"
+    script = f'{REMOTE_PATH_EXPORT}\ndocker {verb} ' + " ".join(ids)
+    rc, _, err, _ = remote_exec(host, script, timeout=30)
+    if rc:
+        die(err.strip() or f"docker {verb} failed", json_mode=args.json)
+    print(json.dumps({"ok": True, "count": len(ids)}) if args.json else len(ids))
+    return 0
+
+
 def _mutagen_issues() -> list[dict[str, Any]]:
     return [m for m in scan_mutagen() if m["conflicts"] > 0 or not m["connected"]]
 
@@ -4183,6 +4208,7 @@ def cmd_clean(args: argparse.Namespace, hosts: list[dict[str, Any]]) -> int:
                 else f"docker rm -f {shlex.quote(c['name'])}"
             )
             findings["stale_containers"].append({
+                "id": c["id"],
                 "host": r["name"],
                 "name": c["name"],
                 "status": c["status"],
@@ -5096,6 +5122,13 @@ def build_parser() -> argparse.ArgumentParser:
     sy.add_argument("--json", action="store_true", help="Output JSON")
 
     # clean
+    container = sub.add_parser("container", help="Stop temporary containers or remove confirmed stale ones")
+    container.add_argument("action", choices=("stop", "remove"))
+    container.add_argument("host", help="SSH alias of exactly one configured worker")
+    container.add_argument("ids", nargs="+", help="Full container IDs from status --json")
+    container.add_argument("--confirm", action="store_true")
+    container.add_argument("--json", action="store_true")
+
     cl = sub.add_parser("clean", help="Audit stale Docker containers, mutagen conflicts, disk, and workspace usage")
     cl.add_argument("hosts", nargs="*", help="Filter to specific hosts")
     cl.add_argument("--timeout", type=int, default=6, help="Per-host probe timeout")
@@ -5174,6 +5207,7 @@ def main() -> int:
         "kill": cmd_kill,
         "pull": cmd_pull,
         "sync": cmd_sync,
+        "container": cmd_container,
         "clean": cmd_clean,
         "gc": cmd_gc,
         "doctor": cmd_doctor,
