@@ -1,7 +1,7 @@
 use super::MainWindowView;
 use crate::assets::icons;
 use crate::theme::{FleetTheme, MONO_FONT};
-use crate::views::controls::demo_badge;
+use crate::views::controls::mode_badge;
 use fleet_core::L10n;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -65,7 +65,7 @@ impl MainWindowView {
                                     .text_color(theme.text)
                                     .child("Fleet Next"),
                             )
-                            .child(demo_badge(lang, theme)),
+                            .child(mode_badge(ctrl.client.is_demo(), lang, theme)),
                     )
                     .child(
                         div()

@@ -131,7 +131,7 @@ pub fn timestamp() -> i64 {
 }
 
 impl Monitor {
-    /// The app has no transport switch. It always opens its own demo catalog.
+    /// Preview clients always open their own demo catalog.
     pub fn next_demo() -> Self {
         Self::demo_at(crate::next::next_config_dir())
     }
@@ -156,6 +156,12 @@ impl Monitor {
     }
     pub fn is_demo(&self) -> bool {
         self.remote.is_none()
+    }
+
+    pub(crate) fn ssh_program(&self) -> Option<&Path> {
+        self.remote
+            .as_ref()
+            .map(|transport| transport.ssh.as_path())
     }
 
     pub fn hosts(&self) -> Result<Vec<Machine>> {

@@ -1,4 +1,4 @@
-//! Explicit transport boundary. No process settings come from a live Fleet shell.
+//! Transport and session settings are resolved once by the selected CLI profile.
 use crate::{audit, demo, jobs, launch, transfer};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;

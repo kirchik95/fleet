@@ -301,12 +301,11 @@ fn mutagen_sessions(
                         .text_size(px(10.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text_muted)
-                        .child(match lang {
-                            Language::Ru => format!("КОНФЛИКТЫ MUTAGEN (ДЕМО) · {}", mutagen.len()),
-                            Language::En => {
-                                format!("MUTAGEN SYNC CONFLICTS (DEMO) · {}", mutagen.len())
-                            }
-                        }),
+                        .child(format!(
+                            "{} · {}",
+                            L10n::pick(lang, "КОНФЛИКТЫ MUTAGEN", "MUTAGEN SYNC CONFLICTS"),
+                            mutagen.len()
+                        )),
                 )
                 .child(
                     div()

@@ -1,11 +1,16 @@
 [package]
 name = "fleet-app"
+default-run = "FleetNext"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
 name = "FleetNext"
 path = "src/main.rs"
+
+[[bin]]
+name = "FleetLive"
+path = "src/live.rs"
 
 [dependencies]
 anyhow.workspace = true

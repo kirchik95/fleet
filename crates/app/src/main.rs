@@ -1,9 +1,13 @@
 fn main() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !std::env::args().any(|arg| arg == "--check-live"),
+        "Use FleetLive to check real workers"
+    );
     fleet_core::initialize_next()?;
     if std::env::args().any(|arg| arg == "--check-next") {
         return check_next();
     }
-    fleet_app::run();
+    fleet_app::run(fleet_core::FleetClient::discover());
     Ok(())
 }
 

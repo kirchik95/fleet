@@ -27,6 +27,12 @@ impl MainWindowView {
                 L10n::pick(lang, "Машина недоступна", "Machine unavailable")
             } else if host.starting_jobs > 0 {
                 L10n::pick(lang, "Задача запускается…", "A job is starting…")
+            } else if !ctrl.client.is_demo() {
+                L10n::pick(
+                    lang,
+                    "Можно запустить задачу по SSH",
+                    "Ready for a remote job",
+                )
             } else {
                 L10n::pick(
                     lang,

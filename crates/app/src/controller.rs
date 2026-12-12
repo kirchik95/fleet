@@ -56,7 +56,7 @@ pub struct ToastMessage {
 
 pub struct FleetController {
     runtime: Arc<Runtime>,
-    client: FleetClient,
+    pub(crate) client: FleetClient,
     status_bar: Option<StatusBarController>,
 
     monitor: monitor::FleetMonitor,
@@ -89,10 +89,14 @@ pub struct FleetController {
 impl EventEmitter<AppEvent> for FleetController {}
 
 impl FleetController {
-    pub fn new(runtime: Arc<Runtime>, status_bar: Option<StatusBarController>) -> Self {
+    pub fn new(
+        runtime: Arc<Runtime>,
+        status_bar: Option<StatusBarController>,
+        client: FleetClient,
+    ) -> Self {
         Self {
             runtime,
-            client: FleetClient::discover(),
+            client,
             status_bar,
             hosts: Vec::new(),
             selected_host: String::new(),

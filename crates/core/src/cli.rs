@@ -25,6 +25,7 @@ pub struct RunTaskRequest {
 }
 
 mod launch;
+mod live;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunTaskResponse {
@@ -358,10 +359,12 @@ impl FleetClient {
         Ok(())
     }
 
-    // No external tool invocation from the simulation, including the Add Host dialog.
     pub async fn probe_new_host(&self, ssh_target: &str) -> Result<HostProbeInfo> {
         let target = ssh_target.trim();
         validate_ssh_target(target)?;
+        if let Some(ssh) = self.monitor.ssh_program() {
+            return self.probe_ssh(ssh, target).await;
+        }
         if target == "demo-offline" {
             bail!("Simulated unreachable worker");
         }
@@ -375,8 +378,19 @@ impl FleetClient {
         ))
     }
 
-    pub async fn inspect_mutagen(&self, _session_name: &str) -> Result<String> {
-        Ok("Fleet Next · simulation".into())
+    pub async fn inspect_mutagen(&self, session_name: &str) -> Result<String> {
+        if self.is_demo() {
+            return Ok("Fleet Next · simulation".into());
+        }
+        anyhow::ensure!(
+            !session_name.is_empty() && !session_name.starts_with('-'),
+            "Invalid Mutagen session"
+        );
+        self.read_tool(
+            std::path::Path::new("mutagen"),
+            &["sync", "list", "-l", session_name],
+        )
+        .await
     }
 }
 

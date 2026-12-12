@@ -5,7 +5,7 @@ use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::host_icon_path;
-use fleet_core::{L10n, Language, RunTaskRequest, pick_auto_host_preview_for};
+use fleet_core::{L10n, RunTaskRequest, pick_auto_host_preview_for};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -123,14 +123,23 @@ pub fn render_run_task_sheet<V: 'static>(
 
     let busy = ctrl.busy_action;
     let stale = ctrl.last_error.is_some();
-    let preview = form.build_request(cx).cli_preview();
+    let demo = ctrl.client.is_demo();
+    let preview = ctrl.client.preview(&form.build_request(cx));
     let ctrl_cancel = controller.clone();
     let on_submit = cb.on_submit;
-    let subtitle = L10n::pick(
-        lang,
-        "Демо. Команда не выполняется на реальной машине.",
-        "Demo mode. The command will not run on a real machine.",
-    );
+    let subtitle = if demo {
+        L10n::pick(
+            lang,
+            "Демо. Команда не выполняется на реальной машине.",
+            "Demo mode. The command will not run on a real machine.",
+        )
+    } else {
+        L10n::pick(
+            lang,
+            "LIVE · Команда запустится на рабочей машине.",
+            "LIVE · This command will run on a real worker.",
+        )
+    };
     modal_backdrop("run-modal-backdrop", controller, theme)
         .child(
             modal_card("run-modal-card", 640.0, 660.0, theme)
@@ -214,7 +223,7 @@ pub fn render_run_task_sheet<V: 'static>(
                                 theme,
                             ))
                         })
-                        .child(run_options(form, lang, theme, cx, &cb))
+                        .child(run_options(form, ctrl, theme, cx, &cb))
                         // CLI Preview box
                         .child(
                             div()
@@ -290,6 +299,8 @@ pub fn render_run_task_sheet<V: 'static>(
                                 })
                                 .child(if busy {
                                     L10n::pick(lang, "Запуск…", "Launching…")
+                                } else if !demo {
+                                    L10n::pick(lang, "Запустить по SSH", "Run on worker")
                                 } else {
                                     L10n::pick(lang, "Запустить имитацию", "Simulate run")
                                 }),
@@ -474,11 +485,12 @@ fn host_selector<V: 'static>(
 
 fn run_options<V: 'static>(
     form: &RunTaskFormState,
-    lang: Language,
+    ctrl: &FleetController,
     theme: &FleetTheme,
     cx: &Context<V>,
     cb: &RunTaskCallbacks<V>,
 ) -> Div {
+    let lang = ctrl.language;
     let on_toggle_bg = cb.on_toggle_bg;
     let on_toggle_excl = cb.on_toggle_excl;
     let on_toggle_sync = cb.on_toggle_sync;
@@ -529,11 +541,19 @@ fn run_options<V: 'static>(
                 "Синхронизировать код перед запуском (fleet sync)",
                 "Sync code before running (fleet sync)",
             ),
-            L10n::pick(
-                lang,
-                "В деморежиме файлы остаются на ноутбуке.",
-                "Demo mode keeps files on this computer.",
-            ),
+            if ctrl.client.is_demo() {
+                L10n::pick(
+                    lang,
+                    "В деморежиме файлы остаются на ноутбуке.",
+                    "Demo mode keeps files on this computer.",
+                )
+            } else {
+                L10n::pick(
+                    lang,
+                    "Fleet скопирует файлы проекта на рабочую машину.",
+                    "Fleet will copy project files to the worker.",
+                )
+            },
             form.sync_before_run,
             theme,
             cx.listener(move |this, _, _, cx| on_toggle_sync(this, cx)),

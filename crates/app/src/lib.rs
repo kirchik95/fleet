@@ -21,7 +21,7 @@ struct WindowHandles {
     popover: Option<AnyWindowHandle>,
 }
 
-pub fn run() {
+pub fn run(client: fleet_core::FleetClient) {
     let args: Vec<String> = std::env::args().collect();
     let silent = args.iter().any(|a| a == "--silent" || a == "--background");
 
@@ -53,7 +53,7 @@ pub fn run() {
             None => (None, None),
         };
 
-        let controller = cx.new(|_| FleetController::new(runtime.clone(), status_bar));
+        let controller = cx.new(|_| FleetController::new(runtime.clone(), status_bar, client));
         *controller_slot.borrow_mut() = Some(controller.clone());
 
         let windows = handles.clone();

@@ -89,6 +89,10 @@ fn display_arg(value: &str) -> String {
 
 impl RunTaskRequest {
     pub fn cli_preview(&self) -> String {
+        self.preview_with("fleet-next")
+    }
+
+    fn preview_with(&self, program: &str) -> String {
         let mut plan = LaunchPlan::build(self, None);
         if self.cmd.trim().is_empty() {
             *plan.run.last_mut().unwrap() = "<command>".into();
@@ -103,7 +107,7 @@ impl RunTaskRequest {
                     .map(|arg| display_arg(arg))
                     .collect::<Vec<_>>()
                     .join(" ");
-                format!("fleet-next {text}")
+                format!("{program} {text}")
             })
             .collect::<Vec<_>>()
             .join(" → ")
@@ -111,6 +115,31 @@ impl RunTaskRequest {
 }
 
 impl FleetClient {
+    /// Exercise the exact executable and environment used by dashboard actions.
+    pub async fn check_live_cli(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.is_demo(),
+            "Live CLI check requires the live dashboard"
+        );
+        let response: serde_json::Value = self
+            .request_json(&["hosts".into(), "--json".into()])
+            .await?;
+        anyhow::ensure!(
+            response["ok"] == true && response["config"] == serde_json::json!(self.catalog()),
+            "The bundled CLI and dashboard read different worker catalogs"
+        );
+        Ok(())
+    }
+
+    pub fn preview(&self, request: &RunTaskRequest) -> String {
+        if self.is_demo() {
+            return request.cli_preview();
+        }
+        let config = display_arg(&self.catalog().to_string_lossy());
+        let cli = display_arg(&self.fleet_bin.to_string_lossy());
+        request.preview_with(&format!("FLEET_CONFIG={config} {cli}"))
+    }
+
     async fn request_json<T: DeserializeOwned>(&self, args: &[String]) -> Result<T> {
         let action = &args[0];
         let out = self
@@ -158,6 +187,9 @@ impl FleetClient {
             }
         }
         let result: RunTaskResponse = self.request_json(&plan.run).await?;
+        if !self.is_demo() && result.launched_via == "simulation" {
+            bail!("The live dashboard received a simulated launch");
+        }
         if !result.ok || result.job_id.is_empty() || result.host.is_empty() {
             bail!(
                 "fleet run: {}",

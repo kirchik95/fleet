@@ -1,8 +1,7 @@
 use super::{ActiveModal, AppEvent, FleetController, HostsTab};
 use fleet_core::HostProbeInfo;
 use fleet_core::{
-    HostConfig, L10n, Language, add_host_config, list_available_ssh_aliases, load_host_configs,
-    remove_host_config,
+    HostConfig, L10n, Language, add_host_config_to, load_host_configs_from, remove_host_config_from,
 };
 use gpui_kit::Context;
 
@@ -58,9 +57,10 @@ impl FleetController {
         }
         self.editor.generation = self.editor.generation.wrapping_add(1);
         let generation = self.editor.generation;
-        let load = self.runtime.spawn_blocking(|| {
-            let configs = load_host_configs()?;
-            let aliases = list_available_ssh_aliases(&configs);
+        let client = self.client.clone();
+        let load = self.runtime.spawn_blocking(move || {
+            let configs = load_host_configs_from(client.catalog())?;
+            let aliases = client.available_aliases(&configs);
             Ok::<_, anyhow::Error>((configs, aliases))
         });
         cx.spawn(async move |this, cx| {
@@ -175,15 +175,20 @@ impl FleetController {
         self.editor.generation = self.editor.generation.wrapping_add(1);
         let generation = self.editor.generation;
         cx.notify();
+        let client = self.client.clone();
         let write = self.runtime.spawn_blocking(move || {
             let (configs, name, added) = match edit {
                 ConfigEdit::Add(config) => {
                     let name = config.name.trim().to_owned();
-                    (add_host_config(*config)?, name, true)
+                    (add_host_config_to(client.catalog(), *config)?, name, true)
                 }
-                ConfigEdit::Remove(name) => (remove_host_config(&name)?, name, false),
+                ConfigEdit::Remove(name) => (
+                    remove_host_config_from(client.catalog(), &name)?,
+                    name,
+                    false,
+                ),
             };
-            let aliases = list_available_ssh_aliases(&configs);
+            let aliases = client.available_aliases(&configs);
             Ok::<_, anyhow::Error>((configs, aliases, name, added))
         });
         cx.spawn(async move |this, cx| {

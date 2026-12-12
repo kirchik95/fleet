@@ -216,15 +216,20 @@ pub(super) fn render_toggle_row(
         )
 }
 
-pub(super) fn demo_badge(lang: Language, theme: &FleetTheme) -> Div {
+pub(super) fn mode_badge(demo: bool, lang: Language, theme: &FleetTheme) -> Div {
+    let color = if demo { theme.blue } else { theme.orange };
     div()
         .px(px(5.0))
         .py(px(2.0))
         .rounded(px(4.0))
-        .bg(theme.blue.bg)
+        .bg(color.bg)
         .font_family(MONO_FONT)
         .text_size(px(10.0))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.blue.fg)
-        .child(L10n::pick(lang, "ДЕМО", "DEMO"))
+        .text_color(color.fg)
+        .child(if demo {
+            L10n::pick(lang, "ДЕМО", "DEMO")
+        } else {
+            "LIVE"
+        })
 }

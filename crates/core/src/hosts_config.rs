@@ -472,6 +472,68 @@ pub fn list_available_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
         .collect()
 }
 
+/// Lists concrete SSH aliases from `~/.ssh/config` (and one level of `Include`),
+/// excluding hosts already present in `configured`.
+pub(crate) fn live_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
+    let home = match std::env::var("HOME") {
+        Ok(h) if !h.is_empty() => PathBuf::from(h),
+        _ => return Vec::new(),
+    };
+    let ssh_dir = home.join(".ssh");
+    let config_path = ssh_dir.join("config");
+    let Ok(main_text) = fs::read_to_string(&config_path) else {
+        return Vec::new();
+    };
+
+    let mut existing: HashSet<String> = HashSet::new();
+    for h in configured {
+        existing.insert(h.name.to_ascii_lowercase());
+        existing.insert(h.ssh.to_ascii_lowercase());
+        for alias in &h.aliases {
+            existing.insert(alias.to_ascii_lowercase());
+        }
+    }
+
+    let mut aliases = parse_ssh_config_aliases(&main_text);
+
+    // Also inspect simple `Include <path>` directives inside ~/.ssh/config.
+    for raw_line in main_text.lines() {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let mut parts = line.split_whitespace();
+        if !parts
+            .next()
+            .is_some_and(|k| k.eq_ignore_ascii_case("Include"))
+        {
+            continue;
+        }
+        for pattern in parts {
+            let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
+                if let Some(rest) = pattern.strip_prefix("~/") {
+                    home.join(rest)
+                } else {
+                    PathBuf::from(pattern)
+                }
+            } else {
+                ssh_dir.join(pattern)
+            };
+            if resolved.is_file()
+                && let Ok(inc_text) = fs::read_to_string(&resolved)
+            {
+                aliases.extend(parse_ssh_config_aliases(&inc_text));
+            }
+        }
+    }
+
+    let mut seen = HashSet::new();
+    aliases
+        .into_iter()
+        .filter(|a| {
+            let low = a.to_ascii_lowercase();
+            !existing.contains(&low) && seen.insert(low)
+        })
+        .collect()
+}
+
 /// Read-only POSIX shell probe used when adding a new host from Fleet.app.
 pub const NEW_HOST_PROBE_SCRIPT: &str = r#"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"

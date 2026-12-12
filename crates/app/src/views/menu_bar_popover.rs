@@ -1,4 +1,4 @@
-use super::controls::{can_stop_job, demo_badge, stale_banner, stop_job_if_current};
+use super::controls::{can_stop_job, mode_badge, stale_banner, stop_job_if_current};
 use crate::assets::icons;
 use crate::controller::{AppEvent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
@@ -129,7 +129,7 @@ impl Render for MenuBarPopoverView {
                                     .font_weight(FontWeight::BOLD)
                                     .child("Fleet Next"),
                             )
-                            .child(demo_badge(lang, &theme))
+                            .child(mode_badge(ctrl.client.is_demo(), lang, &theme))
                             .child(
                                 div()
                                     .font_family(MONO_FONT)

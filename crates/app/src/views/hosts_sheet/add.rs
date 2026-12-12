@@ -32,7 +32,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
         .flex()
         .flex_col()
         .gap(px(13.0))
-        // Only the built-in demo catalog
         .when(!ssh_aliases.is_empty(), |el| {
             el.child(
                 div()
@@ -45,11 +44,11 @@ pub(super) fn render_add_host_tab<V: 'static>(
                             .text_size(px(10.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.text_muted)
-                            .child(L10n::pick(
+                            .child(if ctrl.client.is_demo() { L10n::pick(
                                 lang,
                                 "ТЕСТОВЫЕ ПСЕВДОНИМЫ SSH",
                                 "DEMO SSH ALIASES",
-                            )),
+                            ) } else { L10n::pick(lang, "ПСЕВДОНИМЫ SSH", "SSH ALIASES") }),
                     )
                     .child(
                         div()
@@ -152,7 +151,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                 .child(if probing {
                                     L10n::pick(lang, "Проверка…", "Probing…")
                                 } else {
-                                    L10n::pick(lang, "Проверить в демо", "Demo probe")
+                                    if ctrl.client.is_demo() { L10n::pick(lang, "Проверить в демо", "Demo probe") }
+                                    else { L10n::pick(lang, "Проверить по SSH", "Probe via SSH") }
                                 }),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {

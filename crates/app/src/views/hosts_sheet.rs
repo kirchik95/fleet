@@ -7,7 +7,7 @@ use crate::assets::icons;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT};
 use add::render_add_host_tab;
-use fleet_core::{L10n, Language, hosts_config_path};
+use fleet_core::{L10n, Language};
 pub use form::{AddHostFormState, subscribe_add_host_inputs};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -37,7 +37,7 @@ pub fn render_hosts_sheet<V: 'static>(
     let saving = ctrl.editor.saving;
     let configs = &ctrl.editor.configs;
     let form_error = ctrl.editor.error.as_ref();
-    let cfg_path = hosts_config_path();
+    let cfg_path = ctrl.client.catalog();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 
     let ctrl_tab_list = controller.clone();
@@ -174,7 +174,15 @@ pub fn render_hosts_sheet<V: 'static>(
                                 .font_family(MONO_FONT)
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
-                                .child(L10n::pick(lang, "Тестовые машины", "Demo machines")),
+                                .child(if ctrl.client.is_demo() {
+                                    L10n::pick(lang, "Тестовые машины", "Demo machines")
+                                } else {
+                                    L10n::pick(
+                                        lang,
+                                        "Отдельный каталог Live",
+                                        "Separate Live catalog",
+                                    )
+                                }),
                         )
                         .child(
                             div()

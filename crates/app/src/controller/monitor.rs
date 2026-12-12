@@ -342,7 +342,14 @@ impl FleetController {
                 job.duration_s,
                 job.exit_code,
             );
-            notify_user("Fleet Next · Demo", &text);
+            notify_user(
+                if self.client.is_demo() {
+                    "Fleet Next · Demo"
+                } else {
+                    "Fleet Next Live"
+                },
+                &text,
+            );
             last = Some((text, job.exit_code != 0));
         }
         self.monitor.history_primed_hosts.extend(reachable);
