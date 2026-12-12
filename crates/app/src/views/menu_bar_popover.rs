@@ -1,9 +1,10 @@
+use super::controls::{can_stop_job, demo_badge, stale_banner, stop_job_if_current};
 use crate::assets::icons;
 use crate::controller::{AppEvent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::{render_host_icon_box, render_status_badge};
+use fleet_core::{FleetJob, HostStatus};
 use fleet_core::{HostState, L10n, Language, format_duration_compact, format_menu_bar_summary};
-use fleet_macos::open_rex_for_host;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -68,16 +69,11 @@ impl Render for MenuBarPopoverView {
         let (online, total) = ctrl.online_count();
         let probe_s = format!("{:.2}s", ctrl.probe_ms as f64 / 1000.0);
         let menu_summary = format_menu_bar_summary(&ctrl.hosts);
-        let hosts = ctrl.hosts.clone();
-        let active_jobs: Vec<(String, Option<String>, String, fleet_core::FleetJob)> = ctrl
-            .hosts
+        let hosts = &ctrl.hosts;
+        let jobs = hosts
             .iter()
-            .flat_map(|h| {
-                h.jobs
-                    .iter()
-                    .map(|j| (h.name.clone(), h.rex.clone(), h.ssh.clone(), j.clone()))
-            })
-            .collect();
+            .flat_map(|h| h.jobs.iter().map(move |j| (h, j)));
+        let job_count = hosts.iter().map(|h| h.jobs.len()).sum::<usize>();
         let hygiene_count = ctrl.total_hygiene_issues();
         let is_polling = ctrl.is_polling;
 
@@ -131,8 +127,9 @@ impl Render for MenuBarPopoverView {
                                     .font_family(MONO_FONT)
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .child("FLEET"),
+                                    .child("Fleet Next"),
                             )
+                            .child(demo_badge(lang, &theme))
                             .child(
                                 div()
                                     .font_family(MONO_FONT)
@@ -194,7 +191,7 @@ impl Render for MenuBarPopoverView {
                                             .child(if is_polling {
                                                 "…"
                                             } else {
-                                                L10n::pick(lang, "3с", "3s")
+                                                L10n::pick(lang, "Опрос", "Poll")
                                             }),
                                     )
                                     .on_click(move |_, _, cx| {
@@ -203,6 +200,9 @@ impl Render for MenuBarPopoverView {
                             ),
                     ),
             )
+            .when(ctrl.last_error.is_some(), |el| {
+                el.child(stale_banner(lang, &theme))
+            })
             // Fleet summary strip
             .child(
                 div()
@@ -246,104 +246,7 @@ impl Render for MenuBarPopoverView {
                             .flex()
                             .flex_col()
                             .children(hosts.iter().enumerate().map(|(idx, h)| {
-                                let is_last = idx + 1 == hosts.len();
-                                let ctrl_pick = self.controller.clone();
-                                let host_name = h.name.clone();
-                                let tight = h.is_disk_tight();
-
-                                let line1 = if !h.reachable {
-                                    L10n::pick(lang, "офлайн", "offline").to_string()
-                                } else {
-                                    format!(
-                                        "CPU {}% · {:.1}/{:.0}G",
-                                        h.display_cpu_pct(),
-                                        h.ram_used_gb,
-                                        h.ram_total_gb
-                                    )
-                                };
-
-                                let line2 = if h.reachable {
-                                    L10n::ssd_free_with_pct(lang, h.disk_free_gb, h.disk_used_pct)
-                                } else {
-                                    L10n::pick(lang, "диск —", "disk —").to_string()
-                                };
-
-                                div()
-                                    .id(("pop-host-row", idx))
-                                    .px(px(14.0))
-                                    .py(px(10.0))
-                                    .when(!is_last, |el| {
-                                        el.border_b_1().border_color(theme.border_row)
-                                    })
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .on_click(move |_, window, cx| {
-                                        ctrl_pick.update(cx, |c, cx| {
-                                            c.select_host(host_name.clone(), cx);
-                                            c.request_open_main_window(cx);
-                                        });
-                                        window.remove_window();
-                                    })
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(render_host_icon_box(h, 24.0, 14.0, &theme))
-                                            .child(
-                                                div()
-                                                    .w(px(58.0))
-                                                    .font_family(MONO_FONT)
-                                                    .text_size(px(12.5))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.text)
-                                                    .child(h.name.clone()),
-                                            )
-                                            .child(render_status_badge(h.state, false, &theme)),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .items_end()
-                                            .gap(px(2.0))
-                                            .child(
-                                                div()
-                                                    .font_family(MONO_FONT)
-                                                    .text_size(px(11.0))
-                                                    .font_weight(if h.state == HostState::Exclusive {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if h.state == HostState::Exclusive {
-                                                        theme.text
-                                                    } else {
-                                                        theme.text_secondary
-                                                    })
-                                                    .child(line1),
-                                            )
-                                            .child(
-                                                div()
-                                                    .font_family(MONO_FONT)
-                                                    .text_size(px(10.0))
-                                                    .font_weight(if tight {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_color(if tight {
-                                                        theme.amber.fg
-                                                    } else {
-                                                        theme.text_muted
-                                                    })
-                                                    .child(line2),
-                                            ),
-                                    )
+                                self.host_row(h, idx, idx + 1 == hosts.len(), lang, &theme)
                             })),
                     )
                     // Active Jobs section
@@ -358,40 +261,35 @@ impl Render for MenuBarPopoverView {
                             .flex_col()
                             .gap(px(8.0))
                             .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .font_family(MONO_FONT)
-                                            .text_size(px(10.0))
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(if active_jobs.is_empty() {
-                                                theme.text_muted
-                                            } else {
-                                                theme.orange.fg
-                                            })
-                                            .child(match lang {
-                                                Language::Ru => format!(
-                                                    "АКТИВНЫЕ ЗАДАЧИ · {}",
-                                                    active_jobs.len()
-                                                ),
-                                                Language::En => {
-                                                    format!("ACTIVE JOBS · {}", active_jobs.len())
-                                                }
-                                            }),
-                                    ),
+                                div().flex().items_center().justify_between().child(
+                                    div()
+                                        .font_family(MONO_FONT)
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(if job_count == 0 {
+                                            theme.text_muted
+                                        } else {
+                                            theme.orange.fg
+                                        })
+                                        .child(match lang {
+                                            Language::Ru => {
+                                                format!("АКТИВНЫЕ ЗАДАЧИ · {}", job_count)
+                                            }
+                                            Language::En => {
+                                                format!("ACTIVE JOBS · {}", job_count)
+                                            }
+                                        }),
+                                ),
                             )
-                            .child(if active_jobs.is_empty() {
+                            .child(if job_count == 0 {
                                 div()
                                     .py(px(4.0))
                                     .text_size(px(11.5))
                                     .text_color(theme.text_muted)
                                     .child(L10n::pick(
                                         lang,
-                                        "Активных задач fleet нет — все воркеры свободны.",
-                                        "No active fleet jobs — all workers are idle.",
+                                        "Активных задач нет.",
+                                        "No active jobs.",
                                     ))
                                     .into_any_element()
                             } else {
@@ -399,153 +297,9 @@ impl Render for MenuBarPopoverView {
                                     .flex()
                                     .flex_col()
                                     .gap(px(7.0))
-                                    .children(active_jobs.into_iter().enumerate().map(
-                                        |(idx, (host_name, rex_name, ssh_name, job))| {
-                                            let is_excl = job.exclusive;
-                                            let ctrl_kill = self.controller.clone();
-                                            let host_kill = host_name.clone();
-                                            let id_kill = job.id.clone();
-                                            let elapsed = format_duration_compact(job.elapsed_s);
-                                            let caller = if job.caller.is_empty() {
-                                                "user"
-                                            } else {
-                                                job.caller.as_str()
-                                            };
-
-                                            div()
-                                                .relative()
-                                                .overflow_hidden()
-                                                .px(px(11.0))
-                                                .py(px(8.0))
-                                                .rounded(px(8.0))
-                                                .bg(theme.surface)
-                                                .border_1()
-                                                .border_color(if is_excl {
-                                                    theme.orange.border
-                                                } else {
-                                                    theme.border
-                                                })
-                                                .when(is_excl, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .absolute()
-                                                            .left_0()
-                                                            .top_0()
-                                                            .bottom_0()
-                                                            .w(px(3.0))
-                                                            .bg(theme.orange.fg),
-                                                    )
-                                                })
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(4.0))
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(px(8.0))
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .font_family(MONO_FONT)
-                                                                .text_size(px(11.5))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(theme.text)
-                                                                .child(format!(
-                                                                    "[{caller}] {}",
-                                                                    job.label
-                                                                )),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .font_family(MONO_FONT)
-                                                                .text_size(px(10.5))
-                                                                .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(if is_excl {
-                                                                    theme.orange.fg
-                                                                } else {
-                                                                    theme.blue.fg
-                                                                })
-                                                                .child(elapsed),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .child(
-                                                            div()
-                                                                .font_family(MONO_FONT)
-                                                                .text_size(px(10.0))
-                                                                .text_color(theme.text_muted)
-                                                                .child(if is_excl {
-                                                                    format!(
-                                                                        "{host_name} · EXCLUSIVE"
-                                                                    )
-                                                                } else {
-                                                                    format!("{host_name} · LIGHT")
-                                                                }),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(10.0))
-                                                                .child(
-                                                                    div()
-                                                                        .id(("pop-rex-btn", idx))
-                                                                        .cursor_pointer()
-                                                                        .font_family(MONO_FONT)
-                                                                        .text_size(px(10.5))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(theme.blue.fg)
-                                                                        .child("Rex")
-                                                                        .on_click(move |_, _, _| {
-                                                                            open_rex_for_host(
-                                                                                rex_name.as_deref(),
-                                                                                &ssh_name,
-                                                                            );
-                                                                        }),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .id(("pop-kill-btn", idx))
-                                                                        .cursor_pointer()
-                                                                        .font_family(MONO_FONT)
-                                                                        .text_size(px(10.5))
-                                                                        .font_weight(
-                                                                            FontWeight::MEDIUM,
-                                                                        )
-                                                                        .text_color(theme.orange.fg)
-                                                                        .child(L10n::pick(
-                                                                            lang, "Стоп", "Kill",
-                                                                        ))
-                                                                        .on_click(
-                                                                            move |_, _, cx| {
-                                                                                ctrl_kill.update(
-                                                                                    cx,
-                                                                                    |c, cx| {
-                                                                                        c.kill_job(
-                                                                                            host_kill
-                                                                                                .clone(),
-                                                                                            id_kill
-                                                                                                .clone(),
-                                                                                            cx,
-                                                                                        )
-                                                                                    },
-                                                                                );
-                                                                            },
-                                                                        ),
-                                                                ),
-                                                        ),
-                                                )
-                                        },
-                                    ))
+                                    .children(jobs.enumerate().map(|(idx, (host, job))| {
+                                        self.job_row(ctrl, host, job, idx, &theme)
+                                    }))
                                     .into_any_element()
                             }),
                     ),
@@ -648,6 +402,259 @@ impl Render for MenuBarPopoverView {
                                             c.open_run_task_modal(None, cx);
                                         });
                                         window.remove_window();
+                                    }),
+                            ),
+                    ),
+            )
+    }
+}
+
+impl MenuBarPopoverView {
+    fn host_row(
+        &self,
+        h: &HostStatus,
+        idx: usize,
+        is_last: bool,
+        lang: Language,
+        theme: &FleetTheme,
+    ) -> Stateful<Div> {
+        let ctrl_pick = self.controller.clone();
+        let host_name = h.name.clone();
+        let tight = h.is_disk_tight();
+
+        let line1 = if !h.reachable {
+            L10n::pick(lang, "офлайн", "offline").to_string()
+        } else {
+            format!(
+                "CPU {}% · {:.1}/{:.0}G",
+                h.display_cpu_pct(),
+                h.ram_used_gb,
+                h.ram_total_gb
+            )
+        };
+
+        let line2 = if h.reachable {
+            L10n::ssd_free_with_pct(lang, h.disk_free_gb, h.disk_used_pct)
+        } else {
+            L10n::pick(lang, "диск —", "disk —").to_string()
+        };
+
+        div()
+            .id(("pop-host-row", idx))
+            .px(px(14.0))
+            .py(px(10.0))
+            .when(!is_last, |el| {
+                el.border_b_1().border_color(theme.border_row)
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .on_click(move |_, window, cx| {
+                ctrl_pick.update(cx, |c, cx| {
+                    c.select_host(host_name.clone(), cx);
+                    c.request_open_main_window(cx);
+                });
+                window.remove_window();
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(render_host_icon_box(h, 24.0, 14.0, theme))
+                    .child(
+                        div()
+                            .w(px(58.0))
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(h.name.clone()),
+                    )
+                    .child(render_status_badge(h.state, false, theme)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.0))
+                            .font_weight(if h.state == HostState::Exclusive {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if h.state == HostState::Exclusive {
+                                theme.text
+                            } else {
+                                theme.text_secondary
+                            })
+                            .child(line1),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.0))
+                            .font_weight(if tight {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if tight {
+                                theme.amber.fg
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(line2),
+                    ),
+            )
+    }
+
+    fn job_row(
+        &self,
+        ctrl: &FleetController,
+        host: &HostStatus,
+        job: &FleetJob,
+        idx: usize,
+        theme: &FleetTheme,
+    ) -> Div {
+        let lang = ctrl.language;
+        let host_name = host.name.as_str();
+        let host_kill = host.name.clone();
+        let can_stop = can_stop_job(ctrl, host, &job.id);
+        let ctrl_log = self.controller.clone();
+        let log_host = host.name.clone();
+        let log_id = job.id.clone();
+        let is_excl = job.exclusive;
+        let ctrl_kill = self.controller.clone();
+        let id_kill = job.id.clone();
+        let elapsed = format_duration_compact(job.elapsed_s);
+        let caller = if job.caller.is_empty() {
+            "user"
+        } else {
+            job.caller.as_str()
+        };
+
+        div()
+            .relative()
+            .overflow_hidden()
+            .px(px(11.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(if is_excl {
+                theme.orange.border
+            } else {
+                theme.border
+            })
+            .when(is_excl, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(3.0))
+                        .bg(theme.orange.fg),
+                )
+            })
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_family(MONO_FONT)
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(format!("[{caller}] {}", job.label)),
+                    )
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if is_excl {
+                                theme.orange.fg
+                            } else {
+                                theme.blue.fg
+                            })
+                            .child(elapsed),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(10.0))
+                            .text_color(theme.text_muted)
+                            .child(if is_excl {
+                                format!("{host_name} · EXCLUSIVE")
+                            } else {
+                                format!("{host_name} · LIGHT")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .id(("pop-log-btn", idx))
+                                    .cursor_pointer()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.blue.fg)
+                                    .child(L10n::pick(lang, "Лог", "Log"))
+                                    .on_click(move |_, window, cx| {
+                                        ctrl_log.update(cx, |c, cx| {
+                                            c.select_host(log_host.clone(), cx);
+                                            c.inspect_job_log(log_host.clone(), log_id.clone(), cx);
+                                            c.request_open_main_window(cx);
+                                        });
+                                        window.remove_window();
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id(("pop-kill-btn", idx))
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if can_stop {
+                                        theme.orange.fg
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(L10n::pick(lang, "Стоп", "Stop"))
+                                    .when(can_stop, |el| {
+                                        el.cursor_pointer().on_click(move |_, _, cx| {
+                                            ctrl_kill.update(cx, |c, cx| {
+                                                stop_job_if_current(c, &host_kill, &id_kill, cx)
+                                            });
+                                        })
                                     }),
                             ),
                     ),

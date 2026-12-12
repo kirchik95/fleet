@@ -1,9 +1,12 @@
+use super::controls::{
+    close_button, modal_backdrop, modal_card, render_input_field, render_toggle_row, stale_banner,
+};
 use crate::assets::icons;
 use crate::controller::FleetController;
-use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
+use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::host_icon_path;
-use fleet_core::{L10n, Language, RunTaskRequest, pick_auto_host_preview};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use fleet_core::{L10n, Language, RunTaskRequest, pick_auto_host_preview_for};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -87,15 +90,15 @@ pub fn subscribe_run_task_inputs<V: 'static>(
         &form.cmd_input,
         &form.sync_dir_input,
     ] {
-        subs.push(
-            cx.subscribe_in(input, window, move |this, _, event: &InputEvent, window, cx| {
-                match event {
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } => on_submit(this, window, cx),
-                    _ => {}
-                }
-            }),
-        );
+        subs.push(cx.subscribe_in(
+            input,
+            window,
+            move |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => on_submit(this, window, cx),
+                _ => {}
+            },
+        ));
     }
     subs
 }
@@ -115,78 +118,22 @@ pub fn render_run_task_sheet<V: 'static>(
     cx: &mut Context<V>,
     cb: RunTaskCallbacks<V>,
 ) -> AnyElement {
-    let on_select_host = cb.on_select_host;
-    let on_toggle_bg = cb.on_toggle_bg;
-    let on_toggle_excl = cb.on_toggle_excl;
-    let on_toggle_sync = cb.on_toggle_sync;
-    let on_submit = cb.on_submit;
-
     let ctrl = controller.read(cx);
     let lang = ctrl.language;
-    let hosts = ctrl.hosts.clone();
+
     let busy = ctrl.busy_action;
-
-    let auto_pick = pick_auto_host_preview(&hosts, form.fast_single);
-    let resolved_host_name = if form.target_host == "auto" {
-        auto_pick
-            .map(|h| h.name.clone())
-            .unwrap_or_else(|| "auto".to_string())
-    } else {
-        form.target_host.clone()
-    };
-
-    let auto_hint = if let Some(h) = auto_pick {
-        format!(
-            "auto → {} ({} · {:.1}G RAM · {:.0}G SSD)",
-            h.name,
-            h.slots_label(),
-            h.ram_avail_gb,
-            h.disk_free_gb
-        )
-    } else {
-        L10n::pick(lang, "auto → нет свободного хоста", "auto → no free host").to_string()
-    };
-
-    let req_preview = form.build_request(cx);
-    let cli_preview = req_preview.cli_preview();
-    let label_preview = if req_preview.label.trim().is_empty() {
-        "task".to_string()
-    } else {
-        req_preview.label.trim().to_string()
-    };
-
-    let ctrl_close = controller.clone();
+    let stale = ctrl.last_error.is_some();
+    let preview = form.build_request(cx).cli_preview();
     let ctrl_cancel = controller.clone();
-    let ctrl_backdrop = controller.clone();
-
-    div()
-        .id("run-modal-backdrop")
-        .absolute()
-        .inset_0()
-        .bg(theme.backdrop)
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, _, cx| {
-            ctrl_backdrop.update(cx, |c, cx| c.close_modal(cx));
-        })
+    let on_submit = cb.on_submit;
+    let subtitle = L10n::pick(
+        lang,
+        "Демо. Команда не выполняется на реальной машине.",
+        "Demo mode. The command will not run on a real machine.",
+    );
+    modal_backdrop("run-modal-backdrop", controller, theme)
         .child(
-            div()
-                .id("run-modal-card")
-                .w(px(640.0))
-                .max_h(px(660.0))
-                .rounded(px(12.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border_strong)
-                .overflow_hidden()
-                .flex()
-                .flex_col()
-                .font_family(UI_FONT)
-                .text_color(theme.text)
-                .on_click(|_, _, cx| {
-                    cx.stop_propagation();
-                })
+            modal_card("run-modal-card", 640.0, 660.0, theme)
                 // Header
                 .child(
                     div()
@@ -214,37 +161,12 @@ pub fn render_run_task_sheet<V: 'static>(
                                     div()
                                         .text_size(px(12.0))
                                         .text_color(theme.text_muted)
-                                        .child(L10n::pick(
-                                            lang,
-                                            "Запуск через fleet run с регистрацией, блокировкой и логом",
-                                            "Run via fleet run with tracking, lock and log",
-                                        )),
+                                        .child(subtitle),
                                 ),
                         )
-                        .child(
-                            div()
-                                .id("run-close-btn")
-                                .size(px(26.0))
-                                .rounded(px(6.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.border)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    svg()
-                                        .path(icons::CLOSE)
-                                        .size(px(10.0))
-                                        .text_color(theme.text_secondary),
-                                )
-                                .on_click(move |_, _, cx| {
-                                    ctrl_close.update(cx, |c, cx| c.close_modal(cx));
-                                }),
-                        ),
+                        .child(close_button("run-close-btn", controller, theme)),
                 )
+                .when(stale, |el| el.child(stale_banner(lang, theme)))
                 // Body
                 .child(
                     div()
@@ -257,159 +179,7 @@ pub fn render_run_task_sheet<V: 'static>(
                         .flex()
                         .flex_col()
                         .gap(px(14.0))
-                        // Target host selector
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .font_family(MONO_FONT)
-                                                .text_size(px(10.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(theme.text_muted)
-                                                .child(L10n::pick(
-                                                    lang,
-                                                    "ЦЕЛЕВОЙ ХОСТ",
-                                                    "TARGET HOST",
-                                                )),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(MONO_FONT)
-                                                .text_size(px(11.0))
-                                                .text_color(theme.green.fg)
-                                                .child(auto_hint),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap(px(8.0))
-                                        .child({
-                                            let selected = form.target_host == "auto";
-                                            div()
-                                                .id("run-host-auto")
-                                                .flex_1()
-                                                .h(px(32.0))
-                                                .rounded(px(7.0))
-                                                .bg(if selected {
-                                                    theme.orange.bg
-                                                } else {
-                                                    theme.surface_card
-                                                })
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    theme.orange.fg
-                                                } else {
-                                                    theme.border
-                                                })
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    svg()
-                                                        .path(icons::AUTO_SPARK)
-                                                        .size(px(13.0))
-                                                        .text_color(if selected {
-                                                            theme.orange.fg
-                                                        } else {
-                                                            theme.text_secondary
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_family(MONO_FONT)
-                                                        .text_size(px(11.0))
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(if selected {
-                                                            theme.text
-                                                        } else {
-                                                            theme.text_secondary
-                                                        })
-                                                        .child(L10n::pick(lang, "Авто", "Auto")),
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    on_select_host(this, "auto".to_string(), cx);
-                                                }))
-                                        })
-                                        .children(hosts.iter().enumerate().map(|(idx, h)| {
-                                            let selected = form.target_host == h.name;
-                                            let name_click = h.name.clone();
-                                            let stroke = match h.state {
-                                                fleet_core::HostState::Exclusive => theme.orange.fg,
-                                                fleet_core::HostState::Light => theme.blue.fg,
-                                                fleet_core::HostState::Busy => theme.amber.fg,
-                                                _ => theme.icon_neutral,
-                                            };
-                                            div()
-                                                .id(("run-host-chip", idx))
-                                                .flex_1()
-                                                .h(px(32.0))
-                                                .rounded(px(7.0))
-                                                .bg(if selected {
-                                                    theme.orange.bg
-                                                } else {
-                                                    theme.surface_card
-                                                })
-                                                .border_1()
-                                                .border_color(if selected {
-                                                    theme.orange.fg
-                                                } else {
-                                                    theme.border
-                                                })
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .gap(px(6.0))
-                                                .child(
-                                                    svg()
-                                                        .path(host_icon_path(h))
-                                                        .size(px(13.0))
-                                                        .text_color(stroke),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .font_family(MONO_FONT)
-                                                        .text_size(px(11.0))
-                                                        .font_weight(if selected {
-                                                            FontWeight::SEMIBOLD
-                                                        } else {
-                                                            FontWeight::MEDIUM
-                                                        })
-                                                        .text_color(if selected {
-                                                            theme.text
-                                                        } else if !h.reachable {
-                                                            theme.text_muted
-                                                        } else {
-                                                            theme.text_secondary
-                                                        })
-                                                        .child(h.name.clone()),
-                                                )
-                                                .when(h.reachable, |el| {
-                                                    el.child(
-                                                        div()
-                                                            .font_family(MONO_FONT)
-                                                            .text_size(px(9.5))
-                                                            .text_color(theme.text_muted)
-                                                            .child(h.slots_label()),
-                                                    )
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    on_select_host(this, name_click.clone(), cx);
-                                                }))
-                                        })),
-                                ),
-                        )
+                        .child(host_selector(form, ctrl, theme, cx, cb.on_select_host))
                         // Label + Remote CWD row
                         .child(
                             div()
@@ -444,66 +214,7 @@ pub fn render_run_task_sheet<V: 'static>(
                                 theme,
                             ))
                         })
-                        // Option Toggles
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(8.0))
-                                .child(render_toggle_row(
-                                    "toggle-bg-rex",
-                                    L10n::pick(
-                                        lang,
-                                        "Фоновая вкладка в Rex (--bg)",
-                                        "Background Rex tab (--bg)",
-                                    ),
-                                    match lang {
-                                        Language::Ru => format!(
-                                            "Откроет вкладку fleet:{label_preview} на {resolved_host_name}"
-                                        ),
-                                        Language::En => format!(
-                                            "Opens tab fleet:{label_preview} on {resolved_host_name}"
-                                        ),
-                                    },
-                                    form.bg_in_rex,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| on_toggle_bg(this, cx)),
-                                ))
-                                .child(render_toggle_row(
-                                    "toggle-exclusive",
-                                    L10n::pick(
-                                        lang,
-                                        "Эксклюзивная блокировка (--exclusive)",
-                                        "Exclusive host lock (--exclusive)",
-                                    ),
-                                    L10n::pick(
-                                        lang,
-                                        "Запретит другим агентам запускать задачи на этом хосте",
-                                        "Prevents other agents from running jobs on this host",
-                                    )
-                                    .to_string(),
-                                    form.exclusive,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| on_toggle_excl(this, cx)),
-                                ))
-                                .child(render_toggle_row(
-                                    "toggle-sync",
-                                    L10n::pick(
-                                        lang,
-                                        "Синхронизировать код перед запуском (fleet sync)",
-                                        "Sync code before running (fleet sync)",
-                                    ),
-                                    L10n::pick(
-                                        lang,
-                                        "rsync без .git, node_modules, .env и ключей",
-                                        "rsync excluding .git, node_modules, .env and keys",
-                                    )
-                                    .to_string(),
-                                    form.sync_before_run,
-                                    theme,
-                                    cx.listener(move |this, _, _, cx| on_toggle_sync(this, cx)),
-                                )),
-                        )
+                        .child(run_options(form, lang, theme, cx, &cb))
                         // CLI Preview box
                         .child(
                             div()
@@ -516,7 +227,7 @@ pub fn render_run_task_sheet<V: 'static>(
                                 .text_size(px(11.0))
                                 .line_height(px(16.0))
                                 .text_color(theme.text_secondary)
-                                .child(cli_preview),
+                                .child(preview),
                         ),
                 )
                 // Footer
@@ -555,139 +266,276 @@ pub fn render_run_task_sheet<V: 'static>(
                                 .px(px(16.0))
                                 .py(px(7.0))
                                 .rounded(px(7.0))
-                                .bg(theme.cta_bg)
-                                .cursor_pointer()
+                                .bg(if busy || stale {
+                                    theme.track_subtle
+                                } else {
+                                    theme.cta_bg
+                                })
+                                .when(!busy && !stale, |el| {
+                                    el.cursor_pointer().on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            on_submit(this, window, cx);
+                                        },
+                                    ))
+                                })
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.cta_fg)
-                                .child(if busy {
-                                    L10n::pick(lang, "Запуск…", "Launching…").to_string()
+                                .text_color(if busy || stale {
+                                    theme.text_muted
                                 } else {
-                                    match lang {
-                                        Language::Ru => format!("Запустить на {resolved_host_name}"),
-                                        Language::En => format!("Run on {resolved_host_name}"),
-                                    }
+                                    theme.cta_fg
                                 })
-                                .child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(11.0))
-                                        .child("⌘↵"),
-                                )
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    on_submit(this, window, cx);
-                                })),
+                                .child(if busy {
+                                    L10n::pick(lang, "Запуск…", "Launching…")
+                                } else {
+                                    L10n::pick(lang, "Запустить имитацию", "Simulate run")
+                                }),
                         ),
                 ),
         )
         .into_any_element()
 }
 
-fn render_input_field(label: &str, state: &Entity<InputState>, theme: &FleetTheme) -> Div {
+fn host_selector<V: 'static>(
+    form: &RunTaskFormState,
+    ctrl: &FleetController,
+    theme: &FleetTheme,
+    cx: &Context<V>,
+    on_select_host: fn(&mut V, String, &mut Context<V>),
+) -> Div {
+    let lang = ctrl.language;
+    let hosts = &ctrl.hosts;
+    let auto_pick = pick_auto_host_preview_for(hosts, form.fast_single, form.exclusive);
+    let auto_hint = if ctrl.last_error.is_some() {
+        L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable").to_string()
+    } else if let Some(h) = auto_pick {
+        format!(
+            "{} → {} ({} · {:.1}G RAM · {:.0}G SSD)",
+            L10n::pick(lang, "Прогноз", "Estimate"),
+            h.name,
+            h.slots_label(),
+            h.ram_avail_gb,
+            h.disk_free_gb
+        )
+    } else {
+        L10n::pick(lang, "Сейчас нет свободных машин", "No free machines yet").to_string()
+    };
     div()
-        .flex_1()
-        .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(8.0))
         .child(
             div()
-                .font_family(MONO_FONT)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .h(px(36.0))
-                .w_full()
-                .px(px(10.0))
-                .rounded(px(7.0))
-                .bg(theme.surface_code)
-                .border_1()
-                .border_color(theme.border)
                 .flex()
                 .items_center()
+                .justify_between()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .font_family(MONO_FONT)
-                        .child(
-                            Input::new(state)
-                                .appearance(false)
-                                .px_0()
-                                .py_0()
-                                .text_size(px(12.0))
-                                .line_height(px(16.0)),
-                        ),
-                ),
-        )
-}
-
-fn render_toggle_row(
-    id: &'static str,
-    title: &str,
-    subtitle: String,
-    checked: bool,
-    theme: &FleetTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(8.0))
-        .bg(theme.surface_card)
-        .border_1()
-        .border_color(theme.border)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
-        .on_click(on_click)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(title.to_string()),
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(L10n::pick(lang, "ЦЕЛЕВОЙ ХОСТ", "TARGET HOST")),
                 )
                 .child(
                     div()
+                        .font_family(MONO_FONT)
                         .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(subtitle),
+                        .text_color(if auto_pick.is_none() || ctrl.last_error.is_some() {
+                            theme.text_muted
+                        } else {
+                            theme.green.fg
+                        })
+                        .child(auto_hint),
                 ),
         )
         .child(
             div()
-                .w(px(34.0))
-                .h(px(19.0))
-                .p(px(2.0))
-                .rounded_full()
-                .bg(if checked {
-                    theme.green.fg
-                } else {
-                    theme.track_bg
-                })
                 .flex()
-                .items_center()
-                .justify_end()
-                .when(!checked, |el| el.justify_start())
-                .flex_shrink_0()
-                .child(div().size(px(15.0)).rounded_full().bg(rgb(0xFFFFFF))),
+                .gap(px(8.0))
+                .child({
+                    let selected = form.target_host == "auto";
+                    div()
+                        .id("run-host-auto")
+                        .flex_1()
+                        .h(px(32.0))
+                        .rounded(px(7.0))
+                        .bg(if selected {
+                            theme.orange.bg
+                        } else {
+                            theme.surface_card
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            theme.orange.fg
+                        } else {
+                            theme.border
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(svg().path(icons::AUTO_SPARK).size(px(13.0)).text_color(
+                            if selected {
+                                theme.orange.fg
+                            } else {
+                                theme.text_secondary
+                            },
+                        ))
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(if selected {
+                                    theme.text
+                                } else {
+                                    theme.text_secondary
+                                })
+                                .child(L10n::pick(lang, "Авто", "Auto")),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_select_host(this, "auto".to_string(), cx);
+                        }))
+                })
+                .children(hosts.iter().enumerate().map(|(idx, h)| {
+                    let selected = form.target_host == h.name;
+                    let name_click = h.name.clone();
+                    let stroke = match h.state {
+                        fleet_core::HostState::Exclusive => theme.orange.fg,
+                        fleet_core::HostState::Light => theme.blue.fg,
+                        fleet_core::HostState::Busy => theme.amber.fg,
+                        _ => theme.icon_neutral,
+                    };
+                    div()
+                        .id(("run-host-chip", idx))
+                        .flex_1()
+                        .h(px(32.0))
+                        .rounded(px(7.0))
+                        .bg(if selected {
+                            theme.orange.bg
+                        } else {
+                            theme.surface_card
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            theme.orange.fg
+                        } else {
+                            theme.border
+                        })
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(
+                            svg()
+                                .path(host_icon_path(h))
+                                .size(px(13.0))
+                                .text_color(stroke),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.0))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if selected {
+                                    theme.text
+                                } else if !h.reachable {
+                                    theme.text_muted
+                                } else {
+                                    theme.text_secondary
+                                })
+                                .child(h.name.clone()),
+                        )
+                        .when(h.reachable, |el| {
+                            el.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(9.5))
+                                    .text_color(theme.text_muted)
+                                    .child(h.slots_label()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_select_host(this, name_click.clone(), cx);
+                        }))
+                })),
         )
+}
+
+fn run_options<V: 'static>(
+    form: &RunTaskFormState,
+    lang: Language,
+    theme: &FleetTheme,
+    cx: &Context<V>,
+    cb: &RunTaskCallbacks<V>,
+) -> Div {
+    let on_toggle_bg = cb.on_toggle_bg;
+    let on_toggle_excl = cb.on_toggle_excl;
+    let on_toggle_sync = cb.on_toggle_sync;
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(render_toggle_row(
+            "toggle-bg-rex",
+            L10n::pick(lang, "Фоновая вкладка Rex", "Background Rex tab"),
+            if form.bg_in_rex {
+                L10n::pick(
+                    lang,
+                    "Через Rex, если доступен (--bg)",
+                    "Prefer Rex when available (--bg)",
+                )
+            } else {
+                L10n::pick(
+                    lang,
+                    "В фоне без Rex (--bg --no-rex)",
+                    "In background without Rex (--bg --no-rex)",
+                )
+            },
+            form.bg_in_rex,
+            theme,
+            cx.listener(move |this, _, _, cx| on_toggle_bg(this, cx)),
+        ))
+        .child(render_toggle_row(
+            "toggle-exclusive",
+            L10n::pick(
+                lang,
+                "Эксклюзивная блокировка (--exclusive)",
+                "Exclusive host lock (--exclusive)",
+            ),
+            L10n::pick(
+                lang,
+                "Запретит другим агентам запускать задачи на этом хосте",
+                "Prevents other agents from running jobs on this host",
+            ),
+            form.exclusive,
+            theme,
+            cx.listener(move |this, _, _, cx| on_toggle_excl(this, cx)),
+        ))
+        .child(render_toggle_row(
+            "toggle-sync",
+            L10n::pick(
+                lang,
+                "Синхронизировать код перед запуском (fleet sync)",
+                "Sync code before running (fleet sync)",
+            ),
+            L10n::pick(
+                lang,
+                "В деморежиме файлы остаются на ноутбуке.",
+                "Demo mode keeps files on this computer.",
+            ),
+            form.sync_before_run,
+            theme,
+            cx.listener(move |this, _, _, cx| on_toggle_sync(this, cx)),
+        ))
 }
