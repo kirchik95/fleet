@@ -1,0 +1,330 @@
+//! Read-only fleet queries. The app and the CLI consume the same status stream.
+mod demo;
+mod parse;
+mod pick;
+mod transport;
+
+pub use pick::{Requirements, selection_reason};
+
+use crate::{HostConfig, HostStatus, hosts_config::read_catalog};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::Value;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::task::JoinSet;
+
+#[derive(Clone, Debug)]
+pub struct Monitor {
+    catalog: PathBuf,
+    remote: Option<transport::Ssh>,
+}
+
+#[derive(Debug)]
+pub struct Machine {
+    pub config: HostConfig,
+    /// Preserve user-defined keys and omissions for hosts --json.
+    pub original: Value,
+}
+
+impl Machine {
+    fn matches(&self, alias: &str) -> bool {
+        let c = &self.config;
+        let name = alias.trim();
+        !name.is_empty()
+            && (c.name.eq_ignore_ascii_case(name)
+                || c.ssh.eq_ignore_ascii_case(name)
+                || c.rex.eq_ignore_ascii_case(name)
+                || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+    }
+
+    fn initial(&self) -> HostStatus {
+        let c = &self.config;
+        HostStatus {
+            name: c.name.clone(),
+            short_name: c.short_name.clone(),
+            primary: c.primary,
+            overflow_priority: if self.original.get("overflow_priority").is_none() {
+                5
+            } else {
+                c.overflow_priority
+            },
+            ssh: c.ssh.clone(),
+            rex: (!c.rex.is_empty()).then(|| c.rex.clone()),
+            os: c.os.clone(),
+            arch: c.arch.clone(),
+            cpu_model: c.cpu_model.clone(),
+            docker_mode: c.docker.clone(),
+            capabilities: c.capabilities.clone(),
+            role: c.role.clone(),
+            load: vec![0.0; 3],
+            cpu_pct: Some(0.0),
+            max_jobs: c.max_jobs.max(1),
+            min_free_disk_gb: c.min_free_disk_gb,
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Query {
+    pub names: Vec<String>,
+    pub history: usize,
+    pub include_rex: bool,
+    pub deferred: Vec<(String, String)>,
+    pub timeout: Duration,
+}
+
+impl Default for Query {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            history: 0,
+            include_rex: false,
+            deferred: Vec::new(),
+            timeout: Duration::from_secs(6),
+        }
+    }
+}
+
+/// Keep original job objects for CLI output. Older and newer workers can send different fields.
+#[derive(Debug)]
+pub struct Reading {
+    pub host: HostStatus,
+    jobs: Vec<Value>,
+    history: Vec<Value>,
+}
+
+impl Reading {
+    fn new(host: HostStatus) -> Self {
+        Self {
+            host,
+            jobs: vec![],
+            history: vec![],
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut row = serde_json::json!(&self.host);
+        row["jobs"] = Value::Array(self.jobs.clone());
+        row["history"] = Value::Array(self.history.clone());
+        row
+    }
+
+    pub fn raw_jobs(&self) -> &[Value] {
+        &self.jobs
+    }
+}
+
+pub fn timestamp() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+impl Monitor {
+    /// The app has no transport switch. It always opens its own demo catalog.
+    pub fn next_demo() -> Self {
+        Self::demo_at(crate::next::next_config_dir())
+    }
+
+    pub(crate) fn demo_at(dir: PathBuf) -> Self {
+        Self {
+            catalog: dir.join("hosts.json"),
+            remote: None,
+        }
+    }
+
+    /// Requires an explicit catalog. No environment variable can turn a demo into an SSH poll.
+    pub fn read_only(catalog: PathBuf, ssh: PathBuf, rex: Option<PathBuf>) -> Self {
+        Self {
+            catalog,
+            remote: Some(transport::Ssh { ssh, rex }),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.catalog
+    }
+    pub(crate) fn is_demo(&self) -> bool {
+        self.remote.is_none()
+    }
+
+    pub fn hosts(&self) -> Result<Vec<Machine>> {
+        if self.is_demo() {
+            crate::next::ensure_catalog(self.catalog.parent().context("Missing demo directory")?)?;
+        }
+        let (original, configs) = read_catalog(&self.catalog)?;
+        ensure!(
+            !configs.is_empty(),
+            "Config {} must be a non-empty JSON array of host objects.",
+            self.catalog.display()
+        );
+        let mut seen = HashSet::new();
+        configs
+            .into_iter()
+            .zip(original)
+            .map(|(config, mut original)| {
+                ensure!(
+                    !config.name.trim().is_empty(),
+                    "Empty host name in {}",
+                    self.catalog.display()
+                );
+                ensure!(
+                    seen.insert(config.name.to_ascii_lowercase()),
+                    "Duplicate host: {}",
+                    config.name
+                );
+                for (key, value) in [
+                    ("ssh", &config.ssh),
+                    ("os", &config.os),
+                    ("arch", &config.arch),
+                ] {
+                    if original.get(key).is_none() {
+                        original[key] = Value::String(value.clone());
+                    }
+                }
+                Ok(Machine { config, original })
+            })
+            .collect()
+    }
+
+    pub async fn start(&self, query: Query) -> Result<Poll> {
+        let monitor = self.clone();
+        let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let workers = monitor.hosts()?;
+            let source = match monitor.remote {
+                Some(ssh) => Source::Remote(ssh),
+                None => Source::Demo(demo::Simulation::load(
+                    &monitor.catalog.with_file_name("simulation.json"),
+                )?),
+            };
+            Ok((workers, Arc::new(source)))
+        })
+        .await??;
+        let selected = select(workers, &query.names)?;
+        let mut tasks = JoinSet::new();
+        let query = Arc::new(query);
+        for (index, worker) in selected.into_iter().enumerate() {
+            let source = Arc::clone(&source);
+            let query = Arc::clone(&query);
+            tasks.spawn(async move {
+                let row = probe(&worker, &source, &query).await;
+                (index, row)
+            });
+        }
+        Ok(Poll { tasks })
+    }
+
+    pub async fn snapshot(&self, query: Query) -> Result<Vec<Reading>> {
+        self.start(query).await?.ordered().await
+    }
+}
+
+fn select(workers: Vec<Machine>, names: &[String]) -> Result<Vec<Machine>> {
+    if names.is_empty() {
+        return Ok(workers);
+    }
+    let mut order = Vec::new();
+    for token in names {
+        let Some(index) = workers.iter().position(|w| w.matches(token)) else {
+            let known = workers
+                .iter()
+                .map(|w| w.config.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("Unknown host: {token}. Known: {known}");
+        };
+        if !order.contains(&index) {
+            order.push(index);
+        }
+    }
+    let mut rows = workers.into_iter().map(Some).collect::<Vec<_>>();
+    Ok(order
+        .into_iter()
+        .filter_map(|index| rows[index].take())
+        .collect())
+}
+
+enum Source {
+    Demo(demo::Simulation),
+    Remote(transport::Ssh),
+}
+
+async fn probe(worker: &Machine, source: &Source, query: &Query) -> Reading {
+    let mut h = worker.initial();
+    if query
+        .deferred
+        .iter()
+        .any(|(name, ssh)| *name == h.name && *ssh == h.ssh)
+    {
+        h.transport = "deferred".into();
+        h.error = Some("Waiting to retry".into());
+        return Reading::new(h);
+    }
+    let start = Instant::now();
+    let result = match source {
+        Source::Demo(simulation) => {
+            h.transport = "simulation".into();
+            simulation.probe(&worker.config, query.history).await
+        }
+        Source::Remote(ssh) => {
+            h.transport = "ssh".into();
+            ssh.probe(&worker.config, query).await
+        }
+    };
+    h.probe_ms = start.elapsed().as_millis() as u64;
+    let data = match result {
+        Ok(data) => data,
+        Err(e) => {
+            h.error = Some(e.to_string());
+            return Reading::new(h);
+        }
+    };
+    let mut row = match parse::reading(h, worker, &data) {
+        Ok(row) => row,
+        Err(error) => {
+            let mut failed = worker.initial();
+            failed.transport = if matches!(source, Source::Demo(_)) {
+                "simulation"
+            } else {
+                "ssh"
+            }
+            .into();
+            failed.error = Some(format!("probe failed: {error}"));
+            return Reading::new(failed);
+        }
+    };
+    if query.include_rex
+        && let Source::Remote(ssh) = source
+        && let Some(alias) = &row.host.rex
+    {
+        row.host.rex_blocks = ssh.blocks(alias).await;
+    }
+    row
+}
+
+/// Dropping a poll aborts every pending worker, including its subprocess.
+pub struct Poll {
+    tasks: JoinSet<(usize, Reading)>,
+}
+
+impl Poll {
+    pub async fn next(&mut self) -> Result<Option<(usize, Reading)>> {
+        Ok(self.tasks.join_next().await.transpose()?)
+    }
+
+    pub async fn ordered(mut self) -> Result<Vec<Reading>> {
+        let mut rows = Vec::with_capacity(self.tasks.len());
+        while let Some(row) = self.next().await? {
+            rows.push(row);
+        }
+        rows.sort_unstable_by_key(|(index, _)| *index);
+        Ok(rows.into_iter().map(|(_, row)| row).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests;

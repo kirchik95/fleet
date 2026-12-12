@@ -1,0 +1,76 @@
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+echo "===META==="
+OS="$(uname -s)"
+echo "OS=$OS"
+echo "HOSTNAME=$(hostname -s)"
+echo "NOW=$(date +%s)"
+echo "CPU_SUM=$(LC_ALL=C ps -Ao pcpu= 2>/dev/null | awk '{s+=$1} END {printf "%.1f", s+0}')"
+if [ "$OS" = "Linux" ]; then
+  echo "CORES=$(nproc)"
+  echo "LOAD=$(cut -d' ' -f1-3 /proc/loadavg)"
+  awk '/^MemTotal:|^MemAvailable:/ {print $1, $2}' /proc/meminfo
+  df -kP / | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+else
+  echo "CORES=$(sysctl -n hw.ncpu)"
+  echo "LOAD=$(sysctl -n vm.loadavg | tr -d '{}')"
+  echo "MEMTOTAL=$(sysctl -n hw.memsize)"
+  vm_stat
+  if [ -d /System/Volumes/Data ]; then
+    df -kP /System/Volumes/Data | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+  else
+    df -kP / | tail -n 1 | awk '{print "DISK=" $2 " " $3 " " $4 " " $5}'
+  fi
+fi
+if [ -n "${AFF_DIR:-}" ]; then
+  case "$AFF_DIR" in "~/"*) AFF_DIR="$HOME/${AFF_DIR#"~/"}" ;; esac
+  if [ -d "$AFF_DIR" ]; then echo "AFFINITY=1"; fi
+fi
+
+echo "===JOBS==="
+JDIR="$HOME/.local/state/fleet/jobs"
+LDIR="$HOME/.local/state/fleet/exclusive.lock"
+PROBE_NOW="$(date +%s)"
+if [ -d "$LDIR" ]; then
+  LPID="$(cat "$LDIR/pid" 2>/dev/null || true)"
+  LPTS="$(cat "$LDIR/pending_ts" 2>/dev/null || true)"
+  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo "$LPID")"
+  elif [ -n "$LPTS" ] && [ $((PROBE_NOW - LPTS)) -lt 30 ]; then
+    echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo '{"pending":true}')"
+  fi
+fi
+START_CNT=0
+if [ -d "$JDIR" ]; then
+  for sf in "$JDIR"/*.starting; do
+    [ -f "$sf" ] || continue
+    BASE_SF="${sf%.starting}"
+    [ -f "${BASE_SF}.json" ] && continue
+    STS="$(cat "$sf" 2>/dev/null || echo 0)"
+    if [ $((PROBE_NOW - STS)) -lt 30 ]; then
+      START_CNT=$((START_CNT + 1))
+    fi
+  done
+  for f in "$JDIR"/*.json; do
+    [ -f "$f" ] || continue
+    JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+    if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+      printf 'JOB='
+      tr -d '\n' < "$f"
+      printf '\n'
+    fi
+  done
+fi
+echo "STARTING_COUNT=$START_CNT"
+
+echo "===HIST==="
+if [ "${HIST_N:-0}" -gt 0 ]; then
+  tail -n "$HIST_N" "$HOME/.local/state/fleet/history.jsonl" 2>/dev/null || true
+fi
+
+echo "===DOCKER==="
+if command -v docker >/dev/null 2>&1; then
+  docker ps --format '{{.Names}}|{{.Status}}|{{.RunningFor}}|{{.Image}}|{{.ID}}' --no-trunc 2>/dev/null || true
+fi
+
+echo "===PROCS==="
+ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null | sort -k2 -nr | head -n 35

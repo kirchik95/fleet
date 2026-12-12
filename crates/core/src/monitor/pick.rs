@@ -1,0 +1,136 @@
+use crate::{HostState, HostStatus};
+
+/// Used by both the GUI preview and the CLI. The caller still rechecks availability at launch.
+#[derive(Default, Debug)]
+pub struct Requirements {
+    pub needs: Vec<String>,
+    pub min_ram_gb: f64,
+    pub fast_single: bool,
+    pub exclusive: bool,
+}
+
+impl Requirements {
+    pub fn pick<'a>(
+        &self,
+        hosts: impl IntoIterator<Item = &'a HostStatus>,
+    ) -> Result<&'a HostStatus, String> {
+        let mut needs: Vec<_> = self
+            .needs
+            .iter()
+            .map(|n| n.trim().to_ascii_lowercase())
+            .filter(|n| !n.is_empty())
+            .collect();
+        needs.sort();
+        needs.dedup();
+        let mut best: Option<(f64, &HostStatus)> = None;
+        let mut rejected = Vec::new();
+        let mut all_blocked = true;
+        for host in hosts {
+            match self.score(host, &needs) {
+                Ok(score) if best.is_none_or(|(old, _)| score < old) => best = Some((score, host)),
+                Ok(_) => {}
+                Err(why) => {
+                    all_blocked &= why == "ssh blocked locally";
+                    rejected.push(format!("{}: {why}", host.name));
+                }
+            }
+        }
+        if let Some((_, host)) = best {
+            Ok(host)
+        } else if rejected.is_empty() {
+            Err("no available hosts".into())
+        } else if all_blocked {
+            Err("local sandbox blocks ssh, the workers are not offline: rerun this command with network access (sandbox escalation)".into())
+        } else {
+            Err(rejected.join("; "))
+        }
+    }
+
+    fn score(&self, h: &HostStatus, needs: &[String]) -> Result<f64, String> {
+        if !h.reachable {
+            return Err(if h
+                .error
+                .as_deref()
+                .is_some_and(|s| s.contains("sandbox blocked ssh transport"))
+            {
+                "ssh blocked locally"
+            } else {
+                "offline"
+            }
+            .into());
+        }
+        if h.state == HostState::Exclusive {
+            return Err("exclusive lock active".into());
+        }
+        let max = h.effective_max_jobs() as usize;
+        let active = h.occupied_slots();
+        if active >= max {
+            return Err(format!("slots full ({active}/{max})"));
+        }
+        if self.exclusive && active > 0 {
+            return Err(format!("{active} active job(s), cannot take --exclusive"));
+        }
+        if h.disk_free_gb < h.effective_min_free_disk_gb() {
+            return Err(format!(
+                "low disk {:?}G < {:?}G",
+                h.disk_free_gb, h.min_free_disk_gb
+            ));
+        }
+        let has = |cap: &str| h.capabilities.iter().any(|c| c.eq_ignore_ascii_case(cap));
+        let missing: Vec<_> = needs
+            .iter()
+            .filter(|n| !has(n))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("missing {}", missing.join(",")));
+        }
+        if self.min_ram_gb > 0.0 && h.ram_avail_gb < self.min_ram_gb {
+            return Err(format!(
+                "avail RAM {:?}G < {:?}G",
+                h.ram_avail_gb, self.min_ram_gb
+            ));
+        }
+        let state = match h.state {
+            HostState::Idle => 0.0,
+            HostState::Light => 2.0,
+            HostState::Busy => 10.0,
+            _ => 50.0,
+        };
+        let cores = h.cores.max(1) as f64;
+        let preference = if self.fast_single && has("fast-single-core") {
+            -1.5
+        } else if needs
+            .iter()
+            .any(|n| matches!(n.as_str(), "docker" | "heavy-ram"))
+            && (h.primary || has("heavy-ram"))
+        {
+            -2.5
+        } else if needs.is_empty() && h.primary {
+            -1.0
+        } else {
+            0.0
+        };
+        let affinity = if h.affinity { -3.0 } else { 0.0 };
+        Ok(state
+            + h.load1() / cores * 2.0
+            + active as f64 / max as f64 * 4.0
+            + h.sum_proc_cpu() / (cores * 25.0)
+            + preference
+            + affinity
+            + h.overflow_priority as f64 * 0.05)
+    }
+}
+
+pub fn selection_reason(host: &HostStatus) -> String {
+    format!(
+        "state={}, slots={}/{}, load={:.2}/{}c, avail_ram={:?}G, disk_free={:?}G",
+        host.state.as_str(),
+        host.occupied_slots(),
+        host.effective_max_jobs(),
+        host.load1(),
+        host.cores,
+        host.ram_avail_gb,
+        host.disk_free_gb
+    )
+}

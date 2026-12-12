@@ -104,44 +104,13 @@ pub fn pick_auto_host_preview_for(
     prefer_fast_single: bool,
     exclusive: bool,
 ) -> Option<&HostStatus> {
-    let mut best: Option<(f64, &HostStatus)> = None;
-    for h in hosts {
-        let max_jobs = h.effective_max_jobs() as usize;
-        if !h.reachable
-            || h.state == HostState::Exclusive
-            || h.occupied_slots() >= max_jobs
-            || (exclusive && h.occupied_slots() > 0)
-            || h.disk_free_gb < h.effective_min_free_disk_gb()
-        {
-            continue;
-        }
-        let cores = h.cores.max(1) as f64;
-        let load_ratio = h.load1() / cores;
-        let state_pen = match h.state {
-            HostState::Idle => 0.0,
-            HostState::Light => 2.0,
-            HostState::Busy => 10.0,
-            HostState::Exclusive | HostState::Offline => 50.0,
-        };
-        let job_pen = (h.occupied_slots() as f64 / max_jobs as f64) * 4.0;
-        let proc_pen = h.sum_proc_cpu() / (cores * 25.0);
-        let mut pref_pen = 0.0;
-        if prefer_fast_single
-            && h.capabilities
-                .iter()
-                .any(|c| c.eq_ignore_ascii_case("fast-single-core"))
-        {
-            pref_pen -= 1.5;
-        } else if h.primary {
-            pref_pen -= 1.0;
-        }
-        let prio_pen = h.overflow_priority as f64 * 0.05;
-        let score = state_pen + load_ratio * 2.0 + job_pen + proc_pen + pref_pen + prio_pen;
-        if best.is_none_or(|(b, _)| score < b) {
-            best = Some((score, h));
-        }
+    crate::monitor::Requirements {
+        fast_single: prefer_fast_single,
+        exclusive,
+        ..Default::default()
     }
-    best.map(|(_, h)| h)
+    .pick(hosts)
+    .ok()
 }
 
 #[cfg(test)]

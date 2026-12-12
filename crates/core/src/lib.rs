@@ -3,6 +3,7 @@ pub mod format;
 pub mod hosts_config;
 pub mod l10n;
 pub mod models;
+pub mod monitor;
 
 pub use cli::{FleetClient, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix};
 pub use format::{

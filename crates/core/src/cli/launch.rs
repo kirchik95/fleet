@@ -1,4 +1,4 @@
-use super::{FleetClient, PickResponse, RunTaskRequest, RunTaskResponse, SyncResponse};
+use super::{FleetClient, RunTaskRequest, RunTaskResponse, SyncResponse};
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
@@ -23,11 +23,11 @@ impl LaunchPlan {
         let target = local.filter(|_| !cwd.is_empty());
         let auto = req.host.trim() == "auto";
         let needs_pick = auto && target.is_some();
-        let host = if needs_pick {
-            resolved.unwrap_or(CHOSEN_HOST)
+        let host = resolved.unwrap_or(if needs_pick {
+            CHOSEN_HOST
         } else {
             req.host.trim()
-        };
+        });
         let pick = needs_pick.then(|| {
             let mut args = vec!["pick".into(), "--json".into()];
             if req.fast_single {
@@ -136,16 +136,20 @@ impl FleetClient {
         if req.cmd.trim().is_empty() {
             bail!("command is empty");
         }
+        // A demo launch uses the very same scoring as the preview. The simulator still
+        // checks its lock and capacity again when admitting the job.
         let mut plan = LaunchPlan::build(req, None);
-        if let Some(args) = &plan.pick {
-            let choice: PickResponse = self.request_json(args).await?;
-            if !choice.ok || choice.host.trim().is_empty() {
-                bail!(
-                    "fleet pick: {}",
-                    choice.error.as_deref().unwrap_or("missing host")
-                );
-            }
-            plan = LaunchPlan::build(req, Some(&choice.host));
+        if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {
+            let candidates = self.monitor.snapshot(Default::default()).await?;
+            let needs = crate::monitor::Requirements {
+                fast_single: req.fast_single,
+                exclusive: req.exclusive,
+                ..Default::default()
+            };
+            let host = needs
+                .pick(candidates.iter().map(|r| &r.host))
+                .map_err(|why| anyhow::anyhow!("fleet pick: {why}"))?;
+            plan = LaunchPlan::build(req, Some(&host.name));
         }
         if let Some(args) = &plan.sync {
             let sync: SyncResponse = self.request_json(args).await?;

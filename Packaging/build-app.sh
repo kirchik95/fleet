@@ -4,46 +4,54 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-# FLEET_APP_BINARY: package a prebuilt binary (for example one built on a worker)
-# instead of compiling here.
+# The Rust pilot lives alongside the previous Next preview and the working Fleet.
 BINARY="${FLEET_APP_BINARY:-}"
 if [ -z "$BINARY" ]; then
-  cargo build --locked --release -p fleet-app
+  cargo build --locked --release -p fleet-app -p fleet-next-rs
   BINARY="${CARGO_TARGET_DIR:-$ROOT/target}/release/FleetNext"
 fi
-if [ ! -f "$BINARY" ]; then
-  echo "Fleet binary not found: $BINARY" >&2
-  exit 1
-fi
+NATIVE="${FLEET_NATIVE_BINARY:-$(dirname "$BINARY")/fleet-next-rs}"
+for file in "$BINARY" "$NATIVE"; do
+  if [ ! -x "$file" ]; then
+    echo "Missing Fleet Next executable: $file" >&2
+    exit 1
+  fi
+done
 
-# Stage before replacing an older *Next* build. Never touch dist/Fleet.app or global links.
 mkdir -p "$ROOT/dist"
 STAGE="$(mktemp -d "$ROOT/dist/.next.XXXXXX")"
-APP_DIR="$STAGE/Fleet Next.app"
+DEST="$ROOT/dist/rust"
+APP_DIR="$STAGE/new/Fleet Next.app"
+CLI="$STAGE/new/fleet-next-rs"
 RES="$APP_DIR/Contents/Resources"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RES/cli"
 
 cp "$BINARY" "$APP_DIR/Contents/MacOS/FleetNext"
+cp "$NATIVE" "$CLI"
 cp "$ROOT/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
 cp "$ROOT/Packaging/AppIcon.icns" "$RES/AppIcon.icns"
+# Task execution, logs and cleanup still use the private Python simulator.
 cp "$ROOT/cli/fleet" "$ROOT/cli/fleet-next" "$ROOT/cli/next-hosts.json" "$RES/cli/"
-chmod +x "$APP_DIR/Contents/MacOS/FleetNext" "$RES/cli/fleet-next"
+chmod +x "$CLI" "$APP_DIR/Contents/MacOS/FleetNext" "$RES/cli/fleet-next"
 chmod -x "$RES/cli/fleet"
 
 plutil -lint "$APP_DIR/Contents/Info.plist"
-codesign --force --sign - "$APP_DIR"
-codesign --verify --strict "$APP_DIR"
-DEST="$ROOT/dist/Fleet Next.app"
+for item in "$APP_DIR" "$CLI"; do
+  codesign --force --sign - "$item"
+  codesign --verify --strict "$item"
+done
+
+# Stage both executables before swapping a previous Rust pilot. Leave a local rollback copy.
 if [ -e "$DEST" ]; then
-  mv "$DEST" "$STAGE/previous.app"
+  mv "$DEST" "$STAGE/previous"
 fi
-if ! mv "$APP_DIR" "$DEST"; then
-  [ ! -e "$STAGE/previous.app" ] || mv "$STAGE/previous.app" "$DEST"
+if ! mv "$STAGE/new" "$DEST"; then
+  [ ! -e "$STAGE/previous" ] || mv "$STAGE/previous" "$DEST"
   exit 1
 fi
-if [ -d "$STAGE/previous.app" ]; then
-  echo "Previous Next bundle saved at $STAGE/previous.app"
+if [ -d "$STAGE/previous" ]; then
+  echo "Previous Rust build saved at $STAGE/previous"
 else
   rmdir "$STAGE"
 fi
-echo "Built $DEST"
+echo "Built $DEST/Fleet Next.app and $DEST/fleet-next-rs"

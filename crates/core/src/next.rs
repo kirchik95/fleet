@@ -28,25 +28,32 @@ pub(crate) fn next_cli() -> PathBuf {
 }
 
 pub fn initialize_next() -> Result<()> {
-    let dir = next_config_dir();
-    ensure!(dir.is_absolute(), "Fleet Next requires an absolute HOME");
     ensure!(next_cli().is_file(), "Fleet Next simulator is missing");
+    ensure_catalog(&next_config_dir())
+}
+
+pub(crate) fn ensure_catalog(dir: &Path) -> Result<()> {
+    ensure!(dir.is_absolute(), "Fleet Next requires an absolute HOME");
     ensure!(!dir.is_symlink(), "Refusing a linked simulator directory");
-    let mut builder = fs::DirBuilder::new();
-    let mut options = fs::OpenOptions::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        builder.mode(0o700);
-        options.mode(0o600);
-    }
-    builder.recursive(true).create(&dir)?;
     let path = dir.join("hosts.json");
     ensure!(!path.is_symlink(), "Refusing a linked simulator catalog");
-    match options.create_new(true).write(true).open(&path) {
-        Ok(mut file) => file.write_all(include_bytes!("../../../cli/next-hosts.json"))?,
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e).context("Create Fleet Next catalog"),
+    if path.is_file() {
+        return Ok(());
+    }
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(dir)?;
+    // The app and independent CLI processes can open a fresh demo at the same time.
+    let mut seed = tempfile::NamedTempFile::new_in(dir)?;
+    seed.write_all(include_bytes!("../../../cli/next-hosts.json"))?;
+    if let Err(e) = seed.persist_noclobber(&path)
+        && (e.error.kind() != ErrorKind::AlreadyExists || path.is_symlink() || !path.is_file())
+    {
+        return Err(e.error).context("Create Fleet Next catalog");
     }
     Ok(())
 }

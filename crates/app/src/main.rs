@@ -7,7 +7,7 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Exercise the bundled driver and the same stream as the dashboard without opening a window.
+/// Exercise the dashboard's native status stream without opening a window.
 fn check_next() -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -29,7 +29,7 @@ fn check_next() -> anyhow::Result<()> {
         };
         let (elapsed, count) = tokio::try_join!(client.stream_status(true, &[], tx), read)?;
         client.fetch_mutagen_issues().await?;
-        println!("Fleet Next: {count} simulated hosts in {elapsed} ms");
+        println!("Fleet Next (Rust): {count} simulated hosts in {elapsed} ms");
         Ok(())
     })
 }

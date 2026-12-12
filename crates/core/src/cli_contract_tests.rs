@@ -63,7 +63,11 @@ fn fake_ssh_script() -> String {
         .expect("FAKE_SSH in test_fleet.py")
         + "FAKE_SSH = r\"\"\"".len();
     let len = src[start..].find("\"\"\"").expect("end of FAKE_SSH");
-    let script = &src[start..start + len];
+    let script = src[start..start + len].replace(
+        "#!/bin/sh",
+        r#"#!/bin/sh
+export FLEET_FAKE_ROOT="$(dirname "$0")/workers""#,
+    );
     let exec = r#"exec /bin/sh -c "$*""#;
     assert!(
         script.contains(exec),
@@ -131,6 +135,7 @@ impl FakeFleet {
         let path = std::env::var("PATH").unwrap_or_default();
         let s = |p: PathBuf| p.to_string_lossy().into_owned();
         let client = FleetClient {
+            monitor: Monitor::read_only(root.join("hosts.json"), root.join("fake-ssh"), None),
             fleet_bin: repo_root().join("cli/fleet"),
             enriched_path: format!("{}:{path}", s(root.join("bin"))),
             extra_env: vec![
@@ -293,7 +298,17 @@ async fn status_output_matches_rust_types() {
         .await
         .expect("run_task through the app code");
 
-    let cli = fleet.raw_json(status_args(false)).await;
+    let cli = fleet
+        .raw_json([
+            "status",
+            "--json",
+            "--timeout",
+            "6",
+            "--history",
+            "12",
+            "--rex",
+        ])
+        .await;
     let w1 = host_index(&cli, "w1");
     let w2 = host_index(&cli, "w2");
     for pointer in [
@@ -356,6 +371,7 @@ async fn clean_audit_output_matches_rust_types() {
 async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
     let fleet = FakeFleet::new();
     let mut client = FleetClient::discover();
+    client.monitor = Monitor::demo_at(fleet.root.join(".config/fleet-next"));
     client.extra_env = vec![("HOME".into(), fleet.root.to_string_lossy().into_owned())];
     let snap = client.fetch_status().await.unwrap();
     assert!(snap.response.ok);
@@ -434,4 +450,22 @@ async fn run_pick_sync_and_kill_match_rust_types() {
         .kill_job(&started.host, &started.job_id)
         .await
         .expect("kill_job");
+}
+
+#[tokio::test]
+async fn dashboard_updates_without_any_python_executable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = FleetClient::discover();
+    client.monitor = Monitor::demo_at(dir.path().to_path_buf());
+    client.fleet_bin = dir.path().join("no-python");
+    client.enriched_path.clear();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    client.stream_status(true, &[], tx).await.unwrap();
+    let mut names = BTreeSet::new();
+    while let Some((_, row)) = rx.recv().await {
+        assert_eq!(row.transport, "simulation");
+        names.insert(row.name);
+    }
+    assert_eq!(names.len(), 3);
+    assert!(client.fetch_mutagen_issues().await.unwrap().is_empty());
 }

@@ -36,7 +36,7 @@ pub struct HostConfig {
     pub aliases: Vec<String>,
     #[serde(default)]
     pub ssh: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "optional_alias")]
     pub rex: String,
     #[serde(default)]
     pub os: String,
@@ -67,6 +67,11 @@ pub struct HostConfig {
     /// Preserves custom keys that may already exist in `hosts.json`.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+// A catalog can explicitly disable Rex with null. Preserve it in the source JSON.
+fn optional_alias<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
 impl Default for HostConfig {
@@ -124,7 +129,7 @@ pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
 
 // Keep the original JSON for edits. Defaults such as busy_cpu_pct can depend on worker hardware.
 // Writing all deserialized defaults back would silently change unrelated hosts.
-fn read_catalog(path: &Path) -> Result<(Vec<serde_json::Value>, Vec<HostConfig>)> {
+pub(crate) fn read_catalog(path: &Path) -> Result<(Vec<serde_json::Value>, Vec<HostConfig>)> {
     reject_linked_catalog(path)?;
     let text = match fs::read_to_string(path) {
         Ok(text) => text,

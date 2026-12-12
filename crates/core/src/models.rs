@@ -12,6 +12,16 @@ pub enum HostState {
 }
 
 impl HostState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Light => "light",
+            Self::Busy => "busy",
+            Self::Exclusive => "exclusive",
+            Self::Offline => "offline",
+        }
+    }
+
     pub fn short_badge(&self) -> &'static str {
         match self {
             HostState::Idle => "IDLE",
@@ -131,6 +141,8 @@ pub struct HostStatus {
     /// A slot is already occupied while the worker starts the job.
     #[serde(default)]
     pub starting_jobs: u32,
+    #[serde(default)]
+    pub affinity: bool,
     /// Recently finished jobs; filled when status is requested with `--history N`.
     #[serde(default)]
     pub history: Vec<HistoryJob>,
@@ -338,7 +350,7 @@ pub struct FleetJob {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DockerContainer {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub name: String,
