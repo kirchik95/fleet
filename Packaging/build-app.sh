@@ -3,21 +3,33 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+usage() { echo "Usage: $0 [--release|--live]" >&2; exit 2; }
+[ "$#" -le 1 ] || usage
 
-# A release never replaces either the installed app or the previous Next preview.
+# Keep the preview and the real dashboard separate, including their bundle IDs.
+NAME="Fleet Next"
+EXECUTABLE=FleetNext
+STANDALONE=fleet-next-rs
+PRIVATE=fleet-next
 case "${1:-}" in
   "") DEST="$ROOT/dist/native" ;;
   --release) DEST="$ROOT/dist/release" ;;
-  *) echo "Usage: $0 [--release]" >&2; exit 2 ;;
+  --live)
+    DEST="$ROOT/dist/compat"
+    NAME="Fleet Next Live"
+    EXECUTABLE=FleetLive
+    STANDALONE=fleet
+    PRIVATE=fleet
+    ;;
+  *) usage ;;
 esac
-if [ "$#" -gt 1 ]; then echo "Usage: $0 [--release]" >&2; exit 2; fi
 
 BINARY="${FLEET_APP_BINARY:-}"
 if [ -z "$BINARY" ]; then
   cargo build --locked --release -p fleet-app -p fleet-next-rs
-  BINARY="${CARGO_TARGET_DIR:-$ROOT/target}/release/FleetNext"
+  BINARY="${CARGO_TARGET_DIR:-$ROOT/target}/release/$EXECUTABLE"
 fi
-NATIVE="${FLEET_NATIVE_BINARY:-$(dirname "$BINARY")/fleet-next-rs}"
+NATIVE="${FLEET_NATIVE_BINARY:-$(dirname "$BINARY")/$STANDALONE}"
 for file in "$BINARY" "$NATIVE"; do
   if [ ! -x "$file" ]; then
     echo "Missing Fleet Next executable: $file" >&2
@@ -27,41 +39,56 @@ done
 
 mkdir -p "$ROOT/dist"
 STAGE="$(mktemp -d "$ROOT/dist/.next.XXXXXX")"
-APP_DIR="$STAGE/new/Fleet Next.app"
-CLI="$STAGE/new/fleet-next-rs"
+APP_DIR="$STAGE/new/$NAME.app"
+PLIST="$APP_DIR/Contents/Info.plist"
+MAC="$APP_DIR/Contents/MacOS/$EXECUTABLE"
+CLI="$STAGE/new/$STANDALONE"
 RES="$APP_DIR/Contents/Resources"
+BUNDLED="$RES/cli/$PRIVATE"
 mkdir -p "$APP_DIR/Contents/MacOS" "$RES/cli"
 
-cp "$BINARY" "$APP_DIR/Contents/MacOS/FleetNext"
+cp "$BINARY" "$MAC"
 cp "$NATIVE" "$CLI"
-cp "$ROOT/Packaging/Info.plist" "$APP_DIR/Contents/Info.plist"
+cp "$NATIVE" "$BUNDLED"
+cp "$ROOT/Packaging/Info.plist" "$PLIST"
 cp "$ROOT/Packaging/AppIcon.icns" "$RES/AppIcon.icns"
-# The private CLI refuses real transports, even with explicit options.
-cp "$NATIVE" "$RES/cli/fleet-next"
-chmod +x "$CLI" "$APP_DIR/Contents/MacOS/FleetNext" "$RES/cli/fleet-next"
-
-plutil -lint "$APP_DIR/Contents/Info.plist"
-for item in "$RES/cli/fleet-next" "$CLI" "$APP_DIR"; do
+if [ "$EXECUTABLE" = FleetLive ]; then
+  plutil -replace CFBundleDisplayName -string "$NAME" "$PLIST"
+  plutil -replace CFBundleName -string "$NAME" "$PLIST"
+  plutil -replace CFBundleExecutable -string "$EXECUTABLE" "$PLIST"
+  plutil -replace CFBundleIdentifier -string io.github.kirchik95.fleet.next.live "$PLIST"
+fi
+chmod +x "$CLI" "$MAC" "$BUNDLED"
+plutil -lint "$PLIST"
+for item in "$BUNDLED" "$CLI" "$APP_DIR"; do
   codesign --force --sign - "$item"
   codesign --verify --strict "$item"
 done
 codesign --verify --deep --strict "$APP_DIR"
 
-# Exercise the exact signed files before publishing. Use a disposable HOME and
-# no external tools, so an installed Fleet or Python cannot mask missing resources.
-mkdir -p "$STAGE/home"
-HOME="$STAGE/home" PATH=/nonexistent "$APP_DIR/Contents/MacOS/FleetNext" --check-next
-HOME="$STAGE/home" PATH=/nonexistent "$CLI" hosts --json >/dev/null
-HOME="$STAGE/home" PATH=/nonexistent "$RES/cli/fleet-next" hosts --json >/dev/null
-if HOME="$STAGE/home" PATH=/nonexistent "$RES/cli/fleet-next" \
-    --config "$STAGE/home/.config/fleet-next/hosts.json" hosts --json >/dev/null 2>&1; then
-  echo "Packaged simulator unexpectedly accepted an external catalog" >&2
-  exit 1
+# Verify the signed files with an isolated home before publishing either profile.
+if [ "$EXECUTABLE" = FleetLive ]; then
+  bash "$ROOT/Packaging/check-live.sh" "$STAGE/new"
+else
+  mkdir -p "$STAGE/home"
+  preview() { env -i HOME="$STAGE/home" PATH=/nonexistent "$@"; }
+  preview "$MAC" --check-next
+  preview "$CLI" hosts --json >/dev/null
+  preview "$BUNDLED" hosts --json >/dev/null
+  if preview "$BUNDLED" --config "$STAGE/home/.config/fleet-next/hosts.json" hosts --json >/dev/null 2>&1; then
+    echo "Packaged simulator unexpectedly accepted an external catalog" >&2
+    exit 1
+  fi
+  rm -f "$STAGE/home/.config/fleet-next/hosts.json"
+  rmdir "$STAGE/home/.config/fleet-next" "$STAGE/home/.config" "$STAGE/home"
 fi
-rm -f "$STAGE/home/.config/fleet-next/hosts.json"
-rmdir "$STAGE/home/.config/fleet-next" "$STAGE/home/.config" "$STAGE/home"
+(
+  cd "$STAGE/new"
+  shasum -a 256 "$STANDALONE" "$NAME.app/Contents/MacOS/$EXECUTABLE" \
+    "$NAME.app/Contents/Resources/cli/$PRIVATE" > SHA256SUMS
+)
 
-# Stage both executables before swapping a previous Rust pilot. Leave a local rollback copy.
+# A local rollback copy protects the previous version of this profile.
 if [ -e "$DEST" ]; then
   mv "$DEST" "$STAGE/previous"
 fi
@@ -74,4 +101,4 @@ if [ -d "$STAGE/previous" ]; then
 else
   rmdir "$STAGE"
 fi
-echo "Built $DEST/Fleet Next.app and $DEST/fleet-next-rs"
+echo "Built $DEST/$NAME.app and $DEST/$STANDALONE"
