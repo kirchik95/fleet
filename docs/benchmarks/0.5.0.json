@@ -1,0 +1,211 @@
+{
+  "versions": ["0.4.0","0.5.0"],
+  "localTransport": {
+    "linux": {
+      "baseline": {
+        "agent_rss_kib": 3580,
+        "agent_version": "0.4.0",
+        "daemon_rss_kib": 7316,
+        "jobs": {"client_cpu_ms":3083.168,"p50_us":75546,"p95_us":97334,"payload_bytes":444073,"ssh_calls":35},
+        "logs": {"client_cpu_ms":647.494,"p50_us":19499,"p95_us":19950,"payload_bytes":5635,"ssh_calls":35},
+        "pull": {"client_cpu_ms":719.077,"p50_us":19501,"p95_us":19961,"payload_bytes":64120,"ssh_calls":35},
+        "relay_rss_kib": 3540,
+        "rpc_requests": null,
+        "run": {"client_cpu_ms":3665.182,"p50_us":154166,"p95_us":221430,"payload_bytes":782868,"ssh_calls":70},
+        "runs": 35,
+        "status": {"client_cpu_ms":155.712,"p50_us":4765,"p95_us":5653,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.4.0",
+        "wait": {"client_cpu_ms":1298.78,"p50_us":41771,"p95_us":49261,"payload_bytes":124040,"ssh_calls":35}
+      },
+      "candidate": {
+        "agent_rss_kib": 3792,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 7136,
+        "jobs": {"client_cpu_ms":223.862,"p50_us":7769,"p95_us":7956,"payload_bytes":17834,"ssh_calls":0},
+        "logs": {"client_cpu_ms":199.627,"p50_us":6800,"p95_us":7022,"payload_bytes":8435,"ssh_calls":0},
+        "pull": {"client_cpu_ms":205.954,"p50_us":6993,"p95_us":7265,"payload_bytes":7980,"ssh_calls":0},
+        "relay_rss_kib": 3808,
+        "rpc_requests": 180,
+        "run": {"client_cpu_ms":2431.602,"p50_us":137827,"p95_us":248558,"payload_bytes":194784,"ssh_calls":35},
+        "runs": 35,
+        "status": {"client_cpu_ms":212.182,"p50_us":7433,"p95_us":7673,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":201.163,"p50_us":6932,"p95_us":7159,"payload_bytes":17028,"ssh_calls":0}
+      },
+      "old-cli": {
+        "agent_rss_kib": 3568,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 7024,
+        "jobs": {"client_cpu_ms":247.28,"p50_us":68171,"p95_us":73236,"payload_bytes":38074,"ssh_calls":3},
+        "logs": {"client_cpu_ms":22.88,"p50_us":7245,"p95_us":7361,"payload_bytes":483,"ssh_calls":3},
+        "pull": {"client_cpu_ms":14.398,"p50_us":4608,"p95_us":4968,"payload_bytes":5496,"ssh_calls":3},
+        "relay_rss_kib": 3668,
+        "rpc_requests": null,
+        "run": {"client_cpu_ms":333.778,"p50_us":149115,"p95_us":199419,"payload_bytes":61529,"ssh_calls":6},
+        "runs": 3,
+        "status": {"client_cpu_ms":18.366,"p50_us":6556,"p95_us":7366,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.4.0",
+        "wait": {"client_cpu_ms":58.56,"p50_us":19238,"p95_us":19997,"payload_bytes":10632,"ssh_calls":3}
+      },
+      "old-agent": {
+        "agent_rss_kib": 3504,
+        "agent_version": "0.4.0",
+        "daemon_rss_kib": 7052,
+        "jobs": {"client_cpu_ms":223.948,"p50_us":53784,"p95_us":77342,"payload_bytes":38469,"ssh_calls":3},
+        "logs": {"client_cpu_ms":25.226,"p50_us":8141,"p95_us":8237,"payload_bytes":483,"ssh_calls":3},
+        "pull": {"client_cpu_ms":13.547,"p50_us":4430,"p95_us":4508,"payload_bytes":5496,"ssh_calls":3},
+        "relay_rss_kib": 3540,
+        "rpc_requests": 0,
+        "run": {"client_cpu_ms":109.358,"p50_us":85663,"p95_us":86847,"payload_bytes":51840,"ssh_calls":6},
+        "runs": 3,
+        "status": {"client_cpu_ms":30.273,"p50_us":11830,"p95_us":11985,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":52.228,"p50_us":18102,"p95_us":20259,"payload_bytes":10632,"ssh_calls":3}
+      },
+      "stress": {
+        "agent_rss_kib": 3772,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 7108,
+        "jobs": {"client_cpu_ms":599.096,"p50_us":7594,"p95_us":7855,"payload_bytes":50988,"ssh_calls":0},
+        "logs": {"client_cpu_ms":308.134,"p50_us":2007,"p95_us":6913,"payload_bytes":24300,"ssh_calls":0},
+        "pull": {"client_cpu_ms":111.703,"p50_us":1413,"p95_us":1581,"payload_bytes":22800,"ssh_calls":0},
+        "relay_rss_kib": 3900,
+        "rpc_requests": 505,
+        "run": {"client_cpu_ms":6775.357,"p50_us":139734,"p95_us":247683,"payload_bytes":605765,"ssh_calls":100},
+        "runs": 100,
+        "status": {"client_cpu_ms":403.965,"p50_us":3364,"p95_us":9010,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":107.029,"p50_us":1423,"p95_us":1564,"payload_bytes":48800,"ssh_calls":0}
+      }
+    },
+    "macos": {
+      "baseline": {
+        "agent_rss_kib": 2912,
+        "agent_version": "0.4.0",
+        "daemon_rss_kib": 10160,
+        "jobs": {"client_cpu_ms":2462.321,"p50_us":73310,"p95_us":74714,"payload_bytes":644204,"ssh_calls":35},
+        "logs": {"client_cpu_ms":253.583,"p50_us":9775,"p95_us":9946,"payload_bytes":5635,"ssh_calls":35},
+        "pull": {"client_cpu_ms":274.801,"p50_us":10625,"p95_us":11272,"payload_bytes":64120,"ssh_calls":35},
+        "relay_rss_kib": 2464,
+        "rpc_requests": null,
+        "run": {"client_cpu_ms":1750.637,"p50_us":123948,"p95_us":127613,"payload_bytes":777366,"ssh_calls":70},
+        "runs": 35,
+        "status": {"client_cpu_ms":110.971,"p50_us":3997,"p95_us":4311,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.4.0",
+        "wait": {"client_cpu_ms":424.935,"p50_us":16700,"p95_us":17468,"payload_bytes":124040,"ssh_calls":35}
+      },
+      "candidate": {
+        "agent_rss_kib": 3008,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 10192,
+        "jobs": {"client_cpu_ms":80.739,"p50_us":3190,"p95_us":3546,"payload_bytes":17834,"ssh_calls":0},
+        "logs": {"client_cpu_ms":77.665,"p50_us":3086,"p95_us":3195,"payload_bytes":8435,"ssh_calls":0},
+        "pull": {"client_cpu_ms":78.204,"p50_us":3091,"p95_us":3205,"payload_bytes":7980,"ssh_calls":0},
+        "relay_rss_kib": 3104,
+        "rpc_requests": 180,
+        "run": {"client_cpu_ms":1232.578,"p50_us":90415,"p95_us":123726,"payload_bytes":179539,"ssh_calls":35},
+        "runs": 35,
+        "status": {"client_cpu_ms":109.442,"p50_us":3991,"p95_us":4104,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":78.265,"p50_us":3109,"p95_us":3411,"payload_bytes":17028,"ssh_calls":0}
+      },
+      "old-cli": {
+        "agent_rss_kib": 2768,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 9728,
+        "jobs": {"client_cpu_ms":213.216,"p50_us":73887,"p95_us":73917,"payload_bytes":55217,"ssh_calls":3},
+        "logs": {"client_cpu_ms":21.988,"p50_us":9861,"p95_us":9924,"payload_bytes":483,"ssh_calls":3},
+        "pull": {"client_cpu_ms":23.949,"p50_us":10695,"p95_us":11047,"payload_bytes":5496,"ssh_calls":3},
+        "relay_rss_kib": 2544,
+        "rpc_requests": null,
+        "run": {"client_cpu_ms":151.925,"p50_us":121691,"p95_us":127973,"payload_bytes":68235,"ssh_calls":6},
+        "runs": 3,
+        "status": {"client_cpu_ms":9.289,"p50_us":3959,"p95_us":3974,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.4.0",
+        "wait": {"client_cpu_ms":36.255,"p50_us":16635,"p95_us":16913,"payload_bytes":10632,"ssh_calls":3}
+      },
+      "old-agent": {
+        "agent_rss_kib": 2672,
+        "agent_version": "0.4.0",
+        "daemon_rss_kib": 10080,
+        "jobs": {"client_cpu_ms":207.735,"p50_us":73630,"p95_us":74320,"payload_bytes":57365,"ssh_calls":3},
+        "logs": {"client_cpu_ms":22.641,"p50_us":10128,"p95_us":10152,"payload_bytes":483,"ssh_calls":3},
+        "pull": {"client_cpu_ms":23.83,"p50_us":10781,"p95_us":10841,"payload_bytes":5496,"ssh_calls":3},
+        "relay_rss_kib": 2464,
+        "rpc_requests": 0,
+        "run": {"client_cpu_ms":150.368,"p50_us":123935,"p95_us":124502,"payload_bytes":67817,"ssh_calls":6},
+        "runs": 3,
+        "status": {"client_cpu_ms":9.582,"p50_us":3992,"p95_us":4232,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":36.979,"p50_us":16792,"p95_us":16852,"payload_bytes":10632,"ssh_calls":3}
+      },
+      "stress": {
+        "agent_rss_kib": 3216,
+        "agent_version": "0.5.0",
+        "daemon_rss_kib": 10464,
+        "jobs": {"client_cpu_ms":228.409,"p50_us":3172,"p95_us":3275,"payload_bytes":50988,"ssh_calls":0},
+        "logs": {"client_cpu_ms":220.226,"p50_us":3054,"p95_us":3179,"payload_bytes":24300,"ssh_calls":0},
+        "pull": {"client_cpu_ms":225.127,"p50_us":3127,"p95_us":3226,"payload_bytes":22800,"ssh_calls":0},
+        "relay_rss_kib": 3136,
+        "rpc_requests": 505,
+        "run": {"client_cpu_ms":3510.301,"p50_us":92475,"p95_us":120213,"payload_bytes":519485,"ssh_calls":100},
+        "runs": 100,
+        "status": {"client_cpu_ms":314.775,"p50_us":3991,"p95_us":4139,"payload_bytes":0,"ssh_calls":0},
+        "version": "0.5.0",
+        "wait": {"client_cpu_ms":222.509,"p50_us":3101,"p95_us":3272,"payload_bytes":48800,"ssh_calls":0}
+      }
+    }
+  },
+  "ssh": {
+    "sequentialPilot": {
+      "old": {
+        "version": "0.4.0",
+        "repeats": 7,
+        "status": {"p50":5.93,"ssh_calls":0,"ms":[9.08,6.83,6.25,5.93,5.27,4.71,4.38]},
+        "jobs": {"p50":136.63,"ssh_calls":7,"ms":[113.11,160.72,136.63,107.4,103.45,176.83,182.54]},
+        "logs": {"p50":30.07,"ssh_calls":7,"ms":[29.87,30.07,40.38,42.6,37.3,26.38,27.95]},
+        "wait": {"p50":71.3,"ssh_calls":7,"ms":[53.79,34.96,71.3,72.95,36.58,78.15,71.45]},
+        "pull": {"p50":35.7,"ssh_calls":7,"ms":[35.7,46.72,46.93,45.36,27.75,28.45,27.93]},
+        "run": {"p50":101.03,"ssh_calls":14,"ms":[115.71,192.98,101.03,91.12,89.95,84.3,206.31]}
+      },
+      "new": {
+        "version": "0.5.0",
+        "repeats": 7,
+        "status": {"p50":5.41,"ssh_calls":0,"ms":[8.62,6.8,6.85,5.41,4.97,4.97,4.46]},
+        "jobs": {"p50":6.9,"ssh_calls":0,"ms":[7.12,7.35,6.83,6.92,6.84,6.88,6.9]},
+        "logs": {"p50":6.9,"ssh_calls":0,"ms":[6.9,6.9,6.97,6.83,6.93,6.81,6.88]},
+        "wait": {"p50":7.66,"ssh_calls":0,"ms":[7.16,7.97,7.41,7.98,7.54,7.66,8.37]},
+        "pull": {"p50":7.28,"ssh_calls":0,"ms":[8.7,7.16,7.21,7.28,7.22,7.38,7.47]},
+        "run": {"p50":164.56,"ssh_calls":7,"ms":[98.99,123.99,193.55,164.56,265.87,168.09,158.07]},
+        "rx_bytes": 55703,
+        "tx_bytes": 3500,
+        "rpc_requests": 40
+      }
+    },
+    "alternatingPairs": {
+      "old": {
+        "version": "0.4.0",
+        "repeats": 31,
+        "status": {"ms":[7.39,5.35,4.9,4.24,4.24,3.67,3.47,3.53,3.34,3.29,3.27,4.53,4.38,3.64,3.67,3.49,3.35,3.51,3.42,3.55,3.34,3.43,3.4,3.42,3.4,3.38,3.33,3.46,3.35,3.36,3.29],"ssh_calls":0,"p50":3.46,"p95":5.35},
+        "jobs": {"ms":[583.33,583.61,618.28,605.35,526.89,534.79,518.22,652.72,617.91,541.9,566.42,517.76,652.37,456.82,482.21,505.85,530.2,550.76,513.11,513.82,567.86,492.07,598.38,640.69,483.83,638.7,600.23,501.53,606.97,550.45,588.85],"ssh_calls":31,"p50":550.76,"p95":652.37},
+        "logs": {"ms":[422.71,416.78,412.28,509.95,489.99,499.54,508.48,488.1,457.5,474.39,492.6,455.74,467.25,422.43,470.77,489.72,524.86,470.67,473.12,499.92,503.64,422.22,461.62,468.87,595.06,491.56,446.26,471.23,523.33,489.15,489.43],"ssh_calls":31,"p50":474.39,"p95":524.86},
+        "wait": {"ms":[479.83,473.35,466.83,464.72,525.23,490.07,578.61,576.24,585.56,431.62,485.26,493.75,432.11,482.96,556.77,512.13,484.89,546.87,581.31,507.15,461.58,453.02,514.98,486.31,457.93,506.78,651.73,541.01,460.05,514.42,468.13],"ssh_calls":31,"p50":490.07,"p95":585.56},
+        "pull": {"ms":[512.5,516.4,517.18,463.1,478.7,473.3,464.11,460.03,528.74,493.88,474.39,494.72,463.52,478.36,539.89,464.62,470.48,525.84,532.51,655.17,491.35,680.6,524.06,454.38,444.68,478.88,459.43,410.5,478.81,434.54,488.98],"ssh_calls":31,"p50":478.81,"p95":655.17},
+        "run": {"ms":[943.48,1011.52,1059,971.72,956.48,936.24,877.54,989.49,1014.78,1286.34,949.7,944.28,956.63,880.78,976.06,1007.94,1047.01,1089.26,953.69,1004.83,1059.25,1025.98,996.98,1161.08,1145.71,949.71,1113.39,902.19,975.15,911.94,970.08],"ssh_calls":62,"p50":976.06,"p95":1161.08}
+      },
+      "new": {
+        "version": "0.5.0",
+        "repeats": 31,
+        "status": {"ms":[6.64,5.78,4.55,4.35,3.82,3.63,3.37,3.45,3.39,3.39,3.48,3.95,4.14,3.75,3.85,3.58,3.52,3.58,3.46,3.5,3.34,3.38,3.4,3.35,3.39,3.25,3.33,3.35,3.38,3.41,3.44],"ssh_calls":0,"p50":3.46,"p95":5.78},
+        "jobs": {"ms":[13.87,10.36,18.95,11.62,9.51,9.62,6.94,6.02,21.16,15.93,14.29,7.79,7.22,6.09,12.05,7.89,13.17,8.53,10.01,8.87,15.93,10.95,21.04,11.97,7.16,6.69,12.17,7.03,21.28,15.19,18.32],"ssh_calls":0,"p50":10.95,"p95":21.16},
+        "logs": {"ms":[11.98,6.07,15.67,9.55,11.77,7.47,7.13,6.9,9.47,7.72,8.72,7.63,6.61,5.75,13.24,7.09,12.1,8.18,9.72,7.08,7.17,7.38,8.33,7.14,12.54,10.49,11.72,7.87,9.88,8.71,9.17],"ssh_calls":0,"p50":8.33,"p95":13.24},
+        "wait": {"ms":[10.36,8.66,8.15,6.83,8.97,7.53,16.83,10.2,13.75,9.18,9.56,7.92,16.85,7.18,12.8,8.79,12.85,7.97,14.4,6.67,8.35,7.65,13.62,9.18,9.41,7.13,22.57,14.15,7.98,6.55,7.62],"ssh_calls":0,"p50":8.97,"p95":16.85},
+        "pull": {"ms":[9.41,8.92,9.47,7.54,8.18,6.98,8.49,7.26,10.97,9.19,7.89,7.73,13,8.96,10.35,10.02,11.65,6.57,9.67,7.52,10.27,9.25,11.84,7.17,8.14,7.85,12.98,6.87,9.34,8.41,8.14],"ssh_calls":0,"p50":8.92,"p95":12.98},
+        "run": {"ms":[508.79,614.45,676.3,653.25,520.62,579.02,618.93,534.31,590.61,606.55,584.9,551.32,507.32,637.14,587.56,555.23,587.98,693.53,594.07,590.17,629.84,683.61,584.8,624.7,550.12,635.26,637.46,619.86,522.47,607.49,656.97],"ssh_calls":31,"p50":594.07,"p95":683.61},
+        "rx_bytes": 686029,
+        "tx_bytes": 14108,
+        "rpc_requests": 160
+      }
+    }
+  }
+}

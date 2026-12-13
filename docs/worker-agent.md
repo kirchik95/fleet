@@ -2,14 +2,14 @@
 
 [Русский](worker-agent.ru.md) · [Monitoring](monitoring.md) · [Jobs and files](operations.md)
 
-Fleet 0.4.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
+Fleet 0.5.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
 
 ```text
-fleet status / Fleet Next Live
+fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
          |
     fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
 
-fleet run ---------- SSH ---> runner.sh ---> fleet-agent supervise / artifacts
+fleet run ---------- SSH ---> stage 1 or sh -s ---> runner.sh ---> supervise / artifacts
 ```
 
 ## Install a matching binary
@@ -52,6 +52,8 @@ fleet daemon status --json
 Check `running` and `enabled` in the agent status. The local daemon reports `connected` and `agent_version` after the first reading. A retry can take up to 60 seconds. Check `fleet status builder --json` for `transport=daemon`. A missing or stale stream falls back to direct SSH for that worker.
 
 The monitor runs as the SSH user. It stores `enabled`, `v1.lock` and the private Unix socket `v1.sock` under `~/.local/state/fleet/agent/`. It opens no TCP port and registers no system service. It survives the SSH connection and pauses probes when the last subscriber disconnects. After a reboot, the first subscription starts an enabled monitor.
+
+The 0.5.0 daemon and agent negotiate read requests on the existing stream. Check `workers[].rpc` in `fleet daemon status --json`. A value of `false` is expected with an older agent. [Protocol and benchmark](agent-protocol.md)
 
 ## Upgrade or stop
 

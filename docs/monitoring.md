@@ -2,7 +2,7 @@
 
 [Back to Fleet](../README.md) · [Русский](monitoring.ru.md)
 
-Fleet can read worker status over a new SSH command on every refresh or share a long-lived observation stream. The second mode is optional. It covers the live app, `fleet top` and `fleet status`. It never schedules a job.
+Fleet can read worker status over a new SSH command on every refresh or share a long-lived observation stream. The second mode is optional. It serves the live app, `fleet top` and `fleet status`. With compatible agents the same connection also carries fresh job reads. It never schedules a job.
 
 ## Turn monitoring on or off
 
@@ -43,6 +43,12 @@ Use `fleet agent status HOST --json` to see the running version, process ID and 
 The full `fleet status --json` response has a `transport` field per host. A value of `daemon` means Fleet used a recent reading. A value of `ssh` means a direct probe. Use `--direct` to force a new reading. Requests for more than 12 history entries or a nondefault timeout also bypass the daemon. The compact response keeps its original fields.
 
 Automatic selection, slot admission, job control, log following, transfers and cleanup do not rely on cached readings. A worker with no agent can still run jobs. The simulator never connects to this socket.
+
+## Live job reads
+
+On 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
+
+`jobs`, `logs`, `wait` and manifest lookups use the relay on demand. A stream failure causes direct SSH fallback. The CLI sends a launch only over its own SSH invocation. [Protocol, limits and benchmarks](agent-protocol.md)
 
 ## Events
 

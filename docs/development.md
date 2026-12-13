@@ -1,6 +1,6 @@
 # Developing Fleet
 
-[README](../README.md) · [Repository instructions](../AGENTS.md) · [Monitoring internals](monitoring.md) · [Operator guide](operations.md)
+[README](../README.md) · [Repository instructions](../AGENTS.md) · [Monitoring internals](monitoring.md) · [Agent protocol and benchmarks](agent-protocol.md) · [Operator guide](operations.md)
 
 ## Choose a profile
 

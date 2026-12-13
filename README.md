@@ -81,7 +81,7 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 [Job profiles, sync rules and recovery](docs/operations.md) · [Agent skill](skill/SKILL.md)
 
-## Rust worker agents in 0.4.0
+## Rust worker agents in 0.5.0
 
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 
@@ -95,6 +95,8 @@ fleet agent status builder --json
 ```
 
 On the client, enable **Settings → Monitoring → Background monitoring** or run `fleet daemon start`. The app and CLI use the same local daemon.
+
+With a 0.5.0 agent, `jobs`, `logs`, `wait` and the manifest lookup for `pull` reuse the open SSH connection. These requests read current job files. The daemon accepts no job submissions. The CLI sends each launch over a separate SSH connection and checks file hashes after download. Older workers keep working over SSH. [Protocol and performance measurements](docs/agent-protocol.md)
 
 ```text
 fleet status / fleet top / Fleet Next Live
@@ -110,7 +112,7 @@ fleet status / fleet top / Fleet Next Live
 ```
 
 ```sh
-fleet daemon status          # Connections, data age and retries
+fleet daemon status --json   # Connection, RPC requests and bytes per worker
 fleet daemon events --json   # Watch changes until Ctrl-C
 fleet status --direct        # Get a new reading over SSH
 fleet daemon stop            # Leave running jobs alone

@@ -2,16 +2,16 @@
 
 [English](worker-agent.md) · [Мониторинг](monitoring.ru.md) · [Работа с задачами](operations.md)
 
-Fleet 0.4.0 может запускать задачи, проверять файлы и опрашивать машину по SSH без агента.
+Fleet 0.5.0 может запускать задачи, проверять файлы и опрашивать машину по SSH без агента.
 Установите `fleet-agent`, чтобы контролировать задачи на Rust и передавать данные нескольким клиентам.
 Мониторинг включается отдельно. Вместо `builder` подставьте имя машины из `fleet hosts`.
 
 ```text
-fleet status / Fleet Next Live
+fleet status / Fleet Next Live / jobs / logs / wait / pull (список файлов)
          |
     fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
 
-fleet run ---------- SSH ---> runner.sh ---> fleet-agent supervise / artifacts
+fleet run ---------- SSH ---> stage 1 или sh -s ---> runner.sh ---> supervise / artifacts
 ```
 
 ## Как установить агент
@@ -60,6 +60,9 @@ fleet daemon status --json
 В ответе агента проверьте поля `running` и `enabled`. После первого опроса локальный демон заполнит поля `connected` и `agent_version`.
 Повторное подключение может занять до 60 секунд. Проверьте поле `transport` командой `fleet status builder --json`.
 Значение `daemon` означает, что клиент получил данные от демона. Если данные устарели, клиент опросит эту машину по SSH.
+
+В версии 0.5.0 демон и агент согласуют [протокол чтения](agent-protocol.ru.md) при подключении.
+Проверьте поле `workers[].rpc` в выводе `fleet daemon status --json`. Для старого агента оно имеет значение `false`.
 
 Агент работает от имени пользователя SSH. Он хранит файлы `enabled`, `v1.lock` и сокет `v1.sock` в закрытом каталоге `~/.local/state/fleet/agent/`.
 Агент не открывает сетевой порт. Установщик не создаёт системную службу.
