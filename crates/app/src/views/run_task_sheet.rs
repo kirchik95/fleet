@@ -1,11 +1,14 @@
-use super::controls::{
-    close_button, modal_backdrop, modal_card, render_input_field, render_toggle_row, stale_banner,
+use super::controls::{close_button, modal_backdrop, modal_card, render_input_field, stale_banner};
+use super::{
+    Artwork,
+    design::{self, Action},
 };
 use crate::assets::icons;
-use crate::controller::FleetController;
-use crate::theme::{FleetTheme, MONO_FONT};
-use crate::views::host_icon_path;
-use fleet_core::{L10n, RunTaskRequest, pick_auto_host_preview_for};
+use crate::controller::{ActiveModal, FleetController};
+use crate::theme::FleetTheme;
+use fleet_core::{
+    HostState, HostStatus, L10n, Language, RunTaskRequest, pick_auto_host_preview_for,
+};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -55,6 +58,58 @@ impl RunTaskFormState {
             sync_before_run: false,
             fast_single: true,
         }
+    }
+
+    pub fn can_submit(&self, ctrl: &FleetController, cx: &App) -> bool {
+        ctrl.active_modal == ActiveModal::RunTask && self.block_reason(ctrl, cx).is_none()
+    }
+
+    fn block_reason(&self, ctrl: &FleetController, cx: &App) -> Option<&'static str> {
+        let lang = ctrl.language;
+        if ctrl.last_error.is_some() {
+            return Some(L10n::pick(
+                lang,
+                "Обновите данные о машинах.",
+                "Refresh worker status.",
+            ));
+        }
+        if ctrl.busy_action {
+            return Some(L10n::pick(
+                lang,
+                "Дождитесь завершения операции.",
+                "Wait for the current operation to finish.",
+            ));
+        }
+        if self.target_host != "auto" {
+            let Some(host) = ctrl.hosts.iter().find(|h| h.name == self.target_host) else {
+                return Some(L10n::pick(
+                    lang,
+                    "Машина недоступна. Выберите «Авто».",
+                    "Worker unavailable. Choose Auto.",
+                ));
+            };
+            if let Some(reason) = unavailable(host, lang) {
+                return Some(reason);
+            }
+            if self.exclusive && host.occupied_slots() > 0 {
+                return Some(L10n::pick(
+                    lang,
+                    "На машине есть задачи. Выберите «Авто» или отключите «Занять всю машину».",
+                    "The worker has jobs. Choose Auto or turn off Reserve entire worker.",
+                ));
+            }
+        }
+        if self.cmd_input.read(cx).value().trim().is_empty() {
+            return Some(L10n::pick(lang, "Введите команду.", "Enter a command."));
+        }
+        if self.sync_before_run && self.sync_dir_input.read(cx).value().trim().is_empty() {
+            return Some(L10n::pick(
+                lang,
+                "Укажите папку проекта на этом Mac.",
+                "Enter the project folder on this Mac.",
+            ));
+        }
+        None
     }
 
     pub fn build_request(&self, cx: &App) -> RunTaskRequest {
@@ -127,187 +182,216 @@ pub fn render_run_task_sheet<V: 'static>(
     let preview = ctrl.client.preview(&form.build_request(cx));
     let ctrl_cancel = controller.clone();
     let on_submit = cb.on_submit;
-    let subtitle = if demo {
-        L10n::pick(
-            lang,
-            "Демо. Команда не выполняется на реальной машине.",
-            "Demo mode. The command will not run on a real machine.",
-        )
-    } else {
-        L10n::pick(
-            lang,
-            "LIVE · Команда запустится на рабочей машине.",
-            "LIVE · This command will run on a real worker.",
-        )
-    };
+    let enabled = form.can_submit(ctrl, cx);
+    let hint = form.block_reason(ctrl, cx).unwrap_or_else(|| {
+        if demo {
+            L10n::pick(
+                lang,
+                "Демо. Fleet не запустит команду на машине.",
+                "Demo. Fleet will not run the command on a worker.",
+            )
+        } else if form.target_host == "auto" {
+            L10n::pick(
+                lang,
+                "Fleet выберет машину при запуске.",
+                "Fleet will choose a worker at launch.",
+            )
+        } else {
+            L10n::pick(
+                lang,
+                "Fleet выполнит команду на выбранной машине.",
+                "Fleet will run the command on the selected worker.",
+            )
+        }
+    });
     modal_backdrop("run-modal-backdrop", controller, theme)
         .child(
-            modal_card("run-modal-card", 640.0, 660.0, theme)
-                // Header
+            modal_card("run-modal-card", 694., 712., theme)
                 .child(
-                    div()
-                        .px(px(22.0))
-                        .py(px(16.0))
-                        .bg(theme.surface_subtle)
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    design::header(theme)
                         .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(16.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .line_height(px(20.0))
-                                        .child(L10n::pick(lang, "Запуск задачи", "Run Task")),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_muted)
-                                        .child(subtitle),
-                                ),
+                            design::title(L10n::pick(lang, "Новая задача", "New task"), theme)
+                                .flex_1(),
                         )
-                        .child(close_button("run-close-btn", controller, theme)),
+                        .child(
+                            close_button("run-close-btn", controller, theme)
+                                .border_color(theme.surface),
+                        ),
                 )
                 .when(stale, |el| el.child(stale_banner(lang, theme)))
-                // Body
                 .child(
                     div()
                         .id("run-modal-body")
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .px(px(22.0))
-                        .py(px(16.0))
+                        .px(px(design::GUTTER))
+                        .py(px(16.))
                         .flex()
                         .flex_col()
-                        .gap(px(14.0))
+                        .gap(px(14.))
                         .child(host_selector(form, ctrl, theme, cx, cb.on_select_host))
-                        // Label + Remote CWD row
                         .child(
                             div()
                                 .flex()
-                                .gap(px(12.0))
-                                .child(render_input_field(
-                                    L10n::pick(lang, "МЕТКА (LABEL)", "LABEL"),
+                                .flex_shrink_0()
+                                .gap(px(16.))
+                                .child(div().w(px(258.)).flex().child(render_input_field(
+                                    L10n::pick(lang, "Название задачи", "Task name"),
                                     &form.label_input,
                                     theme,
-                                ))
+                                )))
                                 .child(render_input_field(
-                                    L10n::pick(lang, "РАБОЧАЯ ПАПКА", "REMOTE CWD"),
+                                    L10n::pick(lang, "Папка на машине", "Folder on worker"),
                                     &form.cwd_input,
                                     theme,
                                 )),
                         )
-                        // Command input
-                        .child(render_input_field(
-                            L10n::pick(lang, "КОМАНДА", "COMMAND"),
+                        .child(div().flex().flex_shrink_0().child(render_input_field(
+                            L10n::pick(lang, "Команда", "Command"),
                             &form.cmd_input,
                             theme,
-                        ))
-                        // Optional Local Sync Dir input when sync toggle is on
+                        )))
+                        .child(run_options(form, ctrl, theme, cx, &cb))
                         .when(form.sync_before_run, |el| {
-                            el.child(render_input_field(
+                            el.child(div().flex().flex_shrink_0().child(render_input_field(
                                 L10n::pick(
                                     lang,
-                                    "ЛОКАЛЬНАЯ ПАПКА (FLEET SYNC)",
-                                    "LOCAL DIR (FLEET SYNC)",
+                                    "Папка проекта на этом Mac",
+                                    "Project folder on this Mac",
                                 ),
                                 &form.sync_dir_input,
                                 theme,
-                            ))
+                            )))
                         })
-                        .child(run_options(form, ctrl, theme, cx, &cb))
-                        // CLI Preview box
-                        .child(
-                            div()
-                                .p(px(10.0))
-                                .rounded(px(7.0))
-                                .bg(theme.surface_code)
-                                .border_1()
-                                .border_color(theme.border)
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.0))
-                                .line_height(px(16.0))
-                                .text_color(theme.text_secondary)
-                                .child(preview),
-                        ),
+                        .child(command_preview(preview, lang, theme, controller)),
                 )
-                // Footer
                 .child(
-                    div()
-                        .px(px(22.0))
-                        .py(px(14.0))
-                        .bg(theme.surface_subtle)
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    design::footer(theme)
                         .child(
                             div()
-                                .id("run-cancel-btn")
-                                .px(px(14.0))
-                                .py(px(7.0))
-                                .rounded(px(7.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.border)
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(
+                                    if enabled {
+                                        theme.green.bar
+                                    } else {
+                                        theme.amber.bar
+                                    },
+                                ))
+                                .child(design::hint(hint, theme).flex_1()),
+                        )
+                        .child(
+                            design::button("run-cancel-btn", Action::Secondary, theme)
                                 .child(L10n::pick(lang, "Отмена", "Cancel"))
                                 .on_click(move |_, _, cx| {
-                                    ctrl_cancel.update(cx, |c, cx| c.close_modal(cx));
+                                    ctrl_cancel.update(cx, |c, cx| c.close_modal(cx))
                                 }),
                         )
                         .child(
-                            div()
-                                .id("run-submit-btn")
-                                .px(px(16.0))
-                                .py(px(7.0))
-                                .rounded(px(7.0))
-                                .bg(if busy || stale {
-                                    theme.track_subtle
+                            design::button(
+                                "run-submit-btn",
+                                if enabled {
+                                    Action::Primary
                                 } else {
-                                    theme.cta_bg
-                                })
-                                .when(!busy && !stale, |el| {
-                                    el.cursor_pointer().on_click(cx.listener(
-                                        move |this, _, window, cx| {
-                                            on_submit(this, window, cx);
-                                        },
-                                    ))
-                                })
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if busy || stale {
-                                    theme.text_muted
-                                } else {
-                                    theme.cta_fg
-                                })
-                                .child(if busy {
-                                    L10n::pick(lang, "Запуск…", "Launching…")
-                                } else if !demo {
-                                    L10n::pick(lang, "Запустить по SSH", "Run on worker")
-                                } else {
-                                    L10n::pick(lang, "Запустить имитацию", "Simulate run")
-                                }),
+                                    Action::Disabled
+                                },
+                                theme,
+                            )
+                            .when(enabled, |el| {
+                                el.on_click(
+                                    cx.listener(move |this, _, w, cx| on_submit(this, w, cx)),
+                                )
+                            })
+                            .child(if busy {
+                                L10n::pick(lang, "Запуск…", "Launching…")
+                            } else if demo {
+                                L10n::pick(lang, "Запустить в демо", "Simulate run")
+                            } else {
+                                L10n::pick(lang, "▶  Запустить", "▶  Run")
+                            }),
                         ),
                 ),
         )
         .into_any_element()
+}
+
+fn command_preview(
+    preview: String,
+    lang: Language,
+    theme: &FleetTheme,
+    controller: &Entity<FleetController>,
+) -> Div {
+    let ctrl = controller.clone();
+    div()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .rounded(px(9.))
+        .bg(rgb(design::CONSOLE))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(15.))
+                .pt(px(11.))
+                .text_size(px(12.))
+                .text_color(rgb(0xC5CFDA))
+                .child(L10n::pick(lang, "Команда Fleet", "Fleet command"))
+                .child(
+                    div()
+                        .id("copy-run-preview")
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(rgb(0xFFFFFF)))
+                        .child(L10n::pick(lang, "Копировать", "Copy"))
+                        .on_click({
+                            let text = preview.clone();
+                            move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                ctrl.update(cx, |c, cx| {
+                                    c.set_toast(
+                                        L10n::pick(
+                                            lang,
+                                            "Предпросмотр скопирован.",
+                                            "Preview copied.",
+                                        ),
+                                        false,
+                                        cx,
+                                    )
+                                });
+                            }
+                        }),
+                ),
+        )
+        .child(design::console(preview, theme))
+}
+
+fn unavailable(host: &HostStatus, lang: Language) -> Option<&'static str> {
+    if !host.reachable || host.state == HostState::Offline {
+        Some(L10n::pick(
+            lang,
+            "Нет связи с машиной. Выберите «Авто».",
+            "Worker offline. Choose Auto.",
+        ))
+    } else if host.state == HostState::Exclusive {
+        Some(L10n::pick(
+            lang,
+            "Машина занята целиком. Выберите «Авто».",
+            "Worker reserved exclusively. Choose Auto.",
+        ))
+    } else if host.occupied_slots() >= host.effective_max_jobs() as usize {
+        Some(L10n::pick(
+            lang,
+            "Нет свободных слотов. Выберите «Авто».",
+            "No free slots. Choose Auto.",
+        ))
+    } else {
+        None
+    }
 }
 
 fn host_selector<V: 'static>(
@@ -324,161 +408,143 @@ fn host_selector<V: 'static>(
         L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable").to_string()
     } else if let Some(h) = auto_pick {
         format!(
-            "{} → {} ({} · {:.1}G RAM · {:.0}G SSD)",
+            "{} → {} · CPU {}%",
             L10n::pick(lang, "Прогноз", "Estimate"),
             h.name,
-            h.slots_label(),
-            h.ram_avail_gb,
-            h.disk_free_gb
+            h.display_cpu_pct()
         )
     } else {
-        L10n::pick(lang, "Сейчас нет свободных машин", "No free machines yet").to_string()
+        L10n::pick(
+            lang,
+            "Сейчас нет свободных машин",
+            "No free workers right now",
+        )
+        .to_string()
     };
+    let art = cx.global::<Artwork>();
+    let auto = form.target_host == "auto";
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
+        .gap(px(10.))
+        .flex_shrink_0()
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap(px(14.))
                 .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(L10n::pick(lang, "ЦЕЛЕВОЙ ХОСТ", "TARGET HOST")),
+                    design::label(L10n::pick(lang, "Где запустить", "Run on"), theme)
+                        .flex_shrink_0(),
                 )
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(11.0))
-                        .text_color(if auto_pick.is_none() || ctrl.last_error.is_some() {
-                            theme.text_muted
-                        } else {
-                            theme.green.fg
-                        })
-                        .child(auto_hint),
-                ),
+                .when(auto, |el| {
+                    el.child(design::hint(auto_hint, theme).min_w_0().truncate())
+                }),
         )
         .child(
             div()
                 .flex()
-                .gap(px(8.0))
-                .child({
-                    let selected = form.target_host == "auto";
-                    div()
-                        .id("run-host-auto")
+                .flex_wrap()
+                .gap(px(10.))
+                .child(
+                    design::choice("run-host-auto", auto, theme)
+                        .h(px(60.))
                         .flex_1()
-                        .h(px(32.0))
-                        .rounded(px(7.0))
-                        .bg(if selected {
-                            theme.orange.bg
+                        .min_w(px(144.))
+                        .border_color(if auto {
+                            theme.amber.fg
                         } else {
-                            theme.surface_card
+                            design::control_edge(theme)
                         })
-                        .border_1()
-                        .border_color(if selected {
-                            theme.orange.fg
-                        } else {
-                            theme.border
-                        })
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(svg().path(icons::AUTO_SPARK).size(px(13.0)).text_color(
-                            if selected {
-                                theme.orange.fg
+                        .child(
+                            svg()
+                                .path(icons::AUTO_SPARK)
+                                .size(px(18.))
+                                .text_color(theme.amber.fg),
+                        )
+                        .child(L10n::pick(lang, "Авто", "Auto"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            on_select_host(this, "auto".into(), cx)
+                        })),
+                )
+                .children(hosts.iter().enumerate().map(|(i, h)| {
+                    let selected = form.target_host == h.name;
+                    let name = h.name.clone();
+                    let enabled = unavailable(h, lang).is_none();
+                    let max = h.effective_max_jobs() as usize;
+                    let free = max.saturating_sub(h.occupied_slots());
+                    let (status, color) = if !h.reachable || h.state == HostState::Offline {
+                        (
+                            L10n::pick(lang, "Нет связи", "Offline").into(),
+                            theme.text_secondary,
+                        )
+                    } else if h.state == HostState::Exclusive {
+                        (
+                            L10n::pick(lang, "Занята целиком", "Exclusive use").into(),
+                            theme.amber.fg,
+                        )
+                    } else {
+                        let text = match lang {
+                            Language::Ru => format!("Свободно {free} из {max}"),
+                            Language::En => format!("{free} of {max} free"),
+                        };
+                        (
+                            text,
+                            if free == 0 {
+                                theme.amber.fg
+                            } else if free == max {
+                                theme.green.fg
                             } else {
                                 theme.text_secondary
                             },
-                        ))
-                        .child(
-                            div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if selected {
-                                    theme.text
-                                } else {
-                                    theme.text_secondary
-                                })
-                                .child(L10n::pick(lang, "Авто", "Auto")),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            on_select_host(this, "auto".to_string(), cx);
-                        }))
-                })
-                .children(hosts.iter().enumerate().map(|(idx, h)| {
-                    let selected = form.target_host == h.name;
-                    let name_click = h.name.clone();
-                    let stroke = match h.state {
-                        fleet_core::HostState::Exclusive => theme.orange.fg,
-                        fleet_core::HostState::Light => theme.blue.fg,
-                        fleet_core::HostState::Busy => theme.amber.fg,
-                        _ => theme.icon_neutral,
                     };
                     div()
-                        .id(("run-host-chip", idx))
+                        .id(("run-host-chip", i))
+                        .h(px(60.))
                         .flex_1()
-                        .h(px(32.0))
-                        .rounded(px(7.0))
-                        .bg(if selected {
-                            theme.orange.bg
-                        } else {
-                            theme.surface_card
-                        })
-                        .border_1()
-                        .border_color(if selected {
-                            theme.orange.fg
-                        } else {
-                            theme.border
-                        })
-                        .cursor_pointer()
+                        .min_w(px(148.))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .child(
-                            svg()
-                                .path(host_icon_path(h))
-                                .size(px(13.0))
-                                .text_color(stroke),
-                        )
+                        .gap(px(7.))
+                        .px(px(8.))
+                        .rounded(px(design::RADIUS))
+                        .border_1()
+                        .border_color(if selected {
+                            theme.amber.fg
+                        } else {
+                            design::control_edge(theme)
+                        })
+                        .bg(if !enabled {
+                            theme.sidebar_bg
+                        } else if selected {
+                            theme.amber.bg
+                        } else {
+                            theme.surface
+                        })
+                        .child(art.machine(ctrl, h, selected, 32.))
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.0))
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::MEDIUM
-                                })
-                                .text_color(if selected {
-                                    theme.text
-                                } else if !h.reachable {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_secondary
-                                })
-                                .child(h.name.clone()),
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(3.))
+                                .child(design::label(name.clone(), theme).truncate())
+                                .child(
+                                    design::hint(status, theme)
+                                        .text_size(px(11.))
+                                        .text_color(color),
+                                ),
                         )
-                        .when(h.reachable, |el| {
-                            el.child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(9.5))
-                                    .text_color(theme.text_muted)
-                                    .child(h.slots_label()),
-                            )
+                        .when(enabled, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.bg(theme.surface_hover))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    on_select_host(this, name.clone(), cx)
+                                }))
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            on_select_host(this, name_click.clone(), cx);
-                        }))
                 })),
         )
 }
@@ -491,71 +557,87 @@ fn run_options<V: 'static>(
     cb: &RunTaskCallbacks<V>,
 ) -> Div {
     let lang = ctrl.language;
-    let on_toggle_bg = cb.on_toggle_bg;
-    let on_toggle_excl = cb.on_toggle_excl;
-    let on_toggle_sync = cb.on_toggle_sync;
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(8.0))
-        .child(render_toggle_row(
+    let options = [
+        (
             "toggle-bg-rex",
-            L10n::pick(lang, "Фоновая вкладка Rex", "Background Rex tab"),
+            L10n::pick(lang, "В фоне через Rex", "Use Rex in background"),
             if form.bg_in_rex {
                 L10n::pick(
                     lang,
-                    "Через Rex, если доступен (--bg)",
-                    "Prefer Rex when available (--bg)",
+                    "Fleet откроет вкладку, если Rex доступен.",
+                    "Fleet opens a tab if Rex is available.",
                 )
             } else {
                 L10n::pick(
                     lang,
-                    "В фоне без Rex (--bg --no-rex)",
-                    "In background without Rex (--bg --no-rex)",
+                    "Задача выполнится в фоне без Rex.",
+                    "Run in the background without Rex.",
                 )
             },
             form.bg_in_rex,
-            theme,
-            cx.listener(move |this, _, _, cx| on_toggle_bg(this, cx)),
-        ))
-        .child(render_toggle_row(
+            cb.on_toggle_bg,
+        ),
+        (
             "toggle-exclusive",
+            L10n::pick(lang, "Занять всю машину", "Reserve entire worker"),
             L10n::pick(
                 lang,
-                "Эксклюзивная блокировка (--exclusive)",
-                "Exclusive host lock (--exclusive)",
-            ),
-            L10n::pick(
-                lang,
-                "Запретит другим агентам запускать задачи на этом хосте",
-                "Prevents other agents from running jobs on this host",
+                "До завершения задачи Fleet не запустит здесь другие задачи.",
+                "Blocks other jobs on this worker until this one finishes.",
             ),
             form.exclusive,
-            theme,
-            cx.listener(move |this, _, _, cx| on_toggle_excl(this, cx)),
-        ))
-        .child(render_toggle_row(
+            cb.on_toggle_excl,
+        ),
+        (
             "toggle-sync",
-            L10n::pick(
-                lang,
-                "Синхронизировать код перед запуском (fleet sync)",
-                "Sync code before running (fleet sync)",
-            ),
+            L10n::pick(lang, "Скопировать проект", "Copy project"),
             if ctrl.client.is_demo() {
                 L10n::pick(
                     lang,
-                    "В деморежиме файлы остаются на ноутбуке.",
-                    "Demo mode keeps files on this computer.",
+                    "В деморежиме файлы останутся на этом Mac.",
+                    "In demo mode files stay on this Mac.",
                 )
             } else {
                 L10n::pick(
                     lang,
-                    "Fleet скопирует файлы проекта на рабочую машину.",
-                    "Fleet will copy project files to the worker.",
+                    "Fleet скопирует файлы на машину перед запуском.",
+                    "Fleet copies files to the worker before launch.",
                 )
             },
             form.sync_before_run,
-            theme,
-            cx.listener(move |this, _, _, cx| on_toggle_sync(this, cx)),
-        ))
+            cb.on_toggle_sync,
+        ),
+    ];
+    div()
+        .flex()
+        .flex_shrink_0()
+        .gap(px(14.))
+        .children(
+            options
+                .into_iter()
+                .map(|(id, title, detail, checked, toggle)| {
+                    div()
+                        .id(id)
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(design::switch(checked, theme))
+                                .child(design::label(title, theme)),
+                        )
+                        .child(
+                            design::hint(detail, theme)
+                                .text_size(px(11.))
+                                .line_height(px(14.)),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                }),
+        )
 }

@@ -1,13 +1,54 @@
-# Diagnostics, updates and statistics
+# Fleet Next Live on macOS
 
 [Back to Fleet](../README.md) · [Русский](fleet-settings.ru.md) · [Monitoring](monitoring.md)
 
-These settings require Fleet 0.8.0 or later. To upgrade from 0.7.0 or earlier, install the [0.8.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) first. Use the updater for subsequent releases.
-Press Command-Comma in Fleet Next Live to open Settings. Replace `builder` with a name from `fleet hosts`.
+## Machines and Map
+
+Fleet Next Live 0.9.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+
+| [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
+| --- | --- |
+| [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
+
+**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**. A slot is room for one job. An exclusive job reserves the entire worker.
+
+### Choose a machine icon
+
+1. Open **Settings → Machines**.
+2. Click **Icon** next to a machine.
+3. Pick one of nine illustrations. Select **Auto** to let Fleet choose based on the operating system and model again.
+
+Fleet saves the choice on this Mac immediately. The icon appears in Machines, Map, the menu bar panel, monitoring settings and the run form. Removing the machine from the catalog clears its icon preference.
+
+[Icon picker](screenshots/icons.png) · [Dark](screenshots/icons-dark.png)
+
+### Run a job
+
+1. Click **New task** (⌘N). On the map, **Configure run** selects the highlighted worker if it has a free slot and its status is current. Otherwise, Fleet selects **Auto**.
+2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
+3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
+
+[Run form](screenshots/run-task-light.png) · [Dark](screenshots/run-task.png) · [Job history](screenshots/history.png)
+
+### Inspect or stop a job
+
+On **Map**, click **Open log** beside a running job. You can also [open the menu bar panel](screenshots/menu-bar-popover-light.png) to check free slots, read a job log or start a new task. Shift-click the refresh icon there to pause or resume automatic refresh.
+
+To stop a job, click **Stop**. In the [confirmation dialog](screenshots/stop-confirm.png), check the worker and job ID before choosing **Stop job**. Fleet checks that the same job is still listed on that worker. **Cancel** leaves it running.
+
+### Clean up temporary containers
+
+Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), select temporary containers older than 24 hours and click **Continue**. Check [the container names and workers](screenshots/clean-confirm.png) before confirming. Removal is permanent. Fleet excludes protected containers listed in `hosts.json`.
+
+## Settings
+
+Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
+
+Diagnostics, statistics and updates are available from 0.8.0. If you have 0.8.0, use [Updates](#update-fleet) to install 0.9.0. From 0.7.0 or earlier, install the [0.9.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
-1. Open **Machines** and click **Diagnose** next to the worker.
+1. Open **Settings → Machines** and click **Diagnose** next to the worker.
 2. Check the SSH target and the individual results. The SSH time includes running the probe.
 3. After resolving the issue, click **Check again**.
 

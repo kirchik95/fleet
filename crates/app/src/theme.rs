@@ -13,9 +13,7 @@ pub struct StatePalette {
     pub bar: Hsla,
 }
 
-/// Exact palette tokens locked in Paper (`Fleet — macOS (GPUI)`):
-/// - Light: Braun / Dieter Rams industrial concrete + signal orange
-/// - Dark: Cockpit instrument panel + amber-orange LED
+/// Shared controls and status colours for both dashboard layouts.
 #[derive(Debug, Clone, Copy)]
 pub struct FleetTheme {
     pub is_dark: bool,
@@ -42,8 +40,6 @@ pub struct FleetTheme {
     pub icon_box_border: Hsla,
     pub primary_btn_bg: Hsla,
     pub primary_btn_fg: Hsla,
-    pub cta_bg: Hsla,
-    pub cta_fg: Hsla,
     pub orange: StatePalette,
     pub green: StatePalette,
     pub blue: StatePalette,
@@ -68,41 +64,39 @@ impl FleetTheme {
         Self {
             is_dark: false,
             chrome_bg: rgb(0xF1F2F4).into(),
-            sidebar_bg: rgb(0xF1F2F4).into(),
+            sidebar_bg: rgb(0xF5F7F9).into(),
             surface: rgb(0xFFFFFF).into(),
             surface_subtle: rgb(0xF7F8FA).into(),
             surface_card: rgb(0xF7F8FA).into(),
             surface_selected: rgb(0xFFFFFF).into(),
             surface_hover: rgb(0xEEF0F4).into(),
-            surface_code: rgb(0xF2EFEA).into(),
+            surface_code: rgb(0xF4F6F8).into(),
             surface_dock: rgb(0xFAFBFD).into(),
-            active_job_bg: rgb(0xFDFBF9).into(),
-            border: rgb(0xDDE1E7).into(),
+            active_job_bg: rgb(0xFFFFFF).into(),
+            border: rgb(0xE0E5EA).into(),
             border_strong: rgb(0xC8CFD9).into(),
             border_row: rgb(0xECEFF3).into(),
             track_bg: rgb(0xEBEDF0).into(),
             track_subtle: rgb(0xE4E7EE).into(),
             text: rgb(0x14171D).into(),
-            text_secondary: rgb(0x555D6D).into(),
-            text_muted: rgb(0x7A8292).into(),
+            text_secondary: rgb(0x596472).into(),
+            text_muted: rgb(0x657081).into(),
             icon_neutral: rgb(0x3D4452).into(),
             icon_box_bg: rgb(0xECEEF2).into(),
             icon_box_border: rgb(0xD8DCE3).into(),
-            primary_btn_bg: rgb(0x14171D).into(),
-            primary_btn_fg: rgb(0xFFFFFF).into(),
-            cta_bg: rgb(0xE04F1A).into(),
-            cta_fg: rgb(0xFFFFFF).into(),
+            primary_btn_bg: rgb(0xFFB43C).into(),
+            primary_btn_fg: rgb(0x17191D).into(),
             orange: StatePalette {
-                fg: rgb(0xE04F1A).into(),
+                fg: rgb(0xB73822).into(),
                 bg: rgb(0xFDEEE8).into(),
                 border: rgb(0xF5C7B6).into(),
-                bar: rgb(0xE04F1A).into(),
+                bar: rgb(0xB73822).into(),
             },
             green: StatePalette {
-                fg: rgb(0x198754).into(),
+                fg: rgb(0x18734F).into(),
                 bg: rgb(0xE7F5EE).into(),
                 border: rgb(0xBBE2CE).into(),
-                bar: rgb(0x198754).into(),
+                bar: rgb(0x18734F).into(),
             },
             blue: StatePalette {
                 fg: rgb(0x225EC4).into(),
@@ -111,16 +105,16 @@ impl FleetTheme {
                 bar: rgb(0x225EC4).into(),
             },
             amber: StatePalette {
-                fg: rgb(0xB86B00).into(),
+                fg: rgb(0x905000).into(),
                 bg: rgb(0xFFF6E5).into(),
-                border: rgb(0xF0D29A).into(),
-                bar: rgb(0xB86B00).into(),
+                border: rgb(0xF1AC38).into(),
+                bar: rgb(0xE99B14).into(),
             },
             neutral: StatePalette {
-                fg: rgb(0x555D6D).into(),
+                fg: rgb(0x596472).into(),
                 bg: rgb(0xECEEF2).into(),
                 border: rgb(0xD8DCE3).into(),
-                bar: rgb(0x555D6D).into(),
+                bar: rgb(0x596472).into(),
             },
             backdrop: rgba(0x14171D66).into(),
         }
@@ -146,19 +140,17 @@ impl FleetTheme {
             track_subtle: rgb(0x242934).into(),
             text: rgb(0xEEF1F6).into(),
             text_secondary: rgb(0x9BA4B5).into(),
-            text_muted: rgb(0x6E788B).into(),
+            text_muted: rgb(0x909AAB).into(),
             icon_neutral: rgb(0xB6C0D2).into(),
             icon_box_bg: rgb(0x1D222C).into(),
             icon_box_border: rgb(0x2C3342).into(),
-            primary_btn_bg: rgb(0xF2742C).into(),
+            primary_btn_bg: rgb(0xFFB43C).into(),
             primary_btn_fg: rgb(0x101216).into(),
-            cta_bg: rgb(0xF2742C).into(),
-            cta_fg: rgb(0x101216).into(),
             orange: StatePalette {
-                fg: rgb(0xF2742C).into(),
+                fg: rgb(0xFF947F).into(),
                 bg: rgb(0x2E1D15).into(),
                 border: rgb(0x5C3421).into(),
-                bar: rgb(0xF2742C).into(),
+                bar: rgb(0xFF947F).into(),
             },
             green: StatePalette {
                 fg: rgb(0x2CC87D).into(),
@@ -175,17 +167,21 @@ impl FleetTheme {
             amber: StatePalette {
                 fg: rgb(0xE8A631).into(),
                 bg: rgb(0x2B2112).into(),
-                border: rgb(0x57401C).into(),
+                border: rgb(0x966424).into(),
                 bar: rgb(0xE8A631).into(),
             },
             neutral: StatePalette {
                 fg: rgb(0x9BA4B5).into(),
                 bg: rgb(0x1D222C).into(),
                 border: rgb(0x2C3342).into(),
-                bar: rgb(0x6E788B).into(),
+                bar: rgb(0x909AAB).into(),
             },
             backdrop: rgba(0x00000099).into(),
         }
+    }
+
+    pub fn accent(&self) -> Hsla {
+        self.primary_btn_bg
     }
 
     pub fn palette_for_state(&self, state: HostState) -> StatePalette {
@@ -211,8 +207,8 @@ impl FleetTheme {
             kit.foreground = self.text;
             kit.muted_foreground = self.text_muted;
             kit.border = self.border;
-            kit.caret = self.orange.fg;
-            kit.selection = self.blue.bg;
+            kit.caret = self.amber.fg;
+            kit.selection = self.amber.bg;
             kit.background = self.surface;
             kit.popover = self.surface;
             kit.popover_foreground = self.text;

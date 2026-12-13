@@ -32,7 +32,47 @@ enum ConfigEdit {
 }
 
 impl FleetController {
+    fn can_edit_icon(&self, name: &str) -> bool {
+        self.active_modal == ActiveModal::ManageHosts
+            && self.editor.tab == HostsTab::List
+            && !self.editor.saving
+            && self.editor.confirm_delete.is_none()
+            && self.editor.configs.iter().any(|h| h.name == name)
+    }
+
+    pub(crate) fn toggle_icon_picker(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.can_edit_icon(name) {
+            self.icon_picker = (self.icon_picker.as_deref() != Some(name)).then(|| name.to_owned());
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn choose_machine_icon(&mut self, name: &str, id: &str, cx: &mut Context<Self>) {
+        if self.icon_picker.as_deref() != Some(name) || !self.can_edit_icon(name) {
+            return;
+        }
+        self.icon_picker = None;
+        self.set_machine_icon(name, id);
+        cx.notify();
+    }
+
+    fn set_machine_icon(&mut self, name: &str, id: &str) {
+        if id == "auto" {
+            if self.machine_icons.remove(name).is_none() {
+                return;
+            }
+        } else {
+            self.machine_icons.insert(name.to_owned(), id.to_owned());
+        }
+        if !self.client.is_demo()
+            && let Ok(json) = serde_json::to_string(&self.machine_icons)
+        {
+            fleet_macos::defaults::save_machine_icons(&json);
+        }
+    }
+
     pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+        self.icon_picker = None;
         self.agent.dismiss();
         self.editor.tab = tab;
         self.editor.setup_agent = false;
@@ -55,6 +95,7 @@ impl FleetController {
 
     pub fn set_hosts_modal_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         if self.editor.tab != tab {
+            self.icon_picker = None;
             self.agent.dismiss();
             self.clear_host_probe(cx);
             self.editor.tab = tab;
@@ -185,6 +226,7 @@ impl FleetController {
         {
             return;
         }
+        self.icon_picker = None;
         if self.editor.confirm_delete.as_deref() != Some(name.as_str()) {
             self.editor.confirm_delete = Some(name);
             self.editor.error = None;
@@ -248,6 +290,7 @@ impl FleetController {
                                 ctrl.close_modal(cx);
                             }
                         } else if !added {
+                            ctrl.set_machine_icon(&name, "auto");
                             ctrl.hosts.retain(|h| !h.name.eq_ignore_ascii_case(&name));
                             ctrl.history
                                 .retain(|job| !job.host.eq_ignore_ascii_case(&name));

@@ -1,25 +1,36 @@
 # Fleet
 
-**Run a build on another machine and keep working on your laptop.** Fleet picks a Linux or macOS worker over SSH, copies your project, and streams the output. If your laptop sleeps, the job keeps running. Use the same job ID to read its log or download the result.
+**Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Русский](README.ru.md) · [Quick start](#quick-start) · [Monitoring](docs/monitoring.md) · [Command reference](skill/SKILL.md) · [Development](docs/development.md)
-
-[Fleet 0.8.0](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) adds [connection diagnostics, optional background updates and 30 days of local statistics](docs/fleet-settings.md). If you run 0.7.0 or earlier, install this release from the archive once. Future updates are available in **Settings → Updates**.
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download Fleet 0.9.0](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img alt="Fleet monitoring integration tests on a Linux worker alongside two Macs" src="docs/screenshots/main-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
+  <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
 </picture>
+
+**Fleet 0.9.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
+
+Run this example from a Rust project directory. Fleet picks a worker, copies the project into a separate directory and runs the tests there.
 
 ```sh
 fleet run --host auto --sync --isolated -- cargo test --workspace
 ```
 
-The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent skill share one worker catalog. The screenshots use demo data rendered by the app. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
+The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent skill share one worker catalog.
+[Monitoring](docs/monitoring.md) · [Settings](docs/fleet-settings.md) · [Development](docs/development.md)
 
 ## Quick start
 
-1. **Install the CLI.** For a prebuilt CLI, unpack the [release archive](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) and run `./install.sh --from-dist --skill` in its top directory. Add `--app` on macOS to install Fleet Next Live. To build from source, use stable Rust and the commands below. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
+**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.9.0/fleet-0.9.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.9.0/fleet-0.9.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.9.0/SHA256SUMS)
+
+On Fleet 0.8.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+
+1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live.
+
+   The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either `sha256sum` or `shasum`. Install rsync on both ends for file transfers.
+
+   **Build from source.** Install stable Rust and run the commands below.
 
    ```sh
    git clone https://github.com/kirchik95/fleet.git
@@ -27,7 +38,7 @@ The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent s
    ./install.sh
    ```
 
-   On macOS, use `./install.sh --app --skill` to include the app and agent instructions. Quit Fleet Next Live first. The installer preserves existing settings and custom skills. [Upgrade notes](MIGRATION.md)
+   On macOS, use `./install.sh --app --skill` to include the app and agent instructions. Quit Fleet Next Live first. The installer preserves existing settings and custom skills.
 
 2. **Choose workers.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. Match each `ssh` value to a working SSH alias. Set `max_jobs` to the number of tasks that may run together. See [the sample catalog](hosts.example.json).
 
@@ -60,7 +71,7 @@ fleet run --host auto --sync --isolated --bg --json -- \
   'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
 ```
 
-Save `host` and `job_id` from the response. Replace `HOST` and `JOB_ID` below with those values. If the connection drops, check the original job before starting another copy.
+Save `host` and `job_id` from the response. Replace `HOST` and `JOB_ID` below with those values. The remote job keeps running if your laptop sleeps. After reconnecting, check the original job before starting another copy.
 
 ```sh
 fleet wait HOST JOB_ID --timeout 600 --json
@@ -85,7 +96,7 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 ## Rust worker agents
 
-In Fleet Next Live, open **Settings → + Add**, enable **Set up the agent after adding this worker** and check SSH. Verify the target before you click **Install**. For an existing agent, use [Settings → Updates](docs/fleet-settings.md#update-fleet) or the [CLI](docs/worker-agent.md#upgrade-or-stop).
+In Fleet Next Live, open **Settings → Add**. Enter the SSH address and turn on **Set up the agent after adding this worker**. Click **Check SSH**, review the settings and click **Add and set up**. Verify the target in **Monitoring** before you click **Install**. For an existing agent, use [Settings → Updates](docs/fleet-settings.md#update-fleet) or the [CLI](docs/worker-agent.md#upgrade-or-stop).
 
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 
@@ -126,20 +137,35 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## Fleet Next Live for macOS
 
-Use `⌘,` for settings, `⌘N` to launch a job and `⌘K` to review cleanup. `⌘P` pauses the window's automatic updates. `⌘R` refreshes the dashboard. `⌘T` changes the theme and `⌘L` switches English and Russian.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="Fleet Machines view with Linux resource usage and the integration test log" src="docs/screenshots/main-light.png" width="100%">
+</picture>
 
-| Background monitoring | Native macOS notifications |
+The app renders these screenshots with demo data. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
+
+- **Inspect a job.** Click **Open log** on its card in Map. To open a worker’s details, click the selected worker again.
+- **Run a job.** Press `⌘N` or click **Configure run** in Map. Choose a worker or **Auto**. Enter the command. To send your local project, turn on **Copy project** and enter its folder on this Mac. Review the command and click **Run**.
+- **Stop a job.** Click **Stop**. Check the worker name and job ID in the [confirmation dialog](docs/screenshots/stop-confirm.png) and click **Stop job**.
+- **Remove old containers.** Press `⌘K`, select containers and click **Continue**. [Check the worker and container names](docs/screenshots/clean-confirm.png) before confirming removal.
+
+Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` refreshes the window. `⌘T` changes the theme and `⌘L` switches English and Russian.
+
+| Run a task | Review cleanup |
 | --- | --- |
-| [![Per-worker connections and reading ages](docs/screenshots/monitoring.png)](docs/screenshots/monitoring.png) | [![Notifications turned off in Settings](docs/screenshots/notifications.png)](docs/screenshots/notifications.png) |
-| **Run a task** | **Review cleanup** |
-| [![Target selection and command preview](docs/screenshots/run-task.png)](docs/screenshots/run-task.png) | [![Review old containers before removal](docs/screenshots/clean-hygiene.png)](docs/screenshots/clean-hygiene.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/run-task.png"><img alt="Target selection and command preview" src="docs/screenshots/run-task-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/clean-hygiene-dark.png"><img alt="Review old containers before removal" src="docs/screenshots/clean-hygiene.png" width="100%"></picture> |
+| **Background monitoring** | **Native macOS notifications** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitoring.png"><img alt="Per-worker connections and reading ages" src="docs/screenshots/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notifications-dark.png"><img alt="Notifications turned off in Settings" src="docs/screenshots/notifications.png" width="100%"></picture> |
 
 **Notifications are off by default.** Choose **Settings → Notifications → Show macOS notifications** to request permission. Fleet uses Apple's notification center for jobs that run for at least 20 seconds. In-app messages remain visible with the switch off.
 
 <details>
 <summary>Menu bar view and shortcuts</summary>
 
-<img src="docs/screenshots/menu-bar-popover.png" alt="Worker capacity and two active jobs in the menu bar" width="360">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-bar-popover.png">
+  <img alt="Worker capacity and two active jobs in the menu bar" src="docs/screenshots/menu-bar-popover-light.png" width="360">
+</picture>
 
 Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
 
@@ -153,6 +179,7 @@ Open **Settings → Machines** to diagnose a connection. **Updates** checks the 
 
 ## Build and contribute
 
+- [Design system and component catalog](docs/design-system.md)
 - [Development guide](docs/development.md) covers Rust workspace checks, packaging and reproducible screenshots.
 - [AGENTS.md](AGENTS.md) explains the repository layout and test boundaries.
 - [Offline simulator](RUST-CLI.md) uses its own data. Run `./Packaging/build-app.sh --preview` to build it.

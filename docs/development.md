@@ -106,7 +106,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all eighteen PNG files per language. Check both appearances of the dashboard, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics and updates. Check the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all 40 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics and updates. Check the icon picker, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/
@@ -114,3 +114,10 @@ cp "$tmp"/frames/ru/*.png docs/screenshots/ru/
 git diff --check
 git status --short
 ```
+
+
+## Publish the landing page
+
+The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 360 × 544 for the menu. Expect 3480 × 2400 pixels and 1080 × 1632 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
+
+Run `bash landing/build.sh` to copy the bilingual site and 16 full-resolution gallery images into `dist/landing`. Preview the output under `/fleet/` and check both languages, both themes and the zoom dialog. Keep the release number in the download links and asset URLs in sync with GitHub Releases. GitHub Pages serves the root of the separate `gh-pages` branch. Publish the contents of `dist/landing` there and keep `.nojekyll`.

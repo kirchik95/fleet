@@ -1772,12 +1772,13 @@ dependencies = [
 
 [[package]]
 name = "fleet-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "fleet-core",
  "fleet-macos",
  "gpui-kit",
+ "image",
  "serde",
  "serde_json",
  "tokio",
@@ -1785,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1803,7 +1804,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-macos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "block2 0.6.2",
  "fleet-core",
@@ -1816,7 +1817,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-next-rs"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

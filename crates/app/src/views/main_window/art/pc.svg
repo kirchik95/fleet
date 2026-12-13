@@ -1,0 +1,28 @@
+<svg viewBox="0 0 138 168" width="138" height="168" xmlns="http://www.w3.org/2000/svg">
+  <path d="M8 135v6l10 5 5-2v-5M43 153v6l10 5 11-5.5V152M119 125v5l5 2.5 8-4v-6" fill="#404C59" stroke="#243241" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M4 44L84 4L134 29V120L54 160L4 135Z" fill="#BBC6D2" stroke="#263442" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M4 44L84 4L134 29L54 69Z" fill="#F2F5F9" stroke="#364452" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M4 44L54 69V160L4 135Z" fill="#D6DEE7" stroke="#263442" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+  <g transform="matrix(1 -.5 0 1 54 69)">
+    <rect x="4" y="4" width="71" height="82" rx="2" fill="#D4DDE7" stroke="#6B7A8A" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M8 9V81M71 9V81" fill="none" stroke="#546577" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="0.1 71.9" />
+    <g>
+      <rect x="28" y="26" width="10" height="10" rx="1.4" fill="#4B5B6E" />
+      <rect x="41" y="26" width="10" height="10" rx="1.4" fill="#8292A4" />
+      <rect x="28" y="39" width="10" height="10" rx="1.4" fill="#4B5B6E" />
+      <rect x="41" y="39" width="10" height="10" rx="1.4" fill="#4B5B6E" />
+    </g>
+    <path d="M15 65v11M19 65v11M23 65v11M27 65v11M31 65v11M35 65v11M39 65v11M43 65v11M47 65v11M51 65v11M55 65v11M59 65v11M63 65v11" fill="none" stroke="#647588" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g transform="matrix(1 .5 0 1 4 44)">
+    <rect x="3.5" y="4" width="43" height="82" rx="2" fill="#26313C" stroke="#18212C" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round" />
+    <circle cx="36" cy="15" r="5" fill="#111A22" stroke="#FFB43C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M9 12h14M9 18h14" fill="none" stroke="#AFBCCB" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M8 25h34" fill="none" stroke="#61707F" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M9 32h32M9 36h32M9 40h32M9 44h32M9 48h32M9 52h32M9 56h32M9 60h32M9 64h32M9 68h32M9 72h32M9 76h32M9 80h32" fill="none" stroke="#8796A7" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g transform="matrix(1 -.5 1 .5 14 44)">
+    <rect x="25" y="6" width="42" height="28" rx="2" fill="#D0DBE5" />
+    <path d="M29 10v20M33.8 10v20M38.6 10v20M43.4 10v20M48.2 10v20M53 10v20M57.8 10v20M62.6 10v20" fill="none" stroke="#788798" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

@@ -3,8 +3,14 @@ use fleet_core::{L10n, Language, RunTaskRequest};
 use gpui_kit::Context;
 
 impl FleetController {
-    pub fn kill_job(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_stop_job(&mut self, host: &str, job_id: &str, cx: &mut Context<Self>) {
+        // A poll or another action may have replaced the dialog since it was drawn.
+        if !matches!(&self.active_modal, ActiveModal::StopJob {host: h, job_id: j} if h == host && j == job_id)
+        {
+            return;
+        }
         if self.busy_action
+            || job_id.is_empty()
             || self.last_error.is_some()
             || !self
                 .hosts
@@ -13,6 +19,8 @@ impl FleetController {
         {
             return;
         }
+        let (host, job_id) = (host.to_owned(), job_id.to_owned());
+        self.close_modal(cx);
         self.busy_action = true;
         cx.notify();
 

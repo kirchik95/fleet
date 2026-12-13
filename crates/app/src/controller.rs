@@ -39,9 +39,10 @@ pub enum HostsTab {
     Updates,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
+    StopJob { host: String, job_id: String },
     Clean,
     RunTask,
     ManageHosts,
@@ -50,6 +51,7 @@ pub enum ActiveModal {
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     OpenMainWindow,
+    JobInspected,
     LogUpdated,
     ThemeChanged,
     LanguageChanged,
@@ -94,6 +96,8 @@ pub struct FleetController {
     // History cache (arrives with every status poll)
     pub history: Vec<HistoryJob>,
     pub(crate) editor: hosts::HostEditor,
+    pub(crate) machine_icons: std::collections::HashMap<String, String>,
+    pub(crate) icon_picker: Option<String>,
     pub(crate) cleanup: cleanup::CleanupState,
 
     pub active_modal: ActiveModal,
@@ -105,6 +109,11 @@ pub struct FleetController {
 impl EventEmitter<AppEvent> for FleetController {}
 
 impl FleetController {
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn mark_demo_snapshot_fresh(&mut self) {
+        self.monitor.last_success = Some(Instant::now());
+    }
+
     pub fn new(
         runtime: Arc<Runtime>,
         status_bar: Option<StatusBarController>,
@@ -115,6 +124,12 @@ impl FleetController {
             health: Default::default(),
             stats: Default::default(),
             updates: operations::Updates::new(&client),
+            machine_icons: if client.is_demo() {
+                Default::default()
+            } else {
+                serde_json::from_str(&fleet_macos::defaults::machine_icons()).unwrap_or_default()
+            },
+            icon_picker: None,
             client,
             status_bar,
             hosts: Vec::new(),
@@ -228,6 +243,7 @@ impl FleetController {
     }
 
     pub fn open_clean_modal(&mut self, cx: &mut Context<Self>) {
+        self.icon_picker = None;
         self.active_modal = ActiveModal::Clean;
         self.cleanup.selected.clear();
         self.cleanup.confirm_delete = false;
@@ -240,6 +256,7 @@ impl FleetController {
 
     pub fn open_run_task_modal(&mut self, default_host: Option<String>, cx: &mut Context<Self>) {
         self.run_task_default_host = default_host.unwrap_or_else(|| "auto".to_string());
+        self.icon_picker = None;
         self.active_modal = ActiveModal::RunTask;
         cx.emit(AppEvent::ModalOpened(ActiveModal::RunTask));
         cx.notify();
@@ -249,6 +266,7 @@ impl FleetController {
         if self.active_modal != ActiveModal::None {
             self.editor.generation = self.editor.generation.wrapping_add(1);
             self.active_modal = ActiveModal::None;
+            self.icon_picker = None;
             self.health.confirm = false;
             self.updates.confirm = false;
             self.updates.confirm_scope = false;

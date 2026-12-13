@@ -1,169 +1,220 @@
-use super::MainWindowView;
+use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
 use crate::controller::HostsTab;
-use crate::theme::{FleetTheme, MONO_FONT};
+use crate::theme::FleetTheme;
 use crate::views::controls::mode_badge;
-use fleet_core::L10n;
+use crate::views::design::{self, Action};
+use fleet_core::{L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 impl MainWindowView {
-    pub(super) fn render_titlebar(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+    fn view_switch(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+        let lang = self.controller.read(cx).language;
+        let modes = [
+            (
+                Dashboard::Machines,
+                icons::PANEL,
+                L10n::pick(lang, "Машины", "Machines"),
+            ),
+            (Dashboard::Map, icons::MAP, L10n::pick(lang, "Схема", "Map")),
+        ];
+        div()
+            .flex()
+            .flex_shrink_0()
+            .relative()
+            .bg(theme.track_bg)
+            .rounded(px(9.))
+            .p(px(3.))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(3.))
+                    .w(px(100.))
+                    .h(px(30.))
+                    .rounded(px(6.))
+                    .bg(theme.surface_selected)
+                    .shadow_sm()
+                    .with_spring(
+                        "mode-position",
+                        SpringAnimation::new(SpringConfig::new(650., 50., 1.))
+                            .to(px(if self.dashboard == Dashboard::Map {
+                                103.
+                            } else {
+                                3.
+                            }))
+                            .with_epsilon(0.1),
+                        |el, x| el.left(x),
+                    ),
+            )
+            .children(
+                modes
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (mode, icon, label))| {
+                        let on = self.dashboard == mode;
+                        div()
+                            .id(("view-mode", i))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(7.))
+                            .w(px(100.))
+                            .h(px(30.))
+                            .rounded(px(6.))
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if on { theme.text } else { theme.text_secondary })
+                            .when(!on, |el| el.hover(|s| s.bg(theme.surface_hover)))
+                            .child(svg().path(icon).size(px(16.)).text_color(if on {
+                                theme.amber.fg
+                            } else {
+                                theme.text_secondary
+                            }))
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dashboard = mode;
+                                cx.notify();
+                            }))
+                    }),
+            )
+    }
+
+    pub(super) fn render_titlebar(
+        &self,
+        compact: bool,
+        theme: &FleetTheme,
+        cx: &Context<Self>,
+    ) -> Div {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let (online, total) = ctrl.online_count();
-        let streams = ctrl
-            .hosts
-            .iter()
-            .filter(|h| h.transport == "daemon")
-            .count();
-        let source = if streams > 0 {
-            format!("{} {streams}/{total}", L10n::pick(lang, "поток", "stream"))
-        } else {
-            format!("{:.2}s", ctrl.probe_ms as f64 / 1000.0)
-        };
         let hygiene = ctrl.total_hygiene_issues();
-        let auto_on = ctrl.auto_refresh;
-        let is_polling = ctrl.is_polling;
-        let theme_label = L10n::theme_label(lang, ctrl.theme_preference);
-
         let ctrl_lang = self.controller.clone();
         let ctrl_refresh = self.controller.clone();
         let ctrl_clean = self.controller.clone();
         let ctrl_run = self.controller.clone();
         let ctrl_theme = self.controller.clone();
         let ctrl_monitor = self.controller.clone();
-
+        let ctrl_manage = self.controller.clone();
+        let button = |id: &'static str| {
+            div()
+                .id(id)
+                .h(px(32.))
+                .px(px(7.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.text_secondary)
+        };
         div()
-            .h(px(48.0))
+            .h(px(60.))
             .w_full()
             .flex_shrink_0()
-            .bg(theme.chrome_bg)
+            .bg(theme.surface)
             .border_b_1()
             .border_color(theme.border)
-            .pl(px(82.0))
-            .pr(px(14.0))
+            .pl(px(88.))
+            .pr(px(16.))
             .window_control_area(WindowControlArea::Drag)
             .flex()
             .items_center()
             .justify_between()
-            // Left: separator + brand + online pill
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(12.0))
-                    .child(div().w(px(1.0)).h(px(18.0)).bg(theme.border_strong))
+                    .gap(px(8.))
+                    .child(design::brand(theme, 10.))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                svg()
-                                    .path(if theme.is_dark {
-                                        icons::BRAND_DARK
-                                    } else {
-                                        icons::BRAND_LIGHT
-                                    })
-                                    .size(px(16.0)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme.text)
-                                    .child("Fleet Next"),
-                            )
-                            .child(mode_badge(ctrl.client.is_demo(), lang, theme)),
+                            .text_size(px(22.))
+                            .font_weight(FontWeight::BOLD)
+                            .child("Fleet"),
                     )
+                    .child(mode_badge(ctrl.client.is_demo(), lang, theme))
                     .child(
-                        div()
-                            .id("titlebar-monitoring")
-                            .when(!ctrl.client.is_demo(), |el| {
-                                el.cursor_pointer()
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .on_click(move |_, _, cx| {
-                                        ctrl_monitor.update(cx, |c, cx| {
-                                            c.open_hosts_modal(HostsTab::Monitoring, cx)
-                                        })
-                                    })
-                            })
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(div().size(px(7.0)).rounded_full().bg(if online > 0 {
+                        button("titlebar-monitoring")
+                            .child(div().size(px(7.)).rounded_full().bg(if online > 0 {
                                 theme.green.fg
                             } else {
                                 theme.orange.fg
                             }))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(L10n::online_count(lang, online, total)),
-                            )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(format!("· {source}")),
-                            ),
+                            .child(if compact {
+                                format!("{online}/{total}")
+                            } else {
+                                match lang {
+                                    Language::Ru => format!("{online} из {total} в сети"),
+                                    Language::En => format!("{online} of {total} online"),
+                                }
+                            })
+                            .on_click(move |_, _, cx| {
+                                ctrl_monitor.update(cx, |c, cx| {
+                                    c.open_hosts_modal(HostsTab::Monitoring, cx)
+                                })
+                            }),
                     ),
             )
-            // Right: language toggle + theme toggle + auto refresh + Clean + Run Task
+            .child(self.view_switch(theme, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(3.))
                     .child(
-                        div()
-                            .id("titlebar-lang-btn")
-                            .h(px(28.0))
-                            .px(px(9.0))
-                            .rounded(px(7.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child(lang.badge())
-                            .on_click(move |_, _, cx| {
-                                ctrl_lang.update(cx, |c, cx| c.toggle_language(cx));
+                        button("titlebar-refresh-btn")
+                            .child(svg().path(icons::REFRESH).size(px(14.)).text_color(
+                                if ctrl.is_polling {
+                                    theme.amber.fg
+                                } else {
+                                    theme.text_secondary
+                                },
+                            ))
+                            .child(if !ctrl.auto_refresh {
+                                L10n::pick(lang, "Пауза", "Paused")
+                            } else {
+                                L10n::pick(lang, "Авто", "Auto")
+                            })
+                            .on_click(move |ev, _, cx| {
+                                ctrl_refresh.update(cx, |c, cx| {
+                                    if ev.modifiers().shift {
+                                        c.toggle_auto_refresh(cx)
+                                    } else {
+                                        c.refresh_status(cx)
+                                    }
+                                })
                             }),
                     )
                     .child(
-                        div()
-                            .id("titlebar-theme-btn")
-                            .h(px(28.0))
-                            .px(px(9.0))
-                            .rounded(px(7.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
+                        button("titlebar-clean-btn")
+                            .text_color(theme.text)
+                            .child(L10n::pick(lang, "Очистка", "Clean"))
+                            .when(hygiene > 0, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(2.))
+                                        .rounded(px(4.))
+                                        .bg(theme.amber.bg)
+                                        .text_color(theme.amber.fg)
+                                        .child(hygiene.to_string()),
+                                )
+                            })
+                            .on_click(move |_, _, cx| {
+                                ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx))
+                            }),
+                    )
+                    .child(button("titlebar-lang-btn").child(lang.badge()).on_click(
+                        move |_, _, cx| ctrl_lang.update(cx, |c, cx| c.toggle_language(cx)),
+                    ))
+                    .child(
+                        button("titlebar-theme-btn")
                             .child(
                                 svg()
                                     .path(if theme.is_dark {
@@ -171,134 +222,42 @@ impl MainWindowView {
                                     } else {
                                         icons::THEME_SUN
                                     })
-                                    .size(px(12.0))
+                                    .size(px(16.))
                                     .text_color(theme.text_secondary),
                             )
+                            .on_click(move |_, _, cx| {
+                                ctrl_theme.update(cx, |c, cx| c.cycle_theme(cx))
+                            }),
+                    )
+                    .child(
+                        button("titlebar-settings")
                             .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_secondary)
-                                    .child(theme_label),
+                                svg()
+                                    .path(icons::SETTINGS)
+                                    .size(px(16.))
+                                    .text_color(theme.text),
                             )
                             .on_click(move |_, _, cx| {
-                                ctrl_theme.update(cx, |c, cx| c.cycle_theme(cx));
+                                ctrl_manage
+                                    .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx))
                             }),
                     )
+                    .child(div().mx(px(7.)).w(px(1.)).h(px(22.)).bg(theme.border))
                     .child(
-                        div()
-                            .id("titlebar-refresh-btn")
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(svg().path(icons::REFRESH).size(px(12.0)).text_color(
-                                if is_polling {
-                                    theme.orange.fg
-                                } else {
-                                    theme.text_secondary
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text_secondary)
-                                    .child(if !auto_on {
-                                        L10n::pick(lang, "Пауза", "Paused")
-                                    } else if is_polling {
-                                        L10n::pick(lang, "Опрос…", "Sync…")
-                                    } else {
-                                        L10n::pick(lang, "Авто", "Auto")
-                                    }),
-                            )
-                            .on_click(move |ev, _, cx| {
-                                if ev.modifiers().shift {
-                                    ctrl_refresh.update(cx, |c, cx| c.toggle_auto_refresh(cx));
-                                } else {
-                                    ctrl_refresh.update(cx, |c, cx| c.refresh_status(cx));
-                                }
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("titlebar-clean-btn")
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(theme.surface_hover))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(L10n::pick(lang, "Очистка", "Clean")),
-                            )
-                            .when(hygiene > 0, |el| {
-                                el.child(
-                                    div()
-                                        .min_w(px(18.0))
-                                        .h(px(18.0))
-                                        .px(px(5.0))
-                                        .rounded_full()
-                                        .bg(theme.amber.bg)
-                                        .border_1()
-                                        .border_color(theme.amber.border)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(theme.amber.fg)
-                                        .child(hygiene.to_string()),
-                                )
-                            })
-                            .on_click(move |_, _, cx| {
-                                ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx));
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("titlebar-run-btn")
-                            .h(px(28.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
-                            .bg(theme.primary_btn_bg)
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        design::button("titlebar-run-btn", Action::Primary, theme)
                             .child(
                                 svg()
                                     .path(icons::PLUS)
-                                    .size(px(11.0))
-                                    .text_color(theme.primary_btn_fg),
+                                    .size(px(13.))
+                                    .text_color(rgb(0x17191D)),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.primary_btn_fg)
-                                    .child(L10n::pick(lang, "Запуск", "Run Task")),
-                            )
+                            .child(if compact {
+                                L10n::pick(lang, "Запуск", "Run")
+                            } else {
+                                L10n::pick(lang, "Новая задача", "New task")
+                            })
                             .on_click(move |_, _, cx| {
-                                ctrl_run.update(cx, |c, cx| c.open_run_task_modal(None, cx));
+                                ctrl_run.update(cx, |c, cx| c.open_run_task_modal(None, cx))
                             }),
                     ),
             )

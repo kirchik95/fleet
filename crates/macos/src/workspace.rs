@@ -4,6 +4,10 @@ use objc2_foundation::NSString;
 use std::path::Path;
 use std::process::Command;
 
+pub fn reduce_motion() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 pub fn activate_app() {
     let Some(mtm) = MainThreadMarker::new() else {
         return;

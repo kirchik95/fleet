@@ -4,6 +4,8 @@
 
 Fleet can read worker status over a new SSH command on every refresh or share a long-lived observation stream. The second mode is optional. It serves the live app, `fleet top` and `fleet status`. With compatible agents the same connection also carries fresh job reads. It never schedules a job.
 
+The [Machines and Map views](fleet-settings.md#machines-and-map) work with either mode. A worker can be online even if its agent is off. Open **Settings → Monitoring** to check its stream.
+
 ## Turn monitoring on or off
 
 1. Check direct access with `fleet status --direct --json`. Fix any SSH errors before starting the monitor.
@@ -14,10 +16,10 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Add a worker and install the agent
 
-Fleet Next Live 0.8.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
+Fleet Next Live 0.9.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
-1. Open **Settings → + Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
-2. Click **Check SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
+1. Open **Settings → Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
+2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
 3. Check the SSH target, platform and version in **Monitoring**. Click **Install** to transfer the agent. **Cancel** keeps the worker in the catalog.
 
 For an existing worker, open **Settings → Monitoring → Manage** and choose **Install**. Fleet leaves an existing installation in place. If the bundle lacks a matching agent, use direct SSH or the [CLI installer](worker-agent.md). To share a connection after installation, choose **Start** and enable **Background monitoring** on the Mac.
@@ -99,7 +101,7 @@ After a daemon restart, CLI subscribers must reconnect. The app reconnects autom
 
 ## Diagnose a problem
 
-Fleet 0.8.0 adds [per-worker diagnostics, updates and local statistics](fleet-settings.md).
+Since 0.8.0, Fleet includes [per-worker diagnostics, updates and local statistics](fleet-settings.md). Open **Settings → Machines → Diagnose** to check one worker.
 
 | Symptom | Check |
 | --- | --- |

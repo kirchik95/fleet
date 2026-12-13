@@ -103,3 +103,21 @@ pub fn save_background_scope(scope: &str) {
             .setObject_forKey(Some(&value), &NSString::from_str(BACKGROUND_SCOPE));
     }
 }
+
+// JSON map of local machine names to icon IDs. This is separate from the shared SSH catalog.
+const MACHINE_ICONS: &str = "fleet.next.machineIcons";
+
+pub fn machine_icons() -> String {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(MACHINE_ICONS))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+pub fn save_machine_icons(json: &str) {
+    let value = NSString::from_str(json);
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&value), &NSString::from_str(MACHINE_ICONS));
+    }
+}

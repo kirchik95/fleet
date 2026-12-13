@@ -1,9 +1,12 @@
 mod active_job;
+pub(super) mod art;
 mod dock;
 mod header;
 mod live_log;
+mod overview;
 mod processes;
 mod sidebar;
+mod stop_job;
 mod titlebar;
 use super::controls::stale_banner;
 use crate::actions::{
@@ -24,7 +27,15 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use live_log::LiveLog;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dashboard {
+    Machines,
+    Map,
+}
+
 pub struct MainWindowView {
+    dashboard: Dashboard,
+    art: art::Artwork,
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     live_log: Entity<LiveLog>,
@@ -35,15 +46,22 @@ pub struct MainWindowView {
 
 impl MainWindowView {
     #[cfg(feature = "screenshots")]
+    pub(crate) fn show_map(&mut self) {
+        self.dashboard = Dashboard::Map;
+    }
+
+    #[cfg(feature = "screenshots")]
     pub(crate) fn fill_worker_example(&mut self, window: &mut Window, cx: &mut App) {
         self.add_host_form
             .select_ssh_alias("build@atlas", window, cx);
     }
 
     #[cfg(feature = "screenshots")]
-    pub(crate) fn fill_example(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn fill_example(&mut self, window: &mut Window, cx: &mut App) {
+        self.run_form.sync_before_run = true;
         let form = &self.run_form;
         for (input, value) in [
+            (&form.sync_dir_input, "~/Projects/catalog"),
             (&form.label_input, "integration tests"),
             (&form.cwd_input, "~/fleet-work/catalog"),
             (&form.cmd_input, "cargo test --release --test integration"),
@@ -61,6 +79,11 @@ impl MainWindowView {
         let add_host_form = AddHostFormState::new(window, cx);
         let live_log = cx.new(|cx| LiveLog::new(controller.clone(), cx));
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+            if window.is_window_active() {
+                cx.set_reduce_motion(fleet_macos::workspace::reduce_motion());
+            }
+        }));
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
         subscriptions.extend(subscribe_run_task_inputs(
@@ -89,6 +112,10 @@ impl MainWindowView {
             &controller,
             window,
             |this, _, event: &AppEvent, window, cx| match event {
+                AppEvent::JobInspected | AppEvent::OpenMainWindow => {
+                    this.dashboard = Dashboard::Machines;
+                    cx.notify();
+                }
                 AppEvent::ThemeChanged | AppEvent::LanguageChanged => {
                     let pref = this.controller.read(cx).theme_preference;
                     FleetTheme::resolve(window, pref).sync_kit_theme(cx);
@@ -118,6 +145,8 @@ impl MainWindowView {
 
         Self {
             controller,
+            dashboard: Dashboard::Machines,
+            art: art::Artwork::shared(cx),
             focus_handle,
             run_form,
             live_log,
@@ -127,7 +156,7 @@ impl MainWindowView {
     }
 
     fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.controller.read(cx).last_error.is_some() {
+        if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
         }
         let req = self.run_form.build_request(cx);
@@ -149,7 +178,7 @@ impl MainWindowView {
             .update(cx, |ctrl, cx| ctrl.add_host(cfg, cx));
     }
 
-    fn render_detail_pane(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+    fn render_detail_pane(&self, compact: bool, theme: &FleetTheme, cx: &Context<Self>) -> Div {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let Some(host) = ctrl.selected_host_data() else {
@@ -211,7 +240,7 @@ impl MainWindowView {
             .bg(theme.surface)
             .flex()
             .flex_col()
-            .child(self.render_host_header(host, lang, theme))
+            .child(self.render_host_header(host, lang, theme, compact))
             .child(self.render_active_job_section(host, lang, theme, ctrl))
             .child(self.render_processes_docker_section(host, lang, theme, cx))
             .child(self.render_bottom_dock(host, lang, theme, cx))
@@ -224,11 +253,14 @@ impl Render for MainWindowView {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let stale = ctrl.last_error.is_some() && !ctrl.hosts.is_empty();
-        let modal = ctrl.active_modal;
+        let modal = &ctrl.active_modal;
         let toast = self.controller.read(cx).toast.clone();
 
         let modal_el = match modal {
             ActiveModal::None => None,
+            ActiveModal::StopJob { host, job_id } => {
+                Some(stop_job::render(&self.controller, host, job_id, &theme, cx))
+            }
             ActiveModal::Clean => Some(render_clean_sheet(&self.controller, &theme, cx)),
             ActiveModal::RunTask => Some(render_run_task_sheet(
                 &self.controller,
@@ -353,7 +385,7 @@ impl Render for MainWindowView {
             .text_color(theme.text)
             .flex()
             .flex_col()
-            .child(self.render_titlebar(&theme, cx))
+            .child(self.render_titlebar(window.viewport_size().width < px(1000.), &theme, cx))
             .when(stale, |el| el.child(stale_banner(lang, &theme)))
             .child(
                 div()
@@ -361,8 +393,22 @@ impl Render for MainWindowView {
                     .min_h_0()
                     .w_full()
                     .flex()
-                    .child(self.render_sidebar(&theme, cx))
-                    .child(self.render_detail_pane(&theme, cx)),
+                    .map(|body| match self.dashboard {
+                        Dashboard::Machines => body.child(self.render_sidebar(&theme, cx)).child(
+                            self.render_detail_pane(
+                                window.viewport_size().height < px(710.),
+                                &theme,
+                                cx,
+                            ),
+                        ),
+                        Dashboard::Map => body.child(self.render_overview(&theme, window, cx)),
+                    })
+                    .map(|body| {
+                        super::design::enter(
+                            ("dashboard", self.dashboard as usize),
+                            body.relative(),
+                        )
+                    }),
             )
             .when_some(modal_el, |el, overlay| el.child(overlay))
             .when_some(toast, |el, t| {
@@ -392,7 +438,12 @@ impl Render for MainWindowView {
                         } else {
                             theme.text
                         })
-                        .child(t.text),
+                        .child(t.text)
+                        .with_animation(
+                            "toast-entry",
+                            Animation::new(std::time::Duration::from_millis(170)),
+                            |el, p| el.opacity(p).bottom(px(8. + 8. * p)),
+                        ),
                 )
             })
     }

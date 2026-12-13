@@ -27,9 +27,9 @@ impl LiveLog {
 }
 
 impl Render for LiveLog {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ctrl = self.controller.read(cx);
-        let theme = FleetTheme::resolve(window, ctrl.theme_preference);
+        let theme = FleetTheme::dark();
         let lang = ctrl.language;
         let lines = visible_tail(&ctrl.log.text);
         if lines.trim().is_empty() {
@@ -38,21 +38,23 @@ impl Render for LiveLog {
                 .font_family(MONO_FONT)
                 .text_color(theme.text_muted)
                 .child(if ctrl.log.loading {
-                    L10n::pick(lang, "Загрузка лога…", "Loading log…")
+                    L10n::pick(lang, "Загрузка журнала…", "Loading log…")
                 } else {
                     L10n::pick(
                         lang,
-                        "Лог пуст. Выберите задачу на вкладке «История».",
+                        "Журнал пуст. Выберите задачу на вкладке «История».",
                         "No log output. Pick a job in History to view its log.",
                     )
                 });
         }
 
-        let mut body = div().flex().flex_col().gap(px(3.0));
+        let mut body = div().flex().flex_col().gap(px(2.0));
         let mut rows = lines.lines().peekable();
         while let Some(line) = rows.next() {
             let color = if is_error_line(line) {
                 theme.orange.fg
+            } else if line.ends_with("ok") {
+                theme.green.fg
             } else if rows.peek().is_none() {
                 theme.text
             } else {
@@ -61,8 +63,8 @@ impl Render for LiveLog {
             body = body.child(
                 div()
                     .font_family(MONO_FONT)
-                    .text_size(px(11.0))
-                    .line_height(px(16.0))
+                    .text_size(px(12.5))
+                    .line_height(px(17.0))
                     .text_color(color)
                     .child(line.to_owned()),
             );

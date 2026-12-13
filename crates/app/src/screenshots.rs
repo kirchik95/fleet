@@ -9,6 +9,89 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+// A hidden macOS window is limited by the attached display. Paint the same
+// layout at 3x in tiles so even a 1x worker can export a full Retina image.
+pub(crate) const SCALE: f32 = 3.;
+
+struct Canvas<V: Render> {
+    view: Entity<V>,
+    origin: Point<Pixels>,
+    size: Size<Pixels>,
+}
+
+impl<V: Render> Render for Canvas<V> {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .left(-self.origin.x)
+            .top(-self.origin.y)
+            .w(self.size.width)
+            .h(self.size.height)
+            .child(self.view.clone())
+    }
+}
+
+fn open_canvas<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+) -> anyhow::Result<(AnyWindowHandle, Entity<V>, Entity<Canvas<V>>)> {
+    let (handle, canvas) = gpui_kit::open_window(options, cx, move |w, cx| {
+        let view = build(w, cx);
+        cx.new(|_| Canvas {
+            view,
+            origin: Point::default(),
+            size: w.viewport_size(),
+        })
+    })?;
+    let view = canvas.read(cx).view.clone();
+    Ok((handle, view, canvas))
+}
+
+fn save_canvas<V: Render>(
+    handle: AnyWindowHandle,
+    canvas: Entity<Canvas<V>>,
+    path: PathBuf,
+    cx: &mut App,
+) -> anyhow::Result<()> {
+    handle.update(cx, |_, window, cx| -> anyhow::Result<()> {
+        let size = window.viewport_size();
+        let width = (f32::from(size.width) * SCALE) as u32;
+        let height = (f32::from(size.height) * SCALE) as u32;
+        let mut frame = image::RgbaImage::new(width, height);
+        window.set_scale_factor(SCALE);
+        let mut y = 0;
+        while y < height {
+            let mut x = 0;
+            let mut rows = 0;
+            while x < width {
+                canvas.update(cx, |c, cx| {
+                    c.origin = point(px(x as f32 / SCALE), px(y as f32 / SCALE));
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let tile = window.render_to_image()?;
+                rows = tile.height().min(height - y);
+                let cols = tile.width().min(width - x);
+                anyhow::ensure!(rows > 0 && cols > 0, "Empty screenshot tile");
+                for row in 0..rows {
+                    let dst = ((y + row) * width + x) as usize * 4;
+                    let src = (row * tile.width()) as usize * 4;
+                    let len = cols as usize * 4;
+                    frame.as_flat_samples_mut().samples[dst..dst + len]
+                        .copy_from_slice(&tile.as_raw()[src..src + len]);
+                }
+                x += cols;
+            }
+            y += rows;
+        }
+        frame.save(path)?;
+        window.remove_window();
+        Ok(())
+    })?
+}
+
 pub fn export(out: PathBuf) -> anyhow::Result<()> {
     std::fs::create_dir(&out)?;
     let rt = Arc::new(
@@ -20,6 +103,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
         .with_assets(FleetAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
             for (locale, lang) in [("en", Language::En), ("ru", Language::Ru)] {
                 let folder = out.join(locale);
                 std::fs::create_dir(&folder).expect("create locale directory");
@@ -50,8 +134,50 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ThemePreference::Dark,
                         ActiveModal::ManageHosts,
                     ),
+                    ("design-system", ThemePreference::Light,ActiveModal::None),
+                    ("design-system-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("history", ThemePreference::Light,ActiveModal::None),
+                    ("history-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("rex", ThemePreference::Light,ActiveModal::None),
+                    ("rex-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("idle", ThemePreference::Light,ActiveModal::None),
+                    ("offline", ThemePreference::Dark,ActiveModal::None),
+                    ("remove-worker", ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("clean-confirm", ThemePreference::Light,ActiveModal::Clean),
+                    ("stop-confirm", ThemePreference::Light,ActiveModal::None),
+                    ("stop-confirm-dark", ThemePreference::Dark,ActiveModal::None),
                     ("main-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-light", ThemePreference::Light, ActiveModal::None),
+                    ("map-light", ThemePreference::Light, ActiveModal::None),
+                    ("map-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("icons", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("icons-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
+                    ("workers", ThemePreference::Light, ActiveModal::ManageHosts),
+                    (
+                        "workers-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "notifications-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "menu-bar-popover-light",
+                        ThemePreference::Light,
+                        ActiveModal::None,
+                    ),
+                    (
+                        "clean-hygiene-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::Clean,
+                    ),
+                    (
+                        "run-task-light",
+                        ThemePreference::Light,
+                        ActiveModal::RunTask,
+                    ),
                     ("run-task", ThemePreference::Dark, ActiveModal::RunTask),
                     (
                         "add-worker",
@@ -103,11 +229,19 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                             .filter(|c| c.stale)
                             .cloned()
                             .collect();
+                        ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         ctrl.probe_ms = 8;
                         ctrl.selected_host = ctrl.hosts[0].name.clone();
                         ctrl.language = lang;
                         ctrl.theme_preference = theme;
                         ctrl.active_modal = modal;
+                        ctrl.mark_demo_snapshot_fresh();
+                        if file.starts_with("stop-confirm") {
+                            ctrl.active_modal = ActiveModal::StopJob {
+                                host: ctrl.selected_host.clone(),
+                                job_id: ctrl.hosts[0].jobs[0].id.clone(),
+                            };
+                        }
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
@@ -116,6 +250,12 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                             || file.starts_with("updates")
                         {
                             operations(&mut ctrl, file);
+                        } else if file.starts_with("icons") {
+                            ctrl.editor.tab = HostsTab::List;
+                            ctrl.icon_picker = Some(ctrl.selected_host.clone());
+                            ctrl.machine_icons.insert(ctrl.selected_host.clone(), "rack".into());
+                        } else if file.starts_with("workers") {
+                            ctrl.editor.tab = HostsTab::List;
                         } else if file.starts_with("add-worker") {
                             ctrl.editor.tab = HostsTab::Add;
                             ctrl.editor.setup_agent = true;
@@ -186,6 +326,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                             ctrl.editor.tab = HostsTab::Notifications;
                         }
                         ctrl.notifications.enabled = false;
+                        ctrl.cleanup.audit.ok = true;
                         ctrl.cleanup.audit.stale_containers =
                             vec![fleet_core::StaleContainerFinding {
                                 host: ctrl.selected_host.clone(),
@@ -195,6 +336,28 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                 status: "Up 2 days".into(),
                                 ..Default::default()
                             }];
+                        if file.starts_with("history"){ctrl.dock_tab=crate::controller::DockTab::History;}
+                        if file.starts_with("rex"){
+                            ctrl.dock_tab=crate::controller::DockTab::RexTabs;
+                            ctrl.hosts[0].rex_blocks=serde_json::from_str(r#"[{"session":"fleet","window":"tests","id":"01","label":"catalog / integration tests"},{"session":"dev","window":"build","id":"02","label":"search / build"}]"#).unwrap();
+                        }
+                        if file=="idle" || file=="offline" {
+                            ctrl.selected_host=ctrl.hosts[2].name.clone();
+                            ctrl.log.key=None;
+                            ctrl.log.text.clear();
+                            if file=="offline" {
+                                ctrl.hosts[2].reachable=false;
+                                ctrl.hosts[2].state=fleet_core::HostState::Offline;
+                            }
+                        }
+                        if file=="remove-worker" {
+                            ctrl.editor.tab=HostsTab::List;
+                            ctrl.editor.confirm_delete=Some(ctrl.hosts[2].name.clone());
+                        }
+                        if file=="clean-confirm" {
+                            ctrl.cleanup.selected.insert(ctrl.cleanup.audit.stale_containers[0].key());
+                            ctrl.cleanup.confirm_delete=true;
+                        }
                         ctrl
                     });
                     capture(&folder, file, controller, cx).expect("render screenshot");
@@ -211,9 +374,9 @@ fn capture(
     ctrl: Entity<FleetController>,
     cx: &mut App,
 ) -> anyhow::Result<()> {
-    let menu = file == "menu-bar-popover";
+    let menu = file.starts_with("menu-bar-popover");
     let size = if menu {
-        size(px(360.), px(490.))
+        size(px(360.), px(crate::views::MENU_HEIGHT))
     } else {
         size(px(1160.), px(800.))
     };
@@ -224,16 +387,28 @@ fn capture(
         focus: false,
         ..Default::default()
     };
-    let handle = if menu {
-        gpui_kit::open_window(options, cx, move |w, cx| {
+    let path = folder.join(format!("{file}.png"));
+    if file.starts_with("design-system") {
+        let (handle, _, canvas) = open_canvas(options, cx, move |w, cx| {
+            let model = ctrl.read(cx);
+            let theme = crate::theme::FleetTheme::resolve(w, model.theme_preference);
+            let lang = model.language;
+            cx.new(|_| crate::views::catalog::Catalog { theme, lang })
+        })?;
+        save_canvas(handle, canvas, path, cx)
+    } else if menu {
+        let (handle, _, canvas) = open_canvas(options, cx, move |w, cx| {
             cx.new(|cx| MenuBarPopoverView::new(ctrl, w, cx))
-        })?
-        .0
+        })?;
+        save_canvas(handle, canvas, path, cx)
     } else {
-        let (handle, view) = gpui_kit::open_window(options, cx, move |w, cx| {
+        let (handle, view, canvas) = open_canvas(options, cx, move |w, cx| {
             cx.new(|cx| MainWindowView::new(ctrl, w, cx))
         })?;
-        if file == "run-task" {
+        if file.starts_with("map-") {
+            view.update(cx, |v, _| v.show_map());
+        }
+        if file.starts_with("run-task") || file.starts_with("map-") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_example(window, cx))
             })?;
@@ -243,16 +418,8 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_worker_example(window, cx))
             })?;
         }
-        handle
-    };
-    handle.update(cx, |_, window, cx| -> anyhow::Result<()> {
-        window.draw(cx).clear(cx);
-        let frame = window.render_to_image()?;
-        frame.save(folder.join(format!("{file}.png")))?;
-        window.remove_window();
-        Ok(())
-    })??;
-    Ok(())
+        save_canvas(handle, canvas, path, cx)
+    }
 }
 
 fn operations(c: &mut FleetController, file: &str) {

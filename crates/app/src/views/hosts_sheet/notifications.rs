@@ -1,6 +1,8 @@
+use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::FleetTheme;
 use crate::views::controls::render_toggle_row;
+use crate::views::design;
 use fleet_core::L10n;
 use fleet_macos::notifications::Permission;
 use gpui_kit::*;
@@ -13,7 +15,25 @@ pub(super) fn render(
     let owner = controller.clone();
     let lang = ctrl.language;
     let state = &ctrl.notifications;
-    let panel = div().flex().flex_col().gap(px(12.0)).text_size(px(12.0));
+    let panel = div()
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .text_size(px(13.))
+        .child(
+            design::panel(theme)
+                .bg(theme.surface_subtle)
+                .child(design::heading(
+                    icons::BELL,
+                    L10n::pick(lang, "Завершение задач", "Task completion"),
+                    L10n::pick(
+                        lang,
+                        "Для задач, которые выполнялись от 20 секунд",
+                        "For tasks that ran for at least 20 seconds",
+                    ),
+                    theme,
+                )),
+        );
     if !state.available() {
         return panel.child(L10n::pick(
             lang,
@@ -61,8 +81,8 @@ pub(super) fn render(
             ),
             L10n::pick(
                 lang,
-                "Когда завершается задача длительностью от 20 секунд",
-                "When a job that ran for at least 20 seconds finishes",
+                "Получать результат, даже когда окно Fleet закрыто",
+                "Get results even when the Fleet window is closed",
             ),
             state.enabled || state.requesting,
             theme,

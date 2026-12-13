@@ -218,6 +218,11 @@ impl FleetController {
     }
 
     pub fn inspect_job_log(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {
+        if self.selected_host != host {
+            self.selected_host = host.clone();
+            self.show_protected_containers = false;
+        }
+        cx.emit(AppEvent::JobInspected);
         self.dock_tab = DockTab::LiveLog;
         self.log.cancel();
         self.log.key = Some((host, job_id));

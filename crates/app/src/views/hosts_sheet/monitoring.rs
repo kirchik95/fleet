@@ -1,7 +1,10 @@
-use crate::assets::icons;
 use crate::controller::{AgentIntent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::render_toggle_row;
+use crate::views::{
+    Artwork,
+    design::{self, Action},
+};
 use fleet_core::L10n;
 use fleet_core::{Language, cli::AgentAction, monitor::daemon::WorkerStatus};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,6 +14,7 @@ pub(super) fn render(
     controller: &Entity<FleetController>,
     ctrl: &FleetController,
     theme: &FleetTheme,
+    art: &Artwork,
 ) -> Div {
     let lang = ctrl.language;
     let state = &ctrl.daemon;
@@ -92,7 +96,7 @@ pub(super) fn render(
             .justify_between()
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.text)
                     .child(L10n::pick(lang, "Агенты на машинах", "Worker agents")),
@@ -102,6 +106,7 @@ pub(super) fn render(
     for (idx, cfg) in ctrl.editor.configs.iter().enumerate() {
         let w = streams.iter().find(|w| w.name == cfg.name);
         let row = WorkerRow {
+            art,
             controller,
             ctrl,
             theme,
@@ -152,6 +157,7 @@ fn action_label(lang: Language, action: &AgentAction) -> &'static str {
 }
 
 struct WorkerRow<'a> {
+    art: &'a Artwork,
     controller: &'a Entity<FleetController>,
     ctrl: &'a FleetController,
     theme: &'a FleetTheme,
@@ -164,39 +170,26 @@ impl WorkerRow<'_> {
         let owner = self.controller.clone();
         let name = self.name.to_owned();
         let theme = self.theme;
-        let confirm = matches!(intent, AgentIntent::Confirm);
-        div()
-            .id((id, self.idx))
-            .px(px(10.))
-            .py(px(5.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(if confirm {
-                theme.cta_bg
+        let kind = if self.ctrl.agent.busy {
+            Action::Disabled
+        } else if matches!(intent, AgentIntent::Confirm) {
+            if matches!(self.ctrl.agent.pending, Some(AgentAction::Stop)) {
+                Action::Danger
             } else {
-                theme.border_strong
-            })
-            .bg(if confirm { theme.cta_bg } else { theme.surface })
-            .text_color(if confirm {
-                theme.cta_fg
-            } else {
-                theme.text_secondary
-            })
-            .font_weight(FontWeight::MEDIUM)
-            .flex_shrink_0()
+                Action::Primary
+            }
+        } else {
+            Action::Secondary
+        };
+        design::button((id, self.idx), kind, theme)
+            .h(px(30.))
+            .px(px(11.))
+            .text_size(px(12.))
             .child(text)
-            .when(!self.ctrl.agent.busy, |btn| {
-                btn.cursor_pointer()
-                    .hover(|s| {
-                        s.bg(if confirm {
-                            theme.orange.fg
-                        } else {
-                            theme.surface_hover
-                        })
-                    })
-                    .on_click(move |_, _, cx| {
-                        owner.update(cx, |c, cx| c.agent_intent(&name, intent.clone(), cx))
-                    })
+            .when(!self.ctrl.agent.busy, |el| {
+                el.on_click(move |_, _, cx| {
+                    owner.update(cx, |c, cx| c.agent_intent(&name, intent.clone(), cx))
+                })
             })
     }
 
@@ -240,22 +233,26 @@ impl WorkerRow<'_> {
             .items_center()
             .gap(px(9.))
             .child(
-                svg()
-                    .path(if linux {
-                        icons::PC_TOWER
-                    } else {
-                        icons::MAC_MINI_IDLE
-                    })
-                    .size(px(17.))
-                    .text_color(theme.icon_neutral)
-                    .flex_shrink_0(),
+                self.art.device_icon(
+                    self.ctrl
+                        .machine_icons
+                        .get(self.name)
+                        .map_or("auto", String::as_str),
+                    linux,
+                    self.ctrl
+                        .hosts
+                        .iter()
+                        .find(|h| h.name == self.name)
+                        .map_or("", |h| h.cpu_model.as_str()),
+                    open,
+                    36.,
+                ),
             )
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(MONO_FONT)
-                    .text_size(px(13.))
+                    .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.text)
                     .child(self.name.to_owned()),
@@ -277,20 +274,12 @@ impl WorkerRow<'_> {
                     AgentIntent::Inspect,
                 )
             });
-        let mut row = div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .gap(px(7.))
-            .px(px(12.))
+        let mut row = design::panel(theme)
+            .gap(px(8.))
             .py(px(10.))
-            .rounded(px(9.))
-            .bg(theme.surface_card)
-            .border_1()
-            .border_color(if open {
-                theme.border_strong
-            } else {
-                theme.border
+            .when(open, |el| {
+                el.border_color(theme.amber.border)
+                    .bg(theme.amber.bg.opacity(0.35))
             })
             .child(header);
         if let Some(w) = worker {
@@ -310,13 +299,16 @@ impl WorkerRow<'_> {
                     bytes(w.saved_bytes)
                 ),
             };
-            row = row.child(div().text_size(px(11.)).child(stats));
+            row = row.child(design::hint(stats, theme));
             if let Some(error) = &w.error {
                 row = row.child(div().text_color(theme.amber.fg).child(error.clone()));
             }
         }
         if open {
-            row = row.child(self.details());
+            row = row.child(design::enter(
+                ("worker-details", self.idx),
+                self.details().relative(),
+            ));
         }
         row
     }

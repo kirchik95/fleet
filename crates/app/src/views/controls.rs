@@ -1,9 +1,9 @@
+use super::design;
 use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(super) fn modal_backdrop(
@@ -16,8 +16,11 @@ pub(super) fn modal_backdrop(
         .id(id)
         .absolute()
         .inset_0()
+        .p(px(18.))
+        .occlude()
         .bg(theme.backdrop)
         .flex()
+        .flex_col()
         .items_center()
         .justify_center()
         .on_click(move |_, _, cx| {
@@ -30,21 +33,31 @@ pub(super) fn modal_card(
     width: f32,
     height: f32,
     theme: &FleetTheme,
-) -> Stateful<Div> {
+) -> impl IntoElement + ParentElement {
     div()
+        .relative()
         .id(id)
         .w(px(width))
+        .max_w_full()
+        .min_h_0()
         .max_h(px(height))
-        .rounded(px(12.0))
+        .rounded(px(16.))
+        .shadow_lg()
         .bg(theme.surface)
         .border_1()
-        .border_color(theme.border_strong)
+        .border_color(theme.border)
         .overflow_hidden()
         .flex()
         .flex_col()
         .font_family(UI_FONT)
         .text_color(theme.text)
         .on_click(|_, _, cx| cx.stop_propagation())
+        .with_animation(
+            "sheet-entry",
+            Animation::new(std::time::Duration::from_millis(design::SHEET_MS))
+                .with_easing(|p| 1. - (1. - p).powi(3)),
+            |el, p| el.top(px(12. * (1. - p))).opacity(0.55 + 0.45 * p),
+        )
 }
 
 pub(super) fn close_button(
@@ -55,7 +68,7 @@ pub(super) fn close_button(
     let controller = controller.clone();
     div()
         .id(id)
-        .size(px(26.0))
+        .size(px(30.))
         .rounded(px(6.0))
         .bg(theme.surface)
         .border_1()
@@ -68,7 +81,7 @@ pub(super) fn close_button(
         .child(
             svg()
                 .path(icons::CLOSE)
-                .size(px(10.0))
+                .size(px(14.))
                 .text_color(theme.text_secondary),
         )
         .on_click(move |_, _, cx| {
@@ -83,7 +96,7 @@ pub(super) fn stale_banner(lang: Language, theme: &FleetTheme) -> Div {
         .py(px(6.0))
         .bg(theme.amber.bg)
         .text_color(theme.amber.fg)
-        .text_size(px(11.0))
+        .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .child(L10n::pick(
             lang,
@@ -106,7 +119,11 @@ pub(super) fn stop_job_if_current(
     if ctrl.hosts.iter().any(|h| {
         h.name == name && can_stop_job(ctrl, h, id) && h.jobs.iter().any(|job| job.id == id)
     }) {
-        ctrl.kill_job(name.into(), id.into(), cx);
+        ctrl.active_modal = crate::controller::ActiveModal::StopJob {
+            host: name.into(),
+            job_id: id.into(),
+        };
+        cx.notify();
     }
 }
 
@@ -121,23 +138,16 @@ pub(super) fn render_input_field(
         .flex()
         .flex_col()
         .gap(px(5.0))
+        .child(design::label(label.to_owned(), theme))
         .child(
             div()
-                .font_family(MONO_FONT)
-                .text_size(px(10.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_muted)
-                .child(label.to_string()),
-        )
-        .child(
-            div()
-                .h(px(36.0))
+                .h(px(design::CONTROL))
                 .w_full()
                 .px(px(10.0))
                 .rounded(px(7.0))
-                .bg(theme.surface_code)
+                .bg(theme.surface_subtle)
                 .border_1()
-                .border_color(theme.border)
+                .border_color(design::control_edge(theme))
                 .flex()
                 .items_center()
                 .child(
@@ -146,7 +156,7 @@ pub(super) fn render_input_field(
                             .appearance(false)
                             .px_0()
                             .py_0()
-                            .text_size(px(12.0))
+                            .text_size(px(13.))
                             .line_height(px(16.0)),
                     ),
                 ),
@@ -166,7 +176,8 @@ pub(super) fn render_toggle_row(
         .px(px(12.0))
         .py(px(9.0))
         .rounded(px(8.0))
-        .bg(theme.surface_card)
+        .bg(theme.surface)
+        .hover(|s| s.bg(theme.surface_subtle))
         .border_1()
         .border_color(theme.border)
         .cursor_pointer()
@@ -184,40 +195,23 @@ pub(super) fn render_toggle_row(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(title.to_string()),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
+                        .text_size(px(12.))
+                        .text_color(theme.text_secondary)
                         .child(subtitle.to_string()),
                 ),
         )
-        .child(
-            div()
-                .w(px(34.0))
-                .h(px(19.0))
-                .p(px(2.0))
-                .rounded_full()
-                .bg(if checked {
-                    theme.green.fg
-                } else {
-                    theme.track_bg
-                })
-                .flex()
-                .items_center()
-                .justify_end()
-                .when(!checked, |el| el.justify_start())
-                .flex_shrink_0()
-                .child(div().size(px(15.0)).rounded_full().bg(rgb(0xFFFFFF))),
-        )
+        .child(design::switch(checked, theme))
 }
 
 pub(super) fn mode_badge(demo: bool, lang: Language, theme: &FleetTheme) -> Div {
-    let color = if demo { theme.blue } else { theme.orange };
+    let color = if demo { theme.neutral } else { theme.green };
     div()
         .px(px(5.0))
         .py(px(2.0))

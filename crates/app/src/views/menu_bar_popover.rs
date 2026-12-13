@@ -1,10 +1,13 @@
-use super::controls::{can_stop_job, mode_badge, stale_banner, stop_job_if_current};
+use super::controls::{mode_badge, stale_banner};
+use super::{
+    Artwork,
+    design::{self, Action},
+};
 use crate::assets::icons;
 use crate::controller::{AppEvent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
-use crate::views::{render_host_icon_box, render_status_badge};
-use fleet_core::{FleetJob, HostStatus};
-use fleet_core::{HostState, L10n, Language, format_duration_compact, format_menu_bar_summary};
+use fleet_core::{FleetJob, HostState, HostStatus, L10n, Language};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -20,6 +23,7 @@ impl MenuBarPopoverView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Artwork::shared(cx);
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
@@ -67,15 +71,33 @@ impl Render for MenuBarPopoverView {
         let theme = FleetTheme::resolve(window, pref);
 
         let (online, total) = ctrl.online_count();
-        let probe_s = format!("{:.2}s", ctrl.probe_ms as f64 / 1000.0);
-        let menu_summary = format_menu_bar_summary(&ctrl.hosts);
+        let online_label = match lang {
+            Language::Ru => format!("{online} из {total} в сети"),
+            Language::En => format!("{online} of {total} online"),
+        };
+        let free = ctrl.total_disk_free_gb();
+        let probe = ctrl.probe_ms as f64 / 1000.;
+        let summary = match lang {
+            Language::Ru => {
+                format!("Свободно на дисках {free:.0} ГБ · Опрос {probe:.2} с").replace('.', ",")
+            }
+            Language::En => format!("{free:.0} GB free · Poll time {probe:.2}s"),
+        };
+        let refresh_hint = match (lang, ctrl.auto_refresh) {
+            (Language::Ru, true) => "Обновить · ⇧ + щелчок — пауза автообновления",
+            (Language::Ru, false) => "Обновить · ⇧ + щелчок — включить автообновление",
+            (Language::En, true) => "Refresh · Shift-click to pause auto-refresh",
+            (Language::En, false) => "Refresh · Shift-click to resume auto-refresh",
+        };
         let hosts = &ctrl.hosts;
-        let jobs = hosts
-            .iter()
-            .flat_map(|h| h.jobs.iter().map(move |j| (h, j)));
-        let job_count = hosts.iter().map(|h| h.jobs.len()).sum::<usize>();
+        let jobs = ctrl.all_active_jobs();
+        let job_count = jobs.len();
         let hygiene_count = ctrl.total_hygiene_issues();
-        let is_polling = ctrl.is_polling;
+        let clean_hint = format!(
+            "{} · {}",
+            L10n::pick(lang, "Очистка", "Clean up"),
+            L10n::issues_count(lang, hygiene_count)
+        );
 
         let ctrl_lang = self.controller.clone();
         let ctrl_refresh = self.controller.clone();
@@ -83,155 +105,107 @@ impl Render for MenuBarPopoverView {
         let ctrl_clean = self.controller.clone();
         let ctrl_run = self.controller.clone();
 
+        let art = cx.global::<Artwork>();
+        let small = |id: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .h(px(28.))
+                .px(px(5.))
+                .text_color(theme.text_secondary)
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+        };
         div()
             .id("menubar-popover-root")
             .track_focus(&self.focus_handle)
-            .w_full()
-            .h_full()
+            .size_full()
+            .rounded(px(14.))
+            .overflow_hidden()
             .bg(theme.surface)
             .border_1()
-            .border_color(theme.border_strong)
-            .rounded(px(12.0))
-            .overflow_hidden()
+            .border_color(theme.border)
             .flex()
             .flex_col()
             .font_family(UI_FONT)
             .text_color(theme.text)
-            // Header
             .child(
                 div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .bg(theme.chrome_bg)
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .h(px(60.))
+                    .px(px(16.))
+                    .gap(px(6.))
                     .border_b_1()
                     .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
+                    .child(design::brand(&theme, 11.))
+                    .child(design::title("Fleet", &theme).font_weight(FontWeight::BOLD))
+                    .child(mode_badge(ctrl.client.is_demo(), lang, &theme))
+                    .child(
+                        small("pop-lang-btn")
+                            .child(lang.badge())
+                            .on_click(move |_, _, cx| {
+                                ctrl_lang.update(cx, |c, cx| c.toggle_language(cx))
+                            }),
+                    )
+                    .child(div().flex_1())
                     .child(
                         div()
+                            .id("pop-online")
                             .flex()
+                            .min_w_0()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(7.))
+                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(
+                                if ctrl.last_error.is_some() || online == 0 {
+                                    theme.orange.fg
+                                } else if online < total {
+                                    theme.amber.bar
+                                } else {
+                                    theme.green.bar
+                                },
+                            ))
                             .child(
-                                svg()
-                                    .path(if theme.is_dark {
-                                        icons::BRAND_DARK
-                                    } else {
-                                        icons::BRAND_LIGHT
-                                    })
-                                    .size(px(15.0)),
+                                design::hint(online_label, &theme)
+                                    .text_size(px(13.))
+                                    .min_w_0()
+                                    .truncate(),
                             )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("Fleet Next"),
-                            )
-                            .child(mode_badge(ctrl.client.is_demo(), lang, &theme))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child(format!("{online}/{total} · {probe_s}")),
-                            ),
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(summary.clone()).build(window, cx)
+                            }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id("pop-lang-btn")
-                                    .px(px(7.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_secondary)
-                                    .child(lang.badge())
-                                    .on_click(move |_, _, cx| {
-                                        ctrl_lang.update(cx, |c, cx| c.toggle_language(cx));
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("pop-refresh-btn")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .child(
-                                        svg()
-                                            .path(icons::REFRESH)
-                                            .size(px(11.0))
-                                            .text_color(theme.text_secondary),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(MONO_FONT)
-                                            .text_size(px(11.0))
-                                            .text_color(theme.text_secondary)
-                                            .child(if is_polling {
-                                                "…"
-                                            } else {
-                                                L10n::pick(lang, "Опрос", "Poll")
-                                            }),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        ctrl_refresh.update(cx, |c, cx| c.refresh_status(cx));
-                                    }),
-                            ),
+                        small("pop-refresh-btn")
+                            .child(svg().path(icons::REFRESH).size(px(16.)).text_color(
+                                if ctrl.is_polling || !ctrl.auto_refresh {
+                                    theme.amber.fg
+                                } else {
+                                    theme.text_secondary
+                                },
+                            ))
+                            .tooltip(move |window, cx| Tooltip::new(refresh_hint).build(window, cx))
+                            .on_click(move |ev, _, cx| {
+                                ctrl_refresh.update(cx, |c, cx| {
+                                    if ev.modifiers().shift {
+                                        c.toggle_auto_refresh(cx)
+                                    } else {
+                                        c.refresh_status(cx)
+                                    }
+                                })
+                            }),
                     ),
             )
             .when(ctrl.last_error.is_some(), |el| {
                 el.child(stale_banner(lang, &theme))
             })
-            // Fleet summary strip
-            .child(
-                div()
-                    .px(px(14.0))
-                    .py(px(8.0))
-                    .bg(theme.surface_subtle)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .child(L10n::pick(lang, "СВОДКА", "SUMMARY")),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(menu_summary),
-                    ),
-            )
-            // Scrollable Hosts + Active Jobs
             .child(
                 div()
                     .id("popover-body-scroll")
@@ -240,172 +214,151 @@ impl Render for MenuBarPopoverView {
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    // Hosts list
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .children(hosts.iter().enumerate().map(|(idx, h)| {
-                                self.host_row(h, idx, idx + 1 == hosts.len(), lang, &theme)
-                            })),
+                    .px(px(16.))
+                    .children(
+                        hosts
+                            .iter()
+                            .enumerate()
+                            .map(|(i, h)| self.host_row(h, i, ctrl, &theme, art)),
                     )
-                    // Active Jobs section
                     .child(
                         div()
-                            .px(px(14.0))
-                            .py(px(12.0))
-                            .bg(theme.active_job_bg)
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .flex_col()
-                            .gap(px(8.0))
-                            .child(
-                                div().flex().items_center().justify_between().child(
-                                    div()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(if job_count == 0 {
-                                            theme.text_muted
-                                        } else {
-                                            theme.orange.fg
-                                        })
-                                        .child(match lang {
-                                            Language::Ru => {
-                                                format!("АКТИВНЫЕ ЗАДАЧИ · {}", job_count)
-                                            }
-                                            Language::En => {
-                                                format!("ACTIVE JOBS · {}", job_count)
-                                            }
-                                        }),
-                                ),
-                            )
-                            .child(if job_count == 0 {
-                                div()
-                                    .py(px(4.0))
-                                    .text_size(px(11.5))
-                                    .text_color(theme.text_muted)
-                                    .child(L10n::pick(
-                                        lang,
-                                        "Активных задач нет.",
-                                        "No active jobs.",
-                                    ))
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(7.0))
-                                    .children(jobs.enumerate().map(|(idx, (host, job))| {
-                                        self.job_row(ctrl, host, job, idx, &theme)
-                                    }))
-                                    .into_any_element()
-                            }),
-                    ),
-            )
-            // Footer Actions
-            .child(
-                div()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .bg(theme.chrome_bg)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("pop-open-main")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(7.0))
-                            .bg(theme.primary_btn_bg)
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(11.5))
+                            .flex_shrink_0()
+                            .mt(px(19.))
+                            .mb(px(8.))
+                            .text_size(px(16.))
+                            .line_height(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.primary_btn_fg)
-                            .child(L10n::pick(lang, "Открыть Fleet Next", "Open Fleet Next"))
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.0))
-                                    .opacity(0.75)
-                                    .child("⌘0"),
-                            )
-                            .on_click(move |_, window, cx| {
+                            .child(format!(
+                                "{} · {job_count}",
+                                L10n::pick(lang, "В работе", "Running")
+                            )),
+                    )
+                    .when(job_count == 0, |el| {
+                        el.child(design::hint(
+                            L10n::pick(lang, "Нет активных задач", "No active tasks"),
+                            &theme,
+                        ))
+                    })
+                    .children(
+                        jobs.into_iter()
+                            .enumerate()
+                            .map(|(i, (host, job))| self.job_row(lang, host, job, i, &theme)),
+                    ),
+            )
+            .child(
+                design::footer(&theme)
+                    .bg(theme.sidebar_bg)
+                    .px(px(14.))
+                    .gap(px(6.))
+                    .child(
+                        design::button("pop-open-main", Action::Secondary, &theme)
+                            .px(px(9.))
+                            .child("↗")
+                            .child(L10n::pick(lang, "Открыть Fleet", "Open Fleet"))
+                            .tooltip(|window, cx| Tooltip::new("⌘0").build(window, cx))
+                            .on_click(move |_, w, cx| {
                                 ctrl_open.update(cx, |c, cx| c.request_open_main_window(cx));
-                                window.remove_window();
+                                w.remove_window();
                             }),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
+                        design::button("pop-clean-btn", Action::Secondary, &theme)
+                            .px(px(7.))
+                            .gap(px(4.))
                             .child(
-                                div()
-                                    .id("pop-clean-btn")
-                                    .px(px(9.0))
-                                    .py(px(6.0))
-                                    .rounded(px(7.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if hygiene_count > 0 {
-                                        theme.amber.fg
-                                    } else {
-                                        theme.text_secondary
-                                    })
-                                    .child(if hygiene_count > 0 {
-                                        format!(
-                                            "{} {hygiene_count}",
-                                            L10n::pick(lang, "Очистка", "Clean")
-                                        )
-                                    } else {
-                                        L10n::pick(lang, "Очистка", "Clean").to_string()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        ctrl_clean.update(cx, |c, cx| {
-                                            c.request_open_main_window(cx);
-                                            c.open_clean_modal(cx);
-                                        });
-                                        window.remove_window();
-                                    }),
+                                svg()
+                                    .path(icons::CLEAN)
+                                    .size(px(15.))
+                                    .text_color(theme.text_secondary),
                             )
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(clean_hint.clone()).build(window, cx)
+                            })
+                            .when(hygiene_count > 0, |el| {
+                                el.child(div().text_color(theme.amber.fg).text_size(px(12.)).child(
+                                    if hygiene_count > 99 {
+                                        "99+".into()
+                                    } else {
+                                        hygiene_count.to_string()
+                                    },
+                                ))
+                            })
+                            .on_click(move |_, w, cx| {
+                                ctrl_clean.update(cx, |c, cx| {
+                                    c.request_open_main_window(cx);
+                                    c.open_clean_modal(cx);
+                                });
+                                w.remove_window();
+                            }),
+                    )
+                    .child(
+                        design::button("pop-run-btn", Action::Primary, &theme)
+                            .px(px(9.))
                             .child(
-                                div()
-                                    .id("pop-run-btn")
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(7.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(theme.surface_hover))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(L10n::pick(lang, "+ Запуск", "+ Run"))
-                                    .on_click(move |_, window, cx| {
-                                        ctrl_run.update(cx, |c, cx| {
-                                            c.request_open_main_window(cx);
-                                            c.open_run_task_modal(None, cx);
-                                        });
-                                        window.remove_window();
-                                    }),
-                            ),
+                                svg()
+                                    .path(icons::PLUS)
+                                    .size(px(14.))
+                                    .text_color(theme.primary_btn_fg),
+                            )
+                            .child(L10n::pick(lang, "Новая задача", "New task"))
+                            .on_click(move |_, w, cx| {
+                                ctrl_run.update(cx, |c, cx| {
+                                    c.request_open_main_window(cx);
+                                    c.open_run_task_modal(None, cx);
+                                });
+                                w.remove_window();
+                            }),
                     ),
             )
+            .with_animation(
+                "popover-in",
+                Animation::new(std::time::Duration::from_millis(130)),
+                |el, p| el.opacity(0.45 + p * 0.55),
+            )
+    }
+}
+
+fn availability(h: &HostStatus, lang: Language, t: &FleetTheme) -> (String, Hsla) {
+    if !h.reachable {
+        return (
+            L10n::pick(lang, "Нет связи", "Offline").into(),
+            t.text_muted,
+        );
+    }
+    if h.state == HostState::Exclusive
+        || h.exclusive_lock.is_some()
+        || h.jobs.iter().any(|job| job.exclusive)
+    {
+        return (
+            L10n::pick(lang, "Занята целиком", "Exclusive").into(),
+            t.amber.fg,
+        );
+    }
+    let total = h.effective_max_jobs() as usize;
+    let free = total.saturating_sub(h.occupied_slots());
+    let label = match lang {
+        Language::Ru => format!("Свободно {free} из {total}"),
+        Language::En => format!("{free} of {total} free"),
+    };
+    let color = if free == total {
+        t.green.fg
+    } else if free == 0 {
+        t.amber.fg
+    } else {
+        t.text_secondary
+    };
+    (label, color)
+}
+
+fn elapsed(lang: Language, seconds: u64) -> String {
+    let sec = L10n::pick(lang, "с", "s");
+    let min = L10n::pick(lang, "мин", "min");
+    let hour = L10n::pick(lang, "ч", "h");
+    match seconds {
+        0..60 => format!("{seconds} {sec}"),
+        60..3600 => format!("{} {min} {:02} {sec}", seconds / 60, seconds % 60),
+        _ => format!("{} {hour} {:02} {min}", seconds / 3600, seconds / 60 % 60),
     }
 }
 
@@ -413,251 +366,193 @@ impl MenuBarPopoverView {
     fn host_row(
         &self,
         h: &HostStatus,
-        idx: usize,
-        is_last: bool,
-        lang: Language,
-        theme: &FleetTheme,
+        i: usize,
+        controller: &FleetController,
+        t: &FleetTheme,
+        art: &Artwork,
     ) -> Stateful<Div> {
-        let ctrl_pick = self.controller.clone();
-        let host_name = h.name.clone();
-        let tight = h.is_disk_tight();
-
-        let line1 = if !h.reachable {
-            L10n::pick(lang, "офлайн", "offline").to_string()
+        let ctrl = self.controller.clone();
+        let lang = controller.language;
+        let name = h.name.clone();
+        let selected = h.reachable && controller.selected_host == name;
+        let (status, color) = availability(h, lang, t);
+        let info = if h.reachable {
+            let ram = format!("{:.1}/{:.0}", h.ram_used_gb, h.ram_total_gb);
+            let disk = h.disk_free_gb;
+            match lang {
+                Language::Ru => format!(
+                    "{name} · Память {} ГБ · Свободно на диске {disk:.0} ГБ",
+                    ram.replace('.', ",")
+                ),
+                Language::En => format!("{name} · RAM {ram} GB · {disk:.0} GB free on disk"),
+            }
         } else {
-            format!(
-                "CPU {}% · {:.1}/{:.0}G",
-                h.display_cpu_pct(),
-                h.ram_used_gb,
-                h.ram_total_gb
-            )
+            format!("{name} · {}", h.error.as_deref().unwrap_or(&status))
         };
-
-        let line2 = if h.reachable {
-            L10n::ssd_free_with_pct(lang, h.disk_free_gb, h.disk_used_pct)
-        } else {
-            L10n::pick(lang, "диск —", "disk —").to_string()
-        };
-
         div()
-            .id(("pop-host-row", idx))
-            .px(px(14.0))
-            .py(px(10.0))
-            .when(!is_last, |el| {
-                el.border_b_1().border_color(theme.border_row)
-            })
-            .cursor_pointer()
-            .hover(|s| s.bg(theme.surface_hover))
+            .id(("pop-host-row", i))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(8.0))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .h(px(77.))
+            .border_b_1()
+            .border_color(t.border)
+            .cursor_pointer()
+            .hover(|s| s.bg(t.surface_hover))
+            .tooltip(move |window, cx| Tooltip::new(info.clone()).build(window, cx))
+            .child(art.machine(controller, h, selected, 48.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        design::label(name.clone(), t)
+                            .text_size(px(16.))
+                            .line_height(px(20.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .child(
+                        design::hint(status, t)
+                            .text_color(color)
+                            .text_size(px(13.))
+                            .truncate(),
+                    ),
+            )
+            .when(h.reachable, |row| {
+                let cpu = h.display_cpu_pct();
+                row.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .w(px(106.))
+                        .gap(px(9.))
+                        .child(design::label(format!("CPU {cpu}%"), t).font_family(MONO_FONT))
+                        .child(
+                            div()
+                                .h(px(5.))
+                                .w_full()
+                                .rounded_full()
+                                .overflow_hidden()
+                                .bg(t.track_subtle)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(cpu as f32 / 100.))
+                                        .rounded_full()
+                                        .bg(if selected { t.amber.bar } else { t.text_muted }),
+                                ),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .w(px(15.))
+                    .flex_shrink_0()
+                    .text_size(px(20.))
+                    .text_color(t.text_secondary)
+                    .child("›"),
+            )
             .on_click(move |_, window, cx| {
-                ctrl_pick.update(cx, |c, cx| {
-                    c.select_host(host_name.clone(), cx);
+                ctrl.update(cx, |c, cx| {
+                    c.select_host(name.clone(), cx);
                     c.request_open_main_window(cx);
                 });
                 window.remove_window();
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(render_host_icon_box(h, 24.0, 14.0, theme))
-                    .child(
-                        div()
-                            .w(px(58.0))
-                            .font_family(MONO_FONT)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(h.name.clone()),
-                    )
-                    .child(render_status_badge(h.state, false, theme)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_end()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .font_weight(if h.state == HostState::Exclusive {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if h.state == HostState::Exclusive {
-                                theme.text
-                            } else {
-                                theme.text_secondary
-                            })
-                            .child(line1),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.0))
-                            .font_weight(if tight {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(if tight {
-                                theme.amber.fg
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(line2),
-                    ),
-            )
     }
 
     fn job_row(
         &self,
-        ctrl: &FleetController,
+        lang: Language,
         host: &HostStatus,
         job: &FleetJob,
         idx: usize,
         theme: &FleetTheme,
-    ) -> Div {
-        let lang = ctrl.language;
-        let host_name = host.name.as_str();
-        let host_kill = host.name.clone();
-        let can_stop = can_stop_job(ctrl, host, &job.id);
+    ) -> Stateful<Div> {
         let ctrl_log = self.controller.clone();
-        let log_host = host.name.clone();
-        let log_id = job.id.clone();
-        let is_excl = job.exclusive;
-        let ctrl_kill = self.controller.clone();
-        let id_kill = job.id.clone();
-        let elapsed = format_duration_compact(job.elapsed_s);
-        let caller = if job.caller.is_empty() {
-            "user"
+        let name = host.name.clone();
+        let id = job.id.clone();
+        let mut meta = name.clone();
+        if !job.caller.is_empty() {
+            meta.push_str(&format!(" · {}", job.caller));
+        }
+        if job.exclusive {
+            meta.push_str(L10n::pick(lang, " · Вся машина", " · Exclusive"));
+        }
+        let label = if job.project.is_empty() {
+            job.label.clone()
         } else {
-            job.caller.as_str()
+            format!("{} / {}", job.project, job.label)
         };
-
+        let info = format!("{label} · {meta}");
         div()
-            .relative()
-            .overflow_hidden()
-            .px(px(11.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(if is_excl {
-                theme.orange.border
-            } else {
-                theme.border
-            })
-            .when(is_excl, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_0()
-                        .bottom_0()
-                        .w(px(3.0))
-                        .bg(theme.orange.fg),
-                )
-            })
+            .id(("pop-log-btn", idx))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .flex_shrink_0()
+            .rounded(px(6.))
+            .gap(px(5.))
+            .py(px(8.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .tooltip(move |window, cx| Tooltip::new(info.clone()).build(window, cx))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(8.))
                     .child(
                         div()
-                            .flex_1()
+                            .size(px(7.))
+                            .flex_shrink_0()
+                            .rounded_full()
+                            .bg(theme.amber.bar),
+                    )
+                    .child(
+                        design::label(label, theme)
+                            .text_size(px(14.))
                             .min_w_0()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(format!("[{caller}] {}", job.label)),
+                            .flex_1()
+                            .truncate(),
                     )
                     .child(
-                        div()
+                        design::hint(elapsed(lang, job.elapsed_s), theme)
+                            .text_size(px(13.))
                             .font_family(MONO_FONT)
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if is_excl {
-                                theme.orange.fg
-                            } else {
-                                theme.blue.fg
-                            })
-                            .child(elapsed),
+                            .flex_shrink_0(),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .pl(px(15.))
+                    .gap(px(8.))
                     .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.0))
-                            .text_color(theme.text_muted)
-                            .child(if is_excl {
-                                format!("{host_name} · EXCLUSIVE")
-                            } else {
-                                format!("{host_name} · LIGHT")
-                            }),
+                        design::hint(name.clone(), theme)
+                            .text_size(px(13.))
+                            .min_w_0()
+                            .truncate(),
                     )
+                    .child(design::hint("·", theme))
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .id(("pop-log-btn", idx))
-                                    .cursor_pointer()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.blue.fg)
-                                    .child(L10n::pick(lang, "Лог", "Log"))
-                                    .on_click(move |_, window, cx| {
-                                        ctrl_log.update(cx, |c, cx| {
-                                            c.select_host(log_host.clone(), cx);
-                                            c.inspect_job_log(log_host.clone(), log_id.clone(), cx);
-                                            c.request_open_main_window(cx);
-                                        });
-                                        window.remove_window();
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id(("pop-kill-btn", idx))
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if can_stop {
-                                        theme.orange.fg
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .child(L10n::pick(lang, "Стоп", "Stop"))
-                                    .when(can_stop, |el| {
-                                        el.cursor_pointer().on_click(move |_, _, cx| {
-                                            ctrl_kill.update(cx, |c, cx| {
-                                                stop_job_if_current(c, &host_kill, &id_kill, cx)
-                                            });
-                                        })
-                                    }),
-                            ),
+                        design::label(L10n::pick(lang, "Открыть журнал ↗", "Open log ↗"), theme)
+                            .flex_shrink_0()
+                            .text_color(theme.blue.fg),
                     ),
             )
+            .on_click(move |_, w, cx| {
+                ctrl_log.update(cx, |c, cx| {
+                    c.inspect_job_log(name.clone(), id.clone(), cx);
+                    c.request_open_main_window(cx);
+                });
+                w.remove_window();
+            })
     }
 }

@@ -3,6 +3,7 @@ use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{render_input_field, render_toggle_row};
+use crate::views::design::{self, Action};
 use fleet_core::L10n;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -42,15 +43,12 @@ pub(super) fn render_add_host_tab<V: 'static>(
                     .gap(px(6.0))
                     .child(
                         div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
+                            .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
                             .child(if ctrl.client.is_demo() { L10n::pick(
                                 lang,
-                                "ТЕСТОВЫЕ ПСЕВДОНИМЫ SSH",
+                                "Тестовые имена SSH",
                                 "DEMO SSH ALIASES",
-                            ) } else { L10n::pick(lang, "ПСЕВДОНИМЫ SSH", "SSH ALIASES") }),
+                            ) } else { L10n::pick(lang, "Псевдонимы SSH", "SSH aliases") }),
                     )
                     .child(
                         div()
@@ -61,37 +59,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                 |(idx, alias)| {
                                     let selected = current_ssh.eq_ignore_ascii_case(alias);
                                     let alias_click = alias.clone();
-                                    div()
-                                        .id(("ssh-alias-chip", idx))
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(if selected {
-                                            theme.orange.bg
-                                        } else {
-                                            theme.surface_card
-                                        })
-                                        .border_1()
-                                        .border_color(if selected {
-                                            theme.orange.fg
-                                        } else {
-                                            theme.border
-                                        })
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(11.0))
-                                        .font_weight(if selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
-                                        .text_color(if selected {
-                                            theme.text
-                                        } else {
-                                            theme.text_secondary
-                                        })
-                                        .child(alias.clone())
+                                    design::choice(("ssh-alias-chip",idx),selected,theme).child(alias.clone())
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             on_pick_alias(this, alias_click.clone(), window, cx);
                                         }))
@@ -109,32 +77,14 @@ pub(super) fn render_add_host_tab<V: 'static>(
                 .child(render_input_field(
                     L10n::pick(
                         lang,
-                        "SSH (ПСЕВДОНИМ ИЛИ USER@HOST)",
-                        "SSH (ALIAS OR USER@HOST)",
+                        "SSH · псевдоним или user@host",
+                        "SSH alias or user@host",
                     ),
                     &form.ssh_input,
                     theme,
                 ))
                 .child(
-                    div()
-                        .id("hosts-probe-btn")
-                        .h(px(36.0))
-                        .px(px(13.0))
-                        .rounded(px(7.0))
-                        .bg(theme.surface_card)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .cursor(if probing {
-                            CursorStyle::Arrow
-                        } else {
-                            CursorStyle::PointingHand
-                        })
-                        .hover(|s| s.bg(theme.surface_hover))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
+                    design::button("hosts-probe-btn",if probing{Action::Disabled}else{Action::Secondary},theme).child(
                             svg()
                                 .path(icons::REFRESH)
                                 .size(px(12.0))
@@ -255,13 +205,13 @@ pub(super) fn render_add_host_tab<V: 'static>(
                 .items_end()
                 .gap(px(10.0))
                 .child(render_input_field(
-                    L10n::pick(lang, "ИМЯ В FLEET", "HOST NAME"),
+                    L10n::pick(lang, "Имя в Fleet", "Machine name"),
                     &form.name_input,
                     theme,
                 ))
                 .child(
                     div().w(px(104.0)).flex_shrink_0().child(render_input_field(
-                        L10n::pick(lang, "КОРОТКОЕ", "SHORT"),
+                        L10n::pick(lang, "Краткое имя", "Short name"),
                         &form.short_name_input,
                         theme,
                     )),
@@ -275,11 +225,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(L10n::pick(lang, "СЛОТЫ", "SLOTS")),
+                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
+                                .child(L10n::pick(lang, "Слоты", "Slots")),
                         )
                         .child(
                             div()
@@ -357,10 +304,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
+                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
                                 .child(L10n::pick(lang, "ОС", "OS")),
                         )
                         .child(
@@ -394,11 +338,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(L10n::pick(lang, "АРХ.", "ARCH")),
+                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
+                                .child(L10n::pick(lang, "Архитектура", "Architecture")),
                         )
                         .child(
                             div()
@@ -433,11 +374,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         .gap(px(5.0))
                         .child(
                             div()
-                                .font_family(MONO_FONT)
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child("DOCKER"),
+                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
+                                .child("Docker"),
                         )
                         .child(
                             div()
@@ -492,7 +430,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
         .child(render_input_field(
             L10n::pick(
                 lang,
-                "ВОЗМОЖНОСТИ (CAPABILITIES, ЧЕРЕЗ ЗАПЯТУЮ)",
+                "Возможности через запятую",
                 "CAPABILITIES (COMMA-SEPARATED)",
             ),
             &form.caps_input,
@@ -504,13 +442,13 @@ pub(super) fn render_add_host_tab<V: 'static>(
                 .flex()
                 .gap(px(10.0))
                 .child(render_input_field(
-                    L10n::pick(lang, "РОЛЬ (НЕОБЯЗАТЕЛЬНО)", "ROLE (OPTIONAL)"),
+                    L10n::pick(lang, "Роль (необязательно)", "Role (optional)"),
                     &form.role_input,
                     theme,
                 ))
                 .child(
                     div().w(px(200.0)).flex_shrink_0().child(render_input_field(
-                        L10n::pick(lang, "REX (НЕОБЯЗАТЕЛЬНО)", "REX HOST (OPTIONAL)"),
+                        L10n::pick(lang, "Rex (необязательно)", "Rex host (optional)"),
                         &form.rex_input,
                         theme,
                     )),
@@ -519,10 +457,10 @@ pub(super) fn render_add_host_tab<V: 'static>(
         // Row 6: Primary toggle
         .child(render_toggle_row(
             "host-toggle-primary",
-            L10n::pick(lang, "Основной воркер (primary)", "Primary worker (primary)"),
+            L10n::pick(lang, "Основная машина", "Primary machine"),
             L10n::pick(
                 lang,
-                "Предпочитать по умолчанию для --host auto (сбросит флаг у других машин)",
+                "Fleet отдаст этой машине приоритет при автовыборе. У остальных машин этот параметр отключится.",
                 "Prefer by default for --host auto (clears primary flag on other hosts)",
             ),
             form.primary,
@@ -538,45 +476,9 @@ fn render_choice_chip(
     theme: &FleetTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .h(px(30.0))
-        .px(px(9.0))
-        .rounded(px(6.0))
-        .bg(if selected {
-            theme.orange.bg
-        } else {
-            theme.surface_card
-        })
-        .border_1()
-        .border_color(if selected {
-            theme.orange.fg
-        } else {
-            theme.border
-        })
-        .cursor_pointer()
-        .hover(|s| {
-            if selected {
-                s
-            } else {
-                s.bg(theme.surface_hover)
-            }
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .font_family(MONO_FONT)
-        .text_size(px(11.0))
-        .font_weight(if selected {
-            FontWeight::SEMIBOLD
-        } else {
-            FontWeight::MEDIUM
-        })
-        .text_color(if selected {
-            theme.text
-        } else {
-            theme.text_secondary
-        })
-        .child(label.to_string())
+    design::choice(id, selected, theme)
+        .px(px(8.))
+        .text_size(px(12.))
+        .child(label.to_owned())
         .on_click(on_click)
 }

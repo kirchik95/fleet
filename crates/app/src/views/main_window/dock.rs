@@ -15,6 +15,12 @@ impl MainWindowView {
     ) -> Div {
         let ctrl = self.controller.read(cx);
         let active_tab = ctrl.dock_tab;
+        let console = FleetTheme::dark();
+        let theme = if active_tab == DockTab::LiveLog {
+            &console
+        } else {
+            theme
+        };
         let history_len = ctrl.history.len();
         let rex_len = host.rex_blocks.len();
 
@@ -50,12 +56,12 @@ impl MainWindowView {
                 if ctrl.history.is_empty() {
                     div()
                         .font_family(MONO_FONT)
-                        .text_size(px(11.5))
+                        .text_size(px(13.))
                         .text_color(theme.text_muted)
                         .child(L10n::pick(
                             lang,
-                            "История запусков fleet пока пуста.",
-                            "No fleet job history yet.",
+                            "Завершённых задач пока нет.",
+                            "No completed tasks yet.",
                         ))
                         .into_any_element()
                 } else {
@@ -105,7 +111,7 @@ impl MainWindowView {
                                         } else {
                                             theme.orange.fg
                                         })
-                                        .child(format!("rc={}", j.exit_code)),
+                                        .child(format!("exit {}", j.exit_code)),
                                 )
                                 .child(crate::views::host_column(&j.host, theme))
                                 .child(
@@ -114,7 +120,7 @@ impl MainWindowView {
                                         .min_w_0()
                                         .truncate()
                                         .font_family(MONO_FONT)
-                                        .text_size(px(11.5))
+                                        .text_size(px(13.))
                                         .text_color(theme.text)
                                         .child(format!("[{caller}] {title}")),
                                 )
@@ -134,11 +140,11 @@ impl MainWindowView {
                 if host.rex_blocks.is_empty() {
                     div()
                         .font_family(MONO_FONT)
-                        .text_size(px(11.5))
+                        .text_size(px(13.))
                         .text_color(theme.text_muted)
                         .child(L10n::pick(
                             lang,
-                            "Активных именованных вкладок Rex на этом хосте нет.",
+                            "На этой машине нет именованных вкладок Rex.",
                             "No active named Rex tabs on this host.",
                         ))
                         .into_any_element()
@@ -158,11 +164,11 @@ impl MainWindowView {
                                         .px(px(6.0))
                                         .py(px(2.0))
                                         .rounded(px(4.0))
-                                        .bg(theme.blue.bg)
+                                        .bg(theme.amber.bg)
                                         .font_family(MONO_FONT)
                                         .text_size(px(10.0))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.blue.fg)
+                                        .text_color(theme.amber.fg)
                                         .child(b.session.clone()),
                                 )
                                 .child(
@@ -171,7 +177,7 @@ impl MainWindowView {
                                         .min_w_0()
                                         .truncate()
                                         .font_family(MONO_FONT)
-                                        .text_size(px(11.5))
+                                        .text_size(px(13.))
                                         .text_color(theme.text)
                                         .child(b.label.clone()),
                                 )
@@ -189,16 +195,25 @@ impl MainWindowView {
         };
 
         div()
-            .h(px(208.0))
+            .h(relative(0.26))
+            .min_h(px(142.))
+            .mx(px(26.))
+            .mb(px(20.))
+            .rounded(px(10.))
+            .overflow_hidden()
             .flex_shrink_0()
-            .bg(theme.surface_dock)
+            .bg(if active_tab == DockTab::LiveLog {
+                rgb(crate::views::design::CONSOLE).into()
+            } else {
+                theme.surface_dock
+            })
             .flex()
             .flex_col()
             // Tabs header
             .child(
                 div()
-                    .h(px(38.0))
-                    .px(px(24.0))
+                    .h(px(42.0))
+                    .px(px(16.0))
                     .border_b_1()
                     .border_color(theme.border)
                     .flex()
@@ -206,13 +221,14 @@ impl MainWindowView {
                     .justify_between()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .h_full()
                             .flex()
                             .items_center()
                             .gap(px(20.0))
                             .child(render_dock_tab(
                                 "dock-tab-log",
-                                L10n::pick(lang, "Лог", "Live Log"),
+                                L10n::pick(lang, "Журнал", "Live log"),
                                 active_tab == DockTab::LiveLog,
                                 true,
                                 theme,
@@ -252,9 +268,12 @@ impl MainWindowView {
                     )
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
+                            .ml(px(12.))
                             .font_family(MONO_FONT)
                             .text_size(px(10.5))
-                            .text_color(theme.text_muted)
+                            .text_color(theme.text_secondary)
                             .child(right_hint),
                     ),
             )
@@ -265,9 +284,12 @@ impl MainWindowView {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(24.0))
-                    .py(px(10.0))
-                    .child(body),
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .child(crate::views::design::enter(
+                        ("dock-entry", active_tab as usize),
+                        div().relative().child(body),
+                    )),
             )
     }
 }
@@ -286,7 +308,7 @@ fn render_dock_tab(
         .border_b(px(2.0))
         .border_color(if active {
             if theme.is_dark {
-                theme.orange.fg
+                theme.accent()
             } else {
                 theme.text
             }
@@ -298,7 +320,7 @@ fn render_dock_tab(
         .gap(px(6.0))
         .on_click(on_click)
         .when(show_live_dot && active, |el| {
-            el.child(div().size(px(6.0)).rounded_full().bg(theme.orange.fg))
+            el.child(div().size(px(6.0)).rounded_full().bg(theme.accent()))
         })
         .child(
             div()

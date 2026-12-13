@@ -78,9 +78,13 @@ fn action(
         .py(px(6.))
         .rounded(px(7.))
         .border_1()
-        .border_color(if primary { t.cta_bg } else { t.border })
-        .bg(if primary { t.cta_bg } else { t.surface })
-        .text_color(if primary { t.cta_fg } else { t.text_secondary })
+        .border_color(if primary { t.primary_btn_bg } else { t.border })
+        .bg(if primary { t.primary_btn_bg } else { t.surface })
+        .text_color(if primary {
+            t.primary_btn_fg
+        } else {
+            t.text_secondary
+        })
         .hover(|s| {
             if primary {
                 s.opacity(0.86)

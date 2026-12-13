@@ -48,6 +48,7 @@ pub fn run(client: fleet_core::FleetClient) {
 
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
+        cx.set_reduce_motion(fleet_macos::workspace::reduce_motion());
         register_keybindings(cx);
 
         let (status_bar, status_bar_rx) = match StatusBarController::new() {
@@ -233,14 +234,14 @@ fn open_or_focus_main_window(
         return;
     }
 
-    let bounds = Bounds::centered(None, size(px(1120.0), px(740.0)), cx);
+    let bounds = Bounds::centered(None, size(px(1160.0), px(800.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(920.0), px(620.0))),
         titlebar: Some(TitlebarOptions {
             title: None,
             appears_transparent: true,
-            traffic_light_position: Some(point(px(16.0), px(18.0))),
+            traffic_light_position: Some(point(px(18.0), px(24.0))),
         }),
         focus: true,
         show: true,
@@ -277,7 +278,7 @@ fn toggle_menu_bar_popover(
 
     activate_app();
     let width = 360.0_f64;
-    let height = 490.0_f64;
+    let height = f64::from(views::MENU_HEIGHT).min((anchor.screen_height - 64.).max(260.));
     let x = (anchor.center_x - width / 2.0)
         .max(8.0)
         .min((anchor.screen_width - width - 8.0).max(8.0));

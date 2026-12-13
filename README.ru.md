@@ -1,29 +1,36 @@
 # Fleet
 
-**Запустите сборку на другой машине и продолжайте работать на ноутбуке.** Fleet выбирает машину с Linux или macOS, копирует проект по SSH и показывает вывод команды. Если ноутбук перейдёт в спящий режим, задача продолжит работу. По её идентификатору можно открыть журнал и получить результат.
+**С ноутбука запустите сборку на ПК с Linux, а тесты — на Mac mini.** Fleet объединяет ваши компьютеры по SSH. Выберите машину сами или поручите выбор Fleet. Пока другие машины выполняют задачи, продолжайте работу на ноутбуке.
 
-[English](README.md) · [Быстрый старт](#быстрый-старт) · [Мониторинг](docs/monitoring.ru.md) · [Команды](skill/SKILL.md) · [Разработка](docs/development.md)
-
-[Fleet 0.8.0](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) добавляет [диагностику подключений, обновления в фоне и статистику за 30 дней](docs/fleet-settings.ru.md).
-Если вы используете версию 0.7.0 или более раннюю, установите 0.8.0 из архива. Для следующих выпусков откройте «Настройки → Обновления».
+[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.9.0](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/main-dark.png">
-  <img alt="Fleet показывает ход тестов на Linux и загрузку двух компьютеров Mac" src="docs/screenshots/ru/main-light.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/map-dark.png">
+  <img alt="На схеме Fleet две машины выполняют задачи, а Mac mini свободен" src="docs/screenshots/ru/map-light.png" width="100%">
 </picture>
+
+В **Fleet 0.9.0** можно переключаться между двумя видами. На вкладке «Схема» видно, какие машины выполняют задачи, а какие свободны. На вкладке «Машины» можно проверить процессы, контейнеры и расход памяти или открыть журнал задачи. При переключении Fleet сохраняет выбор машины. [Выберите иконку](docs/screenshots/ru/icons.png) для каждой машины в разделе **Настройки → Машины**.
+
+В терминале запустите тесты из каталога проекта на Rust. Fleet выберет машину, скопирует проект в отдельный каталог и запустит команду.
 
 ```sh
 fleet run --host auto --sync --isolated -- cargo test --workspace
 ```
 
-Команда `fleet`, приложение **Fleet Next Live** и навык **remote-hosts** используют общий список машин.
-Снимки интерфейса показывают демонстрационные данные. [Светлая тема](docs/screenshots/ru/main-light.png) · [Тёмная тема](docs/screenshots/ru/main-dark.png)
+Команда `fleet`, приложение **Fleet Next Live** для macOS и навык **remote-hosts** используют общий список машин.
+[Мониторинг](docs/monitoring.ru.md) · [Настройки](docs/fleet-settings.ru.md) · [Разработка](docs/development.md)
 
 ## Быстрый старт
 
-1. **Установите Fleet.** Распакуйте [архив выпуска](https://github.com/kirchik95/fleet/releases/tag/v0.8.0). В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live.
+**Скачать для своего компьютера** · [macOS на Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.9.0/fleet-0.9.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.9.0/fleet-0.9.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.9.0/SHA256SUMS)
 
-   Для сборки из исходного кода установите стабильный Rust и выполните команды ниже. Приложение работает на macOS 14 и новее. Рабочим машинам нужны SSH без интерактивного входа, оболочка POSIX, Bash и команда `sha256sum` или `shasum`. Для передачи файлов установите rsync на обе машины.
+Если у вас Fleet 0.8.0, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
+
+1. **Установите Fleet.** Сверьте контрольную сумму архива с `SHA256SUMS`. Распакуйте архив. На macOS закройте Fleet Next Live. В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live.
+
+   Приложение работает на macOS 14 и новее. Рабочим машинам нужны SSH без интерактивного входа, оболочка POSIX, Bash и команда `sha256sum` или `shasum`. Для передачи файлов установите rsync на обе машины.
+
+   **Сборка из исходного кода.** Установите стабильную версию Rust. Затем выполните команды ниже.
 
    ```sh
    git clone https://github.com/kirchik95/fleet.git
@@ -31,7 +38,7 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
    ./install.sh
    ```
 
-   Чтобы установить приложение и навык на macOS, закройте Fleet Next Live. Затем выполните `./install.sh --app --skill`. Установщик сохраняет ваши настройки и изменения в навыке. [Переход с прежней версии](MIGRATION.md)
+   Чтобы установить приложение и навык на macOS, закройте Fleet Next Live. Затем выполните `./install.sh --app --skill`. Установщик сохраняет ваши настройки и изменения в навыке.
 
 2. **Добавьте машины.** Откройте «Настройки → Машины» или отредактируйте `~/.config/fleet/hosts.json`. В поле `ssh` укажите имя машины из настроек SSH. В поле `max_jobs` задайте число одновременных задач. [Пример списка машин](hosts.example.json)
 
@@ -64,8 +71,8 @@ fleet run --host auto --sync --isolated --bg --json -- \
   'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
 ```
 
-Сохраните поля `host` и `job_id` из ответа. Подставьте их значения вместо `HOST` и `JOB_ID` в команды ниже.
-Если связь прервалась, проверьте состояние задачи перед повторным запуском.
+Сохраните имя машины `host` и идентификатор задачи `job_id` из ответа. Подставьте их значения вместо `HOST` и `JOB_ID` в команды ниже.
+Если ноутбук перейдёт в спящий режим, удалённая задача продолжит работу. После восстановления связи проверьте состояние задачи перед повторным запуском.
 
 ```sh
 fleet wait HOST JOB_ID --timeout 600 --json
@@ -91,8 +98,9 @@ Fleet сверит контрольные суммы SHA-256 и запишет �
 
 ## Агент на Rust
 
-В Fleet Next Live откройте «Настройки → + Добавить». Включите «Настроить агент после добавления». Нажмите «Проверить SSH».
-Перед установкой сверьте адрес машины. Если агент уже установлен, [обновите его из приложения](docs/fleet-settings.ru.md#как-обновить-fleet) или [через CLI](docs/worker-agent.ru.md#как-обновить-или-остановить-агент).
+В Fleet Next Live откройте «Настройки → Добавить». Укажите адрес SSH и включите «Настроить агент после добавления».
+Нажмите «Проверить SSH». Проверьте параметры машины и нажмите «Добавить и настроить».
+В разделе «Мониторинг» сверьте адрес машины перед установкой. Если агент уже установлен, [обновите его из приложения](docs/fleet-settings.ru.md#как-обновить-fleet) или [через CLI](docs/worker-agent.ru.md#как-обновить-или-остановить-агент).
 
 Клиент и рабочие машины могут работать без Python. Для запуска задач достаточно SSH и системных утилит.
 Для фонового мониторинга установите `fleet-agent` на рабочую машину. Он собирает данные один раз для всех клиентов.
@@ -144,14 +152,26 @@ fleet daemon stop            # Остановите мониторинг без 
 
 ## Fleet Next Live для macOS
 
-Сочетание `⌘,` открывает настройки. Нажмите `⌘N` для запуска задачи или `⌘K` для проверки контейнеров.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/main-dark.png">
+  <img alt="Машины в Fleet, нагрузка на ПК с Linux и журнал интеграционных тестов" src="docs/screenshots/ru/main-light.png" width="100%">
+</picture>
+
+На снимках Fleet показывает демонстрационные данные. [Светлая тема](docs/screenshots/ru/main-light.png) · [Тёмная тема](docs/screenshots/ru/main-dark.png)
+
+- **Открыть журнал.** На схеме нажмите «Открыть журнал» в карточке нужной задачи. Чтобы открыть сведения о машине, нажмите на уже выбранную машину.
+- **Запустить задачу.** Нажмите `⌘N` или «Настроить запуск» на схеме. Выберите машину или режим «Авто». Введите команду. Если нужен локальный проект, включите «Скопировать проект» и укажите папку на этом Mac. Проверьте команду и нажмите «Запустить».
+- **Остановить задачу.** Нажмите «Остановить». В [окне подтверждения](docs/screenshots/ru/stop-confirm.png) сверьте имя машины и идентификатор задачи. Нажмите «Остановить задачу».
+- **Удалить старые контейнеры.** Нажмите `⌘K`. Отметьте контейнеры и нажмите «Продолжить». Перед удалением [проверьте имена контейнеров и машин](docs/screenshots/ru/clean-confirm.png).
+
+Сочетание `⌘,` открывает настройки.
 Сочетание `⌘P` приостанавливает автообновление окна. Нажмите `⌘R` для обновления данных, `⌘T` для смены темы или `⌘L` для смены языка.
 
-| Фоновый мониторинг | Системные уведомления |
+| Запуск задачи | Проверка перед очисткой |
 | --- | --- |
-| [![Состояние соединений и возраст данных](docs/screenshots/ru/monitoring.png)](docs/screenshots/ru/monitoring.png) | [![Настройки уведомлений macOS](docs/screenshots/ru/notifications.png)](docs/screenshots/ru/notifications.png) |
-| **Запуск задачи** | **Проверка перед очисткой** |
-| [![Выбор машины и просмотр команды](docs/screenshots/ru/run-task.png)](docs/screenshots/ru/run-task.png) | [![Старые контейнеры и место на диске](docs/screenshots/ru/clean-hygiene.png)](docs/screenshots/ru/clean-hygiene.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/run-task.png"><img alt="Выбор машины и просмотр команды" src="docs/screenshots/ru/run-task-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/clean-hygiene-dark.png"><img alt="Старые контейнеры и место на диске" src="docs/screenshots/ru/clean-hygiene.png" width="100%"></picture> |
+| **Фоновый мониторинг** | **Системные уведомления** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/monitoring.png"><img alt="Состояние соединений и возраст данных" src="docs/screenshots/ru/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/notifications-dark.png"><img alt="Настройки уведомлений macOS" src="docs/screenshots/ru/notifications.png" width="100%"></picture> |
 
 **Системные уведомления по умолчанию выключены.** Откройте «Настройки → Уведомления» и включите «Показывать уведомления macOS».
 При первом включении разрешите уведомления в диалоге macOS. Fleet сообщает о завершении задач, которые работали не менее 20 секунд.
@@ -160,7 +180,10 @@ fleet daemon stop            # Остановите мониторинг без 
 <details>
 <summary>Меню macOS и управление окном</summary>
 
-<img src="docs/screenshots/ru/menu-bar-popover.png" alt="Загрузка трёх машин и две активные задачи в меню macOS" width="360">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/menu-bar-popover.png">
+  <img alt="Загрузка трёх машин и две активные задачи в меню macOS" src="docs/screenshots/ru/menu-bar-popover-light.png" width="360">
+</picture>
 
 Нажмите `⌘0`, чтобы открыть главное окно. Клавиша `Esc` закрывает диалог.
 Параметр `--silent` запускает приложение в строке меню. После закрытия окна приложение продолжает работать.
@@ -178,6 +201,7 @@ fleet daemon stop            # Остановите мониторинг без 
 
 ## Разработка
 
+- [Дизайн-система и каталог компонентов](docs/design-system.md)
 - [Сборка, тесты и подготовка снимков](docs/development.md)
 - [Инструкции для агентов](AGENTS.md)
 - [Симулятор](RUST-CLI.md) использует отдельный каталог. Соберите его командой `./Packaging/build-app.sh --preview`.
