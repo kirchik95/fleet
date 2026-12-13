@@ -72,11 +72,11 @@ Fleet ships a shared guide in `~/.agents/skills/remote-hosts/SKILL.md`. Put your
 
 Install with `--skill` to register the skill. After upgrading through an older app or CLI, check the guide once.
 
-1. Run `fleet skill status`. A `current` guide needs no action.
+1. Run `fleet skill status --json`. A `current` guide needs no action.
 2. For `outdated`, run `fleet skill sync`. For `missing`, use the installer with `--skill` if you want to add the skill.
-3. For `custom`, run `fleet skill migrate`. Fleet backs up the old guide, copies its text to a new `LOCAL.md` and installs the shared guide. Keep only personal rules in the local file.
+3. For `custom` with `local=false`, run `fleet skill migrate`. Fleet backs up the old guide, copies its text to a new `LOCAL.md` and installs the shared guide. Keep only personal rules in the local file.
 
-If both files contain custom instructions, migration stops and preserves both. Merge your rules into `LOCAL.md`, save the edited `SKILL.md` under a different name, then run `fleet skill sync`. Future upgrades refresh stock guides and preserve local files and per-agent overrides.
+For `custom` with `local=true`, migration stops and preserves both files. Back them up separately. Merge your rules into `LOCAL.md`, move the edited `SKILL.md` to a separate backup path, then run `fleet skill sync`. Future upgrades refresh stock guides and preserve local files and per-agent overrides.
 
 ## Keep track of a job
 

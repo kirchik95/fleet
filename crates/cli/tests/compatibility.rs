@@ -219,6 +219,79 @@ fn policy_guards_pinned_jobs_and_preserves_catalog_and_existing_jobs() {
 }
 
 #[test]
+fn oh_my_pi_detection_respects_caller_overrides() {
+    let p = Pool::new();
+    let preview = |env: &[(&str, &str)], flags: &[&str]| {
+        let run = p
+            .cmd(CLI)
+            .env("CLAUDECODE", "1")
+            .envs(env.iter().copied())
+            .args(["run", "--dry-run", "--json"])
+            .args(flags)
+            .args(["--", "true"])
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{run:?}");
+        serde_json::from_slice::<fleet_core::FleetJob>(&run.stdout).unwrap()
+    };
+
+    let omp = preview(&[("OMPCODE", "1")], &[]);
+    assert_eq!(omp.caller, "omp");
+    assert_eq!(omp.origin(), "Oh My Pi");
+    assert_eq!(omp.session, "test-one");
+    assert_eq!(preview(&[("OMP_NUM_THREADS", "8")], &[]).caller, "claude");
+    assert_eq!(preview(&[("OMPCODE", "0")], &[]).caller, "claude");
+    let overrides = [
+        ("OMPCODE", "1"),
+        ("FLEET_AGENT", "pi"),
+        ("FLEET_CALLER", "codex"),
+    ];
+    assert_eq!(preview(&overrides[..2], &[]).caller, "pi");
+    assert_eq!(preview(&overrides, &[]).caller, "codex");
+    assert_eq!(preview(&overrides, &["--agent", "cursor"]).caller, "cursor");
+}
+
+#[test]
+fn shipped_skill_previews_an_isolated_background_job_on_a_matching_worker() {
+    let p = Pool::new();
+    let installed = p.ok(&["skill", "sync"]);
+    let guide = fs::read_to_string(installed["path"].as_str().unwrap()).unwrap();
+    // Exercise the shipped single-line example as CLI arguments without invoking a shell.
+    let example = guide
+        .lines()
+        .find(|line| line.starts_with("fleet run ") && line.contains("--dry-run"))
+        .expect("missing background preview in the installed skill");
+    let args: Vec<_> = example.split_ascii_whitespace().skip(1).collect();
+    assert!(
+        args.iter()
+            .take_while(|&&arg| arg != "--")
+            .any(|&arg| arg == "--dry-run")
+    );
+    let preview = |code| {
+        let output = p.raw(&args, code);
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+
+    // No single worker meets both requirements. Dropping either flag would select one.
+    let mut hosts = json!([
+        {"name":"w1", "os":"macos", "capabilities":["macos","docker"]},
+        {"name":"w2", "os":"linux", "capabilities":["linux"]}
+    ]);
+    p.catalog(hosts.clone());
+    assert_eq!(preview(1)["stage"], "select");
+    hosts[1]["capabilities"] = json!(["linux", "docker"]);
+    p.catalog(hosts);
+    let plan = preview(0);
+    assert_eq!(plan["host"], "w2");
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["bg"], true);
+    assert_eq!(plan["exclusive"], true);
+    assert_eq!(plan["sync"]["isolated"], true);
+    assert_eq!(plan["sync"]["dry_run"], true);
+    assert!(plan.get("job_id").is_none());
+}
+
+#[test]
 fn automatic_origin_and_explicit_names_survive_the_agent() {
     let p = Pool::new();
     p.install();

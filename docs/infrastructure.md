@@ -23,12 +23,16 @@ AI agent -> fleet run -> worker -> result
 
 Give each job a short label. Fleet detects the caller and session from the environment. If detection fails, pass the caller's name with `--caller`. Preserve the original `FLEET_SESSION` when set.
 
+Oh My Pi sets both `OMPCODE=1` and `CLAUDECODE=1`. Fleet checks `OMPCODE` first and reports `caller=omp`. If an older CLI reports `claude`, pass `--caller omp`. An explicit caller takes priority over automatic detection.
+
 ```sh
 fleet run --host auto --sync --isolated --bg --json \
   --caller codex --project catalog --label "Catalog tests" -- cargo test
 ```
 
 Fleet 0.10.0 adds `--agent` as an alias for `--caller` and `--task` as an alias for `--label`. The original flags work on 0.8.0 and 0.9.0 as well. Keep prompts, passwords and keys out of labels. Save the exact `host` and `job_id` from the response. The menu shortens session IDs for display.
+
+For a preview, add `--dry-run` to the launch command. Keep `--bg --json` for background jobs. Repeat `--need` for each requirement, e.g. `--need linux --need docker`. Use `--sync --isolated` for parallel work even when `--exclusive` reserves the entire worker. Take `host` and `job_id` from the actual launch.
 
 ## Worker availability
 

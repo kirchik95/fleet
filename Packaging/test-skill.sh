@@ -43,11 +43,25 @@ cmp "$skill/LOCAL.md" "$temp/expected"
 echo "Hand edited" > "$guide"
 "$temp/upgrade/install.sh" --from-dist
 "$cli" skill status --json | grep -F '"state":"custom"' >/dev/null
-if "$cli" skill migrate --json > "$temp/conflict"; then exit 1;fi
+"$cli" skill status > "$temp/advice"
+grep -Fq 'fleet skill sync' "$temp/advice"
+if grep -Fq 'fleet skill migrate' "$temp/advice"; then exit 1; fi
+if "$cli" skill migrate --json > "$temp/conflict"; then exit 1; else test "$?" -eq 1; fi
 grep -Fq 'LOCAL.md already exists' "$temp/conflict"
 cmp "$skill/LOCAL.md" "$temp/expected"
 grep -Fxq "Hand edited" "$guide"
+# Rehearse the manual recovery documented for two existing files.
+cp "$guide" "$temp/original"
+cat "$temp/expected" "$temp/original" > "$temp/merged"
+cp "$temp/merged" "$skill/LOCAL.md"
+mv "$guide" "$temp/custom-guide"
+"$cli" skill sync --json | grep -F '"state":"current"' >/dev/null
+cmp "$guide" skill/SKILL.md
+cmp "$skill/LOCAL.md" "$temp/merged"
+cmp "$temp/custom-guide" "$temp/original"
+# A custom guide without LOCAL.md still supports automatic migration.
 mv "$skill/LOCAL.md" "$temp/saved"
+cp "$temp/custom-guide" "$guide"
 "$cli" skill migrate --json | grep -F '"state":"current"' >/dev/null
 grep -Fxq "Hand edited" "$skill/LOCAL.md"
 cmp "$skill/LOCAL.md" "$skill"/SKILL.md.bak.*

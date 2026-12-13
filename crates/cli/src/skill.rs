@@ -26,7 +26,8 @@ pub fn command() -> Command {
         .arg(Arg::new("action")
             .value_parser(["status", "sync", "migrate"])
             .default_value("status")
-            .help("sync keeps custom guides. migrate also backs up a custom guide and copies it to a new LOCAL.md"))
+            .help("sync keeps custom guides. migrate backs up a custom guide and copies it to a new LOCAL.md. \
+                   If LOCAL.md already exists, migration of a custom guide stops and preserves both files."))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -142,8 +143,12 @@ pub fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             "\nPrevious instructions saved to LOCAL.md and {backup}"
         ));
     } else if state == "custom" {
-        message
-            .push_str("\nCustom SKILL.md kept. Use fleet skill migrate to split personal rules.");
+        message.push_str(if result["local"] == true {
+            "\nCustom SKILL.md and LOCAL.md kept. Back up both, merge personal rules into LOCAL.md, \
+             move SKILL.md aside, then run fleet skill sync."
+        } else {
+            "\nCustom SKILL.md kept. Use fleet skill migrate to split personal rules."
+        });
     }
     c.emit(out, &result, message)?;
     Ok(0)

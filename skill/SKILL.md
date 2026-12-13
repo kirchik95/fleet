@@ -5,7 +5,13 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 # Remote Worker Pool (`fleet`)
 
-Before choosing a worker or running a command, read `LOCAL.md` if it exists beside this file in the installed skill directory. Apply its machine preferences, project rules and restrictions. For supported commands and flags use this guide and the installed `fleet --help`. If local and shared rules conflict, keep the stricter restriction and ask before taking an irreversible action.
+## Before the first Fleet call
+
+1. Read the local rules in a separate file read before any `fleet` invocation, even `--dry-run`. Replace the final `SKILL.md` in the path you just opened with `LOCAL.md`. Only skip this step if the file is absent.
+   - For a path ending in `remote-hosts/SKILL.md`, open `remote-hosts/LOCAL.md` under the same parent directory.
+   - In Oh My Pi, if you loaded `skill://remote-hosts`, also read `skill://remote-hosts/LOCAL.md`. When given an explicit copy, use that copy's paths instead.
+2. Apply its machine, project, label, timeout and isolation rules before choosing a worker or previewing a command. Keep the stricter restriction in case of conflict. Ask before an irreversible action.
+3. Build the command from the user request and those rules. Use the installed `fleet --help` for supported flags.
 
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
@@ -22,9 +28,27 @@ Use the `fleet` executable selected by the operator's `PATH`. The installed Rust
 
 Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at all.
 
+## Check the launch plan
+
+- Repeat `--need` for every required capability on the run itself. Linux with Docker requires `--need linux --need docker`, even after a successful `fleet pick`.
+- Use `--sync --isolated` when agents work in parallel. `--exclusive` alone reserves the worker and leaves the working directory shared. When both restrictions apply, pass `--sync --isolated --exclusive`.
+- For a requested report, write to `"$FLEET_OUT/<filename>"` on the worker. A file in the working directory is lost when Fleet removes the isolated copy. Quote the command so the worker expands the variable, e.g. `-- 'cargo test > "$FLEET_OUT/tests.log" 2>&1'`.
+- For a preview, add only `--dry-run` to the complete launch command. Keep `--bg --json` for background work. If asked for one preview, make exactly one call.
+- Allow time beyond the estimated duration when setting a job timeout, unless the operator set an exact limit.
+
+This example previews a background integration test that needs Linux, Docker, its own working copy and exclusive access to a shared database.
+
+```bash
+fleet run --need linux --need docker --sync --isolated --exclusive --bg --json --label integration-tests --dry-run -- cargo test
+```
+
+**Verify the returned JSON before reporting success.** Match `project`, `label`, `timeout_s` and `exclusive` against `LOCAL.md`. Check `host`, `bg`, `sync.isolated`, `caller` and the actual `cmd`, including any output path. If a check fails, report the discrepancy. Keep the command you ran separate from any suggested correction.
+
+Stop after a preview-only request. For an authorized launch remove only `--dry-run`. Fleet selects again at launch. Save `host` and `job_id` from the actual launch response.
+
 ## Identify your work
 
-Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If the caller is missing, set `--caller codex` or the actual agent name on `fleet run`. Keep the real session across calls. Only supply `--project` when you need to override detection. Never put prompts, secrets, or a full command in these labels.
+Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Only supply `--project` when you need to override detection. Never put prompts, secrets, or a full command in these labels.
 
 Fleet 0.10.0 and later also accept `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
 
@@ -60,7 +84,7 @@ How it behaves:
 **Iterating on a failing command:**
 
 1. Put a multi-line script into a file in the project (for example `scripts/check.sh`) and run `fleet run --sync -- bash scripts/check.sh`. Do not pass a multi-line script inside quotes: nested quoting breaks, and every fix costs a full run.
-2. Leave out `--isolated` while you retry. The shared copy keeps installed dependencies and build caches, and a repeated sync sends only the changed files.
+2. Keep `--isolated` on parallel retries. For a solo retry you can reuse a shared copy if no other job or local rule requires isolation.
 3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
 4. If the container supports it, run it with `--user "$(id -u):$(id -g)"` on the worker so the worker account can clean up the files it creates.
 
@@ -86,7 +110,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 ## 3. Host Selection
 
 1. Leave the host on `auto` unless the task needs a specific machine.
-2. Add `--need <cap>` only for hard physical constraints (for example `docker`, `heavy-ram`, `linux`, `macos`, `vpn`, `k8s`, `playwright`). Run `fleet hosts` to see every worker, its capabilities, and its protected services.
+2. Add one `--need <cap>` for each hard constraint (for example `docker`, `heavy-ram`, `linux`, `macos`, `vpn`, `k8s`, `playwright`). Run `fleet hosts` to see every worker, its capabilities, and its protected services.
 3. Add `--fast-single` for quick single-threaded checks (linters, `tsc`, unit tests).
 4. Pass `--exclusive` for performance benchmarks and for tests that share one database. Pass `--wait-lock 300` to wait for a busy or locked host instead of failing.
 5. Keep short commands (under 15–20 s), editing, and `git` on the laptop.
@@ -125,7 +149,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. Missing samples and jobs are possible. Use fresh probes for scheduling. |
-| `fleet skill status --json` | Fleet 0.10.1+. Check the shared `remote-hosts` guide and whether `LOCAL.md` exists. Run `fleet skill sync` to refresh a stock guide. Only migrate a custom guide with `fleet skill migrate` when the user asks. Keep personal rules in `LOCAL.md`. |
+| `fleet skill status --json` | Fleet 0.10.1+. Check the shared guide and whether `LOCAL.md` exists. [Handle a custom guide](#updating-a-customized-guide) before migrating. |
 | `fleet update [--agents] --json` | Fleet 0.8.0+. Check the latest stable GitHub release. Include `--agents` to check workers. Only install on explicit request. Review the targets and use the matching `--apply --plan ID`. With `--agents`, add `--when-idle` to defer on busy or unreachable workers. Quit Fleet Next Live before a CLI upgrade on macOS. Check `failed` afterwards. |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift. Also tests the local `rsync` with the flags that `fleet sync` uses |
 | `fleet toolchain status [hosts] [--json]` | Read-only: compares each worker with the pinned tool versions (`~/.config/fleet/mise.toml`). Exit code `1` when a worker differs |
@@ -143,6 +167,13 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - Exit code `75` with `"status": "busy"`: no free slot, or an exclusive lock is held.
 - Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
+
+### Updating a customized guide
+
+Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock guide and leaves a custom `SKILL.md` untouched. Keep personal rules in `LOCAL.md`.
+
+- With `state=custom` and `local=false`, run `fleet skill migrate` only on request. It backs up the old guide, copies it into a new `LOCAL.md` and installs the shared guide.
+- With `state=custom` and `local=true`, `fleet skill migrate` exits with code 1 and leaves both files unchanged. With approval, back up both files separately. Merge personal rules into `LOCAL.md` by hand and verify the result. Move the custom `SKILL.md` to a separate backup path. Run `fleet skill sync`, then confirm `state=current` and `local=true` with `fleet skill status --json`.
 
 ## 5. Project Profile (`.fleet.json`)
 

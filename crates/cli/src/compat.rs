@@ -111,6 +111,10 @@ fn caller() -> String {
     if let Some(value) = setting("FLEET_CALLER").or_else(|| setting("FLEET_AGENT")) {
         return value;
     }
+    // Oh My Pi also exports CLAUDECODE=1 for compatibility.
+    if setting("OMPCODE").as_deref() == Some("1") {
+        return "omp".into();
+    }
     for (name, keys, prefix) in [
         (
             "claude",
