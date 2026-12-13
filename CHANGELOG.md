@@ -1,0 +1,72 @@
+# Fleet changelog
+
+[Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
+
+## [v0.10.0](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) · 2026-12-13
+
+### AI agent activity and worker controls
+
+- Group jobs by AI agent session or project in the macOS menu. Open any job’s log from the same menu.
+- Use `--agent` and `--task` with `fleet run`. Existing `--caller` and `--label` flags still work.
+- Pause new jobs during maintenance. Set working hours, concurrent jobs and thresholds for CPU load, free RAM and disk space.
+- Review disk space used by temporary copies and Cargo caches. Automatic cleanup and starting the daemon at login are both off by default.
+
+[Compare with v0.9.0](https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0)
+
+## [v0.9.0](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) · 2026-12-13
+
+### Machine map and custom icons
+
+- Switch between the map and the machine list. Fleet keeps the selected worker and shows its jobs.
+- Choose from nine icons for each machine. Fleet saves the selection on this Mac.
+- Fleet shows the selected job or containers and asks for confirmation before stopping a job or removing containers.
+
+[Compare with v0.8.0](https://github.com/kirchik95/fleet/compare/v0.8.0...v0.9.0)
+
+## [v0.8.0](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) · 2026-12-13
+
+### Diagnostics, updates and history
+
+- Check SSH, the daemon, the agent, disk space, Docker and rsync in Settings or with `fleet diagnose`.
+- Update Fleet and installed agents from the app. Optional background installation waits until workers are idle.
+- Review resource use and job results for the last 24 hours, 7 days or 30 days. Fleet keeps statistics on this Mac.
+
+[Compare with v0.7.0](https://github.com/kirchik95/fleet/compare/v0.7.0...v0.8.0)
+
+## [v0.7.0](https://github.com/kirchik95/fleet/releases/tag/v0.7.0) · 2026-12-13
+
+### Worker setup and faster log processing
+
+- Check SSH and install the worker agent from the Mac app when adding a machine. You can enable monitoring separately.
+- In a test reading an unchanged 102 KB log 1,000 times, the agent’s stream process used 82% less CPU time on Linux and 75% less on macOS.
+- Upgrade both the client and the agent for the new log format. Fleet keeps using the earlier format with 0.6.0 peers.
+
+[Compare with v0.6.0](https://github.com/kirchik95/fleet/compare/v0.6.0...v0.7.0)
+
+## [v0.6.0](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) · 2026-12-13
+
+### Git sync and agent controls
+
+- Monitor traffic and start, stop or restart an agent on a selected machine.
+- Repeat Git syncs skip one SSH call when the file list is unchanged. In our tests, median sync time fell 20.5% on Linux and 25.8% on macOS.
+- Large log responses use LZ4 compression when both the client and the agent support it.
+
+[Compare with v0.5.0](https://github.com/kirchik95/fleet/compare/v0.5.0...v0.6.0)
+
+## [v0.5.0](https://github.com/kirchik95/fleet/releases/tag/v0.5.0) · 2026-12-13
+
+### Shared SSH connection for job reads
+
+- The `jobs`, `logs` and `wait` commands reuse the monitoring connection. If it drops, the CLI can read directly over SSH.
+- The `pull` command retrieves the file list over the same connection. Files still transfer with rsync.
+- If a launch acknowledgment is lost, Fleet avoids submitting the same job twice.
+
+[Compare with v0.4.0](https://github.com/kirchik95/fleet/compare/v0.4.0...v0.5.0)
+
+## [v0.4.0](https://github.com/kirchik95/fleet/releases/tag/v0.4.0) · 2026-12-13
+
+### Rust worker agent for Linux and macOS
+
+- The CLI, Mac app, worker scripts and tests no longer require Python. Workers can still run Python jobs.
+- The worker agent shares a status feed across clients. It pauses sampling after the last client disconnects.
+- Jobs continue through agent restarts. Fleet uses direct SSH to monitor a machine without an agent.

@@ -2,7 +2,7 @@
 
 [Quick start](../README.md#quick-start) · [Command reference](../skill/SKILL.md) · [Monitoring](monitoring.md) · [Development](development.md)
 
-For the development CLI, see [agent labels and worker controls](infrastructure.md). On a mixed fleet, check `fleet --help` before using a new command.
+For Fleet 0.10.0 and later, see [agent labels and worker controls](infrastructure.md). On a mixed fleet, check `fleet --help` before using a new command.
 
 ## Choose a worker
 

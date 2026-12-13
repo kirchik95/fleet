@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.9.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.10.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -44,7 +44,7 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
 
-Diagnostics, statistics and updates are available from 0.8.0. If you have 0.8.0, use [Updates](#update-fleet) to install 0.9.0. From 0.7.0 or earlier, install the [0.9.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. If you have 0.8.0 or 0.9.0, use [Updates](#update-fleet) to install 0.10.0. From 0.7.0 or earlier, install the [0.10.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 

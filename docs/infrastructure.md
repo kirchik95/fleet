@@ -2,7 +2,7 @@
 
 [Back to Fleet](../README.md) · [Русский](infrastructure.ru.md) · [Monitoring](monitoring.md)
 
-This branch builds on Fleet 0.9.0. The updated menu and worker controls are currently available in builds of this branch only. Check `fleet --help` on the client first.
+The updated menu and worker controls are available from [Fleet 0.10.0](../CHANGELOG.md). Check `fleet --help` on the client first.
 
 ## macOS menu
 
@@ -28,7 +28,7 @@ fleet run --host auto --sync --isolated --bg --json \
   --caller codex --project catalog --label "Catalog tests" -- cargo test
 ```
 
-This branch adds `--agent` as an alias for `--caller` and `--task` as an alias for `--label`. The original flags work on 0.8.0 and 0.9.0 as well. Keep prompts, passwords and keys out of labels. Save the exact `host` and `job_id` from the response. The menu shortens session IDs for display.
+Fleet 0.10.0 adds `--agent` as an alias for `--caller` and `--task` as an alias for `--label`. The original flags work on 0.8.0 and 0.9.0 as well. Keep prompts, passwords and keys out of labels. Save the exact `host` and `job_id` from the response. The menu shortens session IDs for display.
 
 ## Worker availability
 
@@ -69,7 +69,7 @@ RAM and disk values use GiB. Strict mode checks both even for a named worker. Us
 
 ## Storage
 
-Install the [worker agent](worker-agent.md) from this branch first. Open **Storage** or preview disk use with the read-only command below.
+Install the [worker agent](worker-agent.md) from 0.10.0 or later first. Open **Storage** or preview disk use with the read-only command below.
 
 ```sh
 fleet storage HOST --days 14 --json

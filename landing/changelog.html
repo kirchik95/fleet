@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>История изменений — Fleet</title>
+  <meta name="description" content="Что изменилось в каждом выпуске Fleet для macOS и Linux. Сравните версии, откройте заметки и скачайте нужную сборку.">
+  <link rel="icon" href="../fleet.svg" type="image/svg+xml">
+  <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../fleet.css?v=@VERSION@">
+  <link rel="stylesheet" href="changelog.css?v=@VERSION@">
+  <script defer src="changelog.js?v=@VERSION@"></script>
+</head>
+<body id="top">
+  <!-- shared-header -->
+  <main class="wrap history">
+    <div class="history-heading">
+      <div>
+        <a class="back" data-home href="../" data-en="← Back to Fleet">← На главную</a>
+        <h1 data-en="Changelog">История изменений</h1>
+      </div>
+      <label class="picker" hidden>
+        <span data-en="Show changes since">Показать изменения с</span>
+        <select id="since">
+          <option value="" data-en="All versions">Все версии</option>
+          <!-- versions -->
+        </select>
+      </label>
+    </div>
+    <div class="comparison" hidden>
+      <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
+      <button id="reset" type="button" data-en="Show all versions">Все версии</button>
+    </div>
+    <div id="entries" data-latest="@VERSION@">
+      <!-- entries -->
+    </div>
+    <a class="back" href="#top" data-en="↑ Back to top">↑ Наверх</a>
+  </main>
+  <footer class="wrap">
+    <a class="brand" data-home href="../"><img src="../fleet.svg" alt="" width="24" height="24">Fleet</a>
+    <a class="source" href="https://github.com/kirchik95/fleet/blob/main/CHANGELOG.ru.md" data-en="Changelog on GitHub">История на GitHub</a>
+    <a href="https://github.com/kirchik95/fleet/releases" data-en="All releases">Все выпуски</a>
+  </footer>
+</body>
+</html>

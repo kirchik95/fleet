@@ -3,13 +3,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 out=../dist/landing
-mkdir -p "$out/screens/ru" "$out/screens/en" "$out/fonts"
+version=$(awk -F '"' '/^version = "/ { print $2; exit }' ../Cargo.toml)
+grep -Fq "const version = '$version';" fleet.js
+grep -Fq "fleet.css?v=$version" index.html
+mkdir -p "$out/changelog" "$out/screens/ru" "$out/screens/en" "$out/fonts"
 cp index.html fleet.svg machines.svg fleet.css fleet.js "$out/"
+awk -v version="$version" -f changelog.awk ../CHANGELOG.ru.md ../CHANGELOG.md index.html changelog.html > "$out/changelog/index.html"
+cp changelog.css changelog.js "$out/changelog/"
 cp fonts/*.woff2 fonts/*-OFL.txt "$out/fonts/"
 for language in ru en; do
   src=../docs/screenshots
   if [[ "$language" == ru ]]; then src="$src/ru"; fi
-  for frame in main-dark main-light map-dark map-light run-task run-task-light monitoring monitoring-light; do
+  for frame in main-dark main-light map-dark map-light run-task run-task-light monitoring monitoring-light menu-bar-popover-light; do
     cp "$src/$frame.png" "$out/screens/$language/"
   done
 done

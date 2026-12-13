@@ -24,7 +24,7 @@ Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at al
 
 Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If the caller is missing, set `--caller codex` or the actual agent name on `fleet run`. Keep the real session across calls. Only supply `--project` when you need to override detection. Never put prompts, secrets, or a full command in these labels.
 
-The development CLI also accepts `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
+Fleet 0.10.0 and later also accept `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
 
 ## 1. The One-Call Path
 
@@ -91,7 +91,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 6. Never pass macOS `/Users/...` paths to a Linux worker. Use `~`, `$HOME`, or `$FLEET_WORK_DIR`. `fleet run` rejects such a command with exit code `2`; `--allow-mac-paths` runs it unchanged.
 7. Never run heavy work over raw `ssh` or `rex`: slot accounting and locks will drift. For a quick look at a worker use `fleet exec`.
 
-### Worker controls in development builds
+### Worker controls (0.10.0+)
 
 - Check availability with `fleet status --compact --json`. Respect `admission_blocked`. Pick another eligible worker if the requested host is optional.
 - If the commands appear in `fleet --help`, use `fleet policy HOST --json`, `fleet storage HOST --json` and `fleet autostart status --json` for inspection. Storage needs the updated worker agent.

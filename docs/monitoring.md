@@ -12,11 +12,11 @@ The [Machines and Map views](fleet-settings.md#machines-and-map) work with eithe
 2. On each worker where you want streaming, [install the agent](worker-agent.md) and run `fleet agent start HOST`. Then run `fleet daemon start` on the client or enable **Settings → Monitoring → Background monitoring** in Fleet Next Live.
 3. Run `fleet daemon status`. Allow time for the first reading. A worker switches from direct SSH to streaming independently of the others.
 
-Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. By default, start it again after restarting your computer. The development build offers [opt-in startup at login on macOS](infrastructure.md#monitoring-at-login). Use `fleet daemon serve` for foreground operation and startup diagnostics.
+Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. By default, start it again after restarting your computer. Fleet 0.10.0 adds [opt-in startup at login on macOS](infrastructure.md#monitoring-at-login). Use `fleet daemon serve` for foreground operation and startup diagnostics.
 
 ## Add a worker and install the agent
 
-Fleet Next Live 0.9.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
+Fleet Next Live 0.10.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
 1. Open **Settings → Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
