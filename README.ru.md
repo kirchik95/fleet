@@ -4,6 +4,11 @@
 
 [English](README.md) · [Быстрый старт](#быстрый-старт) · [Мониторинг](docs/monitoring.ru.md) · [Команды](skill/SKILL.md) · [Разработка](docs/development.md)
 
+В сборке из этой ветки можно [управлять агентами из окна Fleet](docs/monitoring.ru.md#как-управлять-агентом-из-приложения).
+Демон и агент поддерживают [сжатие сообщений](docs/agent-protocol.ru.md#сжатие-в-новой-сборке).
+При повторной синхронизации общей копии Git клиент пропускает отправку списка для очистки, если пути не изменились.
+Эти изменения пока не входят в [выпуск 0.5.0](https://github.com/kirchik95/fleet/releases/tag/v0.5.0).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/main-dark.png">
   <img alt="Fleet показывает ход тестов на Linux и загрузку двух компьютеров Mac" src="docs/screenshots/ru/main-light.png" width="100%">

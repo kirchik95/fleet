@@ -4,6 +4,8 @@
 
 [Русский](README.ru.md) · [Quick start](#quick-start) · [Monitoring](docs/monitoring.md) · [Command reference](skill/SKILL.md) · [Development](docs/development.md)
 
+This branch adds [agent controls in the Mac app](docs/monitoring.md#manage-a-worker-agent) and [optional stream compression](docs/agent-protocol.md#optional-compression-in-development-builds). Repeat syncs of shared Git copies skip the prune upload when the path list is unchanged. These changes are under development and are outside the [0.5.0 release](https://github.com/kirchik95/fleet/releases/tag/v0.5.0).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
   <img alt="Fleet monitoring integration tests on a Linux worker alongside two Macs" src="docs/screenshots/main-light.png" width="100%">

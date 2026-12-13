@@ -141,6 +141,59 @@ impl Drop for Pool {
 }
 
 #[test]
+fn dashboard_controls_only_the_selected_agent() {
+    use fleet_core::{FleetClient, cli::AgentAction, monitor::Monitor};
+    let p = Pool::new();
+    let root = p.root();
+    let client = FleetClient::configured(
+        Monitor::read_only(root.join("hosts.json"), root.join("ssh"), None),
+        CLI.into(),
+        std::env::var("PATH").unwrap(),
+        [
+            ("HOME", root.to_owned()),
+            ("FLEET_CONFIG", root.join("hosts.json")),
+            ("FLEET_STATE_DIR", root.join("state")),
+            ("FLEET_SSH", root.join("ssh")),
+            ("FLEET_FAKE_ROOT", root.join("workers")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.display().to_string()))
+        .collect(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        assert!(
+            FleetClient::discover()
+                .agent("w1", AgentAction::Stop)
+                .await
+                .is_err()
+        );
+        assert!(client.agent("--json", AgentAction::Status).await.is_err());
+        assert!(
+            !client
+                .agent("w1", AgentAction::Status)
+                .await
+                .unwrap()
+                .installed
+        );
+        assert!(!p.state().exists());
+        p.install();
+        let idle = client.agent("w1", AgentAction::Status).await.unwrap();
+        assert!(idle.installed && !idle.running && !idle.enabled);
+        let live = client.agent("w1", AgentAction::Start).await.unwrap();
+        assert!(live.running && live.enabled && live.pid.is_some());
+        let restarted = client.agent("w1", AgentAction::Restart).await.unwrap();
+        assert!(restarted.running && restarted.enabled);
+        let off = client.agent("w1", AgentAction::Stop).await.unwrap();
+        assert!(!off.running && !off.enabled);
+        assert!(!root.join("workers/w2/.local").exists());
+    });
+}
+
+#[test]
 fn explicit_install_start_and_stop_are_idempotent() {
     let p = Pool::new();
     assert_eq!(p.ok(&["agent", "status", "w1"])["installed"], false);

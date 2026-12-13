@@ -93,7 +93,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all seven PNG files per language. Check the light and dark dashboards, the menu bar, task launch, cleanup, monitoring and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all eight PNG files per language. Check both appearances of the dashboard and monitoring panel, the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

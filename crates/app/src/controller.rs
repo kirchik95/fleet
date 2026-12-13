@@ -1,4 +1,6 @@
 mod actions;
+mod agents;
+pub(crate) use agents::{AgentIntent, AgentPanel};
 mod cleanup;
 mod daemon;
 mod hosts;
@@ -74,6 +76,7 @@ pub struct FleetController {
     pub language: Language,
     pub(crate) notifications: notifications::JobNotifications,
     pub(crate) daemon: daemon::DaemonSettings,
+    pub(crate) agent: AgentPanel,
 
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
@@ -114,6 +117,7 @@ impl FleetController {
             language: load_language(),
             notifications: notifications::JobNotifications::new(),
             daemon: Default::default(),
+            agent: Default::default(),
             dock_tab: DockTab::LiveLog,
             show_protected_containers: false,
             editor: Default::default(),
@@ -239,6 +243,7 @@ impl FleetController {
             self.cleanup.mutagen_inspect_text = None;
             self.cleanup.mutagen_generation = self.cleanup.mutagen_generation.wrapping_add(1);
             self.editor.confirm_delete = None;
+            self.agent.dismiss();
             self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
             self.editor.probing = false;
             self.editor.error = None;

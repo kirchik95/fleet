@@ -150,7 +150,7 @@ impl FleetClient {
         Ok(())
     }
 
-    async fn request_json<T: DeserializeOwned>(&self, args: &[String]) -> Result<T> {
+    pub(super) async fn request_json<T: DeserializeOwned>(&self, args: &[String]) -> Result<T> {
         let action = &args[0];
         let out = self
             .fleet_cmd()

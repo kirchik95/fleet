@@ -32,6 +32,11 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ActiveModal::ManageHosts,
                     ),
                     (
+                        "monitoring-light",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
                         "notifications",
                         ThemePreference::Light,
                         ActiveModal::ManageHosts,
@@ -59,9 +64,20 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
-                        if file == "monitoring" {
+                        if file.starts_with("monitoring") {
                             ctrl.editor.tab = HostsTab::Monitoring;
                             ctrl.daemon.known = true;
+                            ctrl.agent.host = Some(ctrl.selected_host.clone());
+                            ctrl.agent.status = Some(fleet_core::cli::AgentStatus {
+                                host: ctrl.selected_host.clone(),
+                                running: true,
+                                installed: true,
+                                enabled: true,
+                                pid: Some(3016),
+                                subscribers: Some(2),
+                                installed_version: Some(env!("CARGO_PKG_VERSION").into()),
+                                version: Some(env!("CARGO_PKG_VERSION").into()),
+                            });
                             ctrl.daemon.status = Some(Status {
                                 pid: 1,
                                 version: env!("CARGO_PKG_VERSION").into(),
@@ -69,21 +85,30 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                 workers: ctrl
                                     .hosts
                                     .iter()
-                                    .zip([480, 1250, 5600])
-                                    .map(|(h, age)| WorkerStatus {
-                                        agent_version: Some(env!("CARGO_PKG_VERSION").into()),
-                                        name: h.name.clone(),
-                                        age_ms: Some(age),
-                                        connected: true,
-                                        updates: 8,
-                                        retries: 0,
-                                        rpc: true,
-                                        rpc_requests: 0,
-                                        rx_bytes: 0,
-                                        saved_bytes: 0,
-                                        tx_bytes: 0,
-                                        error: None,
-                                    })
+                                    .zip([
+                                        (480, 38, 126_310, 310_280, 3192),
+                                        (1250, 12, 45320, 78965, 860),
+                                        (5600, 5, 8492, 15040, 371),
+                                    ])
+                                    .map(
+                                        |(
+                                            h,
+                                            (age, rpc_requests, rx_bytes, saved_bytes, tx_bytes),
+                                        )| WorkerStatus {
+                                            agent_version: Some(env!("CARGO_PKG_VERSION").into()),
+                                            name: h.name.clone(),
+                                            age_ms: Some(age),
+                                            connected: true,
+                                            updates: 8,
+                                            retries: 0,
+                                            rpc: true,
+                                            rpc_requests,
+                                            rx_bytes,
+                                            saved_bytes,
+                                            tx_bytes,
+                                            error: None,
+                                        },
+                                    )
                                     .collect(),
                             });
                         } else {

@@ -10,9 +10,21 @@ Fleet can read worker status over a new SSH command on every refresh or share a 
 2. On each worker where you want streaming, [install the agent](worker-agent.md) and run `fleet agent start HOST`. Then run `fleet daemon start` on the client or enable **Settings → Monitoring → Background monitoring** in Fleet Next Live.
 3. Run `fleet daemon status`. Allow time for the first reading. A worker switches from direct SSH to streaming independently of the others.
 
-![Monitoring settings with three connected workers](screenshots/monitoring.png)
-
 Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. The installer does not register a login service. Start it again after restarting your computer. Use `fleet daemon serve` for foreground operation and startup diagnostics.
+
+## Manage a worker agent
+
+The new panel is available in builds from this branch. For the 0.5.0 release, use the [CLI controls](worker-agent.md).
+
+1. Click the connection indicator in the title bar or open **Settings → Monitoring**.
+2. Click **Manage** beside a worker. Fleet reads its agent status over SSH. **Check** refreshes this reading.
+3. Check the worker name and confirm **Start**, **Stop** or **Restart**.
+
+Stopping disables monitoring for all clients of this worker account. Restarting reconnects those clients. Both leave jobs running. To stop monitoring only on this Mac, turn off **Background monitoring**.
+
+![Agent controls and transfer counters](screenshots/monitoring.png)
+
+[View the light appearance](screenshots/monitoring-light.png)
 
 ## Data flow
 
@@ -45,6 +57,8 @@ The full `fleet status --json` response has a `transport` field per host. A valu
 Automatic selection, slot admission, job control, log following, transfers and cleanup do not rely on cached readings. A worker with no agent can still run jobs. The simulator never connects to this socket.
 
 ## Live job reads
+
+The new daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
 
 On 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
 

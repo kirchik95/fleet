@@ -85,7 +85,14 @@ pub fn render_hosts_sheet<V: 'static>(
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
-                                        .child(if local {
+                                        .child(if monitoring {
+                                            L10n::pick(
+                                                lang,
+                                                "Этот Mac и рабочие машины",
+                                                "This Mac and remote workers",
+                                            )
+                                            .to_string()
+                                        } else if notifications {
                                             L10n::pick(lang, "На этом Mac", "On this Mac")
                                                 .to_string()
                                         } else {

@@ -1,7 +1,10 @@
-use crate::controller::FleetController;
+use crate::assets::icons;
+use crate::controller::{AgentIntent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::render_toggle_row;
 use fleet_core::L10n;
+use fleet_core::{Language, cli::AgentAction, monitor::daemon::WorkerStatus};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(super) fn render(
@@ -54,83 +57,386 @@ pub(super) fn render(
         theme,
         move |_, _, cx| owner.update(cx, |c, cx| c.toggle_daemon(!running, cx)),
     ));
-    if let Some(status) = &state.status {
-        if let Some(error) = &status.catalog_error {
-            panel = panel.child(div().text_color(theme.orange.fg).child(error.clone()));
+    if let Some(error) = state
+        .status
+        .as_ref()
+        .and_then(|s| s.catalog_error.as_ref())
+        .or(ctrl.editor.error.as_ref())
+    {
+        return panel.child(div().text_color(theme.orange.fg).child(error.clone()));
+    }
+    let streams = state
+        .status
+        .as_ref()
+        .map(|s| s.workers.as_slice())
+        .unwrap_or_default();
+    let connected = ctrl
+        .editor
+        .configs
+        .iter()
+        .filter(|cfg| streams.iter().any(|w| w.connected && w.name == cfg.name))
+        .count();
+    let total = ctrl.editor.configs.len();
+    let summary = if running {
+        match lang {
+            Language::Ru => format!("Подключено {connected} из {total}"),
+            Language::En => format!("{connected} of {total} connected"),
         }
-        let mut table = div()
+    } else {
+        L10n::pick(lang, "Прямой опрос SSH", "Direct SSH polling").to_owned()
+    };
+    panel = panel.child(
+        div()
             .flex()
-            .flex_col()
-            .rounded(px(8.))
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child(L10n::pick(lang, "Агенты на машинах", "Worker agents")),
+            )
+            .child(summary),
+    );
+    for (idx, cfg) in ctrl.editor.configs.iter().enumerate() {
+        let w = streams.iter().find(|w| w.name == cfg.name);
+        let row = WorkerRow {
+            controller,
+            ctrl,
+            theme,
+            name: &cfg.name,
+            idx,
+        };
+        panel = panel.child(row.render(w, cfg.os.eq_ignore_ascii_case("linux")));
+    }
+    if running {
+        panel = panel.child(L10n::pick(lang,
+            "Счётчики учитывают только канал демона. После перезагрузки Mac включите мониторинг снова.",
+            "Counters cover the daemon connection only. Start monitoring again after restarting your Mac."));
+    } else {
+        panel = panel.child(L10n::pick(
+            lang,
+            "Fleet опрашивает машины через SSH. Задачи продолжают работать.",
+            "Fleet polls workers over SSH. Existing jobs keep running.",
+        ));
+    }
+    panel
+}
+
+fn bytes(n: u64) -> String {
+    let mut value = n as f64;
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB"] {
+        if value < 1024. {
+            break;
+        }
+        value /= 1024.;
+        unit = next;
+    }
+    if unit == "B" {
+        format!("{n} B")
+    } else {
+        format!("{value:.1} {unit}")
+    }
+}
+
+fn action_label(lang: Language, action: AgentAction) -> &'static str {
+    match action {
+        AgentAction::Status => L10n::pick(lang, "Проверить", "Check"),
+        AgentAction::Start => L10n::pick(lang, "Запустить", "Start"),
+        AgentAction::Stop => L10n::pick(lang, "Остановить", "Stop"),
+        AgentAction::Restart => L10n::pick(lang, "Перезапустить", "Restart"),
+    }
+}
+
+struct WorkerRow<'a> {
+    controller: &'a Entity<FleetController>,
+    ctrl: &'a FleetController,
+    theme: &'a FleetTheme,
+    name: &'a str,
+    idx: usize,
+}
+
+impl WorkerRow<'_> {
+    fn button(&self, id: &'static str, text: &'static str, intent: AgentIntent) -> Stateful<Div> {
+        let owner = self.controller.clone();
+        let name = self.name.to_owned();
+        let theme = self.theme;
+        let confirm = matches!(intent, AgentIntent::Confirm);
+        div()
+            .id((id, self.idx))
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(6.))
             .border_1()
-            .border_color(theme.border);
-        for (i, w) in status.workers.iter().enumerate() {
-            let (label, color) = if w.connected {
-                (L10n::pick(lang, "Поток", "Streaming"), theme.green.fg)
-            } else if w.retries > 0 || w.age_ms.is_some() {
-                (
-                    L10n::pick(lang, "Прямой опрос SSH", "Direct SSH fallback"),
-                    theme.amber.fg,
-                )
+            .border_color(if confirm {
+                theme.cta_bg
             } else {
-                (
-                    L10n::pick(lang, "Подключение…", "Connecting…"),
-                    theme.text_muted,
-                )
-            };
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .py(px(9.))
-                .px(px(12.));
-            if i > 0 {
-                row = row.border_t_1().border_color(theme.border);
-            }
-            let age = match (w.connected, w.age_ms) {
-                (true, Some(ms)) => format!(
+                theme.border_strong
+            })
+            .bg(if confirm { theme.cta_bg } else { theme.surface })
+            .text_color(if confirm {
+                theme.cta_fg
+            } else {
+                theme.text_secondary
+            })
+            .font_weight(FontWeight::MEDIUM)
+            .flex_shrink_0()
+            .child(text)
+            .when(!self.ctrl.agent.busy, |btn| {
+                btn.cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if confirm {
+                            theme.orange.fg
+                        } else {
+                            theme.surface_hover
+                        })
+                    })
+                    .on_click(move |_, _, cx| {
+                        owner.update(cx, |c, cx| c.agent_intent(&name, intent, cx))
+                    })
+            })
+    }
+
+    fn render(&self, worker: Option<&WorkerStatus>, linux: bool) -> Div {
+        let theme = self.theme;
+        let lang = self.ctrl.language;
+        let open = self.ctrl.agent.host.as_deref() == Some(self.name);
+        let (mode, ink) = match worker {
+            Some(w) if w.connected && w.rpc => (
+                L10n::pick(lang, "Общий канал", "Shared channel"),
+                theme.green.fg,
+            ),
+            Some(w) if w.connected => (
+                L10n::pick(lang, "Только опрос", "Monitoring only"),
+                theme.blue.fg,
+            ),
+            Some(w) if w.retries == 0 && w.age_ms.is_none() => (
+                L10n::pick(lang, "Подключение…", "Connecting…"),
+                theme.text_muted,
+            ),
+            _ => (L10n::pick(lang, "Прямой SSH", "Direct SSH"), theme.amber.fg),
+        };
+        let version = worker
+            .filter(|w| w.connected)
+            .and_then(|w| w.agent_version.as_deref())
+            .map(|v| format!("v{v}"))
+            .unwrap_or_default();
+        let age = worker
+            .filter(|w| w.connected)
+            .and_then(|w| w.age_ms)
+            .map(|ms| {
+                format!(
                     "{:.1} {}",
                     ms as f64 / 1000.,
                     L10n::pick(lang, "с назад", "s ago")
+                )
+            })
+            .unwrap_or_default();
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .child(
+                svg()
+                    .path(if linux {
+                        icons::PC_TOWER
+                    } else {
+                        icons::MAC_MINI_IDLE
+                    })
+                    .size(px(17.))
+                    .text_color(theme.icon_neutral)
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(MONO_FONT)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.text)
+                    .child(self.name.to_owned()),
+            )
+            .child(div().text_color(theme.text_muted).child(version))
+            .child(div().flex_1())
+            .child(div().text_color(ink).child(mode))
+            .child(div().text_color(theme.text_muted).child(age))
+            .child(if open {
+                self.button(
+                    "agent-close",
+                    L10n::pick(lang, "Свернуть", "Collapse"),
+                    AgentIntent::Close,
+                )
+            } else {
+                self.button(
+                    "agent-open",
+                    L10n::pick(lang, "Управление", "Manage"),
+                    AgentIntent::Inspect,
+                )
+            });
+        let mut row = div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(7.))
+            .px(px(12.))
+            .py(px(10.))
+            .rounded(px(9.))
+            .bg(theme.surface_card)
+            .border_1()
+            .border_color(if open {
+                theme.border_strong
+            } else {
+                theme.border
+            })
+            .child(header);
+        if let Some(w) = worker {
+            let stats = match lang {
+                Language::Ru => format!(
+                    "Запросы {}   ·   Принято {}   ·   Отправлено {}   ·   Сэкономлено {}",
+                    w.rpc_requests,
+                    bytes(w.rx_bytes),
+                    bytes(w.tx_bytes),
+                    bytes(w.saved_bytes)
                 ),
-                _ => "—".into(),
+                Language::En => format!(
+                    "Requests {}   ·   Received {}   ·   Sent {}   ·   Saved {}",
+                    w.rpc_requests,
+                    bytes(w.rx_bytes),
+                    bytes(w.tx_bytes),
+                    bytes(w.saved_bytes)
+                ),
             };
-            table = table.child(
-                row.child(div().size(px(7.)).rounded_full().bg(color))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(theme.text)
-                            .font_family(MONO_FONT)
-                            .child(w.name.clone()),
-                    )
-                    .child(div().text_color(color).child(label))
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .text_right()
-                            .text_color(theme.text_muted)
-                            .child(age),
-                    ),
+            row = row.child(div().text_size(px(11.)).child(stats));
+            if let Some(error) = &w.error {
+                row = row.child(div().text_color(theme.amber.fg).child(error.clone()));
+            }
+        }
+        if open {
+            row = row.child(self.details());
+        }
+        row
+    }
+
+    fn details(&self) -> Div {
+        let lang = self.ctrl.language;
+        let agent = &self.ctrl.agent;
+        let mut area = div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pt(px(9.))
+            .border_t_1()
+            .border_color(self.theme.border);
+        if agent.busy {
+            return area.child(L10n::pick(
+                lang,
+                "Ждём ответ машины…",
+                "Waiting for worker…",
+            ));
+        }
+        if let Some(action) = agent.pending {
+            let message = match action {
+                AgentAction::Stop => L10n::pick(
+                    lang,
+                    "Мониторинг отключится для всех клиентов этой учётной записи. Задачи продолжат работу.",
+                    "Monitoring will stop for all clients of this account. Jobs will keep running.",
+                ),
+                AgentAction::Restart => L10n::pick(
+                    lang,
+                    "Все клиенты этой учётной записи подключатся заново. Задачи продолжат работу.",
+                    "All clients of this account will reconnect. Jobs will keep running.",
+                ),
+                _ => L10n::pick(
+                    lang,
+                    "Агент запустится и будет включаться при подключении клиентов.",
+                    "The agent will start now and when clients connect.",
+                ),
+            };
+            return area.child(format!("{} · {message}", self.name)).child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(self.button(
+                        "agent-cancel",
+                        L10n::pick(lang, "Отмена", "Cancel"),
+                        AgentIntent::Cancel,
+                    ))
+                    .child(self.button(
+                        "agent-confirm",
+                        action_label(lang, action),
+                        AgentIntent::Confirm,
+                    )),
             );
         }
-        panel = panel.child(table);
+        let mut buttons = div().flex().items_center().gap(px(6.)).child(self.button(
+            "agent-refresh",
+            action_label(lang, AgentAction::Status),
+            AgentIntent::Inspect,
+        ));
+        if let Some(error) = &agent.error {
+            area = area.child(div().text_color(self.theme.orange.fg).child(error.clone()));
+        }
+        if let Some(status) = &agent.status {
+            if !status.installed {
+                return area
+                    .child(L10n::pick(
+                        lang,
+                        "Агент не установлен. Для установки используйте fleet agent install.",
+                        "No agent installed. Use fleet agent install to install it.",
+                    ))
+                    .child(buttons);
+            }
+            let state = if status.running {
+                L10n::pick(lang, "Работает", "Running")
+            } else if status.enabled {
+                L10n::pick(lang, "Ждёт подключения", "Waiting for connection")
+            } else {
+                L10n::pick(lang, "Остановлен", "Stopped")
+            };
+            let installed = status.installed_version.as_deref().unwrap_or("—");
+            let mut details = format!(
+                "{} · {} {}",
+                state,
+                L10n::pick(lang, "Установлен", "Installed"),
+                installed
+            );
+            if let Some(version) = status.version.as_deref().filter(|v| *v != installed) {
+                details.push_str(&format!(
+                    " · {} {version}",
+                    L10n::pick(lang, "Активная версия", "Running version")
+                ));
+            }
+            if let Some(pid) = status.pid {
+                details.push_str(&format!(" · PID {pid}"));
+            }
+            if let Some(count) = status.subscribers {
+                details.push_str(&format!(
+                    " · {} {count}",
+                    L10n::pick(lang, "Подключения", "Connections")
+                ));
+            }
+            area = area.child(details);
+            let operation = if status.running {
+                AgentAction::Restart
+            } else {
+                AgentAction::Start
+            };
+            buttons = buttons.child(self.button(
+                "agent-start",
+                action_label(lang, operation),
+                AgentIntent::Request(operation),
+            ));
+            if status.enabled || status.running {
+                buttons = buttons.child(self.button(
+                    "agent-stop",
+                    action_label(lang, AgentAction::Stop),
+                    AgentIntent::Request(AgentAction::Stop),
+                ));
+            }
+        }
+        area.child(buttons)
     }
-    if state
-        .status
-        .as_ref()
-        .is_none_or(|status| status.workers.iter().any(|w| !w.connected && w.retries > 0))
-    {
-        panel = panel.child(div().line_height(px(18.)).child(L10n::pick(
-            lang,
-            "Для потока данных запустите fleet-agent на рабочей машине. Проверьте его командой fleet agent status HOST.",
-            "Streaming needs fleet-agent on the worker. Check it with fleet agent status HOST.",
-        )));
-    }
-    panel.child(div().line_height(px(18.)).child(L10n::pick(lang,
-        "Демон работает после закрытия Fleet. После перезагрузки Mac включите его снова.",
-        "The daemon keeps running when Fleet quits. Start it again after restarting your Mac.")))
-        .child(L10n::pick(lang,
-            "Если выключить мониторинг, Fleet перейдёт на прямой опрос SSH. Задачи продолжат работу.",
-            "Turning this off restores direct SSH polling. Running jobs continue." ))
 }

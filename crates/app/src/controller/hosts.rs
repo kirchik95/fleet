@@ -26,6 +26,7 @@ enum ConfigEdit {
 
 impl FleetController {
     pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+        self.agent.dismiss();
         self.editor.tab = tab;
         self.editor.confirm_delete = None;
         self.editor.probing = false;
@@ -45,13 +46,15 @@ impl FleetController {
 
     pub fn set_hosts_modal_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         if self.editor.tab != tab {
+            self.agent.dismiss();
             self.clear_host_probe(cx);
             self.editor.tab = tab;
             self.editor.confirm_delete = None;
             self.editor.error = None;
-            if tab == HostsTab::List {
+            if matches!(tab, HostsTab::List | HostsTab::Monitoring) {
                 self.reload_host_configs(cx);
-            } else if tab == HostsTab::Notifications {
+            }
+            if tab == HostsTab::Notifications {
                 self.refresh_notification_permission(cx);
             } else if tab == HostsTab::Monitoring {
                 self.check_daemon(cx);

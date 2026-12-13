@@ -1,5 +1,6 @@
 use super::MainWindowView;
 use crate::assets::icons;
+use crate::controller::HostsTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::mode_badge;
 use fleet_core::L10n;
@@ -31,6 +32,7 @@ impl MainWindowView {
         let ctrl_clean = self.controller.clone();
         let ctrl_run = self.controller.clone();
         let ctrl_theme = self.controller.clone();
+        let ctrl_monitor = self.controller.clone();
 
         div()
             .h(px(48.0))
@@ -78,6 +80,16 @@ impl MainWindowView {
                     )
                     .child(
                         div()
+                            .id("titlebar-monitoring")
+                            .when(!ctrl.client.is_demo(), |el| {
+                                el.cursor_pointer()
+                                    .hover(|style| style.bg(theme.surface_hover))
+                                    .on_click(move |_, _, cx| {
+                                        ctrl_monitor.update(cx, |c, cx| {
+                                            c.open_hosts_modal(HostsTab::Monitoring, cx)
+                                        })
+                                    })
+                            })
                             .px(px(9.0))
                             .py(px(4.0))
                             .rounded(px(6.0))

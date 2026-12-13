@@ -24,8 +24,10 @@ pub struct RunTaskRequest {
     pub sync_local_dir: Option<String>,
 }
 
+mod agent;
 mod launch;
 mod live;
+pub use agent::{AgentAction, AgentStatus};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunTaskResponse {
