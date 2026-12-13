@@ -1,6 +1,5 @@
 use super::{ActiveModal, DockTab, FleetController};
 use fleet_core::{HistoryJob, HostStatus, L10n, StatusSnapshot, format_menu_bar_summary};
-use fleet_macos::notify_user;
 use gpui_kit::Context;
 use std::{
     collections::{HashMap, HashSet},
@@ -342,14 +341,8 @@ impl FleetController {
                 job.duration_s,
                 job.exit_code,
             );
-            notify_user(
-                if self.client.is_demo() {
-                    "Fleet Next · Demo"
-                } else {
-                    "Fleet Next Live"
-                },
-                &text,
-            );
+            // Keep the in-app result and deduplication independent of macOS banners.
+            self.notifications.post(job, &text, self.client.is_demo());
             last = Some((text, job.exit_code != 0));
         }
         self.monitor.history_primed_hosts.extend(reachable);

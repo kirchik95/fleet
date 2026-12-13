@@ -20,6 +20,16 @@ anyhow = "1"
 block2 = "0.6"
 gpui-kit = "0.11.0"
 objc2 = "0.6"
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationSettings",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
 objc2-app-kit = { version = "0.3", features = [
     "NSApplication",
     "NSBezierPath",

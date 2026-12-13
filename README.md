@@ -230,7 +230,12 @@ open "dist/compat/Fleet Next Live.app"
 FLEET_APP_BINARY=/path/to/FleetLive FLEET_NATIVE_BINARY=/path/to/fleet ./Packaging/build-app.sh
 ```
 
-The app announces every job that ran for 20 seconds or longer: a toast in the window and a macOS notification.
+### Notifications
+
+Fleet shows an in-app result when a job finishes after at least 20 seconds.
+macOS notifications are off by default. Open **Settings** (`⌘,`) → **Notifications** and enable **Show macOS notifications**.
+macOS asks for permission the first time you enable this option. If you previously denied permission, allow Fleet Next Live in **System Settings → Notifications**, then check the switch in Fleet.
+Turning off the switch keeps the in-app result visible.
 
 ### Keyboard Shortcuts
 
@@ -238,7 +243,7 @@ The app announces every job that ran for 20 seconds or longer: a toast in the wi
 - `⌘P` — pause / resume adaptive polling
 - `⌘N` — open `Run Task` sheet
 - `⌘K` — open `Clean & Hygiene` sheet
-- `⌘,` — open `Manage Machines` sheet (add / remove hosts in `hosts.json`)
+- `⌘,` — open machine and notification settings
 - `⌘T` — cycle theme (`Auto` / `Light` / `Dark`)
 - `⌘L` — switch language (`EN` / `RU`)
 - `⌘0` — open main window

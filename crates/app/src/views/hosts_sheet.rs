@@ -1,6 +1,7 @@
 mod add;
 mod form;
 mod list;
+mod notifications;
 
 use super::controls::{close_button, modal_backdrop, modal_card};
 use crate::assets::icons;
@@ -36,12 +37,14 @@ pub fn render_hosts_sheet<V: 'static>(
     let tab = ctrl.editor.tab;
     let saving = ctrl.editor.saving;
     let configs = &ctrl.editor.configs;
-    let form_error = ctrl.editor.error.as_ref();
+    let notifications = tab == HostsTab::Notifications;
+    let form_error = ctrl.editor.error.as_ref().filter(|_| !notifications);
     let cfg_path = ctrl.client.catalog();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 
     let ctrl_tab_list = controller.clone();
     let ctrl_tab_add = controller.clone();
+    let ctrl_tab_notifications = controller.clone();
     let ctrl_footer_cancel = controller.clone();
     let ctrl_footer_add_tab = controller.clone();
 
@@ -71,18 +74,19 @@ pub fn render_hosts_sheet<V: 'static>(
                                         .text_size(px(16.0))
                                         .font_weight(FontWeight::BOLD)
                                         .line_height(px(20.0))
-                                        .child(L10n::pick(
-                                            lang,
-                                            "Управление машинами",
-                                            "Manage Machines",
-                                        )),
+                                        .child(L10n::pick(lang, "Настройки", "Settings")),
                                 )
                                 .child(
                                     div()
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
-                                        .child(cfg_display),
+                                        .child(if notifications {
+                                            L10n::pick(lang, "На этом Mac", "On this Mac")
+                                                .to_string()
+                                        } else {
+                                            cfg_display
+                                        }),
                                 ),
                         )
                         .child(close_button("hosts-close-btn", controller, theme)),
@@ -101,7 +105,7 @@ pub fn render_hosts_sheet<V: 'static>(
                         .child(render_modal_tab(
                             "hosts-tab-list",
                             match lang {
-                                Language::Ru => format!("Список · {}", configs.len()),
+                                Language::Ru => format!("Машины · {}", configs.len()),
                                 Language::En => format!("Machines · {}", configs.len()),
                             },
                             tab == HostsTab::List,
@@ -119,6 +123,17 @@ pub fn render_hosts_sheet<V: 'static>(
                             move |_, _, cx| {
                                 ctrl_tab_add
                                     .update(cx, |c, cx| c.set_hosts_modal_tab(HostsTab::Add, cx));
+                            },
+                        ))
+                        .child(render_modal_tab(
+                            "settings-tab-notifications",
+                            L10n::pick(lang, "Уведомления", "Notifications").to_string(),
+                            notifications,
+                            theme,
+                            move |_, _, cx| {
+                                ctrl_tab_notifications.update(cx, |c, cx| {
+                                    c.set_hosts_modal_tab(HostsTab::Notifications, cx)
+                                });
                             },
                         )),
                 )
@@ -156,6 +171,9 @@ pub fn render_hosts_sheet<V: 'static>(
                             HostsTab::Add => {
                                 render_add_host_tab(form, ctrl, theme, cx, cb).into_any_element()
                             }
+                            HostsTab::Notifications => {
+                                notifications::render(controller, ctrl, theme).into_any_element()
+                            }
                         }),
                 )
                 // Footer
@@ -174,7 +192,13 @@ pub fn render_hosts_sheet<V: 'static>(
                                 .font_family(MONO_FONT)
                                 .text_size(px(11.0))
                                 .text_color(theme.text_muted)
-                                .child(if ctrl.client.is_demo() {
+                                .child(if notifications {
+                                    L10n::pick(
+                                        lang,
+                                        "Изменения сохраняются сразу",
+                                        "Changes are saved automatically",
+                                    )
+                                } else if ctrl.client.is_demo() {
                                     L10n::pick(lang, "Тестовые машины", "Demo machines")
                                 } else {
                                     L10n::pick(
@@ -203,7 +227,7 @@ pub fn render_hosts_sheet<V: 'static>(
                                         .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.text_secondary)
-                                        .child(if tab == HostsTab::List {
+                                        .child(if tab != HostsTab::Add {
                                             L10n::pick(lang, "Закрыть", "Close")
                                         } else {
                                             L10n::pick(lang, "Отмена", "Cancel")
@@ -213,65 +237,71 @@ pub fn render_hosts_sheet<V: 'static>(
                                                 .update(cx, |c, cx| c.close_modal(cx));
                                         }),
                                 )
-                                .child(if tab == HostsTab::List {
-                                    div()
-                                        .id("hosts-footer-go-add-btn")
-                                        .px(px(14.0))
-                                        .py(px(7.0))
-                                        .rounded(px(7.0))
-                                        .bg(theme.primary_btn_bg)
-                                        .cursor_pointer()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.primary_btn_fg)
-                                        .child(
-                                            svg()
-                                                .path(icons::PLUS)
-                                                .size(px(11.0))
-                                                .text_color(theme.primary_btn_fg),
-                                        )
-                                        .child(L10n::pick(lang, "Добавить машину", "Add Machine"))
-                                        .on_click(move |_, _, cx| {
-                                            ctrl_footer_add_tab.update(cx, |c, cx| {
-                                                c.set_hosts_modal_tab(HostsTab::Add, cx)
-                                            });
-                                        })
-                                } else {
-                                    div()
-                                        .id("hosts-submit-add-btn")
-                                        .px(px(16.0))
-                                        .py(px(7.0))
-                                        .rounded(px(7.0))
-                                        .bg(if saving {
-                                            theme.track_subtle
-                                        } else {
-                                            theme.cta_bg
-                                        })
-                                        .when(!saving, |el| {
-                                            el.cursor_pointer().on_click(cx.listener(
-                                                move |this, _, window, cx| {
-                                                    on_submit(this, window, cx);
-                                                },
+                                .when(!notifications, |row| {
+                                    row.child(if tab == HostsTab::List {
+                                        div()
+                                            .id("hosts-footer-go-add-btn")
+                                            .px(px(14.0))
+                                            .py(px(7.0))
+                                            .rounded(px(7.0))
+                                            .bg(theme.primary_btn_bg)
+                                            .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.primary_btn_fg)
+                                            .child(
+                                                svg()
+                                                    .path(icons::PLUS)
+                                                    .size(px(11.0))
+                                                    .text_color(theme.primary_btn_fg),
+                                            )
+                                            .child(L10n::pick(
+                                                lang,
+                                                "Добавить машину",
+                                                "Add Machine",
                                             ))
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if saving {
-                                            theme.text_muted
-                                        } else {
-                                            theme.cta_fg
-                                        })
-                                        .child(if saving {
-                                            L10n::pick(lang, "Сохранение…", "Saving…")
-                                        } else {
-                                            L10n::pick(lang, "Добавить машину", "Add Machine")
-                                        })
+                                            .on_click(move |_, _, cx| {
+                                                ctrl_footer_add_tab.update(cx, |c, cx| {
+                                                    c.set_hosts_modal_tab(HostsTab::Add, cx)
+                                                });
+                                            })
+                                    } else {
+                                        div()
+                                            .id("hosts-submit-add-btn")
+                                            .px(px(16.0))
+                                            .py(px(7.0))
+                                            .rounded(px(7.0))
+                                            .bg(if saving {
+                                                theme.track_subtle
+                                            } else {
+                                                theme.cta_bg
+                                            })
+                                            .when(!saving, |el| {
+                                                el.cursor_pointer().on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        on_submit(this, window, cx);
+                                                    },
+                                                ))
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if saving {
+                                                theme.text_muted
+                                            } else {
+                                                theme.cta_fg
+                                            })
+                                            .child(if saving {
+                                                L10n::pick(lang, "Сохранение…", "Saving…")
+                                            } else {
+                                                L10n::pick(lang, "Добавить машину", "Add Machine")
+                                            })
+                                    })
                                 }),
                         ),
                 ),

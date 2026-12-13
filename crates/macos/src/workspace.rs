@@ -46,19 +46,3 @@ pub fn open_file_in_editor(path: &Path) {
     }
     let _ = Command::new("open").arg(path).spawn();
 }
-
-/// Post a macOS notification through `osascript`.
-/// This needs no bundle entitlement or permission prompt; the banner is attributed to Script Editor.
-pub fn notify_user(title: &str, body: &str) {
-    let esc = |t: &str| {
-        t.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace(['\n', '\r'], " ")
-    };
-    let script = format!(
-        "display notification \"{}\" with title \"{}\"",
-        esc(body),
-        esc(title)
-    );
-    let _ = Command::new("osascript").args(["-e", &script]).spawn();
-}

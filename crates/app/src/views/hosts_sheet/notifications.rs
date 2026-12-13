@@ -1,0 +1,86 @@
+use crate::controller::FleetController;
+use crate::theme::FleetTheme;
+use crate::views::controls::render_toggle_row;
+use fleet_core::L10n;
+use fleet_macos::notifications::Permission;
+use gpui_kit::*;
+
+pub(super) fn render(
+    controller: &Entity<FleetController>,
+    ctrl: &FleetController,
+    theme: &FleetTheme,
+) -> Div {
+    let owner = controller.clone();
+    let lang = ctrl.language;
+    let state = &ctrl.notifications;
+    let panel = div().flex().flex_col().gap(px(12.0)).text_size(px(12.0));
+    if !state.available() {
+        return panel.child(L10n::pick(
+            lang,
+            "Чтобы получать уведомления, запустите Fleet из приложения .app.",
+            "Launch the Fleet .app bundle to use macOS notifications.",
+        ));
+    }
+    let hint = if state.requesting {
+        L10n::pick(
+            lang,
+            "Ожидаем разрешения macOS…",
+            "Waiting for permission from macOS…",
+        )
+    } else {
+        match state.permission {
+            Permission::Denied => L10n::pick(
+                lang,
+                "macOS блокирует уведомления. Откройте «Системные настройки» → «Уведомления» и разрешите уведомления для Fleet.",
+                "macOS is blocking alerts. Allow Fleet in System Settings → Notifications.",
+            ),
+            Permission::Failed => L10n::pick(
+                lang,
+                "Не удалось проверить разрешение macOS. Попробуйте ещё раз.",
+                "Could not check notification permissions. Try again.",
+            ),
+            _ if state.enabled => L10n::pick(
+                lang,
+                "Вид баннеров можно изменить в системных настройках macOS.",
+                "Choose a banner style in macOS System Settings.",
+            ),
+            _ => L10n::pick(
+                lang,
+                "При первом включении macOS запросит разрешение.",
+                "macOS will ask for permission the first time you enable notifications.",
+            ),
+        }
+    };
+    panel
+        .child(render_toggle_row(
+            "settings-job-notifications",
+            L10n::pick(
+                lang,
+                "Показывать уведомления macOS",
+                "Show macOS notifications",
+            ),
+            L10n::pick(
+                lang,
+                "Когда завершается задача длительностью от 20 секунд",
+                "When a job that ran for at least 20 seconds finishes",
+            ),
+            state.enabled || state.requesting,
+            theme,
+            move |_, _, cx| owner.update(cx, |c, cx| c.toggle_notifications(cx)),
+        ))
+        .child(
+            div()
+                .px(px(4.0))
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .line_height(px(17.0))
+                .text_color(theme.text_secondary)
+                .child(hint)
+                .child(L10n::pick(
+                    lang,
+                    "Сообщения в окне Fleet останутся видны при любом выборе.",
+                    "Fleet still shows results in the app when notifications are off.",
+                )),
+        )
+}

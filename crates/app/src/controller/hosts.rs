@@ -33,6 +33,9 @@ impl FleetController {
         self.editor.probe_result = None;
         self.editor.error = None;
         self.reload_host_configs(cx);
+        if tab == HostsTab::Notifications {
+            self.refresh_notification_permission(cx);
+        }
         self.active_modal = ActiveModal::ManageHosts;
         cx.emit(AppEvent::ModalOpened(ActiveModal::ManageHosts));
         cx.notify();
@@ -46,6 +49,8 @@ impl FleetController {
             self.editor.error = None;
             if tab == HostsTab::List {
                 self.reload_host_configs(cx);
+            } else if tab == HostsTab::Notifications {
+                self.refresh_notification_permission(cx);
             }
             cx.notify();
         }

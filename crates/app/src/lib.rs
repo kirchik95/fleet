@@ -6,7 +6,7 @@ pub mod views;
 
 use crate::actions::*;
 use crate::assets::FleetAssets;
-use crate::controller::{AppEvent, FleetController};
+use crate::controller::{AppEvent, FleetController, HostsTab};
 use crate::views::{MainWindowView, MenuBarPopoverView};
 use fleet_core::{L10n, Language};
 use fleet_macos::{StatusBarAnchor, StatusBarController, activate_app};
@@ -82,6 +82,13 @@ pub fn run(client: fleet_core::FleetClient) {
             open_or_focus_main_window(&ctrl_main, &handles_main, cx);
         });
 
+        let ctrl_settings = controller.clone();
+        let settings_windows = handles.clone();
+        cx.on_action(move |_: &OpenSettings, cx| {
+            open_or_focus_main_window(&ctrl_settings, &settings_windows, cx);
+            ctrl_settings.update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+        });
+
         let ctrl_lang = controller.clone();
         cx.on_action(move |_: &ToggleLanguage, cx| {
             ctrl_lang.update(cx, |c, cx| c.toggle_language(cx));
@@ -132,7 +139,7 @@ fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshNow, None),
         KeyBinding::new("cmd-n", OpenRunTaskSheet, None),
         KeyBinding::new("cmd-k", OpenCleanSheet, None),
-        KeyBinding::new("cmd-,", OpenHostsSheet, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-t", CycleTheme, None),
         KeyBinding::new("cmd-l", ToggleLanguage, None),
         KeyBinding::new("cmd-p", ToggleAutoRefresh, None),
@@ -149,6 +156,8 @@ fn install_menus(lang: Language, cx: &mut App) {
                     L10n::pick(lang, "Открыть Fleet Next", "Open Fleet Next"),
                     OpenMainWindow,
                 ),
+                MenuItem::action(L10n::pick(lang, "Настройки…", "Settings…"), OpenSettings),
+                MenuItem::separator(),
                 MenuItem::action(
                     L10n::pick(
                         lang,

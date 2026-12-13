@@ -3,6 +3,7 @@ mod cleanup;
 mod hosts;
 mod logs;
 mod monitor;
+mod notifications;
 
 use fleet_core::{
     FleetClient, FleetJob, HistoryJob, HostProbeInfo, HostStatus, Language, ThemePreference,
@@ -27,6 +28,7 @@ pub enum HostsTab {
     #[default]
     List,
     Add,
+    Notifications,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +70,7 @@ pub struct FleetController {
     pub auto_refresh: bool,
     pub theme_preference: ThemePreference,
     pub language: Language,
+    pub(crate) notifications: notifications::JobNotifications,
 
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
@@ -106,6 +109,7 @@ impl FleetController {
             auto_refresh: true,
             theme_preference: load_theme_preference(),
             language: load_language(),
+            notifications: notifications::JobNotifications::new(),
             dock_tab: DockTab::LiveLog,
             show_protected_containers: false,
             editor: Default::default(),
