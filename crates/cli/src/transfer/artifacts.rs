@@ -84,6 +84,7 @@ pub async fn pull(
     limit: u64,
     overwrite: bool,
 ) -> Result<Value> {
+    let started = std::time::Instant::now();
     validate_id(id)?;
     validate_host_name(&h.name)?;
     ensure!(
@@ -176,6 +177,12 @@ pub async fn pull(
             fs::rename(dir, &target)?;
         }
     }
+    crate::statistics::observe_result(
+        c,
+        h,
+        &manifest,
+        (!reused).then(|| (started.elapsed(), total)),
+    );
     Ok(
         json!({"ok":true,"host":h.name,"job_id":id,"dest":target,"files":items.len(),
         "bytes":total,"reused":reused,"manifest":receipt}),

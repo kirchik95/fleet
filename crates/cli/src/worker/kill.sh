@@ -100,5 +100,5 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   fi
 fi
 
-rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" 2>/dev/null || true
+rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" 2>/dev/null || true
 echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"

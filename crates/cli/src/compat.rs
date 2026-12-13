@@ -28,6 +28,11 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(
             Command::new("stats")
                 .about("Show local worker statistics without contacting workers")
+                .arg(Arg::new("job").long("job").value_name("ID")
+                    .help("Show recorded phases of one job. Supply its worker name"))
+                .arg(Arg::new("local-seconds").long("local-seconds").value_name("SECONDS")
+                    .requires("job").value_parser(clap::value_parser!(u64).range(1..))
+                    .help("Compare a successful job with a measured local runtime, including setup"))
                 .arg(Arg::new("hosts").num_args(0..).value_name("HOST"))
                 .arg(
                     Arg::new("days")

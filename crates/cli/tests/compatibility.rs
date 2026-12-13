@@ -985,6 +985,7 @@ fn profile_validation_setup_and_isolation() {
     assert_eq!(p.get(&run, 1)["stage"], "validate");
     fs::write(&profile, r#"{"setup":"exit 6"}"#).unwrap();
     assert_eq!(p.get(&run, 6)["stage"], "setup");
+    assert_eq!(p.ok(&["stats", "w1"])["analytics"]["setup_failures"], 1);
     fs::write(
         &profile,
         r#"{"setup":"echo setup > ready","env":{"HELLO":"hello"}}"#,
@@ -1793,6 +1794,76 @@ fn oversized_log_uses_direct_ssh_without_losing_bytes() {
     );
     assert_eq!(p.online()["workers"][0]["rpc_requests"], 1);
     assert_eq!(p.ok(&["status", "w1"])["hosts"][0]["transport"], "daemon");
+}
+
+#[test]
+fn stats_track_one_real_launch_with_setup_wait_and_download() {
+    let p = Pool::new();
+    p.ok(&["run", "--dry-run", "--", "true"]);
+    assert_eq!(p.ok(&["stats"])["analytics"]["attempts"], 0);
+    let dir = p.root().join("demo");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join(".fleet.json"), r#"{"setup":"echo ready > ready"}"#).unwrap();
+    let launch = p.ok(&[
+        "run",
+        "--caller",
+        "omp",
+        "--host",
+        "w1",
+        "--sync",
+        dir.to_str().unwrap(),
+        "--isolated",
+        "--bg",
+        "--no-rex",
+        "--",
+        r#"cat ready > "$FLEET_OUT/result.txt""#,
+    ]);
+    let id = launch["job_id"].as_str().unwrap();
+    for _ in 0..2 {
+        p.ok(&["wait", "w1", id]);
+        p.ok(&["pull", "w1", id]);
+    }
+    let job = p.ok(&["stats", "w1", "--job", id, "--local-seconds", "120"]);
+    assert_eq!(job["caller"], "omp");
+    assert_eq!(job["result"], "success");
+    for key in [
+        "setup_s",
+        "duration_s",
+        "select_ms",
+        "sync_ms",
+        "wait_ms",
+        "submit_ms",
+        "pull_ms",
+        "execution_delta_s",
+    ] {
+        assert!(job[key].is_number(), "{job:?} missing {key}");
+    }
+    let report = p.ok(&["stats", "w1"]);
+    let a = &report["analytics"];
+    assert_eq!(a["accepted"], 1);
+    assert_eq!(a["completed"], 1);
+    assert_eq!(a["setup"]["count"], 1);
+    assert_eq!(a["pull"]["count"], 1);
+    assert_eq!(a["downloaded_bytes"], 6);
+    assert_eq!(a["agents"][0]["name"], "omp");
+    assert_eq!(a["agents"][0]["jobs"], 1);
+    assert!(!report.to_string().contains("result.txt"));
+    assert!(!report.to_string().contains("test-one"));
+}
+
+#[test]
+fn stats_distinguish_availability_from_command_failure() {
+    let p = Pool::new();
+    p.get(&["run", "--need", "unavailable-platform", "--", "true"], 1);
+    p.get(&["run", "--host", "w1", "--", "exit 5"], 5);
+    let report = p.ok(&["stats"]);
+    let a = &report["analytics"];
+    assert_eq!(a["attempts"], 2);
+    assert_eq!(a["outcomes"]["no_worker"], 1);
+    assert_eq!(a["pressures"]["capability"], 1);
+    assert_eq!(a["accepted"], 1);
+    assert_eq!(a["failed"], 1);
+    assert_eq!(p.ok(&["stats", "w1"])["analytics"]["attempts"], 1);
 }
 
 #[test]

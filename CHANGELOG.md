@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.11.0](https://github.com/kirchik95/fleet/releases/tag/v0.11.0) · 2026-12-14
+
+### Job and agent analytics
+
+- Open Statistics → Analytics for phase timings, peak concurrency and outcomes by agent.
+- Fleet counts submission failures separately from nonzero job exits. Remote runtime includes setup.
+- Use `fleet stats HOST --job ID --json` for one job. The CLI and daemon store observations locally for 30 days.
+
+[Compare with v0.10.2](https://github.com/kirchik95/fleet/compare/v0.10.2...v0.11.0)
+
 ## [v0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · 2026-12-14
 
 ### Oh My Pi attribution and updated agent instructions

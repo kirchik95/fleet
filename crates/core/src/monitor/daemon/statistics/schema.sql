@@ -1,0 +1,41 @@
+CREATE TABLE IF NOT EXISTS usage(
+    worker BLOB, at INTEGER, span INTEGER, n INTEGER,
+    cpu REAL, nc INTEGER, ram REAL, nr INTEGER, disk REAL, nd INTEGER,
+    idle INTEGER, traffic INTEGER, PRIMARY KEY(worker,at,span));
+CREATE INDEX IF NOT EXISTS usage_time ON usage(at);
+CREATE TABLE IF NOT EXISTS completed(
+    worker BLOB, id TEXT, finished INTEGER, project TEXT, duration INTEGER, code INTEGER,
+    PRIMARY KEY(worker,finished,id));
+CREATE INDEX IF NOT EXISTS job_time ON completed(finished);
+CREATE TABLE IF NOT EXISTS retention (hour INTEGER PRIMARY KEY);
+
+-- Side tables keep existing v0.10.x installations readable without ALTER TABLE.
+CREATE TABLE IF NOT EXISTS job_facts (
+    worker BLOB NOT NULL, finished INTEGER NOT NULL, id TEXT NOT NULL,
+    caller TEXT NOT NULL, kind TEXT NOT NULL, setup_s INTEGER,
+    PRIMARY KEY (worker,finished,id)
+);
+CREATE INDEX IF NOT EXISTS facts_time ON job_facts(finished);
+
+-- Empty worker keys are selection failures that cannot be assigned to a host.
+CREATE TABLE IF NOT EXISTS launches (
+    worker BLOB NOT NULL, at INTEGER NOT NULL, id TEXT, caller TEXT NOT NULL,
+    outcome TEXT NOT NULL, pressure TEXT,
+    select_ms INTEGER NOT NULL, wait_ms INTEGER NOT NULL, sync_ms INTEGER, submit_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS launch_time ON launches(at);
+CREATE INDEX IF NOT EXISTS launch_worker ON launches(worker,at);
+
+CREATE TABLE IF NOT EXISTS downloads (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL, bytes INTEGER NOT NULL,
+    PRIMARY KEY (worker,id)
+);
+CREATE INDEX IF NOT EXISTS download_time ON downloads(at);
+
+CREATE TABLE IF NOT EXISTS capacity (
+    worker BLOB NOT NULL, minute INTEGER NOT NULL,
+    idle INTEGER NOT NULL, full INTEGER NOT NULL, peak INTEGER NOT NULL,
+    PRIMARY KEY(worker,minute)
+);
+CREATE INDEX IF NOT EXISTS capacity_time ON capacity(minute);

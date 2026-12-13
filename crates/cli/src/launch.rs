@@ -1,4 +1,5 @@
 //! Build a plan once. Only retry a submission after an explicit worker refusal.
+mod metrics;
 mod rex;
 use crate::{
     args,
@@ -231,7 +232,7 @@ impl Plan {
             self.command.clone()
         } else {
             format!(
-                "( {}\n) || {{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }}\n{}",
+                "( {}\n) || {{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }}\n(date +%s > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupdone\") 2>/dev/null || :\n{}",
                 self.profile.setup, self.command
             )
         };
@@ -250,10 +251,18 @@ impl Plan {
     }
 }
 
-async fn submit(c: &Client<'_>, h: &HostConfig, stage: Stage) -> Result<std::process::Output> {
+async fn submit(
+    c: &Client<'_>,
+    h: &HostConfig,
+    stage: Stage,
+    has_setup: bool,
+) -> Result<std::process::Output> {
     // Select the wire format before sending anything. Never retry a submission on transport failure.
     if let Some(endpoint) = c.endpoint()
         && endpoint.supports_stage(h).await
+        // Older agents lack the setup timer. Send the bundled runner for those jobs.
+        && (!has_setup || endpoint.status().await.ok().flatten().is_some_and(|s|
+            s.workers.iter().any(|w| w.name == h.name && w.agent_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))))
     {
         let envelope = serde_json::to_vec(&stage)?;
         if envelope.len() <= stage::MAX_BYTES {
@@ -324,6 +333,19 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
     if name == "exec" {
         return exec(c).await;
     }
+    let mut observation = metrics::Observation::default();
+    let result = run_tracked(c, out, &mut observation).await;
+    if let Err(error) = &result {
+        observation.failed(c, error);
+    }
+    result
+}
+
+async fn run_tracked(
+    c: &mut Client<'_>,
+    out: Writer<'_>,
+    obs: &mut metrics::Observation,
+) -> Result<u8> {
     let a = c.a;
     let plan = Plan::new(c).await?;
     let auto = value(a, "host") == "auto";
@@ -338,11 +360,22 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
     let mut copies = HashMap::new();
     loop {
         c.stage = "select";
-        let (h, reason) = match choose(c, &plan.req, &skip, warm).await {
+        let start = Instant::now();
+        let choice = choose(c, &plan.req, &skip, warm).await;
+        obs.timing.select += start.elapsed();
+        if let Err(error) = &choice {
+            if skip.is_empty() {
+                obs.blocked(&error.to_string());
+            }
+            if !auto {
+                obs.host = c.host(value(a, "host")).ok();
+            }
+        }
+        let (h, reason) = match choice {
             Ok(result) => result,
             Err(_) if waited.elapsed() < limit => {
                 skip.clear();
-                sleep(Duration::from_secs(1)).await;
+                obs.pause().await;
                 continue;
             }
             Err(e) => {
@@ -352,6 +385,7 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
                 return Err(e);
             }
         };
+        obs.host = Some(h.clone());
         if h.os == "linux"
             && !a.get_flag("allow-mac-paths")
             && (plan.command.contains("/Users/") || plan.cwd.starts_with("/Users/"))
@@ -365,7 +399,10 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
         if let Some(copy) = &plan.copy
             && !copies.contains_key(&key)
         {
-            copies.insert(key.clone(), copy.send(c, &h).await?);
+            let start = Instant::now();
+            let sent = copy.send(c, &h).await;
+            *obs.timing.sync.get_or_insert(Duration::ZERO) += start.elapsed();
+            copies.insert(key.clone(), sent?);
         }
         let copy = copies.get(&key).unwrap_or(&Value::Null);
         if a.get_flag("dry-run") {
@@ -393,22 +430,30 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
         );
         meta["id"] = json!(id);
         // The script may include profile values. Never expose them in local process arguments.
-        let result = submit(c, &h, plan.stage(&meta, &h, copy, c))
-            .await
-            .with_context(|| {
-                format!("Uncertain launch on {}. Check {id} before retrying", h.name)
-            })?;
+        let started = Instant::now();
+        let submission = submit(
+            c,
+            &h,
+            plan.stage(&meta, &h, copy, c),
+            !plan.profile.setup.is_empty(),
+        )
+        .await;
+        *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
+        let result = submission.with_context(|| {
+            format!("Uncertain launch on {}. Check {id} before retrying", h.name)
+        })?;
         let stderr = text(&result.stderr);
         let home = stderr
             .lines()
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
         if result.status.code() == Some(75) && home.is_none() {
+            obs.refused();
             if auto {
                 skip.insert(h.name);
                 continue;
             }
             if waited.elapsed() < limit {
-                sleep(Duration::from_secs(1)).await;
+                obs.pause().await;
                 continue;
             }
             c.code = 75;
@@ -420,6 +465,7 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
                 h.name
             )
         })?;
+        obs.started(c, &id);
         if let Err(e) = jobs::record(c, &h, &meta) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
         }

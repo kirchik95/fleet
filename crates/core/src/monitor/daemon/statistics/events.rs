@@ -1,0 +1,189 @@
+//! The CLI records lifecycle events even when the monitor is offline. No command text,
+//! session identifiers, file paths, environment or error descriptions enter these tables.
+use super::*;
+
+fn caller(raw: &str) -> &'static str {
+    match raw.trim() {
+        "codex" => "codex",
+        "claude" => "claude",
+        "cursor" => "cursor",
+        "opencode" => "opencode",
+        "gemini" => "gemini",
+        "omp" => "omp",
+        "pi" => "pi",
+        "agy" => "agy",
+        "user" | "fleet" | "fleet-next" => "user",
+        "" => "unknown",
+        _ => "other",
+    }
+}
+
+impl From<&HistoryJob> for ResultRow {
+    fn from(job: &HistoryJob) -> Self {
+        let kind = match job.exit_code {
+            0 => "success",
+            _ if job.failed_stage.as_deref() == Some("setup") => "setup",
+            124 if job.timeout_s.unwrap_or_default() > 0 => "timeout",
+            _ => "exit",
+        };
+        let seconds = i64::try_from(job.duration_s).unwrap_or(i64::MAX);
+        Self {
+            id: job.id.clone(),
+            project: job.project.clone(),
+            finished: job.finished_at,
+            seconds,
+            code: job.exit_code,
+            caller: caller(&job.caller),
+            kind,
+            setup_s: job
+                .setup_s
+                .and_then(|s| i64::try_from(s).ok())
+                .filter(|&s| s <= seconds),
+        }
+    }
+}
+
+impl ResultRow {
+    pub(super) fn store(&self, db: &Connection, worker: &[u8], now: i64) -> Result<()> {
+        if self.id.is_empty() || !(now - 30 * DAY..=now + 300).contains(&self.finished) {
+            return Ok(());
+        }
+        db.prepare_cached("INSERT OR IGNORE INTO completed VALUES(?,?,?,?,?,?)")?
+            .execute(params![
+                worker,
+                self.id,
+                self.finished,
+                self.project,
+                self.seconds,
+                self.code
+            ])?;
+        db.prepare_cached("INSERT OR IGNORE INTO job_facts VALUES(?,?,?,?,?,?)")?
+            .execute(params![
+                worker,
+                self.finished,
+                self.id,
+                self.caller,
+                self.kind,
+                self.setup_s
+            ])?;
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Outcome {
+    Accepted,
+    NoWorker,
+    SyncFailed,
+    Unconfirmed,
+    Rejected,
+    Invalid,
+}
+
+impl Outcome {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Accepted => "accepted",
+            Self::NoWorker => "no_worker",
+            Self::SyncFailed => "sync_failed",
+            Self::Unconfirmed => "unconfirmed",
+            Self::Rejected => "rejected",
+            Self::Invalid => "invalid",
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Pressure {
+    Slots,
+    Memory,
+    Cpu,
+    Disk,
+    Capability,
+    Policy,
+    Offline,
+    Other,
+}
+
+impl Pressure {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Slots => "slots",
+            Self::Memory => "memory",
+            Self::Cpu => "cpu",
+            Self::Disk => "disk",
+            Self::Capability => "capability",
+            Self::Policy => "policy",
+            Self::Offline => "offline",
+            Self::Other => "other",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Launch {
+    pub select: Duration,
+    pub wait: Duration,
+    pub sync: Option<Duration>,
+    pub submit: Option<Duration>,
+    pub pressure: Option<Pressure>,
+}
+
+fn ms(elapsed: Duration) -> i64 {
+    i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+}
+
+impl Endpoint {
+    pub fn record_launch(
+        &self,
+        host: Option<&HostConfig>,
+        id: Option<&str>,
+        agent: &str,
+        outcome: Outcome,
+        event: &Launch,
+    ) -> Result<()> {
+        let now = timestamp();
+        let worker = host.map(|h| key(&h.name, &h.ssh)).unwrap_or_default();
+        self.write_statistics(now, |db| {
+            db.execute(
+                "INSERT INTO launches VALUES(?,?,?,?,?,?,?,?,?,?)",
+                params![
+                    worker,
+                    now,
+                    id,
+                    caller(agent),
+                    outcome.key(),
+                    event.pressure.map(Pressure::key),
+                    ms(event.select),
+                    ms(event.wait),
+                    event.sync.map(ms),
+                    event.submit.map(ms)
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The daemon, wait, and a verified pull may all observe the same result.
+    pub fn record_result(
+        &self,
+        host: &HostConfig,
+        job: &HistoryJob,
+        download: Option<(Duration, u64)>,
+    ) -> Result<()> {
+        let worker = key(&host.name, &host.ssh);
+        let now = timestamp();
+        self.write_statistics(now, |db| {
+            if job.finished_at > 0 {
+                ResultRow::from(job).store(db, &worker, now)?;
+            }
+            if let Some((elapsed, bytes)) = download {
+                db.execute(
+                    "INSERT OR IGNORE INTO downloads VALUES(?,?,?,?,?)",
+                    params![worker, job.id, now, ms(elapsed), bytes],
+                )?;
+            }
+            Ok(())
+        })
+    }
+}

@@ -446,6 +446,12 @@ pub struct HostJobsRow {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryJob {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_s: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
     #[serde(default)]
     pub host: String,
     #[serde(default)]

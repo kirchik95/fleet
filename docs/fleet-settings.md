@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.10.2 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.11.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -126,7 +126,7 @@ fleet stats builder --days 7 --json
 fleet stats --days 30 --json
 ```
 
-The app and CLI read local SQLite data without contacting workers. The daemon samples its existing streams about every 30 seconds and on job changes. Direct mode uses SSH responses already received by the app. With the app closed, only a running daemon with active agent streams can collect new samples.
+The app and CLI read local SQLite data without contacting workers. The daemon samples its existing streams about every 30 seconds and on job changes. Direct mode uses SSH responses already received by the app. With the app closed, only a running daemon with active agent streams can collect new resource samples.
 
 | Metric | Interpretation |
 | --- | --- |
@@ -139,3 +139,30 @@ The app and CLI read local SQLite data without contacting workers. The daemon sa
 The report includes only jobs this client observed. A reading includes up to 12 recent results. Longer gaps can leave jobs out. Fleet deduplicates results by worker, job ID and completion time.
 
 The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.
+
+### Job analytics in 0.11.0
+
+Open **Settings → Statistics → Analytics**, pick a period and click **Refresh** to reread the local report.
+
+[![Phase timings and agent activity](screenshots/statistics-analytics.png)](screenshots/statistics-analytics-dark.png)
+
+Use the worker name and job ID returned by `fleet run --bg --json` for an individual job.
+
+```sh
+fleet stats --days 1 --json
+fleet stats builder --job JOB_ID --days 7 --json
+fleet stats builder --job JOB_ID --local-seconds 120
+```
+
+- **Accepted** counts confirmed submissions among local `fleet run` requests. Each request counts once across retries. Previews and `exec` are excluded. Filtered reports omit requests with no selected worker.
+- **Waited** counts requests that paused before retrying. The mean includes zero waits. A constraint is the last observed obstacle to admission. The job may still have started.
+- **Compute time** sums completed job durations. Busy time merges overlapping intervals inside the selected window. Peak concurrency uses the same intervals with one-second precision. Two concurrent one-minute jobs contribute two minutes of compute and one busy minute.
+- **Idle and full** counts minutes with idle and saturated observations on different workers. They may occur at different seconds. A free worker may lack a required capability.
+- **Success** means exit code zero. A test failure can occur on a healthy worker. The agent table counts local submissions separately from observed completions.
+- **P95** is the smallest observed duration covering at least 95% of samples. Check sample counts before comparing phases. Remote runtime includes setup. Dashes and `null` mark missing observations. Only the first verified download counts toward bytes and transfer time.
+
+Pass `--local-seconds` only after measuring the same work with equivalent setup locally. For a successful job, `execution_delta_s` is local runtime minus remote runtime. It excludes waiting and transfers. Compute time alone cannot establish time saved.
+
+The CLI records submissions, results from `wait` and verified `pull` downloads even with the daemon off. Monitoring collects other background completions. Repeated observations of the same job count once.
+
+The local database also stores caller categories, constraints, phase durations and downloaded byte counts. The new metrics exclude commands, program output, environment variables and session IDs. Earlier jobs may have an unknown caller.

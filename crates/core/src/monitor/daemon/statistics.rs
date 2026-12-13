@@ -1,8 +1,15 @@
 //! Local samples, never commands, logs or process lists. One private DB per daemon scope.
+mod analytics;
+mod events;
+#[cfg(test)]
+mod tests_analytics;
+
 use super::Endpoint;
 use crate::monitor::timestamp;
-use crate::{HostConfig, HostStatus};
+use crate::{HistoryJob, HostConfig, HostStatus};
+pub use analytics::{Agent, Analytics, JobTiming, Phase};
 use anyhow::{Context, Result, ensure};
+pub use events::{Launch, Outcome, Pressure};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -22,6 +29,9 @@ struct ResultRow {
     finished: i64,
     seconds: i64,
     code: i32,
+    caller: &'static str,
+    kind: &'static str,
+    setup_s: Option<i64>,
 }
 
 pub struct Sample {
@@ -30,6 +40,8 @@ pub struct Sample {
     ram: Option<f64>,
     disk: Option<f64>,
     idle: bool,
+    full: bool,
+    active: usize,
     traffic: u64,
     jobs: Vec<ResultRow>,
 }
@@ -42,18 +54,15 @@ impl Sample {
             ram: (h.ram_total_gb > 0.).then(|| 100. * h.ram_used_gb / h.ram_total_gb),
             disk: (h.disk_total_gb > 0.).then_some(h.disk_used_pct as f64),
             idle: h.occupied_slots() == 0,
+            full: h.occupied_slots() >= h.effective_max_jobs() as usize
+                || h.exclusive_lock.is_some(),
+            active: h.jobs.len(),
             traffic,
             jobs: h
                 .history
                 .iter()
                 .filter(|j| !j.id.is_empty())
-                .map(|j| ResultRow {
-                    id: j.id.clone(),
-                    project: j.project.clone(),
-                    finished: j.finished_at,
-                    seconds: j.duration_s.min(i64::MAX as u64) as i64,
-                    code: j.exit_code,
-                })
+                .map(ResultRow::from)
                 .collect(),
         }
     }
@@ -61,6 +70,7 @@ impl Sample {
 
 #[derive(Default, Debug, Serialize)]
 pub struct Report {
+    pub analytics: Analytics,
     pub days: u32,
     pub workers: Vec<Worker>,
     pub projects: Vec<Project>,
@@ -70,6 +80,9 @@ pub struct Report {
 pub struct Worker {
     pub name: String,
     pub samples: u64,
+    pub capacity_minutes: u64,
+    pub full_minutes: u64,
+    pub peak_jobs: u64,
     pub cpu: Option<f64>,
     pub ram: Option<f64>,
     pub disk: Option<f64>,
@@ -151,43 +164,45 @@ impl Endpoint {
         if samples.is_empty() {
             return Ok(());
         }
-        let mut db = self.stats_db(true)?.context("Open statistics")?;
-        let tx = db.transaction()?;
-        tx.execute_batch("
-            CREATE TABLE IF NOT EXISTS usage(
-                worker BLOB, at INTEGER, span INTEGER, n INTEGER,
-                cpu REAL, nc INTEGER, ram REAL, nr INTEGER, disk REAL, nd INTEGER,
-                idle INTEGER, traffic INTEGER, PRIMARY KEY(worker,at,span));
-            CREATE INDEX IF NOT EXISTS usage_time ON usage(at);
-            CREATE TABLE IF NOT EXISTS completed(
-                worker BLOB, id TEXT, finished INTEGER, project TEXT, duration INTEGER, code INTEGER,
-                PRIMARY KEY(worker,finished,id));
-            CREATE INDEX IF NOT EXISTS job_time ON completed(finished);
-            CREATE TABLE IF NOT EXISTS retention (hour INTEGER PRIMARY KEY);")?;
-        let minute = now / 60 * 60;
-        let oldest = now - 30 * DAY;
-        for s in samples {
-            tx.execute("INSERT INTO usage VALUES(?1,?2,60,1,coalesce(?3,0),?3 IS NOT NULL,
-                coalesce(?4,0),?4 IS NOT NULL,coalesce(?5,0),?5 IS NOT NULL,?6,?7)
-                ON CONFLICT(worker,at,span) DO UPDATE SET n=n+1,
-                cpu=cpu+excluded.cpu,nc=nc+excluded.nc,ram=ram+excluded.ram,nr=nr+excluded.nr,
-                disk=disk+excluded.disk,nd=nd+excluded.nd,idle=idle+excluded.idle,traffic=traffic+excluded.traffic",
-                params![s.key,minute,s.cpu,s.ram,s.disk,s.idle,s.traffic])?;
-            let mut add =
-                tx.prepare_cached("INSERT OR IGNORE INTO completed VALUES(?,?,?,?,?,?)")?;
-            for j in s
-                .jobs
-                .into_iter()
-                .filter(|j| j.finished >= oldest && j.finished <= now + 300)
-            {
-                add.execute(params![
-                    s.key, j.id, j.finished, j.project, j.seconds, j.code
-                ])?;
+        self.write_statistics(now, |tx| {
+            let minute = now / 60 * 60;
+            for s in samples {
+                tx.execute("INSERT INTO usage VALUES(?1,?2,60,1,coalesce(?3,0),?3 IS NOT NULL,
+                    coalesce(?4,0),?4 IS NOT NULL,coalesce(?5,0),?5 IS NOT NULL,?6,?7)
+                    ON CONFLICT(worker,at,span) DO UPDATE SET n=n+1,
+                    cpu=cpu+excluded.cpu,nc=nc+excluded.nc,ram=ram+excluded.ram,nr=nr+excluded.nr,
+                    disk=disk+excluded.disk,nd=nd+excluded.nd,idle=idle+excluded.idle,traffic=traffic+excluded.traffic",
+                    params![s.key,minute,s.cpu,s.ram,s.disk,s.idle,s.traffic])?;
+                tx.execute("INSERT INTO capacity VALUES(?,?,?,?,?)
+                    ON CONFLICT(worker,minute) DO UPDATE SET idle=max(idle,excluded.idle),
+                    full=max(full,excluded.full),peak=max(peak,excluded.peak)",
+                    params![s.key,minute,s.idle,s.full,s.active])?;
+                for job in s.jobs {
+                    job.store(tx, &s.key, now)?;
+                }
             }
-        }
+            Ok(())
+        })
+    }
+
+    fn write_statistics(
+        &self,
+        now: i64,
+        save: impl FnOnce(&Connection) -> Result<()>,
+    ) -> Result<()> {
+        let mut db = self.stats_db(true)?.context("Open statistics")?;
+        // CLI and monitor writers share the DB. Acquire the write lock before reading its schema.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(include_str!("statistics/schema.sql"))?;
+        save(&tx)?;
+        let oldest = now - 30 * DAY;
         let hour = now / 3600 * 3600;
         if tx.execute("INSERT OR IGNORE INTO retention VALUES(?)", [hour])? != 0 {
             tx.execute("DELETE FROM retention WHERE hour<>?", [hour])?;
+            tx.execute("DELETE FROM capacity WHERE minute<?", [oldest])?;
+            tx.execute("DELETE FROM launches WHERE at<?", [oldest])?;
+            tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
+            tx.execute("DELETE FROM job_facts WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM completed WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM usage WHERE at<?", [oldest])?;
             let cutoff = hour - 2 * DAY;
@@ -204,7 +219,15 @@ impl Endpoint {
         self.report_at(hosts, days, timestamp())
     }
 
+    pub fn worker_statistics(&self, hosts: &[HostConfig], days: u32) -> Result<Report> {
+        self.read_stats(hosts, days, timestamp(), false)
+    }
+
     fn report_at(&self, hosts: &[HostConfig], days: u32, now: i64) -> Result<Report> {
+        self.read_stats(hosts, days, now, true)
+    }
+
+    fn read_stats(&self, hosts: &[HostConfig], days: u32, now: i64, all: bool) -> Result<Report> {
         ensure!(matches!(days, 1 | 7 | 30), "Choose 1, 7 or 30 days");
         let mut report = Report {
             days,
@@ -221,6 +244,7 @@ impl Endpoint {
             _ => DAY,
         };
         let count = (days as i64 * DAY / step) as usize;
+        let mut metrics = analytics::Accumulator::new(&db)?;
         let mut projects = std::collections::BTreeMap::<String, Project>::new();
         for host in hosts {
             let hash = key(&host.name, &host.ssh);
@@ -254,40 +278,12 @@ impl Endpoint {
                 w.cpu_series[b] = row.get(1)?;
                 w.ram_series[b] = row.get(2)?;
             }
-            let mut jobs = db.prepare_cached(
-                "SELECT project,code,count(*),sum(duration) FROM completed
-                WHERE worker=? AND finished BETWEEN ? AND ? GROUP BY project,code",
-            )?;
-            let mut rows = jobs.query(params![hash, from, now])?;
-            let mut duration = 0.;
-            let mut errors = std::collections::BTreeMap::new();
-            while let Some(r) = rows.next()? {
-                let name: String = r.get(0)?;
-                let code: i32 = r.get(1)?;
-                let n: u64 = r.get(2)?;
-                let seconds: f64 = r.get(3)?;
-                let p = projects.entry(name.clone()).or_insert_with(|| Project {
-                    name,
-                    ..Default::default()
-                });
-                p.jobs += n;
-                p.avg_seconds += seconds;
-                w.jobs += n;
-                duration += seconds;
-                if code != 0 {
-                    *errors.entry(code).or_insert(0) += n;
-                    w.failed += n;
-                    p.failed += n;
-                }
-            }
-            if w.jobs > 0 {
-                w.avg_seconds = Some(duration / w.jobs as f64)
-            }
-            w.failures = errors.into_iter().collect();
+            metrics.worker(&db, &hash, from, now, &mut w, &mut projects)?;
             if w.jobs > 0 || w.samples > 0 {
                 report.workers.push(w);
             }
         }
+        report.analytics = metrics.finish(&db, from, now, all && !hosts.is_empty())?;
         report.projects = projects
             .into_values()
             .map(|mut p| {

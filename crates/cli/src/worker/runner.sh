@@ -26,6 +26,7 @@ ln "$START_MARKER" "$CLAIM" 2>/dev/null || exit 75
 RC_FILE="$LDIR/$JOB_ID.rc"
 RUNNER_FILE="$LDIR/$JOB_ID.run.sh"
 SETUP_MARK="$JDIR/$JOB_ID.setupfail"
+SETUP_DONE="$JDIR/$JOB_ID.setupdone"
 EXCL_REQ=@@excl_flag@@
 FORCE=@@force_flag@@
 TIMEOUT_S=@@limit_s@@
@@ -132,6 +133,19 @@ cleanup() {
   fi
   END_TS="$(date +%s)"
   DUR=$((END_TS - START_TS))
+  # Measure setup inside the same remote clock as the total. An absent marker is unknown.
+  if [ "$FAILED_STAGE" = setup ]; then
+    STAGE_JSON="$STAGE_JSON,\"setup_s\":$DUR"
+  elif [ -f "$SETUP_DONE" ]; then
+    SETUP_END=$(head -c 12 "$SETUP_DONE" 2>/dev/null)
+    case "$SETUP_END" in
+      ""|*[!0-9]*|0*) ;;
+      *) if [ "$SETUP_END" -ge "$START_TS" ] && [ "$SETUP_END" -le "$END_TS" ]; then
+           STAGE_JSON="$STAGE_JSON,\"setup_s\":$((SETUP_END - START_TS))"
+         fi ;;
+    esac
+  fi
+  rm -f "$SETUP_DONE" 2>/dev/null || true
   RES_TMP="$RES_FILE.tmp.$$"
   if ARTIFACTS=$(fl_artifacts "$OUT_DIR"); then
     ARTIFACT_JSON=$(printf ',"artifacts":%s' "$ARTIFACTS")
@@ -186,7 +200,7 @@ if [ -n "$WORK_DIR" ]; then
 fi
 @@env_block@@
 
-rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK"
+rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
 (
   fl_supervise "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@
   printf '%s' "$?" > "$RC_FILE"

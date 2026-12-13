@@ -1,8 +1,20 @@
+mod analytics;
 use super::*;
 use fleet_core::{
     Language, format_duration,
     monitor::daemon::statistics::{Report, Worker},
 };
+
+fn elapsed(seconds: u64, l: Language) -> String {
+    let text = format_duration(seconds);
+    if l == Language::Ru {
+        text.replace('h', " ч")
+            .replace('m', " мин")
+            .replace('s', " с")
+    } else {
+        text
+    }
+}
 
 fn pct(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |x| format!("{x:.0}%"))
@@ -79,7 +91,28 @@ fn detail(w: &Worker, days: u32, l: Language, t: &FleetTheme) -> Div {
                 .child(note(t, label)),
         )
         .child(chart("CPU", &w.cpu_series, t.blue.fg, t))
-        .child(chart("RAM", &w.ram_series, t.green.fg, t));
+        .child(chart("RAM", &w.ram_series, t.green.fg, t))
+        .child(note(
+            t,
+            format!(
+                "{} {}/{}   ·   {} {}   ·   {} {}",
+                L10n::pick(l, "Интервалы с CPU", "CPU intervals"),
+                w.cpu_series.iter().flatten().count(),
+                w.cpu_series.len(),
+                L10n::pick(l, "Все слоты заняты, мин", "Full, min"),
+                if w.capacity_minutes > 0 {
+                    format!("{}/{}", w.full_minutes, w.capacity_minutes)
+                } else {
+                    "—".into()
+                },
+                L10n::pick(l, "Пик задач", "Peak jobs"),
+                if w.capacity_minutes > 0 {
+                    w.peak_jobs.to_string()
+                } else {
+                    "—".into()
+                }
+            ),
+        ));
     let failures = w
         .failures
         .iter()
@@ -157,7 +190,7 @@ fn table(owner: &Owner, ctrl: &FleetController, report: &Report, t: &FleetTheme)
                 .child(cell(
                     96.,
                     w.avg_seconds
-                        .map_or_else(|| "—".into(), |s| format_duration(s.round() as u64)),
+                        .map_or_else(|| "—".into(), |s| elapsed(s.round() as u64, l)),
                 ))
                 .on_click(move |_, _, cx| {
                     owner.update(cx, |c, cx| {
@@ -193,7 +226,7 @@ fn projects(report: &Report, l: Language, t: &FleetTheme) -> Div {
                     cell(86., p.failed.to_string())
                         .when(p.failed > 0, |x| x.text_color(t.orange.fg)),
                 )
-                .child(cell(96., format_duration(p.avg_seconds.round() as u64)))
+                .child(cell(96., elapsed(p.avg_seconds.round() as u64, l)))
         }))
 }
 
@@ -205,9 +238,27 @@ pub(in crate::views::hosts_sheet) fn statistics(
     let l = ctrl.language;
     let s = &ctrl.stats;
     let mut top = row()
-        .child(heading(
+        .child(action(
+            owner,
             t,
-            L10n::pick(l, "Средняя нагрузка", "Average load"),
+            "stats-resources",
+            L10n::pick(l, "Нагрузка", "Load"),
+            !s.analytics,
+            |c, cx| {
+                c.stats.analytics = false;
+                cx.notify();
+            },
+        ))
+        .child(action(
+            owner,
+            t,
+            "stats-analytics",
+            L10n::pick(l, "Аналитика", "Analytics"),
+            s.analytics,
+            |c, cx| {
+                c.stats.analytics = true;
+                cx.notify();
+            },
         ))
         .child(div().flex_1());
     for (days, id, label) in [
@@ -232,7 +283,9 @@ pub(in crate::views::hosts_sheet) fn statistics(
     if let Some(msg) = &s.error {
         return page.child(warning(t, msg));
     }
-    let Some(report) = s.report.as_ref().filter(|r| !r.workers.is_empty()) else {
+    let Some(report) = s.report.as_ref().filter(|r| {
+        !r.workers.is_empty() || r.analytics.attempts > 0 || r.analytics.pull.count > 0
+    }) else {
         let text = if s.loading {
             L10n::pick(l, "Читаем историю…", "Reading history…")
         } else if ctrl.client.is_demo() {
@@ -250,6 +303,9 @@ pub(in crate::views::hosts_sheet) fn statistics(
         };
         return page.child(card(t).child(text));
     };
+    if s.analytics || report.workers.is_empty() {
+        return page.child(analytics::overview(&report.analytics, l, t));
+    }
     page = page.child(table(owner, ctrl, report, t));
     if let Some(w) = report.workers.get(s.selected) {
         page = page.child(detail(w, report.days, l, t));

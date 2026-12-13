@@ -19,6 +19,7 @@ pub(crate) struct Health {
 
 #[derive(Default)]
 pub(crate) struct Statistics {
+    pub analytics: bool,
     pub days: u32,
     pub report: Option<Report>,
     pub error: Option<String>,

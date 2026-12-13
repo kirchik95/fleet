@@ -81,7 +81,11 @@ pub async fn wait(
         verbose: !foreground && c.a.get_flag("verbose"),
         ..Default::default()
     };
-    watcher.observe(c, h, id, out).await
+    let result = watcher.observe(c, h, id, out).await?;
+    if result["status"] == "finished" {
+        crate::statistics::observe_result(c, h, &result["job"], None);
+    }
+    Ok(result)
 }
 
 #[derive(Default)]

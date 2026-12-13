@@ -2,16 +2,16 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download Fleet 0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
-**New in 0.10.2** · [Oh My Pi detection and task launches with remote-hosts](#the-remote-hosts-skill) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+**New in 0.11.0** · [Job and agent analytics](docs/fleet-settings.md#job-analytics-in-0110) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
 </picture>
 
-**Fleet 0.10.2** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
+**Fleet 0.11.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
 
 Run this example from a Rust project directory. Fleet picks a worker, copies the project into a separate directory and runs the tests there.
 
@@ -190,6 +190,9 @@ Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the
 ## Diagnostics, updates and statistics
 
 Open **Settings → Machines** to diagnose a connection. **Updates** checks the app, CLI and installed agents. Background installation is opt-in. **Statistics** compares machine load and job outcomes over 24 hours, 7 days or 30 days.
+
+From 0.11.0, open [Statistics → Analytics](docs/fleet-settings.md#job-analytics-in-0110) to compare phase timings and agent results.
+Use `fleet stats HOST --job JOB_ID --json` for one job.
 
 [Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
 

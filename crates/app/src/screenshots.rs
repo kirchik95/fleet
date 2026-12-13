@@ -128,6 +128,8 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ThemePreference::Dark,
                         ActiveModal::ManageHosts,
                     ),
+                    ("statistics-analytics", ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("statistics-analytics-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     (
                         "infrastructure",
                         ThemePreference::Light,
@@ -489,7 +491,9 @@ fn capture(
 
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
-    use fleet_core::monitor::daemon::statistics::{Project, Report, Worker};
+    use fleet_core::monitor::daemon::statistics::{
+        Agent, Analytics, Phase, Project, Report, Worker,
+    };
     let current = env!("CARGO_PKG_VERSION");
     if file.starts_with("diagnostics") {
         c.editor.tab = HostsTab::Diagnostics;
@@ -547,6 +551,7 @@ fn operations(c: &mut FleetController, file: &str) {
         });
     } else {
         c.editor.tab = HostsTab::Statistics;
+        c.stats.analytics = file.starts_with("statistics-analytics");
         c.stats.days = 7;
         let series = |base: f64, phase: f64| {
             (0..28)
@@ -557,8 +562,52 @@ fn operations(c: &mut FleetController, file: &str) {
                 })
                 .collect()
         };
+        let phase = |count, avg, p95| Phase {
+            count,
+            avg_ms: Some(avg),
+            p95_ms: Some(p95),
+        };
         c.stats.report = Some(Report {
             days: 7,
+            analytics: Analytics {
+                completed: 136,
+                failed: 3,
+                compute_seconds: 15458,
+                busy_seconds: 9871,
+                peak_parallel: 5,
+                attempts: 140,
+                accepted: 136,
+                waited: 16,
+                timeouts: 1,
+                setup_failures: 1,
+                capacity_minutes: 8456,
+                idle_and_full_minutes: 108,
+                agents: [
+                    ("codex", 74, 1, 8668, 76),
+                    ("claude", 41, 2, 5149, 42),
+                    ("omp", 21, 0, 1641, 22),
+                ]
+                .into_iter()
+                .map(|(name, jobs, failed, seconds, attempts)| Agent {
+                    name: name.into(),
+                    jobs,
+                    failed,
+                    seconds,
+                    attempts,
+                    accepted: jobs,
+                })
+                .collect(),
+                pressures: [("slots".into(), 14), ("memory".into(), 2)].into(),
+                outcomes: [("accepted".into(), 136), ("no_worker".into(), 4)].into(),
+                select: phase(140, 72., 193),
+                wait: phase(140, 3542., 21014),
+                sync: phase(79, 2373., 5230),
+                submit: phase(136, 260., 470),
+                setup: phase(44, 23112., 61000),
+                remote: phase(136, 113662., 228000),
+                pull: phase(96, 795., 3430),
+                ..Default::default()
+            },
             workers: c
                 .hosts
                 .iter()
@@ -571,6 +620,9 @@ fn operations(c: &mut FleetController, file: &str) {
                     |(h, (cpu, ram, disk, idle, jobs, failed, duration))| Worker {
                         name: h.name.clone(),
                         samples: 18126,
+                        capacity_minutes: 8432,
+                        full_minutes: 289,
+                        peak_jobs: 3,
                         cpu: Some(cpu),
                         ram: Some(ram),
                         disk: Some(disk),
