@@ -2,16 +2,16 @@
 
 **С ноутбука запустите сборку на ПК с Linux, а тесты — на Mac mini.** Fleet объединяет ваши компьютеры по SSH. Выберите машину сами или поручите выбор Fleet. Пока другие машины выполняют задачи, продолжайте работу на ноутбуке.
 
-[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.10.0](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
+[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
 
-**Новое в 0.10.0** · [Задачи ИИ-агентов в меню macOS, расписание машин, лимиты и очистка](docs/infrastructure.ru.md) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+**Новое в 0.10.1** · [Обновление навыка без потери личных правил](#навык-remote-hosts) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/map-dark.png">
   <img alt="На схеме Fleet две машины выполняют задачи, а Mac mini свободен" src="docs/screenshots/ru/map-light.png" width="100%">
 </picture>
 
-В **Fleet 0.10.0** можно переключаться между двумя видами. На вкладке «Схема» видно, какие машины выполняют задачи, а какие свободны. На вкладке «Машины» можно проверить процессы, контейнеры и расход памяти или открыть журнал задачи. При переключении Fleet сохраняет выбор машины. [Выберите иконку](docs/screenshots/ru/icons.png) для каждой машины в разделе **Настройки → Машины**.
+В **Fleet 0.10.1** можно переключаться между двумя видами. На вкладке «Схема» видно, какие машины выполняют задачи, а какие свободны. На вкладке «Машины» можно проверить процессы, контейнеры и расход памяти или открыть журнал задачи. При переключении Fleet сохраняет выбор машины. [Выберите иконку](docs/screenshots/ru/icons.png) для каждой машины в разделе **Настройки → Машины**.
 
 В терминале запустите тесты из каталога проекта на Rust. Fleet выберет машину, скопирует проект в отдельный каталог и запустит команду.
 
@@ -24,9 +24,9 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
 
 ## Быстрый старт
 
-**Скачать для своего компьютера** · [macOS на Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.10.0/fleet-0.10.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.10.0/fleet-0.10.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.10.0/SHA256SUMS)
+**Скачать для своего компьютера** · [macOS на Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.10.1/fleet-0.10.1-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.10.1/fleet-0.10.1-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.10.1/SHA256SUMS)
 
-Если у вас Fleet 0.8.0 или 0.9.0, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
+Если у вас версия с 0.8.0 по 0.10.0, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
 
 1. **Установите Fleet.** Сверьте контрольную сумму архива с `SHA256SUMS`. Распакуйте архив. На macOS закройте Fleet Next Live. В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live.
 
@@ -65,6 +65,21 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
    fleet doctor
    fleet run --host auto --sync --isolated --dry-run -- cargo test
    ```
+
+## Навык remote-hosts
+
+Fleet хранит общие инструкции в `~/.agents/skills/remote-hosts/SKILL.md`. В этом же каталоге сохраните свои правила в `LOCAL.md`.
+Укажите там предпочтения по машинам и ограничения для проектов. Агент читает этот файл перед выбором машины.
+[Управление машинами и меню macOS](docs/infrastructure.ru.md)
+
+При первой установке добавьте `--skill`. Если вы обновили старый клиент через приложение или CLI, один раз проверьте навык.
+
+1. Выполните `fleet skill status`. Если команда вернула `current`, навык уже обновлён.
+2. При состоянии `outdated` выполните `fleet skill sync`. Если навык отсутствует (`missing`), для его установки используйте `--skill`.
+3. При состоянии `custom` выполните `fleet skill migrate`. Fleet сохранит резервную копию и перенесёт прежний текст в новый `LOCAL.md`. Оставьте там только свои правила.
+
+Если при переносе `LOCAL.md` уже существует, Fleet сохранит оба файла без изменений. [Как объединить правила](MIGRATION.md#навык-remote-hosts).
+При следующих обновлениях Fleet заменит только неизменённый общий файл. Fleet сохранит личные файлы и отдельные навыки других агентов.
 
 ## Как запустить задачу в фоне и получить результат
 

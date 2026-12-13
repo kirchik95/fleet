@@ -5,6 +5,8 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 # Remote Worker Pool (`fleet`)
 
+Before choosing a worker or running a command, read `LOCAL.md` if it exists beside this file in the installed skill directory. Apply its machine preferences, project rules and restrictions. For supported commands and flags use this guide and the installed `fleet --help`. If local and shared rules conflict, keep the stricter restriction and ask before taking an irreversible action.
+
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
 Use the `fleet` executable selected by the operator's `PATH`. The installed Rust CLI and Fleet Next Live share a worker catalog and job history. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
@@ -123,6 +125,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. Missing samples and jobs are possible. Use fresh probes for scheduling. |
+| `fleet skill status --json` | Fleet 0.10.1+. Check the shared `remote-hosts` guide and whether `LOCAL.md` exists. Run `fleet skill sync` to refresh a stock guide. Only migrate a custom guide with `fleet skill migrate` when the user asks. Keep personal rules in `LOCAL.md`. |
 | `fleet update [--agents] --json` | Fleet 0.8.0+. Check the latest stable GitHub release. Include `--agents` to check workers. Only install on explicit request. Review the targets and use the matching `--apply --plan ID`. With `--agents`, add `--when-idle` to defer on busy or unreachable workers. Quit Fleet Next Live before a CLI upgrade on macOS. Check `failed` afterwards. |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift. Also tests the local `rsync` with the flags that `fleet sync` uses |
 | `fleet toolchain status [hosts] [--json]` | Read-only: compares each worker with the pinned tool versions (`~/.config/fleet/mise.toml`). Exit code `1` when a worker differs |

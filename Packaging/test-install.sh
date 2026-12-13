@@ -67,6 +67,8 @@ cmp skill/SKILL.md "$skill/SKILL.md"
 grep -Fxq 'Grok only' "$custom/SKILL.md"
 cmp "$HOME/.omp/agent/skills/remote-hosts/SKILL.md" "$skill/SKILL.md"
 grep -Fxq 'Local instructions' "$skill"/SKILL.md.bak.*
+cmp "$skill"/SKILL.md.bak.* "$skill/LOCAL.md"
+"$cli" skill status --json | grep -F '"state":"current"' >/dev/null
 grep -Fq mine.invalid "$config"
 cmp "$temp/expected" "$index"
 "$cli" autostart status --json | grep -F '"enabled":true' >/dev/null
@@ -82,4 +84,5 @@ if ./install.sh --from-dist > "$temp/log" 2>&1; then exit 1; fi
 grep -Fq "Existing file at $brew" "$temp/log"
 [ "$(readlink "$cli")" = "$PWD/cli/fleet" ]
 cmp "$temp/expected" "$brew"
+bash Packaging/test-skill.sh
 echo "Verified installation, repeat update, user files and conflict handling"

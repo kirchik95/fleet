@@ -120,6 +120,8 @@ git status --short
 
 The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 386 × 544 for the menu. Expect 3480 × 2400 pixels and 1158 × 1632 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
 
+Fleet embeds [the shared remote-hosts guide](../skill/SKILL.md) in the Rust CLI. Rebuild the CLI after changing that file. The updater uses the installed client's installer and extracts only the new binaries. The installer asks the new CLI to refresh its guide. Run `bash Packaging/test-skill.sh` against a prebuilt CLI in `dist/compat` to test a clean install, migration, conflicts and an upgrade without a source tree. Use an isolated home for manual tests. Never ship a user's `LOCAL.md` or personal worker inventory.
+
 Keep [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.ru.md](../CHANGELOG.ru.md) in sync. Add the newest entry first using a linked version heading, ISO release date, title, bullets and a comparison link. The static page uses matching bullets in both files. Use plain text or inline code in each bullet. The build rejects mismatched dates, versions or bullet counts.
 
 Run `bash landing/build.sh` to build the bilingual site, the changelog and 18 full-resolution images into `dist/landing`. Preview the output under `/fleet/` and `/fleet/changelog/`. Check the version filter after reloading the page. Return to the home page and check both languages, both themes and the zoom dialog. Keep the release number in the download links and asset URLs in sync with GitHub Releases. GitHub Pages serves the root of the separate `gh-pages` branch. Publish the contents of `dist/landing` there and keep `.nojekyll`.

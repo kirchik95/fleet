@@ -195,6 +195,7 @@ pub async fn dispatch(
         "policy" => crate::policy::show(&c, out),
         "storage" => crate::storage::run(&c, out).await,
         "autostart" => crate::autostart::run(&c, out),
+        "skill" => crate::skill::run(&c, out),
         "toolchain" => crate::toolchain::run(&mut c, out).await,
         "jobs" => jobs::list(&c, out).await,
         "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,

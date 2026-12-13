@@ -23,7 +23,7 @@ function render(i,   v,prev,base,k) {
     base = "https://github.com/kirchik95/fleet"
     if (v != tag["en",i] || dates["ru",i] != dates["en",i]) fail("different versions or dates")
     if (!size["ru",i] || size["ru",i] != size["en",i]) fail("bullet mismatch in " v)
-    print "<article id=\"" v "\" class=\"release\" aria-labelledby=\"title-" v "\">"
+    print "<article id=\"" v "\" class=\"release" (v=="v0.10.0" ? " with-preview" : "") "\" aria-labelledby=\"title-" v "\">"
     print "<div class=\"stamp\"><a href=\"#" v "\">" v "</a>"
     if (i==1) print "<span class=\"latest\">" translated("Новая версия","Latest") "</span>"
     print "<time datetime=\"" dates["ru",i] "\">" dates["ru",i] "</time></div>"
@@ -33,7 +33,7 @@ function render(i,   v,prev,base,k) {
     print "</ul><div class=\"more\"><a class=\"line\" href=\"" base "/releases/tag/" v "\">" translated("Выпуск на GitHub ↗","GitHub release ↗") "</a>"
     if (prev) print "<a class=\"line\" href=\"" base "/compare/" prev "..." v "\">" translated("Сравнить с " prev,"Compare with " prev) "</a>"
     print "</div></div>"
-    if (i==1) {
+    if (v=="v0.10.0") {
         print "<figure class=\"menu-preview\"><img id=\"menu-shot\" width=\"1158\" height=\"1632\" src=\"../screens/ru/menu-bar-popover-light.png?v=" version "\" alt=\"Задачи по проектам в меню Fleet\">"
         print "<figcaption>" translated("Меню macOS · по проектам","macOS menu · by project") "</figcaption></figure>"
     }

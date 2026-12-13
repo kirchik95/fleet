@@ -13,7 +13,7 @@ Usage: ./install.sh [--app] [--skill | --update-skill] [--from-dist]
   Default         Build and install the Rust fleet command.
   --app           Also install Fleet Next Live in ~/Applications on macOS.
   --skill         Install remote-hosts. Keep existing custom instructions.
-  --update-skill  Back up and replace the installed SKILL.md.
+  --update-skill  Migrate custom instructions into a new LOCAL.md with a backup.
   --from-dist     Use the verified build in dist/compat instead of building.
   --live          Build the live package only, without installing.
   --preview       Build the simulator only, without installing.
@@ -97,6 +97,7 @@ if [ -n "$brew_bin" ] && [ -d "$brew_bin" ] && [ "$brew_bin" != "$home_bin" ]; t
   fi
 fi
 if [ "$skill" = 1 ] || [ -L "$skill_dir/scripts/fleet" ]; then
+  [ ! -L "$skill_dir" ] && [ ! -L "$skill_dir/scripts" ] || die "Unexpected linked skill directory"
   links+=("$skill_dir/scripts/fleet")
 fi
 # Validate all destinations before replacing even the first link.
@@ -125,17 +126,10 @@ fi
 cmp "$program" "$binary"
 if [ "$skill" = 1 ]; then
   mkdir -p "$skill_dir/scripts"
-  file="$skill_dir/SKILL.md"
-  if [ ! -e "$file" ] && [ ! -L "$file" ]; then
-    cp skill/SKILL.md "$file"
-  elif ! cmp -s skill/SKILL.md "$file"; then
-    if [ "$update_skill" = 1 ]; then
-      [ -f "$file" ] && [ ! -L "$file" ] || die "Unexpected skill file"
-      cp -p "$file" "$(mktemp "$file.bak.XXXXXXXX")"
-      cp skill/SKILL.md "$file"
-    else
-      echo "Keeping custom $file"
-    fi
+  if [ "$update_skill" = 1 ]; then
+    "$program" skill migrate
+  else
+    "$program" skill sync
   fi
   # Codex reads the shared skill directly. Keep each agent's own overrides.
   for agent in .claude .cursor .gemini .grok .zcode .omp/agent; do
@@ -202,4 +196,10 @@ if [ "$app" = 1 ]; then
 fi
 trap - EXIT
 if [ -n "$new_app" ]; then rmdir "$new_app"; fi
+# The updater extracts only binaries. Read the guide bundled in the newly selected CLI.
+# Refresh only an existing installation. A local conflict must not break a client upgrade.
+if [ "$skill" = 0 ] && [ -f "$skill_dir/SKILL.md" ] &&
+   { [ -L "$skill_dir/scripts/fleet" ] || [ -f "$skill_dir/.fleet-skill.sha256" ]; }; then
+  "$program" skill sync || echo "Skill unchanged. Check fleet skill status." >&2
+fi
 echo "Installed $version at $program"

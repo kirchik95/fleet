@@ -7,3 +7,6 @@ __pycache__/
 .env
 .env.*
 hosts.local.json
+/skill/LOCAL.md
+/skill/SKILL.md.bak.*
+/skill/.fleet-skill.sha256

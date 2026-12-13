@@ -2,16 +2,16 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download Fleet 0.10.0](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download Fleet 0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
-**New in 0.10.0** · [AI agents in the macOS menu, worker schedules, resource limits and cleanup](docs/infrastructure.md) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+**New in 0.10.1** · [Update the agent skill while keeping local rules](#the-remote-hosts-skill) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
 </picture>
 
-**Fleet 0.10.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
+**Fleet 0.10.1** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
 
 Run this example from a Rust project directory. Fleet picks a worker, copies the project into a separate directory and runs the tests there.
 
@@ -24,9 +24,9 @@ The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agen
 
 ## Quick start
 
-**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.10.0/fleet-0.10.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.10.0/fleet-0.10.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.10.0/SHA256SUMS)
+**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.10.1/fleet-0.10.1-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.10.1/fleet-0.10.1-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.10.1/SHA256SUMS)
 
-On Fleet 0.8.0 or 0.9.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+On Fleet 0.8.0 through 0.10.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
 1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live.
 
@@ -65,6 +65,18 @@ On Fleet 0.8.0 or 0.9.0, open **Settings → Updates**. For 0.7.0 or earlier, up
    fleet doctor
    fleet run --host auto --sync --isolated --dry-run -- cargo test
    ```
+
+## The remote-hosts skill
+
+Fleet ships a shared guide in `~/.agents/skills/remote-hosts/SKILL.md`. Put your machine preferences and project restrictions in `LOCAL.md` in the same directory. The guide tells agents to read this file before selecting a worker. [Worker controls and the macOS menu](docs/infrastructure.md)
+
+Install with `--skill` to register the skill. After upgrading through an older app or CLI, check the guide once.
+
+1. Run `fleet skill status`. A `current` guide needs no action.
+2. For `outdated`, run `fleet skill sync`. For `missing`, use the installer with `--skill` if you want to add the skill.
+3. For `custom`, run `fleet skill migrate`. Fleet backs up the old guide, copies its text to a new `LOCAL.md` and installs the shared guide. Keep only personal rules in the local file.
+
+If both files contain custom instructions, migration stops and preserves both. Merge your rules into `LOCAL.md`, save the edited `SKILL.md` under a different name, then run `fleet skill sync`. Future upgrades refresh stock guides and preserve local files and per-agent overrides.
 
 ## Keep track of a job
 

@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · 2026-12-13
+
+### Общие инструкции и личные правила для ИИ-агентов
+
+- Fleet поставляет навык `remote-hosts` вместе с CLI. Общие инструкции хранятся в `SKILL.md`. Для своих правил используйте соседний файл `LOCAL.md`.
+- После обновления со старой версии выполните `fleet skill status`. Для обновления стандартного файла выполните `fleet skill sync`. При следующих обновлениях Fleet сделает это автоматически.
+- Команда `fleet skill migrate` сохраняет резервную копию изменённого навыка и переносит текст в новый `LOCAL.md`. Если файл уже существует, Fleet сохранит оба файла без изменений.
+
+[Сравнить с v0.10.0](https://github.com/kirchik95/fleet/compare/v0.10.0...v0.10.1)
+
 ## [v0.10.0](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) · 2026-12-13
 
 ### Задачи ИИ-агентов и управление машинами

@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · 2026-12-13
+
+### Shared agent instructions and local rules
+
+- The CLI now includes the `remote-hosts` skill. Fleet maintains `SKILL.md`. Keep your own rules in `LOCAL.md` alongside it.
+- After upgrading from an older client, run `fleet skill status`. Run `fleet skill sync` for an outdated stock guide. Subsequent upgrades refresh it automatically.
+- Use `fleet skill migrate` to back up an edited guide and copy its contents into a new `LOCAL.md`. If that file exists, migration leaves both files untouched.
+
+[Compare with v0.10.0](https://github.com/kirchik95/fleet/compare/v0.10.0...v0.10.1)
+
 ## [v0.10.0](https://github.com/kirchik95/fleet/releases/tag/v0.10.0) · 2026-12-13
 
 ### AI agent activity and worker controls

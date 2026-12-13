@@ -21,6 +21,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(crate::policy::command())
         .subcommand(crate::storage::command())
         .subcommand(crate::autostart::command())
+        .subcommand(crate::skill::command())
         .subcommand(crate::agent::command())
         .subcommand(crate::diagnostics::command())
         .subcommand(crate::update::command())

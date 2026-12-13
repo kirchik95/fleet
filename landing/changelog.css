@@ -25,7 +25,7 @@ nav [aria-current] { color: var(--accent) }
   scroll-margin-top: 24px;
 }
 .release:target { border-color: #ba6500 }
-.release:first-child { grid-template-columns: minmax(152px, 18%) minmax(0, 1fr) clamp(224px, 23vw, 305px) }
+.release.with-preview { grid-template-columns: minmax(152px, 18%) minmax(0, 1fr) clamp(224px, 23vw, 305px) }
 .stamp { display: grid; justify-items: start; gap: 13px; padding-top: 4px }
 .stamp a { font: 500 1.32rem/1.2 var(--mono); letter-spacing: -.04em }
 .stamp time { color: var(--quiet); font: 500 .86rem var(--mono) }
@@ -42,16 +42,16 @@ nav [aria-current] { color: var(--accent) }
 .menu-preview img { width: 100%; max-width: 316px; height: auto; display: block; border-radius: 3%; box-shadow: 0 10px 24px #17243514, 0 2px 6px #17243510 }
 .menu-preview figcaption { margin-top: 16px; font-size: .83rem; color: var(--quiet) }
 @media (max-width: 1040px) {
-  .release:first-child { grid-template-columns: minmax(0,1fr) 240px }
-  .release:first-child .stamp { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; margin-bottom: 22px }
-  .release:first-child time { order: 1 }
+  .release.with-preview { grid-template-columns: minmax(0,1fr) 240px }
+  .release.with-preview .stamp { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; margin-bottom: 22px }
+  .release.with-preview time { order: 1 }
 }
 @media (max-width: 805px) {
   .history { max-width: 540px; padding-block: 32px 42px }
   .history-heading { padding-bottom: 28px; gap: 22px }
   .history h1 { margin-top: 16px; font-size: clamp(2.1rem, 9.25vw, 3rem); text-wrap: balance }
-  .release, .release:first-child { display: block; padding-block: 30px 38px }
-  .stamp, .release:first-child .stamp { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 18px }
+  .release { display: block; padding-block: 30px 38px }
+  .stamp, .release.with-preview .stamp { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 18px }
   .stamp a { font-size: 1.08rem }
   .stamp time { font-size: .78rem; order: 1 }
   .latest { padding: 5px 7px; font-size: .75rem }

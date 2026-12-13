@@ -25,7 +25,7 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 | `crates/macos/src/` | Строка меню, настройки macOS и системные уведомления |
 | `crates/cli/tests/` | Проверки совместимости с локальной имитацией SSH |
 | `Packaging/`, `install.sh` | Сборка, подпись, проверка и установка |
-| `skill/SKILL.md` | Команды и правила для агентов, которые используют Fleet |
+| `skill/SKILL.md`, `crates/cli/src/skill.rs` | Общие инструкции для агентов и их обновление. Личные правила остаются в `LOCAL.md` на компьютере пользователя. |
 
 ## Рабочая версия и симулятор
 
@@ -63,6 +63,7 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 | Rust | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
 | CLI или обмен данными с машиной | `cargo test --locked -p fleet-next-rs --test compatibility --test contracts` |
 | Мониторинг | Проверьте две машины с агентом и без него. Проверьте потерю связи и возврат к прямому опросу. |
+| Навык | Пересоберите CLI после правки `skill/SKILL.md`. Проверьте перенос командой `bash Packaging/test-skill.sh` с готовым CLI в `dist/compat/`. |
 | Установка | Сначала выполните `./Packaging/build-app.sh --live`. Затем запустите `bash Packaging/test-install.sh`. |
 | Интерфейс | Проверьте оба языка и обе темы. Для снимков используйте только [демонстрационные данные](docs/development.md#refresh-the-screenshots). |
 

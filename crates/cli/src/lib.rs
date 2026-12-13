@@ -15,6 +15,7 @@ mod launch;
 mod policy;
 mod project;
 mod render;
+mod skill;
 mod stage;
 mod statistics;
 mod storage;
