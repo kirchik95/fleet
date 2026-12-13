@@ -7,6 +7,7 @@ mod hosts;
 mod logs;
 mod monitor;
 mod notifications;
+mod operations;
 
 use fleet_core::{
     FleetClient, FleetJob, HistoryJob, HostProbeInfo, HostStatus, Language, ThemePreference,
@@ -33,6 +34,9 @@ pub enum HostsTab {
     Add,
     Monitoring,
     Notifications,
+    Diagnostics,
+    Statistics,
+    Updates,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +81,9 @@ pub struct FleetController {
     pub(crate) notifications: notifications::JobNotifications,
     pub(crate) daemon: daemon::DaemonSettings,
     pub(crate) agent: AgentPanel,
+    pub(crate) health: operations::Health,
+    pub(crate) stats: operations::Statistics,
+    pub(crate) updates: operations::Updates,
 
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
@@ -105,6 +112,9 @@ impl FleetController {
     ) -> Self {
         Self {
             runtime,
+            health: Default::default(),
+            stats: Default::default(),
+            updates: operations::Updates::new(&client),
             client,
             status_bar,
             hosts: Vec::new(),
@@ -239,6 +249,9 @@ impl FleetController {
         if self.active_modal != ActiveModal::None {
             self.editor.generation = self.editor.generation.wrapping_add(1);
             self.active_modal = ActiveModal::None;
+            self.health.confirm = false;
+            self.updates.confirm = false;
+            self.updates.confirm_scope = false;
             self.cleanup.confirm_delete = false;
             self.cleanup.mutagen_inspect_text = None;
             self.cleanup.mutagen_generation = self.cleanup.mutagen_generation.wrapping_add(1);

@@ -33,8 +33,8 @@ pub(super) fn render_hosts_list_tab(
                     .text_color(theme.text_muted)
                     .child(L10n::pick(
                         lang,
-                        "В hosts.json пока нет машин. Перейдите на вкладку «+ Добавить машину».",
-                        "No machines in hosts.json yet. Switch to “+ Add Machine”.",
+                        "В hosts.json пока нет машин. Перейдите на вкладку «+ Добавить».",
+                        "No machines in hosts.json yet. Switch to “+ Add”.",
                     )),
             )
         })
@@ -214,6 +214,16 @@ pub(super) fn render_hosts_list_tab(
                                 }),
                         ),
                 )
+                .when(!ctrl.client.is_demo() && !is_confirming && !ctrl.editor.saving, |row| {
+                    let owner=controller.clone();
+                    let name=cfg.name.clone();
+                    row.child(div().id(("diagnose",idx)).cursor_pointer()
+                        .flex_shrink_0().px(px(9.)).py(px(6.)).rounded(px(7.)).bg(theme.surface)
+                        .border_1().border_color(theme.border).text_color(theme.text_secondary)
+                        .hover(|s|s.bg(theme.surface_hover)).text_size(px(12.))
+                        .child(L10n::pick(lang,"Диагностика","Diagnose"))
+                        .on_click(move|_,_,cx|owner.update(cx,|c,cx|c.diagnose(name.clone(),false,cx))))
+                })
                 .child(if !can_remove {
                     div()
                         .flex_shrink_0()

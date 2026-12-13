@@ -64,7 +64,10 @@ pub fn run(client: fleet_core::FleetClient) {
             let mut windows = windows.borrow_mut();
             if windows.main.is_some_and(|handle| handle.window_id() == id) {
                 windows.main = None;
-                ctrl_closed.update(cx, |ctrl, cx| ctrl.set_main_window_open(false, cx));
+                ctrl_closed.update(cx, |ctrl, cx| {
+                    ctrl.close_modal(cx);
+                    ctrl.set_main_window_open(false, cx);
+                });
             }
         })
         .detach();

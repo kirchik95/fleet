@@ -88,6 +88,7 @@ impl AgentPanel {
 impl FleetController {
     pub(crate) fn agent_intent(&mut self, host: &str, intent: AgentIntent, cx: &mut Context<Self>) {
         if self.client.is_demo()
+            || self.updates.applying
             || self.active_modal != ActiveModal::ManageHosts
             || self.editor.tab != HostsTab::Monitoring
             || !self.editor.configs.iter().any(|c| c.name == host)

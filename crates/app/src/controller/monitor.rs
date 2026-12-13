@@ -211,6 +211,7 @@ impl FleetController {
     }
 
     fn poll_due(&mut self, cx: &mut Context<Self>) {
+        self.update_due(cx);
         if self.active_modal == ActiveModal::ManageHosts
             && self.editor.tab == super::HostsTab::Monitoring
         {
@@ -335,6 +336,7 @@ impl FleetController {
     }
 
     fn commit_status(&mut self, elapsed_ms: u64, cx: &mut Context<Self>) {
+        self.record_direct();
         self.probe_ms = elapsed_ms;
         self.monitor.last_success = Some(Instant::now());
         self.last_error = None;

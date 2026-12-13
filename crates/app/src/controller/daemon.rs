@@ -13,14 +13,18 @@ pub(crate) struct DaemonSettings {
 }
 
 impl FleetController {
-    pub(super) fn check_daemon(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn check_daemon(&mut self, cx: &mut Context<Self>) {
         if !self.daemon.checking && !self.daemon.changing {
             self.update_daemon(None, cx);
         }
     }
 
     pub(crate) fn toggle_daemon(&mut self, enable: bool, cx: &mut Context<Self>) {
-        if self.daemon.known && !self.daemon.changing && enable != self.daemon.status.is_some() {
+        if !self.updates.applying
+            && self.daemon.known
+            && !self.daemon.changing
+            && enable != self.daemon.status.is_some()
+        {
             self.daemon.error = None;
             self.update_daemon(Some(enable), cx);
         }

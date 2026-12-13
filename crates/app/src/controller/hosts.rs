@@ -48,6 +48,7 @@ impl FleetController {
             self.check_daemon(cx);
         }
         self.active_modal = ActiveModal::ManageHosts;
+        self.operations_tab(tab, cx);
         cx.emit(AppEvent::ModalOpened(ActiveModal::ManageHosts));
         cx.notify();
     }
@@ -57,6 +58,7 @@ impl FleetController {
             self.agent.dismiss();
             self.clear_host_probe(cx);
             self.editor.tab = tab;
+            self.operations_tab(tab, cx);
             self.editor.setup_agent = false;
             self.editor.confirm_delete = None;
             self.editor.error = None;
@@ -194,7 +196,10 @@ impl FleetController {
     }
 
     fn edit_host_config(&mut self, edit: ConfigEdit, cx: &mut Context<Self>) {
-        if self.editor.saving || self.active_modal != ActiveModal::ManageHosts {
+        if self.updates.applying
+            || self.editor.saving
+            || self.active_modal != ActiveModal::ManageHosts
+        {
             return;
         }
         self.editor.saving = true;

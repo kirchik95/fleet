@@ -78,3 +78,28 @@ pub fn save_theme_preference(pref: ThemePreference) {
         defaults.setObject_forKey(Some(&val), &key);
     }
 }
+
+const DISABLE_UPDATE_CHECKS: &str = "fleet.next.disableUpdateChecks";
+pub fn check_for_updates() -> bool {
+    !NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(DISABLE_UPDATE_CHECKS))
+}
+pub fn save_update_checks(enabled: bool) {
+    NSUserDefaults::standardUserDefaults()
+        .setBool_forKey(!enabled, &NSString::from_str(DISABLE_UPDATE_CHECKS));
+}
+
+const BACKGROUND_SCOPE: &str = "fleet.next.backgroundInstallScope";
+pub fn background_scope() -> String {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(BACKGROUND_SCOPE))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+pub fn save_background_scope(scope: &str) {
+    let value = NSString::from_str(scope);
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&value), &NSString::from_str(BACKGROUND_SCOPE));
+    }
+}

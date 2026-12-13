@@ -24,6 +24,32 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                 let folder = out.join(locale);
                 std::fs::create_dir(&folder).expect("create locale directory");
                 for (file, theme, modal) in [
+                    (
+                        "diagnostics",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "diagnostics-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "statistics",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "statistics-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    ("updates", ThemePreference::Light, ActiveModal::ManageHosts),
+                    (
+                        "updates-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
                     ("main-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-light", ThemePreference::Light, ActiveModal::None),
                     ("run-task", ThemePreference::Dark, ActiveModal::RunTask),
@@ -85,7 +111,12 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
-                        if file.starts_with("add-worker") {
+                        if file.starts_with("diagnostics")
+                            || file.starts_with("statistics")
+                            || file.starts_with("updates")
+                        {
+                            operations(&mut ctrl, file);
+                        } else if file.starts_with("add-worker") {
                             ctrl.editor.tab = HostsTab::Add;
                             ctrl.editor.setup_agent = true;
                         } else if file.starts_with("install-agent") {
@@ -222,4 +253,123 @@ fn capture(
         Ok(())
     })??;
     Ok(())
+}
+
+fn operations(c: &mut FleetController, file: &str) {
+    use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
+    use fleet_core::monitor::daemon::statistics::{Project, Report, Worker};
+    let current = env!("CARGO_PKG_VERSION");
+    if file.starts_with("diagnostics") {
+        c.editor.tab = HostsTab::Diagnostics;
+        c.health.name = c.selected_host.clone();
+        c.health.data = Some(Diagnostics {
+            host: c.selected_host.clone(),
+            ssh: "build@forge".into(),
+            ssh_ms: Some(86),
+            agent: Some(current.into()),
+            agent_running: true,
+            daemon: Some(current.into()),
+            running_version: Some(current.into()),
+            connected: true,
+            free_gb: Some(126.4),
+            threshold_gb: 20.,
+            local_rsync: true,
+            remote_rsync: true,
+            docker: Some("unavailable".into()),
+            can_start_docker: true,
+            compatible: Some(true),
+            platform: Some("Linux x86_64".into()),
+            expected: current.into(),
+            ..Default::default()
+        });
+    } else if file.starts_with("updates") {
+        c.editor.tab = HostsTab::Updates;
+        c.daemon.known = true;
+        c.daemon.status = Some(Status {
+            pid: 1,
+            version: current.into(),
+            catalog_error: None,
+            workers: vec![],
+        });
+        c.updates.auto = true;
+        c.updates.detailed = true;
+        c.updates.plan = Some(UpdatePlan {
+            current: current.into(),
+            latest: current.into(),
+            scope: "demo".into(),
+            available: false,
+            agents: c
+                .hosts
+                .iter()
+                .enumerate()
+                .map(|(i, h)| WorkerUpdate {
+                    name: h.name.clone(),
+                    target: format!("build@{}", h.name),
+                    installed: Some(if i == 1 { "0.6.0" } else { current }.into()),
+                    upgrade: i == 1,
+                    running: i != 2,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+    } else {
+        c.editor.tab = HostsTab::Statistics;
+        c.stats.days = 7;
+        let series = |base: f64, phase: f64| {
+            (0..28)
+                .map(|k| {
+                    (k != 10 && k != 11).then(|| {
+                        base + (k as f64 * 1.73 + phase).sin() * 13. + (k as f64 * 0.49).sin() * 9.
+                    })
+                })
+                .collect()
+        };
+        c.stats.report = Some(Report {
+            days: 7,
+            workers: c
+                .hosts
+                .iter()
+                .zip([
+                    (52., 65., 37., 21., 75, 2, 146.),
+                    (36., 57., 43., 55., 43, 1, 86.),
+                    (23., 31., 52., 71., 18, 0, 45.),
+                ])
+                .map(
+                    |(h, (cpu, ram, disk, idle, jobs, failed, duration))| Worker {
+                        name: h.name.clone(),
+                        samples: 18126,
+                        cpu: Some(cpu),
+                        ram: Some(ram),
+                        disk: Some(disk),
+                        idle_pct: Some(idle),
+                        stream_bytes: 24831000,
+                        jobs,
+                        failed,
+                        avg_seconds: Some(duration),
+                        cpu_series: series(cpu, 0.),
+                        ram_series: series(ram, 0.8),
+                        failures: if failed > 0 {
+                            vec![(1, failed)]
+                        } else {
+                            vec![]
+                        },
+                    },
+                )
+                .collect(),
+            projects: [
+                ("catalog-api", 74, 1, 138.),
+                ("studio-web", 41, 2, 96.),
+                ("fleet", 21, 0, 61.),
+            ]
+            .into_iter()
+            .map(|(name, jobs, failed, avg_seconds)| Project {
+                name: name.into(),
+                jobs,
+                failed,
+                avg_seconds,
+            })
+            .collect(),
+        });
+    }
 }

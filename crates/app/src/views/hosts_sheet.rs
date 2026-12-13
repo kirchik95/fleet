@@ -3,6 +3,7 @@ mod form;
 mod list;
 mod monitoring;
 mod notifications;
+mod operations;
 
 use super::controls::{close_button, modal_backdrop, modal_card};
 use crate::assets::icons;
@@ -41,12 +42,19 @@ pub fn render_hosts_sheet<V: 'static>(
     let configs = &ctrl.editor.configs;
     let notifications = tab == HostsTab::Notifications;
     let monitoring = tab == HostsTab::Monitoring;
-    let local = monitoring || notifications;
+    let local = !matches!(tab, HostsTab::List | HostsTab::Add);
     let form_error = ctrl.editor.error.as_ref().filter(|_| !local);
     let cfg_path = ctrl.client.catalog();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 
     let ctrl_tab_list = controller.clone();
+    let ctrl_tab_stats = controller.clone();
+    let ctrl_tab_updates = controller.clone();
+    let available = ctrl
+        .updates
+        .plan
+        .as_ref()
+        .is_some_and(|p| p.available || p.agents.iter().any(|a| a.upgrade));
     let ctrl_tab_add = controller.clone();
     let ctrl_tab_notifications = controller.clone();
     let ctrl_tab_monitoring = controller.clone();
@@ -54,10 +62,17 @@ pub fn render_hosts_sheet<V: 'static>(
     let ctrl_footer_add_tab = controller.clone();
 
     let on_submit = cb.on_submit;
+    let height = if tab == HostsTab::Statistics {
+        722.0
+    } else {
+        680.0
+    };
 
     modal_backdrop("hosts-modal-backdrop", controller, theme)
+        .flex_col()
+        .py(px(16.))
         .child(
-            modal_card("hosts-modal-card", 660.0, 680.0, theme)
+            modal_card("hosts-modal-card", 782.0, height, theme)
                 // Header
                 .child(
                     div()
@@ -86,14 +101,14 @@ pub fn render_hosts_sheet<V: 'static>(
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
-                                        .child(if monitoring {
+                                        .child(if monitoring || tab == HostsTab::Updates {
                                             L10n::pick(
                                                 lang,
                                                 "Этот Mac и рабочие машины",
                                                 "This Mac and remote workers",
                                             )
                                             .to_string()
-                                        } else if notifications {
+                                        } else if notifications || tab == HostsTab::Statistics {
                                             L10n::pick(lang, "На этом Mac", "On this Mac")
                                                 .to_string()
                                         } else {
@@ -113,14 +128,15 @@ pub fn render_hosts_sheet<V: 'static>(
                         .border_color(theme.border)
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(6.0))
+                        .flex_wrap()
                         .child(render_modal_tab(
                             "hosts-tab-list",
                             match lang {
                                 Language::Ru => format!("Машины · {}", configs.len()),
                                 Language::En => format!("Machines · {}", configs.len()),
                             },
-                            tab == HostsTab::List,
+                            matches!(tab, HostsTab::List | HostsTab::Diagnostics),
                             theme,
                             move |_, _, cx| {
                                 ctrl_tab_list
@@ -129,7 +145,7 @@ pub fn render_hosts_sheet<V: 'static>(
                         ))
                         .child(render_modal_tab(
                             "hosts-tab-add",
-                            L10n::pick(lang, "+ Добавить машину", "+ Add Machine").to_string(),
+                            L10n::pick(lang, "+ Добавить", "+ Add").to_string(),
                             tab == HostsTab::Add,
                             theme,
                             move |_, _, cx| {
@@ -149,6 +165,32 @@ pub fn render_hosts_sheet<V: 'static>(
                             },
                         ))
                         .child(render_modal_tab(
+                            "settings-tab-statistics",
+                            L10n::pick(lang, "Статистика", "Statistics").into(),
+                            tab == HostsTab::Statistics,
+                            theme,
+                            move |_, _, cx| {
+                                ctrl_tab_stats.update(cx, |c, cx| {
+                                    c.set_hosts_modal_tab(HostsTab::Statistics, cx)
+                                })
+                            },
+                        ))
+                        .child(render_modal_tab(
+                            "settings-tab-updates",
+                            format!(
+                                "{}{}",
+                                L10n::pick(lang, "Обновления", "Updates"),
+                                if available { " •" } else { "" }
+                            ),
+                            tab == HostsTab::Updates,
+                            theme,
+                            move |_, _, cx| {
+                                ctrl_tab_updates.update(cx, |c, cx| {
+                                    c.set_hosts_modal_tab(HostsTab::Updates, cx)
+                                })
+                            },
+                        ))
+                        .child(render_modal_tab(
                             "settings-tab-notifications",
                             L10n::pick(lang, "Уведомления", "Notifications").to_string(),
                             notifications,
@@ -163,10 +205,12 @@ pub fn render_hosts_sheet<V: 'static>(
                 // Scrollable body
                 .child(
                     div()
-                        .id(if monitoring {
-                            "hosts-monitoring-body"
-                        } else {
-                            "hosts-modal-body"
+                        .id(match tab {
+                            HostsTab::Monitoring => "hosts-monitoring-body",
+                            HostsTab::Diagnostics => "hosts-diagnostics-body",
+                            HostsTab::Statistics => "hosts-statistics-body",
+                            HostsTab::Updates => "hosts-updates-body",
+                            _ => "hosts-modal-body",
                         })
                         .flex_1()
                         .min_h_0()
@@ -202,6 +246,15 @@ pub fn render_hosts_sheet<V: 'static>(
                             HostsTab::Monitoring => {
                                 monitoring::render(controller, ctrl, theme).into_any_element()
                             }
+                            HostsTab::Diagnostics => {
+                                operations::diagnostics(controller, ctrl, theme).into_any_element()
+                            }
+                            HostsTab::Statistics => {
+                                operations::statistics(controller, ctrl, theme).into_any_element()
+                            }
+                            HostsTab::Updates => {
+                                operations::updates(controller, ctrl, theme).into_any_element()
+                            }
                             HostsTab::Notifications => {
                                 notifications::render(controller, ctrl, theme).into_any_element()
                             }
@@ -231,6 +284,16 @@ pub fn render_hosts_sheet<V: 'static>(
                                     )
                                 } else if monitoring {
                                     "fleet daemon status"
+                                } else if tab == HostsTab::Diagnostics {
+                                    "fleet diagnose <host>"
+                                } else if tab == HostsTab::Statistics {
+                                    match ctrl.stats.days {
+                                        1 => "fleet stats --days 1",
+                                        30 => "fleet stats --days 30",
+                                        _ => "fleet stats --days 7",
+                                    }
+                                } else if tab == HostsTab::Updates {
+                                    "github.com/kirchik95/fleet/releases"
                                 } else if ctrl.client.is_demo() {
                                     L10n::pick(lang, "Тестовые машины", "Demo machines")
                                 } else {
