@@ -131,6 +131,13 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         if d.can_start_docker
             && let Some(start) = start_command(&h)
         {
+            let current = c.host(name)?;
+            ensure!(
+                current.name == h.name
+                    && current.ssh == h.ssh
+                    && start_command(&current) == Some(start),
+                "Worker changed. Check its address again."
+            );
             let cmd = format!(
                 "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\"\n{start}"
             );
@@ -146,9 +153,22 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     if let Some(e) = &d.ssh_error {
         text.push_str(&format!("SSH failed: {e}"));
     } else {
-        text.push_str(&format!("SSH {} ms · {}\nAgent {} · running {} · daemon {} · connected {}\nDisk {} GiB free · rsync local {} remote {} · Docker {}",
-            d.ssh_ms.unwrap_or_default(),d.platform.as_deref().unwrap_or("?"),d.agent.as_deref().unwrap_or("missing"),d.agent_running,
-            d.daemon.as_deref().unwrap_or("off"),d.connected,d.free_gb.map_or("?".into(),|x|format!("{x:.1}")),d.local_rsync,d.remote_rsync,d.docker.as_deref().unwrap_or("not configured")));
+        let space = d
+            .free_gb
+            .map_or_else(|| "?".to_string(), |gb| format!("{gb:.1}"));
+        text.push_str(&format!(
+            "SSH {} ms · {}\nAgent {} · running {} · daemon {} · connected {}\n\
+             Disk {space} GiB free · rsync local {} remote {} · Docker {}",
+            d.ssh_ms.unwrap_or_default(),
+            d.platform.as_deref().unwrap_or("?"),
+            d.agent.as_deref().unwrap_or("missing"),
+            d.agent_running,
+            d.daemon.as_deref().unwrap_or("off"),
+            d.connected,
+            d.local_rsync,
+            d.remote_rsync,
+            d.docker.as_deref().unwrap_or("not configured"),
+        ));
     }
     c.emit(out, &data, text)?;
     Ok(0)

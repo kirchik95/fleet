@@ -189,6 +189,7 @@ pub async fn dispatch(
     }
     let result = match name {
         "agent" => crate::agent::dispatch(&c, out).await,
+        "update" => crate::update::run(&c, out).await,
         "diagnose" => crate::diagnostics::show(&c, out).await,
         "stats" => crate::statistics::show(&c, out),
         "toolchain" => crate::toolchain::run(&mut c, out).await,

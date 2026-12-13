@@ -17,6 +17,7 @@ mod stage;
 mod statistics;
 mod toolchain;
 mod transfer;
+mod update;
 mod watch;
 
 use anyhow::Result;

@@ -1523,3 +1523,91 @@ fn diagnostics_and_statistics_are_observations_until_confirmed() {
     assert_eq!(p.ok(&["stats"])["workers"][0]["name"], "w1");
     executable(&p.root().join("ssh"), include_str!("fixtures/ssh.sh"));
 }
+
+#[test]
+fn docker_repair_requires_the_configured_worker_and_a_fresh_check() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","docker":"colima"}]));
+    // This fake transport only records a start request. It cannot run Docker or Colima.
+    executable(
+        &p.root().join("ssh"),
+        r#"#!/bin/sh
+case "$*" in
+  *'echo docker=yes'*) printf 'platform=Darwin arm64\nfree=1048576\nagent=missing\ndocker=yes\n';;
+  *'docker info'*) test -e "$HOME/started";;
+  *'colima start'*) echo 1 >> "$HOME/started";;
+  *) exit 99;;
+esac
+"#,
+    );
+    let status = p.ok(&["diagnose", "w1"]);
+    assert_eq!(status["can_start_docker"], true);
+    p.get(&["diagnose", "w1", "--start-docker-at", "w2"], 1);
+    let marker = p.root().join("started");
+    assert!(!marker.exists());
+    for _ in 0..2 {
+        let repaired = p.ok(&["diagnose", "w1", "--start-docker-at", "w1"]);
+        assert_eq!(repaired["docker"], "running");
+        assert_eq!(repaired["can_start_docker"], false);
+    }
+    assert_eq!(fs::read_to_string(marker).unwrap(), "1\n");
+    executable(&p.root().join("ssh"), include_str!("fixtures/ssh.sh"));
+}
+
+#[test]
+fn desktop_updater_requires_a_live_client_and_an_explicit_handoff() {
+    use fleet_core::{
+        FleetClient,
+        cli::{UpdateOutcome, UpdatePlan},
+        monitor::Monitor,
+    };
+    let plan = UpdatePlan {
+        available: true,
+        plan: "with-agents".into(),
+        client_plan: "client-only".into(),
+        scope: "approved".into(),
+        ..Default::default()
+    };
+    assert!(
+        FleetClient::discover()
+            .apply_update(&plan, true, true)
+            .is_err()
+    );
+    let p = Pool::new();
+    let root = p.root();
+    let helper = root.join("helper");
+    executable(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+  *'--plan client-only --handoff') name=manual;;
+  *'--plan with-agents --agents --when-idle --handoff') name=background;;
+  *) echo '{"error":"wrong arguments"}'; exit 1;;
+esac
+echo FLEET_READY
+if read -r reply && [ "$reply" = confirm ]; then echo yes > "$HOME/$name"; else echo no > "$HOME/$name"; fi
+"#,
+    );
+    let client = FleetClient::configured(
+        Monitor::read_only(root.join("hosts.json"), root.join("ssh"), None),
+        helper,
+        "/usr/bin:/bin".into(),
+        vec![("HOME".into(), root.display().to_string())],
+    );
+    let UpdateOutcome::Ready(manual) = client.apply_update(&plan, false, false).unwrap() else {
+        panic!("missing manual handoff")
+    };
+    assert!(!root.join("manual").exists());
+    manual.confirm().unwrap();
+    let UpdateOutcome::Ready(background) = client.apply_update(&plan, true, true).unwrap() else {
+        panic!("missing background handoff")
+    };
+    drop(background);
+    for (name, expected) in [("manual", "yes"), ("background", "no")] {
+        eventually(|| {
+            let text = fs::read_to_string(root.join(name)).ok()?;
+            (text.trim() == expected).then_some(())
+        });
+    }
+}

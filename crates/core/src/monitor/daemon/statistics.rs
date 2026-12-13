@@ -224,12 +224,26 @@ impl Endpoint {
         let mut projects = std::collections::BTreeMap::<String, Project>::new();
         for host in hosts {
             let hash = key(&host.name, &host.ssh);
-            let mut w=db.query_row("SELECT sum(n),sum(cpu)/sum(nc),sum(ram)/sum(nr),sum(disk)/sum(nd),100.0*sum(idle)/sum(n),sum(traffic)
-                FROM usage WHERE worker=? AND at BETWEEN ? AND ?",params![hash,from,now],|r|Ok(Worker{
-                    name:host.name.clone(),samples:r.get::<_,Option<u64>>(0)?.unwrap_or(0),cpu:r.get(1)?,ram:r.get(2)?,disk:r.get(3)?,
-                    idle_pct:r.get(4)?,stream_bytes:r.get::<_,Option<u64>>(5)?.unwrap_or(0),
-                    cpu_series:vec![None;count],ram_series:vec![None;count],..Default::default()
-                }))?;
+            let mut w = db.query_row(
+                "SELECT sum(n),sum(cpu)/sum(nc),sum(ram)/sum(nr),sum(disk)/sum(nd),
+                        100.0*sum(idle)/sum(n),sum(traffic)
+                 FROM usage WHERE worker=? AND at BETWEEN ? AND ?",
+                params![hash, from, now],
+                |r| {
+                    Ok(Worker {
+                        name: host.name.clone(),
+                        samples: r.get::<_, Option<u64>>(0)?.unwrap_or(0),
+                        cpu: r.get(1)?,
+                        ram: r.get(2)?,
+                        disk: r.get(3)?,
+                        idle_pct: r.get(4)?,
+                        stream_bytes: r.get::<_, Option<u64>>(5)?.unwrap_or(0),
+                        cpu_series: vec![None; count],
+                        ram_series: vec![None; count],
+                        ..Default::default()
+                    })
+                },
+            )?;
             let mut series = db.prepare_cached(
                 "SELECT (at-?2)/?4,sum(cpu)/sum(nc),sum(ram)/sum(nr) FROM usage
                 WHERE worker=?1 AND at BETWEEN ?2 AND ?3 GROUP BY 1",

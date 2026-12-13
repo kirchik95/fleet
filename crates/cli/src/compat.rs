@@ -20,6 +20,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(crate::daemon::command())
         .subcommand(crate::agent::command())
         .subcommand(crate::diagnostics::command())
+        .subcommand(crate::update::command())
         .subcommand(
             Command::new("stats")
                 .about("Show local worker statistics without contacting workers")
