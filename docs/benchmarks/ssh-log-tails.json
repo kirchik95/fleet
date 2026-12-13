@@ -1,0 +1,270 @@
+{
+  "baseline": "v0.6.0",
+  "candidate": "FLEET_WIRE_TAIL=1",
+  "source": "paired SSH reads with a fresh project-specific worker home for each binary",
+  "units": {
+    "times": "ms",
+    "network": "bytes",
+    "rss": "KiB"
+  },
+  "workers": {
+    "linux": {
+      "log_bytes": 102200,
+      "blocks": {
+        "large_log": {
+          "runs": 1000,
+          "baseline": {
+            "p50": 13.009,
+            "p95": 17.505,
+            "daemon_ms": 340,
+            "daemon_rss_kib": 10768,
+            "relay_ms": 1900,
+            "rx": 67450722,
+            "tx": 60900,
+            "saved": 68870501,
+            "requests": 1000,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 11.389,
+            "p95": 15.604,
+            "daemon_ms": 320,
+            "daemon_rss_kib": 11120,
+            "relay_ms": 340,
+            "rx": 52822607,
+            "tx": 60900,
+            "saved": 83498616,
+            "requests": 1000,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          }
+        },
+        "growing_log": {
+          "runs": 160,
+          "baseline": {
+            "p50": 13.373,
+            "p95": 16.927,
+            "daemon_ms": 60,
+            "daemon_rss_kib": 10800,
+            "relay_ms": 240,
+            "rx": 10854633,
+            "tx": 10081,
+            "saved": 11099083,
+            "requests": 160,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 12.582,
+            "p95": 16.779,
+            "daemon_ms": 60,
+            "daemon_rss_kib": 11152,
+            "relay_ms": 150,
+            "rx": 8505657,
+            "tx": 10081,
+            "saved": 13448059,
+            "requests": 160,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          }
+        },
+        "small_log": {
+          "runs": 240,
+          "baseline": {
+            "p50": 8.296,
+            "p95": 12.37,
+            "daemon_ms": 20,
+            "daemon_rss_kib": 10816,
+            "relay_ms": 40,
+            "rx": 268080,
+            "tx": 14160,
+            "saved": 0,
+            "requests": 240,
+            "retries": 0,
+            "updates": 0,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 8.461,
+            "p95": 11.794,
+            "daemon_ms": 20,
+            "daemon_rss_kib": 11184,
+            "relay_ms": 50,
+            "rx": 268080,
+            "tx": 14160,
+            "saved": 0,
+            "requests": 240,
+            "retries": 0,
+            "updates": 0,
+            "calls": 0
+          }
+        }
+      },
+      "checks": {
+        "os": "linux",
+        "mixed": [
+          {
+            "client": "base",
+            "agent": "new",
+            "verified_reads": 8,
+            "rx_bytes": 539568,
+            "retries": 0,
+            "saved": 554568
+          },
+          {
+            "client": "new",
+            "agent": "base",
+            "verified_reads": 8,
+            "rx_bytes": 539568,
+            "retries": 0,
+            "saved": 554572
+          }
+        ],
+        "paired_retries": [
+          0,
+          0
+        ],
+        "fallback_ssh": true,
+        "restored_rpc": true,
+        "restart": true,
+        "inflight_exit": 0,
+        "verified_output": true,
+        "uninterrupted_job_log": true
+      }
+    },
+    "macos": {
+      "log_bytes": 102200,
+      "blocks": {
+        "large_log": {
+          "runs": 1000,
+          "baseline": {
+            "p50": 14.83,
+            "p95": 24.466,
+            "daemon_ms": 320,
+            "daemon_rss_kib": 11520,
+            "relay_ms": 1180,
+            "rx": 67456638,
+            "tx": 60901,
+            "saved": 68878239,
+            "requests": 1000,
+            "retries": 0,
+            "updates": 2,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 14.272,
+            "p95": 22.693,
+            "daemon_ms": 310,
+            "daemon_rss_kib": 11264,
+            "relay_ms": 290,
+            "rx": 52829853,
+            "tx": 60901,
+            "saved": 83511993,
+            "requests": 1000,
+            "retries": 0,
+            "updates": 2,
+            "calls": 0
+          }
+        },
+        "growing_log": {
+          "runs": 160,
+          "baseline": {
+            "p50": 16.24,
+            "p95": 21.702,
+            "daemon_ms": 70,
+            "daemon_rss_kib": 11536,
+            "relay_ms": 100,
+            "rx": 10855912,
+            "tx": 10081,
+            "saved": 11100824,
+            "requests": 160,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 16.119,
+            "p95": 22.208,
+            "daemon_ms": 70,
+            "daemon_rss_kib": 11264,
+            "relay_ms": 50,
+            "rx": 8506725,
+            "tx": 10081,
+            "saved": 13449968,
+            "requests": 160,
+            "retries": 0,
+            "updates": 1,
+            "calls": 0
+          }
+        },
+        "small_log": {
+          "runs": 240,
+          "baseline": {
+            "p50": 11.467,
+            "p95": 17.179,
+            "daemon_ms": 20,
+            "daemon_rss_kib": 11552,
+            "relay_ms": 40,
+            "rx": 268080,
+            "tx": 14160,
+            "saved": 0,
+            "requests": 240,
+            "retries": 0,
+            "updates": 0,
+            "calls": 0
+          },
+          "candidate": {
+            "p50": 11.632,
+            "p95": 17.04,
+            "daemon_ms": 20,
+            "daemon_rss_kib": 11296,
+            "relay_ms": 40,
+            "rx": 268080,
+            "tx": 14160,
+            "saved": 0,
+            "requests": 240,
+            "retries": 0,
+            "updates": 0,
+            "calls": 0
+          }
+        }
+      },
+      "checks": {
+        "os": "macos",
+        "mixed": [
+          {
+            "client": "base",
+            "agent": "new",
+            "verified_reads": 8,
+            "rx_bytes": 539568,
+            "retries": 0,
+            "saved": 556344
+          },
+          {
+            "client": "new",
+            "agent": "base",
+            "verified_reads": 8,
+            "rx_bytes": 539568,
+            "retries": 0,
+            "saved": 556473
+          }
+        ],
+        "paired_retries": [
+          0,
+          0
+        ],
+        "fallback_ssh": true,
+        "restored_rpc": true,
+        "restart": true,
+        "inflight_exit": 0,
+        "verified_output": true,
+        "uninterrupted_job_log": true
+      }
+    }
+  }
+}

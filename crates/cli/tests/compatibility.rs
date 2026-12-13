@@ -1132,6 +1132,14 @@ fn compressed_reads_round_trip_without_an_extra_connection() {
     let after = p.online()["workers"][0]["saved_bytes"].as_u64().unwrap();
     assert!(after - before > data.len() as u64);
 
+    // Neither the file size nor a reused filename can identify the cached bytes.
+    let same_size = data.replacen("test", "next", 1);
+    fs::write(log.join("large.log"), &same_size).unwrap();
+    assert_eq!(
+        p.raw(&["logs", "w1", "large", "-n", "3000"], 0).stdout,
+        same_size.as_bytes()
+    );
+
     // The next response changes size and encoding on the same connection.
     let updated = [data.as_bytes(), b"\xffnew\n"].concat();
     fs::write(log.join("large.log"), &updated).unwrap();

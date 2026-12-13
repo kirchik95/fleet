@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 const RECORD_LIMIT: u64 = 1024 * 1024;
-const LOG_LIMIT: u64 = 256 * 1024;
+const LOG_LIMIT: u64 = fleet_core::monitor::daemon::protocol::wire::MAX_TAIL as u64;
 
 fn open(path: &Path) -> Result<Option<File>> {
     ensure!(
@@ -216,8 +216,13 @@ fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
     }
 }
 
-pub fn answer(state: &Path, query: ReadQuery) -> Result<ReadReply> {
-    match query {
+pub enum Answer {
+    Reply(ReadReply),
+    Tail(Vec<u8>),
+}
+
+pub fn answer(state: &Path, query: ReadQuery) -> Result<Answer> {
+    let reply = match query {
         ReadQuery::Jobs { history } => jobs(state, history),
         ReadQuery::Exists { id } => {
             for name in [
@@ -227,7 +232,7 @@ pub fn answer(state: &Path, query: ReadQuery) -> Result<ReadReply> {
                 format!("jobs/{id}.starting"),
             ] {
                 if open(&state.join(name))?.is_some() {
-                    return Ok(ReadReply::Exists { found: true });
+                    return Ok(Answer::Reply(ReadReply::Exists { found: true }));
                 }
             }
             Ok(ReadReply::Exists { found: false })
@@ -240,12 +245,11 @@ pub fn answer(state: &Path, query: ReadQuery) -> Result<ReadReply> {
         }
         ReadQuery::Tail { id, lines } => {
             let file = open(&state.join(format!("logs/{id}.log")))?.context("Missing log")?;
-            Ok(ReadReply::Tail {
-                base64: STANDARD.encode(tail(&file, lines, LOG_LIMIT)?.0),
-            })
+            return Ok(Answer::Tail(tail(&file, lines, LOG_LIMIT)?.0));
         }
         ReadQuery::Watch(q) => watch(state, q),
-    }
+    }?;
+    Ok(Answer::Reply(reply))
 }
 
 #[cfg(test)]

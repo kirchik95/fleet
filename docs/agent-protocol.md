@@ -1,4 +1,4 @@
-# Agent protocol in Fleet 0.6.0
+# Fleet agent protocol
 
 [Русский](agent-protocol.ru.md) · [Set up a worker](worker-agent.md) · [Measurements](performance.md)
 
@@ -39,6 +39,14 @@ The daemon requests compression with `FLEET_READ_RPC=1`, `FLEET_WIRE_ZLIB=1` and
 | 8,192 bytes or more | `l1:<N>\n` followed by exactly N binary bytes. The first four bytes give the original JSON length as a little-endian unsigned integer. The remaining bytes form one LZ4 block. |
 
 The relay sends plain JSON whenever the encoded frame including its header would save no bytes. The daemon reads the entire frame under one deadline and checks both lengths before allocating buffers. The 2 MiB limit includes the wire header or the final newline of the expanded JSON. The `saved_bytes` counter includes header costs and excludes SSH overhead and file transfers.
+
+## Binary log replies after 0.6.0
+
+The development daemon also sets `FLEET_WIRE_TAIL=1` on the SSH command. This requires all three flags above. A 0.6.0 daemon omits the extra flag. A 0.6.0 agent ignores it. Either combination keeps the previous framing.
+
+For a one-off `logs` reply of 2,048–262,144 raw bytes, the relay writes `t1:<seq>:<N>\n` followed by N bytes. The sequence number identifies the request. The block starts with a four-byte little-endian decoded length and contains LZ4-compressed log bytes. The daemon checks the frame limit and the 256 KiB output limit. It restores the local Base64 reply and counts savings against that complete JSON line, including the newline.
+
+Each stream keeps the last eligible raw block and its compressed bytes. The relay rereads the file on every request and compares the bytes before reuse. A same-size edit invalidates reuse. Short replies, `logs -f` updates, `wait` and monitoring snapshots keep their previous formats. [SSH measurements](performance.md#ssh-log-reads-after-060)
 
 ## Launch and recovery
 

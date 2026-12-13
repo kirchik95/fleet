@@ -199,7 +199,7 @@ async fn stream(
     events: &broadcast::Sender<Event>,
 ) -> Result<()> {
     validate_ssh_target(&machine.config.ssh)?;
-    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
+    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -237,7 +237,7 @@ async fn stream(
             // Keep partial headers and bodies alive across concurrent request writes.
             let read = timeout_at(deadline, wire::receive(&mut output));
             tokio::pin!(read);
-            let (line, received) = loop {
+            let frame = loop {
                 tokio::select! {
                     line = &mut read => break line.context("SSH observer timeout")?
                         .context("Agent stream closed. Check fleet agent status on this worker")?,
@@ -247,10 +247,16 @@ async fn stream(
                 }
             };
             tx.send_modify(|s| {
-                s.rx_bytes += received as u64;
-                s.saved_bytes += (line.len() + 1).saturating_sub(received) as u64;
+                s.rx_bytes += frame.bytes as u64;
+                s.saved_bytes += frame.saved as u64;
             });
-            match serde_json::from_slice(&line).context("Invalid agent response")? {
+            let incoming = match frame.payload {
+                wire::Payload::Json(line) => {
+                    serde_json::from_slice(&line).context("Invalid agent response")?
+                }
+                wire::Payload::Tail(reply) => Incoming::Response(reply),
+            };
+            match incoming {
                 Incoming::Hello {
                     rpc: 1,
                     stage: version,

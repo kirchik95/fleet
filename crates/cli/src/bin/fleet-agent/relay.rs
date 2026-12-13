@@ -1,6 +1,7 @@
 //! Serialize snapshots and replies on one SSH stream. No job control is exposed here.
 use crate::reads;
 use anyhow::{Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::monitor::daemon::protocol::{
     MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadReply, RequestFrame, ResponseFrame, wire,
 };
@@ -64,6 +65,9 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
         wire::Compression::Zlib
     };
     let mut rx = input(enabled);
+    let mut tails = (codec == wire::Compression::Adaptive
+        && std::env::var("FLEET_WIRE_TAIL").as_deref() == Ok("1"))
+    .then(wire::TailEncoder::default);
     let mut stream = BufReader::new(socket);
     let mut out = std::io::stdout().lock();
     if enabled {
@@ -90,13 +94,25 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
                     }
                     let state = state.clone();
                     pending.spawn_blocking(move || {
-                        let reply = reads::answer(&state, query).unwrap_or(ReadReply::Unavailable);
-                        ResponseFrame {seq, reply}
+                        (seq, reads::answer(&state, query))
                     });
                 }
             },
             Some(result) = pending.join_next(), if !pending.is_empty() => {
-                respond(&mut out, result?, codec)?;
+                let (seq, answer) = result?;
+                let reply = match answer {
+                    Ok(reads::Answer::Tail(data)) => {
+                        if let Some(encoder) = &mut tails && data.len() >= wire::MIN_BINARY_TAIL {
+                            encoder.send(&mut out, seq, data)?;
+                            out.flush()?;
+                            continue;
+                        }
+                        ReadReply::Tail { base64: STANDARD.encode(data) }
+                    }
+                    Ok(reads::Answer::Reply(reply)) => reply,
+                    Err(_) => ReadReply::Unavailable,
+                };
+                respond(&mut out, ResponseFrame { seq, reply }, codec)?;
             }
             n = reader.read_until(b'\n', &mut frame) => {
                 if n? == 0 { break; }

@@ -2,6 +2,31 @@
 
 [Protocol and reproduction](agent-protocol.md) · [Протокол и повторение замеров](agent-protocol.ru.md)
 
+## SSH log reads after 0.6.0
+
+[Paired SSH results](benchmarks/ssh-log-tails.json) compare 0.6.0 with the [binary log reply](agent-protocol.md#binary-log-replies-after-060) in the development build.
+Each arrow goes from 0.6.0 to the candidate. CPU time covers the worker's `fleet-agent stream 1` process across the entire block. Latencies cover individual CLI calls on the Mac. The stream counters include framing and any monitor updates. They exclude SSH transport overhead.
+
+| Worker | Read pattern | Reads per build | Worker CPU, ms | Median, ms | 95th percentile, ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Linux x86-64 | Unchanged | 1,000 | 1,900 → 340 | 13.009 → 11.389 | 17.505 → 15.604 |
+| macOS arm64 | Unchanged | 1,000 | 1,180 → 290 | 14.830 → 14.272 | 24.466 → 22.693 |
+| Linux x86-64 | Growing | 160 | 240 → 150 | 13.373 → 12.582 | 16.927 → 16.779 |
+| macOS arm64 | Growing | 160 | 100 → 50 | 16.240 → 16.119 | 21.702 → 22.208 |
+| Linux x86-64 | Last eight lines | 240 | 40 → 50 | 8.296 → 8.461 | 12.370 → 11.794 |
+| macOS arm64 | Last eight lines | 240 | 40 → 40 | 11.467 → 11.632 | 17.179 → 17.040 |
+
+The client warmed each connection, alternated which build ran first and checked every reply against the expected bytes. The first block requested the same 1,024 lines (102,200 bytes). The next block appended one line before each pair and requested up to 1,300 lines. The final block requested eight lines from the original file. Each worker used isolated homes. Both mixed-version combinations also passed eight reads per worker. Stopping the test agent restored direct SSH. Restarting it during a job preserved the output and exit code.
+
+For unchanged logs, incoming stream bytes fell about 21.7% on both workers. The Mac's 95th percentile rose by 0.506 ms for growing logs. Very short reads kept the same format and showed no consistent speedup. These are measurements from one run per worker. CPU samples have 10 ms resolution.
+
+Клиент на Mac чередовал порядок запросов к двум сборкам. Он сверял каждый ответ с ожидаемыми байтами.
+За 1000 чтений одного журнала процессорное время агента снизилось на 82% в Linux и на 75% в macOS.
+Объём входящих данных сократился примерно на 22% на обеих машинах.
+При росте журнала агент тратил на 38% меньше процессорного времени в Linux и на 50% меньше в macOS.
+Для растущего журнала на Mac 95-й процентиль задержки вырос с 21,702 до 22,208 мс.
+Короткие запросы не показали устойчивого ускорения. Результаты относятся к этому набору данных и этим двум машинам.
+
 ## SSH log reads and sync after 0.5.0
 
 Клиент на Mac по очереди проверял две версии на одном компьютере с Linux и на одном Mac mini.
