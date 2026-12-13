@@ -12,6 +12,8 @@ fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
 fleet run ---------- SSH ---> stage 1 or sh -s ---> runner.sh ---> supervise / artifacts
 ```
 
+The development build also supports [first installation in Fleet Next Live](monitoring.md#add-a-worker-and-install-the-agent). It uses two optional checks in `fleet agent install`. Pass `--if-missing-at SSH_TARGET` with the exact catalog name and the `ssh` value from `fleet agent status HOST --json` to prevent replacement or installation at a changed target. Pass `--sha256 DIGEST` from the trusted manifest to check the local file before transfer. Omit `--if-missing-at` for an intentional upgrade.
+
 ## Install a matching binary
 
 Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.

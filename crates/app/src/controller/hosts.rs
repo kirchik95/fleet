@@ -9,6 +9,7 @@ use gpui_kit::Context;
 pub(crate) struct HostEditor {
     pub(crate) configs: Vec<HostConfig>,
     pub(crate) saving: bool,
+    pub(crate) setup_agent: bool,
     pub(super) generation: u64,
     pub(crate) aliases: Vec<String>,
     pub(crate) tab: HostsTab,
@@ -17,6 +18,12 @@ pub(crate) struct HostEditor {
     pub(super) probe_generation: u64,
     pub(crate) probe_result: Option<Result<HostProbeInfo, String>>,
     pub(crate) error: Option<String>,
+}
+
+impl HostEditor {
+    pub(crate) fn needs_setup_probe(&self) -> bool {
+        self.setup_agent && !matches!(self.probe_result, Some(Ok(_)))
+    }
 }
 
 enum ConfigEdit {
@@ -28,6 +35,7 @@ impl FleetController {
     pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         self.agent.dismiss();
         self.editor.tab = tab;
+        self.editor.setup_agent = false;
         self.editor.confirm_delete = None;
         self.editor.probing = false;
         self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
@@ -49,6 +57,7 @@ impl FleetController {
             self.agent.dismiss();
             self.clear_host_probe(cx);
             self.editor.tab = tab;
+            self.editor.setup_agent = false;
             self.editor.confirm_delete = None;
             self.editor.error = None;
             if matches!(tab, HostsTab::List | HostsTab::Monitoring) {
@@ -159,7 +168,12 @@ impl FleetController {
     }
 
     pub fn add_host(&mut self, config: HostConfig, cx: &mut Context<Self>) {
-        if self.editor.tab == HostsTab::Add && !self.editor.probing {
+        if self.editor.tab != HostsTab::Add || self.editor.probing || self.editor.saving {
+            return;
+        }
+        if self.editor.needs_setup_probe() {
+            self.probe_candidate_host(config.ssh, cx);
+        } else if !self.editor.setup_agent || !self.agent.busy {
             self.edit_host_config(ConfigEdit::Add(Box::new(config)), cx);
         }
     }
@@ -184,6 +198,7 @@ impl FleetController {
             return;
         }
         self.editor.saving = true;
+        let setup_agent = self.editor.setup_agent && !self.client.is_demo();
         self.editor.generation = self.editor.generation.wrapping_add(1);
         let generation = self.editor.generation;
         cx.notify();
@@ -213,10 +228,20 @@ impl FleetController {
                     Ok((configs, aliases, name, added)) => {
                         ctrl.editor.configs = configs;
                         ctrl.editor.aliases = aliases;
-                        if added && editing {
-                            ctrl.close_modal(cx);
+                        if added && editing && ctrl.editor.tab == HostsTab::Add {
                             ctrl.reset_log();
                             ctrl.selected_host = name.clone();
+                            if setup_agent && !ctrl.agent.busy {
+                                // Keep the new machine visible even in a long catalog.
+                                ctrl.editor.configs.sort_by_key(|h| h.name != name);
+                                ctrl.editor.setup_agent = false;
+                                ctrl.editor.tab = HostsTab::Monitoring;
+                                ctrl.clear_host_probe(cx);
+                                ctrl.check_daemon(cx);
+                                ctrl.agent_intent(&name, super::AgentIntent::Setup, cx);
+                            } else {
+                                ctrl.close_modal(cx);
+                            }
                         } else if !added {
                             ctrl.hosts.retain(|h| !h.name.eq_ignore_ascii_case(&name));
                             ctrl.history

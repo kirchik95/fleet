@@ -65,6 +65,13 @@ The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DI
      ./Packaging/build-app.sh --live
    ```
 
+   On Apple Silicon the source build bundles the native `fleet-agent` next to `FleetLive` if present. For a live package with both offline installers, prepare `macos-arm64/fleet-agent` and `linux-x86_64/fleet-agent` from the same revision in `dist/agents`. Verify their origin and versions on the matching workers first. Supply a trusted `dist/agents/SHA256SUMS` with both relative paths. Export the directory explicitly before packaging and testing. An older archive in `dist/agents` is never selected automatically.
+
+   ```sh
+   export FLEET_AGENT_DIR="$PWD/dist/agents"
+   ./Packaging/build-app.sh --live
+   ```
+
 2. Verify the live package and exercise installation in a temporary home. These commands leave the installed app and CLI alone.
 
    ```sh
@@ -93,7 +100,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all eight PNG files per language. Check both appearances of the dashboard and monitoring panel, the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all twelve PNG files per language. Check both appearances of the dashboard, monitoring panel, add-worker form and agent confirmation. Check the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

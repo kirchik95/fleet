@@ -8,6 +8,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub(super) fn render_add_host_tab<V: 'static>(
+    controller: &Entity<FleetController>,
     form: &AddHostFormState,
     ctrl: &FleetController,
     theme: &FleetTheme,
@@ -27,11 +28,12 @@ pub(super) fn render_add_host_tab<V: 'static>(
     let on_toggle_primary = cb.on_toggle_primary;
 
     let current_ssh = form.ssh_input.read(cx).value().trim().to_string();
+    let owner = controller.clone();
 
     div()
         .flex()
         .flex_col()
-        .gap(px(13.0))
+        .gap(px(9.0))
         .when(!ssh_aliases.is_empty(), |el| {
             el.child(
                 div()
@@ -228,6 +230,23 @@ pub(super) fn render_add_host_tab<V: 'static>(
                             )),
                     ),
             ),
+        })
+        .when(!ctrl.client.is_demo() || ctrl.editor.setup_agent, |el| {
+            el.child(render_toggle_row(
+                "host-setup-agent",
+                L10n::pick(lang, "Настроить агент после добавления", "Set up the agent after adding this worker"),
+                L10n::pick(lang,
+                    "Fleet проверит машину по SSH и запросит подтверждение перед установкой.",
+                    "Fleet checks the worker over SSH and asks before installing anything."),
+                ctrl.editor.setup_agent,
+                theme,
+                move |_, _, cx| owner.update(cx, |c, cx| {
+                    if !c.editor.saving {
+                        c.editor.setup_agent = !c.editor.setup_agent;
+                        cx.notify();
+                    }
+                }),
+            ))
         })
         // Row 2: Name + Short name + Slots stepper
         .child(

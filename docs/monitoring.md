@@ -12,6 +12,20 @@ Fleet can read worker status over a new SSH command on every refresh or share a 
 
 Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. The installer does not register a login service. Start it again after restarting your computer. Use `fleet daemon serve` for foreground operation and startup diagnostics.
 
+## Add a worker and install the agent
+
+The development build of Fleet Next Live can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For Fleet 0.6.0 use the [CLI installer](worker-agent.md).
+
+1. Open **Settings → Add Machine**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
+2. Click **Check SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
+3. Check the SSH target, platform and version in **Monitoring**. Click **Install** to transfer the agent. **Cancel** keeps the worker in the catalog.
+
+For an existing worker, open **Settings → Monitoring → Manage** and choose **Install**. Fleet leaves an existing installation in place. If the bundle lacks a matching agent, use direct SSH or the [CLI installer](worker-agent.md). To share a connection after installation, choose **Start** and enable **Background monitoring** on the Mac.
+
+| [Add a worker · dark](screenshots/add-worker-dark.png) | [Confirm an installation · dark](screenshots/install-agent-dark.png) |
+| --- | --- |
+| [![Add a worker](screenshots/add-worker.png)](screenshots/add-worker.png) | [![Confirm the SSH target and agent](screenshots/install-agent.png)](screenshots/install-agent.png) |
+
 ## Manage a worker agent
 
 Fleet 0.6.0 adds agent controls to the Mac app. The [CLI controls](worker-agent.md) remain available.

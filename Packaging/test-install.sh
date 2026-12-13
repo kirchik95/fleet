@@ -18,6 +18,18 @@ echo "Local instructions" > "$skill/SKILL.md"
 ./install.sh --from-dist --app --skill
 cmp "$cli" dist/compat/fleet
 cmp "$cli" "$app/Contents/Resources/cli/fleet"
+agents="$app/Contents/Resources/cli/agents"
+if [ -n "${FLEET_AGENT_DIR:-}" ]; then
+  test -f "$agents/SHA256SUMS"
+fi
+if [ -d "$agents" ]; then
+  (cd "$agents" && shasum -a 256 -c SHA256SUMS)
+  if [ -n "${FLEET_AGENT_DIR:-}" ]; then
+    for platform in macos-arm64 linux-x86_64; do
+      cmp "$FLEET_AGENT_DIR/$platform/fleet-agent" "$agents/$platform/fleet-agent"
+    done
+  fi
+fi
 [ -f "$config" ]
 "$cli" hosts --json >/dev/null
 [ "$(readlink "$brew")" = "$(readlink "$cli")" ]

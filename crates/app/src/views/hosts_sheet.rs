@@ -37,6 +37,7 @@ pub fn render_hosts_sheet<V: 'static>(
     let lang = ctrl.language;
     let tab = ctrl.editor.tab;
     let saving = ctrl.editor.saving;
+    let disabled = saving || ctrl.editor.probing || (ctrl.editor.setup_agent && ctrl.agent.busy);
     let configs = &ctrl.editor.configs;
     let notifications = tab == HostsTab::Notifications;
     let monitoring = tab == HostsTab::Monitoring;
@@ -162,7 +163,11 @@ pub fn render_hosts_sheet<V: 'static>(
                 // Scrollable body
                 .child(
                     div()
-                        .id("hosts-modal-body")
+                        .id(if monitoring {
+                            "hosts-monitoring-body"
+                        } else {
+                            "hosts-modal-body"
+                        })
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
@@ -191,7 +196,8 @@ pub fn render_hosts_sheet<V: 'static>(
                                 render_hosts_list_tab(controller, ctrl, theme).into_any_element()
                             }
                             HostsTab::Add => {
-                                render_add_host_tab(form, ctrl, theme, cx, cb).into_any_element()
+                                render_add_host_tab(controller, form, ctrl, theme, cx, cb)
+                                    .into_any_element()
                             }
                             HostsTab::Monitoring => {
                                 monitoring::render(controller, ctrl, theme).into_any_element()
@@ -301,12 +307,12 @@ pub fn render_hosts_sheet<V: 'static>(
                                             .px(px(16.0))
                                             .py(px(7.0))
                                             .rounded(px(7.0))
-                                            .bg(if saving {
+                                            .bg(if disabled {
                                                 theme.track_subtle
                                             } else {
                                                 theme.cta_bg
                                             })
-                                            .when(!saving, |el| {
+                                            .when(!disabled, |el| {
                                                 el.cursor_pointer().on_click(cx.listener(
                                                     move |this, _, window, cx| {
                                                         on_submit(this, window, cx);
@@ -318,13 +324,23 @@ pub fn render_hosts_sheet<V: 'static>(
                                             .gap(px(6.0))
                                             .text_size(px(12.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if saving {
+                                            .text_color(if disabled {
                                                 theme.text_muted
                                             } else {
                                                 theme.cta_fg
                                             })
                                             .child(if saving {
                                                 L10n::pick(lang, "Сохранение…", "Saving…")
+                                            } else if ctrl.editor.probing {
+                                                L10n::pick(lang, "Проверка…", "Checking…")
+                                            } else if ctrl.editor.needs_setup_probe() {
+                                                L10n::pick(lang, "Проверить SSH", "Check SSH")
+                                            } else if ctrl.editor.setup_agent {
+                                                L10n::pick(
+                                                    lang,
+                                                    "Добавить и настроить",
+                                                    "Add and set up",
+                                                )
                                             } else {
                                                 L10n::pick(lang, "Добавить машину", "Add Machine")
                                             })

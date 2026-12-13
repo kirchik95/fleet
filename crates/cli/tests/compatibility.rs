@@ -142,13 +142,29 @@ impl Drop for Pool {
 
 #[test]
 fn dashboard_controls_only_the_selected_agent() {
-    use fleet_core::{FleetClient, cli::AgentAction, monitor::Monitor};
+    use fleet_core::{
+        FleetClient, HostConfig, add_host_config_to, cli::AgentAction, monitor::Monitor,
+    };
+    use sha2::{Digest, Sha256};
     let p = Pool::new();
     let root = p.root();
+    p.catalog(json!([{"name":"w2","ssh":"w2","custom":"keep"}]));
+    // The form probes before persisting a worker. That probe invokes SSH directly.
+    executable(
+        &root.join("ssh"),
+        &include_str!("fixtures/ssh.sh").replace(
+            "#!/bin/sh",
+            "#!/bin/sh\nexport FLEET_FAKE_ROOT=\"$(dirname \"$0\")/workers\"",
+        ),
+    );
+    let cli = root.join("Test App/Resources/cli");
+    let agents = cli.join("agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::copy(CLI, cli.join("fleet")).unwrap();
     let client = FleetClient::configured(
         Monitor::read_only(root.join("hosts.json"), root.join("ssh"), None),
-        CLI.into(),
-        std::env::var("PATH").unwrap(),
+        cli.join("fleet"),
+        format!("{}/bin:{}", root.display(), std::env::var("PATH").unwrap()),
         [
             ("HOME", root.to_owned()),
             ("FLEET_CONFIG", root.join("hosts.json")),
@@ -165,6 +181,23 @@ fn dashboard_controls_only_the_selected_agent() {
         .build()
         .unwrap();
     runtime.block_on(async {
+        assert!(client.probe_new_host("missing").await.is_err());
+        let probe = client.probe_new_host("w1").await.unwrap();
+        let hosts = add_host_config_to(
+            client.catalog(),
+            HostConfig {
+                name: "w1".into(),
+                ssh: "w1".into(),
+                os: probe.os,
+                arch: probe.arch,
+                max_jobs: probe.suggested_max_jobs,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].extra["custom"], "keep");
+        assert!(!p.worker().join(".local/share/fleet/agent").exists());
         assert!(
             FleetClient::discover()
                 .agent("w1", AgentAction::Stop)
@@ -172,15 +205,59 @@ fn dashboard_controls_only_the_selected_agent() {
                 .is_err()
         );
         assert!(client.agent("--json", AgentAction::Status).await.is_err());
-        assert!(
-            !client
-                .agent("w1", AgentAction::Status)
-                .await
-                .unwrap()
-                .installed
-        );
+        let uname = root.join("bin/uname");
+        executable(&uname, "#!/bin/sh\necho 'Linux aarch64'\n");
+        let unsupported = client.agent("w1", AgentAction::Status).await.unwrap();
+        assert!(unsupported.installer.is_none() && !unsupported.installed);
+        executable(&uname, "#!/bin/sh\necho 'Linux x86_64'\n");
+        let missing = client.agent("w1", AgentAction::Status).await.unwrap();
+        assert!(missing.installer.is_none() && !missing.installed);
         assert!(!p.state().exists());
-        p.install();
+        let original = fs::read(AGENT).unwrap();
+        let digest: String = Sha256::digest(&original)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        for platform in ["linux-x86_64", "macos-arm64"] {
+            fs::create_dir_all(agents.join(platform)).unwrap();
+            fs::write(agents.join(platform).join("fleet-agent"), &original).unwrap();
+        }
+        fs::write(
+            agents.join("SHA256SUMS"),
+            format!("{digest}  linux-x86_64/fleet-agent\n{digest}  macos-arm64/fleet-agent\n"),
+        )
+        .unwrap();
+        executable(&uname, "#!/bin/sh\necho 'Darwin arm64'\n");
+        let mac = client
+            .agent("w1", AgentAction::Status)
+            .await
+            .unwrap()
+            .installer
+            .unwrap();
+        assert_eq!(mac.platform(), "macos-arm64");
+        executable(&uname, "#!/bin/sh\necho 'Linux x86_64'\n");
+        let plan = client
+            .agent("w1", AgentAction::Status)
+            .await
+            .unwrap()
+            .installer
+            .unwrap();
+        assert_eq!(plan.platform(), "linux-x86_64");
+        assert_eq!(plan.target(), "w1");
+        fs::remove_file(uname).unwrap();
+        let install = AgentAction::Install(plan);
+        assert!(client.agent("w2", install.clone()).await.is_err());
+        p.catalog(json!([{"name":"w1","ssh":"w2"}]));
+        assert!(client.agent("w1", install.clone()).await.is_err());
+        p.catalog(json!([{"name":"w1","ssh":"w1"}]));
+        let binary = agents.join("linux-x86_64/fleet-agent");
+        fs::write(&binary, b"wrong bytes").unwrap();
+        assert!(client.agent("w1", install.clone()).await.is_err());
+        assert!(!p.worker().join(".local/share/fleet/agent").exists());
+        fs::write(&binary, original).unwrap();
+        let saved = client.agent("w1", install.clone()).await.unwrap();
+        assert!(saved.installed && !saved.enabled && !saved.running && saved.installer.is_none());
+        assert!(client.agent("w1", install).await.is_err());
         let idle = client.agent("w1", AgentAction::Status).await.unwrap();
         assert!(idle.installed && !idle.running && !idle.enabled);
         let live = client.agent("w1", AgentAction::Start).await.unwrap();

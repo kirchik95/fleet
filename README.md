@@ -85,6 +85,8 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 ## Rust worker agents
 
+The development build can [install the agent from the Mac app](docs/monitoring.md#add-a-worker-and-install-the-agent). It also reduces [worker CPU time on repeated log reads](docs/performance.md#ssh-log-reads-after-060). For the published 0.6.0 build, use the CLI instructions below.
+
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 
 Use a [prebuilt agent](docs/worker-agent.md#install-a-matching-binary) from the release or build the agent on a machine with the worker's OS and CPU architecture. Use a matching binary from the same Fleet version. Replace `builder` with a name from `fleet hosts`. [Build for a different platform](docs/worker-agent.md)

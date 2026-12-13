@@ -2,6 +2,7 @@
 use crate::assets::FleetAssets;
 use crate::controller::{ActiveModal, FleetController, HostsTab};
 use crate::views::{MainWindowView, MenuBarPopoverView};
+use fleet_core::cli::{AgentAction, AgentInstall, AgentStatus};
 use fleet_core::monitor::daemon::{Status, WorkerStatus};
 use fleet_core::{FleetClient, Language, ThemePreference};
 use gpui_kit::*;
@@ -26,6 +27,26 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                     ("main-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-light", ThemePreference::Light, ActiveModal::None),
                     ("run-task", ThemePreference::Dark, ActiveModal::RunTask),
+                    (
+                        "add-worker",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "add-worker-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "install-agent",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "install-agent-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
                     (
                         "monitoring",
                         ThemePreference::Dark,
@@ -64,7 +85,25 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
-                        if file.starts_with("monitoring") {
+                        if file.starts_with("add-worker") {
+                            ctrl.editor.tab = HostsTab::Add;
+                            ctrl.editor.setup_agent = true;
+                        } else if file.starts_with("install-agent") {
+                            ctrl.editor.tab = HostsTab::Monitoring;
+                            ctrl.daemon.known = true;
+                            let mut status = AgentStatus {
+                                host: ctrl.selected_host.clone(),
+                                ssh: Some("build@forge".into()),
+                                platform: Some("linux-x86_64".into()),
+                                ..Default::default()
+                            };
+                            let manifest = format!("{}  linux-x86_64/fleet-agent", "0".repeat(64));
+                            let plan = AgentInstall::from_manifest(&status, &manifest).unwrap();
+                            status.installer = Some(plan.clone());
+                            ctrl.agent.pending = Some(AgentAction::Install(plan));
+                            ctrl.agent.host = Some(status.host.clone());
+                            ctrl.agent.status = Some(status);
+                        } else if file.starts_with("monitoring") {
                             ctrl.editor.tab = HostsTab::Monitoring;
                             ctrl.daemon.known = true;
                             ctrl.agent.host = Some(ctrl.selected_host.clone());
@@ -77,6 +116,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                 subscribers: Some(2),
                                 installed_version: Some(env!("CARGO_PKG_VERSION").into()),
                                 version: Some(env!("CARGO_PKG_VERSION").into()),
+                                ..Default::default()
                             });
                             ctrl.daemon.status = Some(Status {
                                 pid: 1,
@@ -165,6 +205,11 @@ fn capture(
         if file == "run-task" {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_example(window, cx))
+            })?;
+        }
+        if file.starts_with("add-worker") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_worker_example(window, cx))
             })?;
         }
         handle

@@ -35,6 +35,12 @@ pub struct MainWindowView {
 
 impl MainWindowView {
     #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_worker_example(&mut self, window: &mut Window, cx: &mut App) {
+        self.add_host_form
+            .select_ssh_alias("build@atlas", window, cx);
+    }
+
+    #[cfg(feature = "screenshots")]
     pub(crate) fn fill_example(&self, window: &mut Window, cx: &mut App) {
         let form = &self.run_form;
         for (input, value) in [

@@ -141,9 +141,10 @@ fn bytes(n: u64) -> String {
     }
 }
 
-fn action_label(lang: Language, action: AgentAction) -> &'static str {
+fn action_label(lang: Language, action: &AgentAction) -> &'static str {
     match action {
         AgentAction::Status => L10n::pick(lang, "Проверить", "Check"),
+        AgentAction::Install(_) => L10n::pick(lang, "Установить", "Install"),
         AgentAction::Start => L10n::pick(lang, "Запустить", "Start"),
         AgentAction::Stop => L10n::pick(lang, "Остановить", "Stop"),
         AgentAction::Restart => L10n::pick(lang, "Перезапустить", "Restart"),
@@ -194,7 +195,7 @@ impl WorkerRow<'_> {
                         })
                     })
                     .on_click(move |_, _, cx| {
-                        owner.update(cx, |c, cx| c.agent_intent(&name, intent, cx))
+                        owner.update(cx, |c, cx| c.agent_intent(&name, intent.clone(), cx))
                     })
             })
     }
@@ -337,8 +338,24 @@ impl WorkerRow<'_> {
                 "Waiting for worker…",
             ));
         }
-        if let Some(action) = agent.pending {
+        if let Some(action) = &agent.pending {
             let message = match action {
+                AgentAction::Install(plan) => {
+                    let version = env!("CARGO_PKG_VERSION");
+                    let target = plan.target();
+                    let platform = plan.platform();
+                    area = area.child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_color(self.theme.text)
+                            .child(format!("{target}  ·  {platform}  ·  v{version}")),
+                    );
+                    L10n::pick(
+                        lang,
+                        "Fleet установит агент по SSH. Мониторинг можно включить отдельно.",
+                        "Fleet will install the agent over SSH. You can start monitoring separately.",
+                    )
+                }
                 AgentAction::Stop => L10n::pick(
                     lang,
                     "Мониторинг отключится для всех клиентов этой учётной записи. Задачи продолжат работу.",
@@ -373,7 +390,7 @@ impl WorkerRow<'_> {
         }
         let mut buttons = div().flex().items_center().gap(px(6.)).child(self.button(
             "agent-refresh",
-            action_label(lang, AgentAction::Status),
+            action_label(lang, &AgentAction::Status),
             AgentIntent::Inspect,
         ));
         if let Some(error) = &agent.error {
@@ -381,13 +398,35 @@ impl WorkerRow<'_> {
         }
         if let Some(status) = &agent.status {
             if !status.installed {
-                return area
-                    .child(L10n::pick(
+                let message = if let Some(plan) = &status.installer {
+                    let action = AgentAction::Install(plan.clone());
+                    buttons = buttons.child(self.button(
+                        "agent-install",
+                        action_label(lang, &action),
+                        AgentIntent::Request(action),
+                    ));
+                    L10n::pick(
                         lang,
-                        "Агент не установлен. Для установки используйте fleet agent install.",
-                        "No agent installed. Use fleet agent install to install it.",
-                    ))
-                    .child(buttons);
+                        "Агент не установлен. Машина уже может выполнять задачи по SSH.",
+                        "No agent installed. This worker can already run jobs over SSH.",
+                    )
+                } else if matches!(
+                    status.platform.as_deref(),
+                    Some("linux-x86_64" | "macos-arm64")
+                ) {
+                    L10n::pick(
+                        lang,
+                        "В этой сборке нет нужного агента. Установите полную сборку Fleet или используйте SSH.",
+                        "This build lacks the required agent. Install the full Fleet package or use SSH.",
+                    )
+                } else {
+                    L10n::pick(
+                        lang,
+                        "Fleet устанавливает агент на Linux x86_64 и Mac с Apple Silicon. Для этой машины доступен SSH.",
+                        "Agent installation supports Linux x86_64 and Apple Silicon Macs. SSH is still available.",
+                    )
+                };
+                return area.child(message).child(buttons);
             }
             let state = if status.running {
                 L10n::pick(lang, "Работает", "Running")
@@ -426,13 +465,13 @@ impl WorkerRow<'_> {
             };
             buttons = buttons.child(self.button(
                 "agent-start",
-                action_label(lang, operation),
+                action_label(lang, &operation),
                 AgentIntent::Request(operation),
             ));
             if status.enabled || status.running {
                 buttons = buttons.child(self.button(
                     "agent-stop",
-                    action_label(lang, AgentAction::Stop),
+                    action_label(lang, &AgentAction::Stop),
                     AgentIntent::Request(AgentAction::Stop),
                 ));
             }

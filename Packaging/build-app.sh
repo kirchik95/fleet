@@ -56,6 +56,32 @@ if [ "$EXECUTABLE" = FleetLive ]; then
   plutil -replace CFBundleName -string "$NAME" "$PLIST"
   plutil -replace CFBundleExecutable -string "$EXECUTABLE" "$PLIST"
   plutil -replace CFBundleIdentifier -string io.github.kirchik95.fleet.next.live "$PLIST"
+  # Include offline installers in the signed app. A local source build can
+  # supply only the native agent. Release builds supply the verified pair.
+  agents="$RES/cli/agents"
+  # Never take an old release from dist/agents implicitly.
+  source_agents="${FLEET_AGENT_DIR:-}"
+  if [ -n "$source_agents" ]; then
+    for platform in macos-arm64 linux-x86_64; do
+      mkdir -p "$agents/$platform"
+      install -m 755 "$source_agents/$platform/fleet-agent" "$agents/$platform/fleet-agent"
+    done
+    (cd "$agents" && shasum -a 256 macos-arm64/fleet-agent linux-x86_64/fleet-agent > SHA256SUMS)
+    for platform in macos-arm64 linux-x86_64; do
+      entry="$(grep -F "  $platform/fleet-agent" "$agents/SHA256SUMS")"
+      grep -Fxq "$entry" "$source_agents/SHA256SUMS" || { echo "Invalid agent digest for $platform" >&2; exit 1; }
+    done
+  elif [ "$(uname -m)" = arm64 ] && [ -x "$(dirname "$BINARY")/fleet-agent" ]; then
+    mkdir -p "$agents/macos-arm64"
+    install -m 755 "$(dirname "$BINARY")/fleet-agent" "$agents/macos-arm64/fleet-agent"
+    (cd "$agents" && shasum -a 256 macos-arm64/fleet-agent > SHA256SUMS)
+  fi
+  if [ -d "$agents" ] && [ "$(uname -m)" = arm64 ]; then
+    expected="$(awk -F '"' '/^version = "/ {print $2; exit}' Cargo.toml)"
+    [ "$("$agents/macos-arm64/fleet-agent" --version)" = "fleet-agent $expected" ] || {
+      echo "Bundled agent does not match Fleet $expected" >&2; exit 1
+    }
+  fi
 fi
 chmod +x "$CLI" "$MAC" "$BUNDLED"
 plutil -lint "$PLIST"
