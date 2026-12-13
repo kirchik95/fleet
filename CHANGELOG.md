@@ -2,6 +2,17 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · 2026-12-14
+
+### Oh My Pi attribution and updated agent instructions
+
+- Fleet identifies Oh My Pi even when it also sets `CLAUDECODE`. The macOS menu shows which agent launched the job.
+- The `remote-hosts` skill tells agents to read `LOCAL.md` before their first Fleet command, including `--dry-run`.
+- Examples show how to select a worker with multiple requirements, isolate parallel jobs and collect results from `$FLEET_OUT`.
+- If you edited `SKILL.md` and already have a `LOCAL.md`, `fleet skill status` explains how to merge your rules. Fleet preserves both files.
+
+[Compare with v0.10.1](https://github.com/kirchik95/fleet/compare/v0.10.1...v0.10.2)
+
 ## [v0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · 2026-12-13
 
 ### Shared agent instructions and local rules

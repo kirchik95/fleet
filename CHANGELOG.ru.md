@@ -2,6 +2,17 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · 2026-12-14
+
+### Запуск задач из Oh My Pi и обновление навыка
+
+- Fleet распознаёт Oh My Pi, даже если агент задаёт переменную `CLAUDECODE`. В меню macOS теперь видно, кто запустил задачу.
+- Навык `remote-hosts` предписывает агенту прочитать `LOCAL.md` до первой команды Fleet. Это правило действует и для `--dry-run`.
+- В примерах показано, как выбрать машину по нескольким требованиям, запустить изолированные задачи и забрать результаты из `$FLEET_OUT`.
+- Если вы изменили `SKILL.md` и уже создали `LOCAL.md`, команда `fleet skill status` подскажет, как объединить правила. Fleet сохраняет оба файла.
+
+[Сравнить с v0.10.1](https://github.com/kirchik95/fleet/compare/v0.10.1...v0.10.2)
+
 ## [v0.10.1](https://github.com/kirchik95/fleet/releases/tag/v0.10.1) · 2026-12-13
 
 ### Общие инструкции и личные правила для ИИ-агентов
