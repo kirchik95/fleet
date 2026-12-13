@@ -5,7 +5,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const defaults = new Map($$('[data-en]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
-const version = '0.8.0';
+const version = '0.9.0';
 let english = url.searchParams.get('lang') === 'en';
 let view = 'main';
 let light = true;
@@ -42,10 +42,9 @@ function updateGallery() {
                   'Check traffic and agent status. Start, stop or restart the agent from this panel.'),
   }[view];
   pressed('view', view);
-  $('screen').src = 'screens/' + document.documentElement.lang + '/' + frame + '.png';
-  const caption = t('Предпросмотр нового интерфейса. ', 'New interface preview. ') + text;
-  $('screen').alt = caption;
-  $('caption').textContent = caption;
+  $('screen').src = 'screens/' + document.documentElement.lang + '/' + frame + '.png?v=' + version;
+  $('screen').alt = text;
+  $('caption').textContent = text;
   $('appearance').setAttribute('aria-label', dark ? t('Светлая тема','Light theme') : t('Тёмная тема','Dark theme'));
   $('appearance').querySelector('use').setAttribute('href', dark ? '#sun' : '#moon');
   $('fullscreen').setAttribute('aria-label', t('Увеличить снимок', 'Enlarge screenshot'));

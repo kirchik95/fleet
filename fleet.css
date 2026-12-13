@@ -192,7 +192,7 @@ dialog::backdrop { background: #080b10e8 }
 body:has(dialog[open]) { overflow: hidden }
 .dismiss { margin: 0 0 .55rem auto; background-color: #fff; color: var(--ink) }
 #zoom-port { overflow: auto; max-width: 96vw; max-height: calc(94dvh - 56px); border-radius: 7px }
-#zoom-image { width: min(95vw, 130dvh); min-width: 990px; display: block; height: auto }
+#zoom-image { width: min(95vw, 130dvh, 1740px); min-width: 1160px; display: block; height: auto }
 .how { padding-bottom: clamp(56px, 6vw, 100px); scroll-margin-top: 40px }
 .how h2 { font-size: clamp(2rem, 3.35vw, 3.3rem); line-height: 1.1; letter-spacing: -.04em }
 .how ol { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.35vw; padding: 0; margin: 2.7rem 0 0; list-style: none }
