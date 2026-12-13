@@ -1,4 +1,4 @@
-//! Same offline data and clock as the Python simulator. No process or network access.
+//! Same offline data and clock as the original simulator. No process or network access.
 use super::timestamp;
 use crate::HostConfig;
 use anyhow::{Result, bail, ensure};

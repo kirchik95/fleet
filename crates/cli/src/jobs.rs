@@ -99,7 +99,7 @@ pub fn record(c: &Client<'_>, host: &HostConfig, meta: &Value) -> Result<()> {
         .mode(0o600)
         .open(path)?;
     file.lock()?;
-    // Keep each append in a single write. Older Python clients also append here.
+    // Keep each append in a single write. Older clients also append here.
     let row = json!({"id":meta["id"],"host":host.name,"ssh":host.ssh,
         "caller":c.caller(),"project":meta["project"],"label":meta["label"],"bg":meta["bg"],
         "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?});
@@ -131,7 +131,7 @@ fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
     Ok(rows)
 }
 
-// Python does not store the catalog path or the SSH alias. Never apply this
+// The legacy index does not store the catalog path or the SSH alias. Never apply this
 // exception to a native record whose worker has since been replaced.
 fn legacy_entry(c: &Client<'_>, entry: &Value) -> bool {
     c.mode == crate::Mode::Fleet && entry.get("config").is_none() && entry.get("ssh").is_none()

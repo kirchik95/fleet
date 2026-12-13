@@ -855,7 +855,7 @@ Host gpu-box
     }
 
     #[test]
-    fn generated_hosts_json_is_accepted_by_fleet_cli() {
+    fn generated_host_round_trips_through_the_worker_catalog() {
         let path = temp_config_path("cli-compat");
         add_host_config_to(
             &path,
@@ -872,23 +872,10 @@ Host gpu-box
         )
         .expect("write hosts.json");
 
-        let cli = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cli/reference.py");
-        let out = std::process::Command::new("python3")
-            .arg(&cli)
-            .args(["hosts", "--json"])
-            .env("FLEET_CONFIG", &path)
-            .output()
-            .expect("run Python reference hosts --json");
-        assert!(
-            out.status.success(),
-            "fleet hosts failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let parsed: serde_json::Value =
-            serde_json::from_slice(&out.stdout).expect("parse fleet hosts json");
-        assert_eq!(parsed["ok"], true);
-        assert_eq!(parsed["hosts"][0]["name"], "gpu-box");
-        assert_eq!(parsed["hosts"][0]["short_name"], "GPU");
+        let hosts = load_host_configs_from(&path).unwrap();
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].name, "gpu-box");
+        assert_eq!(hosts[0].short_name, "GPU");
 
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }

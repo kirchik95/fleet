@@ -17,7 +17,7 @@ The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent s
 
 ## Quick start
 
-1. **Install the CLI.** Use stable Rust on the client. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell and Python 3. Install rsync on both ends for file transfers.
+1. **Install the CLI.** Use stable Rust on the client. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
 
    ```sh
    git clone https://github.com/kirchik95/fleet.git
@@ -81,9 +81,20 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 [Job profiles, sync rules and recovery](docs/operations.md) · [Agent skill](skill/SKILL.md)
 
-## Background monitoring in 0.3.0
+## Rust worker agents in 0.4.0
 
-Enable **Settings → Monitoring → Background monitoring** or run `fleet daemon start`. The optional local daemon shares one SSH observation stream per worker across the CLI and the app. Job changes trigger a refresh. The settings panel shows how old each reading is.
+Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
+
+Build the agent on a machine with the worker's OS and CPU architecture. Use a matching binary from the same Fleet version. Replace `builder` with a name from `fleet hosts`. [Build for a different platform](docs/worker-agent.md)
+
+```sh
+cargo build --locked --release --bin fleet-agent
+fleet agent install builder --binary ./target/release/fleet-agent
+fleet agent start builder
+fleet agent status builder --json
+```
+
+On the client, enable **Settings → Monitoring → Background monitoring** or run `fleet daemon start`. The app and CLI use the same local daemon.
 
 ```text
 fleet status / fleet top / Fleet Next Live
@@ -94,7 +105,8 @@ fleet status / fleet top / Fleet Next Live
              /        \
           SSH          SSH
           /              \
-   Linux observer    macOS observer
+   fleet-agent       fleet-agent
+     Linux              macOS
 ```
 
 ```sh
@@ -104,7 +116,7 @@ fleet status --direct        # Get a new reading over SSH
 fleet daemon stop            # Leave running jobs alone
 ```
 
-If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling and cleanup checks always use fresh probes. No service installation is required on workers. Start the daemon again after a reboot. [How monitoring works](docs/monitoring.md)
+If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling and cleanup checks always use fresh probes. After a client reboot, restart the local daemon. After a worker reboot, the next stream starts an enabled agent. Use `fleet agent stop builder` to disable it. [How monitoring works](docs/monitoring.md)
 
 ## Fleet Next Live for macOS
 

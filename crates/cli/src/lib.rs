@@ -1,4 +1,5 @@
 //! Fleet Next uses the same monitor and resource selection as the desktop app.
+mod agent;
 mod args;
 mod audit;
 mod client;
@@ -54,7 +55,7 @@ pub async fn start(mode: Mode) -> ExitCode {
         Ok(code) => code,
         Err(e) if broken_pipe(&e) => 141,
         Err(e) => {
-            // Python's positional host resolver always reports unknown names on stderr.
+            // The original CLI reports unknown names on stderr.
             let msg = format!("{e:#}");
             error(
                 &mut output,

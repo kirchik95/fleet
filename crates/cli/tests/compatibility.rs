@@ -1,35 +1,1002 @@
-//! Run both CLI profiles against isolated workers using their actual executables.
+//! End-to-end tests use real Rust binaries, disposable worker homes and a local SSH double.
 #![cfg(unix)]
 
-fn check(script: &str, binary: &str) {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../cli/tests")
-        .join(script);
-    let result = std::process::Command::new("python3")
-        .arg("-B")
-        .arg(path)
-        .arg(binary)
-        .output()
-        .expect("run offline compatibility tests");
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const CLI: &str = env!("CARGO_BIN_EXE_fleet");
+const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");
+const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
+fn executable(path: &Path, script: &str) {
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+struct Pool(tempfile::TempDir);
+impl Pool {
+    fn new() -> Self {
+        // Keep socket names below the macOS Unix-domain socket path limit.
+        let tmp = tempfile::Builder::new()
+            .prefix("f4-")
+            .tempdir_in(Path::new("/tmp").canonicalize().unwrap())
+            .unwrap();
+        let root = tmp.path();
+        for host in ["w1", "w2"] {
+            fs::create_dir_all(root.join("workers").join(host)).unwrap();
+        }
+        fs::create_dir(root.join("bin")).unwrap();
+        executable(&root.join("ssh"), include_str!("fixtures/ssh.sh"));
+        for program in ["python", "python3"] {
+            executable(
+                &root.join("bin").join(program),
+                "#!/bin/sh\ntouch \"$FLEET_FAKE_ROOT/interpreter\"\nexit 98\n",
+            );
+        }
+        let pool = Self(tmp);
+        pool.catalog(
+            json!([{"name":"w1","ssh":"w1","max_jobs":2,"primary":true,"capabilities":["linux"]}]),
+        );
+        pool
+    }
+    fn root(&self) -> &Path {
+        self.0.path()
+    }
+    fn catalog(&self, value: Value) {
+        fs::write(self.root().join("hosts.json"), value.to_string()).unwrap();
+    }
+    fn worker(&self) -> PathBuf {
+        self.root().join("workers/w1")
+    }
+    fn state(&self) -> PathBuf {
+        self.worker().join(".local/state/fleet")
+    }
+    fn cmd(&self, bin: &str) -> Command {
+        let r = self.root();
+        let mut c = Command::new(bin);
+        c.env_clear()
+            .current_dir(r)
+            .env("HOME", r)
+            .env(
+                "PATH",
+                format!("{}/bin:{}", r.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("FLEET_CONFIG", r.join("hosts.json"))
+            .env("FLEET_STATE_DIR", r.join("state"))
+            .env("FLEET_FAKE_ROOT", r.join("workers"))
+            .env("FLEET_SSH", r.join("ssh"))
+            .env("FLEET_SESSION", "test-one")
+            .env("DOCKER_HOST", "unix:///nonexistent-fleet-tests.sock");
+        c
+    }
+    fn raw(&self, args: &[&str], code: i32) -> Output {
+        let output = self.cmd(CLI).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?} {output:?}");
+        output
+    }
+    fn get(&self, args: &[&str], code: i32) -> Value {
+        let result = self.raw(&[&["--json"], args].concat(), code);
+        serde_json::from_slice(&result.stdout).unwrap_or_else(|_| panic!("Bad JSON {result:?}"))
+    }
+    fn ok(&self, args: &[&str]) -> Value {
+        self.get(args, 0)
+    }
+    fn install(&self) {
+        let s = self.ok(&["agent", "install", "w1", "--binary", AGENT]);
+        assert_eq!(s["installed_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(s["running"], false);
+    }
+    fn start(&self) -> Value {
+        self.install();
+        let a = self.ok(&["agent", "start", "w1"]);
+        assert_eq!(a["running"], true);
+        assert_eq!(a["protocol"], "1");
+        a
+    }
+    fn online(&self) -> Value {
+        eventually(|| {
+            let d = self.ok(&["daemon", "status"]);
+            (d["workers"][0]["connected"] == true).then_some(d)
+        })
+    }
+    fn launch(&self, cmd: &str) -> String {
+        self.ok(&["run", "--host", "w1", "--bg", "--no-rex", "--", cmd])["job_id"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+}
+fn eventually<T>(mut action: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(14);
+    loop {
+        if let Some(v) = action() {
+            return v;
+        }
+        assert!(Instant::now() < deadline, "Condition did not become true");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let _ = self.cmd(CLI).args(["daemon", "stop"]).output();
+        for host in ["w1", "w2"] {
+            let dir = self.root().join("workers").join(host);
+            let bin = dir.join(".local/share/fleet/agent/fleet-agent");
+            if bin.is_file() {
+                let _ = Command::new(bin).env("HOME", dir).arg("stop").output();
+            }
+        }
+        if !thread::panicking() {
+            assert!(
+                !self.root().join("workers/interpreter").exists(),
+                "Unexpected interpreter invocation"
+            );
+        }
+    }
+}
+
+#[test]
+fn explicit_install_start_and_stop_are_idempotent() {
+    let p = Pool::new();
+    assert_eq!(p.ok(&["agent", "status", "w1"])["installed"], false);
+    let agent = p.start();
+    assert_eq!(agent["pid"], p.ok(&["agent", "start", "w1"])["pid"]);
+    assert_eq!(p.ok(&["agent", "status", "w1"])["subscribers"], 0);
+    assert_eq!(
+        p.state()
+            .join("agent")
+            .metadata()
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    let next = p.ok(&["agent", "restart", "w1"]);
+    assert_ne!(agent["pid"], next["pid"]);
+    for _ in 0..2 {
+        let off = p.ok(&["agent", "stop", "w1"]);
+        assert_eq!(off["running"], false);
+        assert_eq!(off["enabled"], false);
+    }
     assert!(
-        result.status.success(),
-        "{script}: {}{}",
-        String::from_utf8_lossy(&result.stdout),
-        String::from_utf8_lossy(&result.stderr)
+        p.cmd(DEMO)
+            .args(["agent", "start", "w1"])
+            .output()
+            .unwrap()
+            .status
+            .code()
+            == Some(2)
     );
 }
 
 #[test]
-fn python_reference_matches_rust_on_local_workers() {
-    check("compare_native.py", env!("CARGO_BIN_EXE_fleet-next-rs"));
+fn invalid_binary_and_unmanaged_path_leave_existing_files_intact() {
+    let p = Pool::new();
+    let bin = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "unmanaged").unwrap();
+    p.get(&["agent", "install", "w1", "--binary", AGENT], 1);
+    assert_eq!(fs::read_to_string(&bin).unwrap(), "unmanaged");
+    fs::remove_file(&bin).unwrap();
+    p.install();
+    let bad = p.root().join("bad");
+    executable(&bad, "#!/bin/sh\necho incompatible\n");
+    p.get(
+        &["agent", "install", "w1", "--binary", bad.to_str().unwrap()],
+        1,
+    );
+    assert_eq!(fs::read(AGENT).unwrap(), fs::read(bin).unwrap());
 }
 
 #[test]
-fn installed_commands_skills_and_shared_history() {
-    check("compatibility.py", env!("CARGO_BIN_EXE_fleet"));
+fn mixed_workers_explicit_probes_and_observer_replacement() {
+    let p = Pool::new();
+    p.start();
+    p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"old","ssh":"w2"}]));
+    let d = p.ok(&["daemon", "start"]);
+    assert_eq!(p.ok(&["daemon", "start"])["pid"], d["pid"]);
+    assert_eq!(p.get(&["daemon", "serve"], 1)["ok"], false);
+    let row = eventually(|| {
+        let s = p.ok(&["daemon", "status"]);
+        let ws = s["workers"].as_array()?;
+        ws.iter()
+            .find(|row| row["name"] == "w1" && row["connected"] == true)
+            .cloned()
+    });
+    assert_eq!(row["agent_version"], env!("CARGO_PKG_VERSION"));
+    let hosts = p.ok(&["status"]);
+    assert_eq!(hosts["hosts"][0]["transport"], "daemon");
+    assert_eq!(hosts["hosts"][1]["transport"], "ssh");
+    for flags in [&["--direct"][..], &["--history", "13"], &["--timeout", "3"]] {
+        assert_eq!(
+            p.ok(&[&["status", "w1"][..], flags].concat())["hosts"][0]["transport"],
+            "ssh"
+        );
+    }
+    p.catalog(json!([{"name":"w1","ssh":"w2"}]));
+    let row = p.ok(&["status"]);
+    assert_eq!(row["hosts"][0]["ssh"], "w2");
+    assert_eq!(row["hosts"][0]["transport"], "ssh");
+    fs::write(p.root().join("hosts.json"), "invalid").unwrap();
+    eventually(|| {
+        let d = p.ok(&["daemon", "status"]);
+        (d["catalog_error"].is_string() && d["workers"] == json!([])).then_some(())
+    });
 }
 
 #[test]
-fn live_daemon_with_local_workers() {
-    check("daemon.py", env!("CARGO_BIN_EXE_fleet"));
+fn two_clients_share_the_worker_and_disconnect_independently() {
+    let p = Pool::new();
+    let first = p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let second = p.root().join("second");
+    let other = |action: &str| {
+        p.cmd(CLI)
+            .env("FLEET_STATE_DIR", &second)
+            .args(["daemon", action])
+            .output()
+            .unwrap()
+    };
+    assert!(other("start").status.success());
+    eventually(|| (p.ok(&["agent", "status", "w1"])["subscribers"] == 2).then_some(()));
+    assert!(other("stop").status.success());
+    p.ok(&["daemon", "stop"]);
+    eventually(|| (p.ok(&["agent", "status", "w1"])["subscribers"] == 0).then_some(()));
+    assert_eq!(first["pid"], p.ok(&["agent", "status", "w1"])["pid"]);
+}
+
+#[test]
+fn agent_recovers_after_termination_but_stays_off_after_explicit_stop() {
+    let p = Pool::new();
+    let a = p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    // Only the private agent returned from this worker fixture.
+    let pid = a["pid"].as_u64().unwrap() as i32;
+    assert!(pid > 1);
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    eventually(|| {
+        let info = p.ok(&["agent", "status", "w1"]);
+        (info["running"] == true && info["pid"] != a["pid"]).then_some(())
+    });
+    p.online();
+    p.ok(&["agent", "stop", "w1"]);
+    eventually(|| (p.ok(&["status"])["hosts"][0]["transport"] == "ssh").then_some(()));
+    assert_eq!(p.ok(&["agent", "status", "w1"])["enabled"], false);
+}
+
+#[test]
+fn event_stream_and_history_are_preserved_across_job_changes() {
+    let p = Pool::new();
+    p.start();
+    let state = p.state();
+    fs::create_dir_all(state.join("jobs")).unwrap();
+    let history = (0..14)
+        .map(|id| format!("{{\"id\":\"{id}\",\"extra\":true}}\n"))
+        .collect::<String>();
+    fs::write(state.join("history.jsonl"), history).unwrap();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    assert_eq!(p.ok(&["status"])["hosts"][0]["history"], json!([]));
+    let recent = p.ok(&["status", "--history", "2"]);
+    assert_eq!(recent["hosts"][0]["history"][0]["id"], "12");
+    assert_eq!(recent["hosts"][0]["history"][1]["extra"], true);
+    let mut child = p
+        .cmd(CLI)
+        .args(["daemon", "events", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for line in &mut lines {
+            let Ok(line) = line else { break };
+            if tx
+                .send(serde_json::from_str::<Value>(&line).unwrap())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let event = |wanted: &str| {
+        eventually(|| {
+            rx.recv_timeout(Duration::from_secs(1))
+                .ok()
+                .filter(|v| v["kind"] == wanted)
+        })
+    };
+    assert_eq!(event("ready")["host"], Value::Null);
+    let file = state.join("jobs/test.json");
+    fs::write(
+        &file,
+        json!({"id":"test","pid":std::process::id()}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(event("jobs")["host"], "w1");
+    assert_eq!(p.ok(&["status"])["hosts"][0]["jobs"][0]["id"], "test");
+    fs::remove_file(file).unwrap();
+    assert_eq!(event("jobs")["host"], "w1");
+    p.ok(&["daemon", "stop"]);
+    child.wait().unwrap();
+}
+
+#[test]
+fn worker_restart_does_not_cancel_or_repeat_a_job() {
+    let p = Pool::new();
+    p.start();
+    let id = p.launch(r#"echo one >> runs; sleep 2; printf abc > "$FLEET_OUT/a b"; exit 7"#);
+    p.ok(&["agent", "restart", "w1"]);
+    let result = p.get(&["wait", "w1", &id, "--timeout", "12"], 7);
+    assert_eq!(result["artifacts_count"], 1);
+    assert_eq!(result["stage"], "run");
+    assert_eq!(
+        fs::read_to_string(p.worker().join("runs")).unwrap(),
+        "one\n"
+    );
+    p.ok(&["pull", "w1", &id]);
+    assert_eq!(
+        fs::read(p.root().join("fleet-out/w1").join(&id).join("a b")).unwrap(),
+        b"abc"
+    );
+}
+
+#[test]
+fn jobs_supervise_groups_signals_and_time_limits_with_and_without_agent() {
+    let p = Pool::new();
+    for native in [false, true] {
+        if native {
+            p.install()
+        }
+        let d = p.get(
+            &[
+                "run",
+                "--host",
+                "w1",
+                "--",
+                "sh -c 'kill -INT $$; echo survived'",
+            ],
+            130,
+        );
+        assert!(!d["tail"].as_str().unwrap().contains("survived"));
+        let deadline = Instant::now();
+        let d = p.get(
+            &[
+                "run",
+                "--host",
+                "w1",
+                "--timeout",
+                "1",
+                "--",
+                "echo started; sleep 8; echo late",
+            ],
+            124,
+        );
+        assert!(
+            deadline.elapsed() < Duration::from_secs(7),
+            "run timeout: native={native}: {d}"
+        );
+        assert_eq!(d["timed_out"], true);
+        assert!(d["tail"].as_str().unwrap().contains("timeout"));
+        assert!(
+            !d["tail"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .any(|line| line == "late"),
+            "native={native}: {d}"
+        );
+        let start = Instant::now();
+        p.raw(
+            &["exec", "--host", "w1", "--timeout", "1", "--", "sleep 8"],
+            124,
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(7),
+            "exec timeout: native={native}"
+        );
+        let mut cat = p
+            .cmd(CLI)
+            .args(["exec", "--host", "w1", "--stdin", "--", "cat"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        cat.stdin.take().unwrap().write_all(b"input\n").unwrap();
+        assert_eq!(cat.wait_with_output().unwrap().stdout, b"input\n");
+    }
+}
+
+#[test]
+fn verified_pull_ignores_links_preserves_conflicts_and_can_recover_manifest() {
+    let p = Pool::new();
+    for native in [false, true] {
+        if native {
+            p.install()
+        }
+        let j=p.ok(&["run","--host","w1","--",r#"cd "$FLEET_OUT"; mkdir sub; printf hello > 'sub/file "x"'; ln -s sub alias; ln -s . loop"#]);
+        assert_eq!(j["artifacts_count"], 1);
+        let id = j["job_id"].as_str().unwrap();
+        let data = p.ok(&["pull", id]);
+        assert_eq!(data["files"], 1);
+        let dir = Path::new(data["dest"].as_str().unwrap());
+        assert_eq!(p.ok(&["pull", "w1", id])["reused"], true);
+        let file = dir.join("sub/file \"x\"");
+        assert_eq!(fs::read(&file).unwrap(), b"hello");
+        assert!(!dir.join("alias").exists());
+        fs::write(&file, b"local").unwrap();
+        p.get(&["pull", id], 1);
+        assert_eq!(fs::read(&file).unwrap(), b"local");
+        let remote = p.state().join("out").join(id).join("sub/file \"x\"");
+        fs::write(remote, b"other").unwrap();
+        p.get(&["pull", id, "--overwrite"], 1);
+        assert_eq!(fs::read(&file).unwrap(), b"local");
+        fs::remove_file(p.state().join("results").join(format!("{id}.json"))).unwrap();
+        p.ok(&["pull", id, "--overwrite"]);
+        assert_eq!(fs::read(file).unwrap(), b"other");
+    }
+}
+
+#[test]
+fn timeout_waiting_is_distinct_from_cancellation() {
+    let p = Pool::new();
+    p.start();
+    let id = p.launch("echo active; sleep 30");
+    let d = p.get(&["wait", &id, "--timeout", "1"], 124);
+    assert_eq!(d["status"], "timeout");
+    assert!(d["tail"].as_str().unwrap().contains("active"));
+    p.ok(&["kill", "w1", &id]);
+    let result = p
+        .cmd(CLI)
+        .args(["wait", "w1", &id, "--timeout", "5", "--json"])
+        .output()
+        .unwrap();
+    let d: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(d["status"], "finished");
+    assert_ne!(d["exit_code"], 0);
+    assert_eq!(p.ok(&["agent", "status", "w1"])["running"], true);
+}
+
+#[test]
+fn catalog_init_never_clobbers_or_uses_simulator_and_sessions_are_scoped() {
+    let p = Pool::new();
+    let cfg = p.root().join("hosts.json");
+    p.get(&["init"], 1);
+    assert_eq!(p.ok(&["hosts"])["hosts"][0]["name"], "w1");
+    assert!(
+        String::from_utf8_lossy(&p.raw(&["status", "--swiftbar", "--no-rex"], 0).stdout)
+            .contains("w1")
+    );
+    let job = p.get(&["run", "--host", "w1", "--", "echo ok; exit 255"], 255);
+    assert_eq!(job["status"], "finished");
+    assert_eq!(p.get(&["wait", "--last"], 255)["job_id"], job["job_id"]);
+    assert!(
+        !p.cmd(CLI)
+            .env("FLEET_SESSION", "different")
+            .args(["kill", "--last"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::remove_file(&cfg).unwrap();
+    assert_eq!(p.get(&["status"], 1)["ok"], false);
+    p.ok(&["init"]);
+    assert!(cfg.is_file());
+    p.get(&["init"], 1);
+}
+
+#[test]
+fn demo_does_not_execute_commands_or_create_a_worker() {
+    let p = Pool::new();
+    let demo = |args: &[&str]| {
+        let r = p.cmd(DEMO).arg("--json").args(args).output().unwrap();
+        assert!(r.status.success(), "{r:?}");
+        serde_json::from_slice::<Value>(&r.stdout).unwrap()
+    };
+    let hosts = demo(&["status"]);
+    assert!(
+        hosts["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["transport"] == "simulation")
+    );
+    let j = demo(&[
+        "run",
+        "--host",
+        "demo-mac",
+        "--bg",
+        "--",
+        "touch must-not-exist",
+    ]);
+    let id = j["job_id"].as_str().unwrap();
+    demo(&["kill", "demo-mac", id]);
+    assert!(!p.root().join("must-not-exist").exists());
+    assert!(!p.state().exists());
+}
+
+#[test]
+fn profile_validation_setup_and_isolation() {
+    let p = Pool::new();
+    let dir = p.root().join("project");
+    fs::create_dir(&dir).unwrap();
+    let profile = dir.join(".fleet.json");
+    let run = [
+        "run",
+        "--host",
+        "w1",
+        "--sync",
+        dir.to_str().unwrap(),
+        "--isolated",
+        "--",
+        "echo \"$HELLO\"; cat ready",
+    ];
+    fs::write(&profile, r#"{"sync":{"include_env":"false"}}"#).unwrap();
+    assert_eq!(p.get(&run, 1)["stage"], "validate");
+    fs::write(&profile, r#"{"setup":"exit 6"}"#).unwrap();
+    assert_eq!(p.get(&run, 6)["stage"], "setup");
+    fs::write(
+        &profile,
+        r#"{"setup":"echo setup > ready","env":{"HELLO":"hello"}}"#,
+    )
+    .unwrap();
+    let j = p.ok(&run);
+    assert!(j["tail"].as_str().unwrap().contains("hello\nsetup"));
+    let cwd = Path::new(j["job"]["cwd"].as_str().unwrap());
+    assert!(cwd.is_absolute());
+    eventually(|| (!cwd.exists()).then_some(()));
+}
+
+#[test]
+fn refuses_linked_sockets_and_preserves_unrelated_paths() {
+    let p = Pool::new();
+    p.install();
+    fs::create_dir_all(p.state()).unwrap();
+    symlink(p.worker(), p.state().join("agent")).unwrap();
+    p.get(&["agent", "start", "w1"], 1);
+    assert!(!p.worker().join("enabled").exists());
+    assert!(
+        p.cmd(CLI)
+            .args(["kill", "w1", "../not-a-job"])
+            .output()
+            .unwrap()
+            .status
+            .code()
+            != Some(0)
+    );
+}
+
+#[test]
+fn old_job_index_resolves_results_and_does_not_authorize_kill_in_another_session() {
+    let p = Pool::new();
+    let state = p.state();
+    fs::create_dir_all(state.join("results")).unwrap();
+    fs::create_dir_all(state.join("logs")).unwrap();
+    fs::create_dir_all(p.root().join("state")).unwrap();
+    let index = p.root().join("state/client-jobs.jsonl");
+    let remember = |id: &str| {
+        fs::write(
+            &index,
+            format!("{{\"id\":\"{id}\",\"host\":\"w1\",\"session\":\"test-one\"}}\n"),
+        )
+        .unwrap()
+    };
+    remember("archived");
+    fs::write(
+        state.join("results/archived.json"),
+        r#"{"id":"archived","exit_code":42,"artifacts":[],"duration_s":19}"#,
+    )
+    .unwrap();
+    fs::write(state.join("logs/archived.log"), "recorded\n").unwrap();
+    let j = p.get(&["wait", "--last"], 42);
+    assert_eq!(j["duration_s"], 19);
+    assert_eq!(p.raw(&["logs", "--last"], 0).stdout, b"recorded\n");
+    let output = p
+        .cmd(CLI)
+        .env("FLEET_SESSION", "different")
+        .args([
+            "run", "--host", "w1", "--bg", "--no-rex", "--json", "--", "sleep 15",
+        ])
+        .output()
+        .unwrap();
+    let j: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = j["job_id"].as_str().unwrap();
+    remember(id);
+    eventually(|| {
+        state
+            .join(format!("jobs/{id}.json"))
+            .is_file()
+            .then_some(())
+    });
+    assert!(
+        p.get(&["kill", "--last"], 1)["error"]
+            .as_str()
+            .unwrap()
+            .contains("session")
+    );
+    p.ok(&["kill", "w1", id]);
+}
+
+#[test]
+fn sync_filter_includes_only_opted_in_environment_files() {
+    let p = Pool::new();
+    let src = p.root().join("source");
+    fs::create_dir_all(src.join("target")).unwrap();
+    for file in [
+        "main.rs",
+        "target/output",
+        ".env",
+        ".env.local",
+        ".envrc",
+        ".env-dev",
+        "test.key",
+        "test.pem",
+        "test.p12",
+    ] {
+        fs::write(src.join(file), "test").unwrap();
+    }
+    for include in [false, true] {
+        let mut args = vec![
+            "sync",
+            "source",
+            "w1",
+            "--isolated",
+            "--no-default-excludes",
+        ];
+        if include {
+            args.push("--include-env");
+        }
+        let result = p.ok(&args);
+        let remote = Path::new(result["remote"].as_str().unwrap());
+        for path in ["main.rs", "target/output"] {
+            assert!(remote.join(path).exists())
+        }
+        for path in [".env", ".env.local"] {
+            assert_eq!(remote.join(path).exists(), include)
+        }
+        for path in [".envrc", ".env-dev", "test.key", "test.pem", "test.p12"] {
+            assert!(!remote.join(path).exists())
+        }
+    }
+}
+
+#[test]
+fn dry_run_starts_no_job_and_gc_spares_starting_jobs() {
+    let p = Pool::new();
+    let result = p.ok(&["run", "--host", "w1", "--dry-run", "--", "touch unexpected"]);
+    assert_eq!(result["dry_run"], true);
+    assert!(!p.worker().join("unexpected").exists());
+    let state = p.state();
+    fs::create_dir_all(state.join("jobs")).unwrap();
+    fs::create_dir_all(state.join("logs")).unwrap();
+    fs::write(
+        state.join("jobs/test.starting"),
+        fleet_core::monitor::timestamp().to_string(),
+    )
+    .unwrap();
+    let script = state.join("logs/test.run.sh");
+    let old = state.join("logs/old.log");
+    fs::write(&script, "test").unwrap();
+    fs::write(&old, "test").unwrap();
+    assert_eq!(p.ok(&["gc", "w1", "--older-than", "0"])["applied"], false);
+    assert!(old.exists());
+    p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert!(script.exists());
+}
+
+#[test]
+fn lost_rex_acknowledgment_does_not_duplicate_jobs() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","rex":"Mock Mac mini"}]));
+    let rex = p.root().join("rex");
+    executable(
+        &rex,
+        r#"#!/bin/sh
+[ "$1" = -S ] && [ "$2" = "Mock Mac mini" ] || exit 3
+shift 4
+if [ "$1" = session ]; then echo '{"sessions":[{"label":"fleet","session_id":"abc"}]}'; exit 0; fi
+[ "$1" = run ] || exit 4
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+shift
+export HOME="$FLEET_FAKE_ROOT/w1"
+cd "$HOME" || exit 4
+touch called
+"$@" </dev/null >/dev/null 2>&1 &
+exit 1
+"#,
+    );
+    let response = p.ok(&[
+        "run",
+        "--rex-bin",
+        rex.to_str().unwrap(),
+        "--host",
+        "w1",
+        "--bg",
+        "--",
+        "echo once >> count; sleep 1",
+    ]);
+    p.ok(&["wait", "w1", response["job_id"].as_str().unwrap()]);
+    assert!(p.worker().join("called").exists());
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
+fn verified_result_keeps_exit_code_and_log_selection() {
+    let p = Pool::new();
+    let j = p.get(
+        &["run", "--host", "w1", "--", "echo PASS; echo FAIL; exit 3"],
+        3,
+    );
+    let id = j["job_id"].as_str().unwrap();
+    assert_eq!(
+        p.raw(&["logs", "w1", id, "--grep", "^PASS"], 0).stdout,
+        b"PASS\n"
+    );
+    assert_eq!(p.raw(&["logs", id, "-f", "-n", "1"], 0).stdout, b"FAIL\n");
+    let last = p.ok(&["status", "w1", "--history", "1"]);
+    assert_eq!(last["hosts"][0]["history"][0]["id"], id);
+    assert_eq!(p.get(&["wait", id], 3)["stage"], "run");
+}
+
+#[test]
+fn exclusive_job_blocks_admission_and_auto_uses_second_worker() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","primary":true},{"name":"w2","ssh":"w2","min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000}]));
+    let j = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--exclusive",
+        "--bg",
+        "--no-rex",
+        "--",
+        "sleep 15",
+    ]);
+    assert_eq!(
+        p.get(&["run", "--host", "w1", "--", "true"], 75)["status"],
+        "busy"
+    );
+    let selected = p.ok(&["run", "--host", "auto", "--", "echo moved"]);
+    assert_eq!(selected["host"], "w2");
+    p.ok(&["kill", "w1", j["job_id"].as_str().unwrap()]);
+}
+
+#[test]
+fn legacy_paths_and_shell_characters_in_artifact_names() {
+    let p = Pool::new();
+    p.install();
+    let result = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--",
+        "printf ok > \"$FLEET_OUT/данные (1)\"",
+    ]);
+    for key in ["out_dir", "result", "log"] {
+        assert!(Path::new(result["job"][key].as_str().unwrap()).is_absolute());
+    }
+    let id = result["job_id"].as_str().unwrap();
+    let info = p.ok(&["pull", id, "--dest", "files"]);
+    assert_eq!(
+        fs::read(Path::new(info["dest"].as_str().unwrap()).join("данные (1)")).unwrap(),
+        b"ok"
+    );
+}
+
+#[test]
+fn preview_needs_explicit_transport_and_cannot_use_an_external_catalog_implicitly() {
+    let p = Pool::new();
+    for flags in [
+        &["--config", "hosts.json", "status"][..],
+        &["status", "--ssh", "./ssh"],
+        &[
+            "--config",
+            "hosts.json",
+            "--ssh",
+            "./ssh",
+            "run",
+            "--host",
+            "w1",
+            "--",
+            "touch unexpected",
+        ],
+    ] {
+        assert!(!p.cmd(DEMO).args(flags).output().unwrap().status.success());
+    }
+    assert!(!p.worker().join("unexpected").exists());
+    let demo = p.root().join(".config/fleet-next");
+    fs::create_dir_all(&demo).unwrap();
+    symlink(p.root().join("hosts.json"), demo.join("hosts.json")).unwrap();
+    assert!(!p.cmd(DEMO).arg("status").output().unwrap().status.success());
+}
+
+#[test]
+fn closing_the_client_detaches_but_interrupting_it_stops_the_job() {
+    for (signal, expected, message) in [
+        (libc::SIGTERM, 143, "detached"),
+        (libc::SIGINT, 130, "killed"),
+    ] {
+        let p = Pool::new();
+        p.install();
+        let mut child = p
+            .cmd(CLI)
+            .args([
+                "run",
+                "--host",
+                "w1",
+                "--",
+                "echo early; sleep 3; echo late",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut first)
+            .unwrap();
+        assert_eq!(first.trim(), "early");
+        // SAFETY: this is our own unreaped foreground client.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+        if signal == libc::SIGTERM {
+            let result = p.ok(&["wait", "--last", "--timeout", "8"]);
+            assert!(result["tail"].as_str().unwrap().contains("late"));
+        } else {
+            let status = p.ok(&["status", "w1", "--history", "1"]);
+            assert!(
+                status["hosts"][0]["history"][0]["exit_code"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        }
+    }
+}
+
+#[test]
+fn doctor_checks_local_rsync_flags_and_reports_an_unsupported_version() {
+    let p = Pool::new();
+    executable(
+        &p.root().join("ssh"),
+        "#!/bin/sh\necho 'rsync=rsync version 3.2.7'\n",
+    );
+    let report = p.ok(&["doctor"]);
+    assert_eq!(report["client"]["rsync"]["ok"], true);
+    assert_eq!(report["hosts"][0]["tools"]["rsync"]["version"], "3.2.7");
+    assert!(report["drift"].get("rsync").is_none());
+    let old = p.root().join("old-rsync");
+    executable(
+        &old,
+        "#!/bin/sh\ncase \"$*\" in --version) echo 'rsync version 2.0.0';; *--from0*) echo 'unknown option' >&2; exit 1;; esac\n",
+    );
+    let report = p.ok(&["--rsync-bin", old.to_str().unwrap(), "doctor"]);
+    let local = &report["client"]["rsync"];
+    assert_eq!(local["ok"], false);
+    assert!(local["error"].as_str().unwrap().contains("unknown option"));
+}
+
+#[test]
+fn managed_toolchain_requires_a_named_host_and_preserves_a_custom_config() {
+    let p = Pool::new();
+    let bin = p.worker().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("mise"),
+        r#"#!/bin/sh
+case "$1" in
+  --version) echo "2026.1 test";;
+  install) cp "$HOME/.config/mise/config.toml" "$HOME/installed";;
+  reshim) :;;
+  ls) if [ "$2" = "--missing" ] && [ ! -f "$HOME/installed" ]; then echo "jq 1.8.1 (missing)"; fi;;
+  *) exit 99;;
+esac
+"#,
+    );
+    let managed = "# Managed by `fleet toolchain`\n[tools]\njq = \"1.8.1\"\n";
+    fs::write(p.root().join("tools.toml"), managed).unwrap();
+    let status = ["toolchain", "status", "--file", "tools.toml"];
+    assert_eq!(p.get(&status, 1)["hosts"][0]["config"], "missing");
+    p.get(&["toolchain", "apply", "--file", "tools.toml"], 2);
+    let apply = ["toolchain", "apply", "w1", "--file", "tools.toml"];
+    assert_eq!(p.ok(&apply)["hosts"][0]["status"]["in_sync"], true);
+    assert_eq!(
+        fs::read_to_string(p.worker().join("installed")).unwrap(),
+        managed
+    );
+    let cfg = p.worker().join(".config/mise/config.toml");
+    fs::write(&cfg, "# personal\n").unwrap();
+    assert_eq!(p.get(&status, 1)["hosts"][0]["config"], "foreign");
+    assert_eq!(p.get(&apply, 1)["stage"], "toolchain");
+    assert_eq!(fs::read_to_string(cfg).unwrap(), "# personal\n");
+}
+
+#[test]
+fn blocked_local_ssh_and_invalid_worker_paths_fail_before_launch() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","os":"linux"}]));
+    let out = p.get(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--",
+            "echo /Users/test/fleet-work/source",
+        ],
+        2,
+    );
+    assert!(out["error"].as_str().unwrap().contains("macOS path"));
+    executable(
+        &p.root().join("ssh"),
+        "#!/bin/sh\necho 'ssh: connect to host x port 22: Operation not permitted' >&2\nexit 255\n",
+    );
+    let out = p.raw(&["run", "--", "true"], 1);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("sandbox blocks ssh"),
+        "{out:?}"
+    );
+    assert!(!p.state().join("jobs").exists());
+}
+
+#[test]
+fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let result = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    fs::write(repo.join("input"), "committed\n").unwrap();
+    git(&["add", "input"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    let sha = git(&["rev-parse", "HEAD"]);
+    fs::write(repo.join(".env"), "excluded").unwrap();
+    let run = [
+        "run",
+        "--host",
+        "w1",
+        "--sync",
+        "repo",
+        "--isolated",
+        "--",
+        "cat input; test ! -f .env",
+    ];
+    let result = p.ok(&run);
+    assert_eq!(result["commit"], sha);
+    assert_eq!(result["dirty"], false);
+    fs::write(repo.join("input"), "edited\n").unwrap();
+    let dirty = p.ok(&run);
+    assert_eq!(dirty["job"]["dirty"], true);
+    assert!(dirty["tail"].as_str().unwrap().contains("edited"));
+    let exact = p.ok(&[&run[..6], &["--ref", "HEAD"], &run[6..]].concat());
+    assert_eq!(exact["commit"], sha);
+    assert_eq!(exact["dirty"], false);
+    assert!(exact["tail"].as_str().unwrap().contains("committed"));
 }

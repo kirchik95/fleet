@@ -43,21 +43,10 @@ pub struct RunTaskResponse {
     pub error: Option<String>,
 }
 
-#[cfg(test)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PickResponse {
+pub struct SyncResponse {
     #[serde(default)]
-    ok: bool,
-    #[serde(default)]
-    host: String,
-    #[serde(default)]
-    error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct SyncResponse {
-    #[serde(default)]
-    ok: bool,
+    pub ok: bool,
     #[serde(default)]
     error: Option<String>,
 }
@@ -150,7 +139,7 @@ impl Drop for LogFollower {
 }
 
 /// Arguments of the `fleet clean` audit. Contract tests run the same list.
-const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
+pub const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
 
 impl FleetClient {
     pub fn discover() -> Self {
@@ -162,7 +151,21 @@ impl FleetClient {
         }
     }
 
-    fn fleet_cmd(&self) -> Command {
+    /// Construct a client for an explicit CLI, worker catalog and environment.
+    pub fn configured(
+        monitor: Monitor,
+        fleet_bin: PathBuf,
+        enriched_path: String,
+        extra_env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            monitor,
+            fleet_bin,
+            enriched_path,
+            extra_env,
+        }
+    }
+    pub fn fleet_cmd(&self) -> Command {
         let mut cmd = Command::new(&self.fleet_bin);
         cmd.env("PATH", &self.enriched_path);
         cmd.env("FLEET_CALLER", "fleet-next");

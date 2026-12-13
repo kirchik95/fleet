@@ -88,27 +88,11 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   if [ ! -f "$RESF" ]; then
     mkdir -p "$STATE/results"
     chmod 700 "$STATE/results" 2>/dev/null || true
-    if command -v python3 >/dev/null 2>&1; then
-      python3 - "$RESF" "$JOB_SNAPSHOT" "$END_TS" "$DUR" "$OUTD" <<'__FLEET_KILL_RES__' || true
-import json, os, sys
-resf, snap, end_s, dur_s, outd = sys.argv[1:6]
-meta = json.loads(snap)
-meta.update({
-    "schema_version": 1,
-    "finished_at": int(end_s),
-    "duration_s": int(dur_s),
-    "exit_code": 137,
-    "out_dir": outd,
-    "result": resf,
-    "artifacts": [],
-})
-tmp = resf + ".tmp." + str(os.getpid())
-with open(tmp, "w", encoding="utf-8") as f:
-    print(json.dumps(meta, ensure_ascii=False, separators=(",", ":")), file=f)
-os.chmod(tmp, 0o600)
-os.replace(tmp, resf)
-__FLEET_KILL_RES__
-    fi
+    SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
+    (umask 077
+     printf '%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s","artifacts":[]}\n' \
+       "$SNAP_PRE" "$END_TS" "$DUR" "$RESF" > "$RESF.tmp.$$" &&
+       mv -f "$RESF.tmp.$$" "$RESF") || true
   fi
   if ! grep -Fq "\"$JOB_ID\"" "$HIST" 2>/dev/null; then
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"

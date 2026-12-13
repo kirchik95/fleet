@@ -1,5 +1,5 @@
 #!/bin/sh
-# Use only the Rust worker CLI. The simulator and Python reference are separate.
+# Use only the Rust worker CLI. The simulator has a separate launcher.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 for binary in "$root/dist/compat/fleet" "$root/target/release/fleet"; do

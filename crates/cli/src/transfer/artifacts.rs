@@ -89,8 +89,13 @@ pub async fn pull(
         !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
-    let script = include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
+    let script = crate::agent::artifacts()
+        + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
     let manifest: Value = serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?;
+    ensure!(
+        manifest["artifact_error"] != true,
+        "Worker failed to hash artifacts"
+    );
     ensure!(manifest["id"] == id, "Unexpected manifest ID");
     let items: Vec<Artifact> =
         serde_json::from_value(manifest.get("artifacts").cloned().unwrap_or(json!([])))?;

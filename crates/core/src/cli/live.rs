@@ -56,14 +56,13 @@ impl FleetClient {
             ("FLEET_SSH".into(), ssh.clone()),
             ("FLEET_STATE_DIR".into(), utf8(&state)?),
         ];
-        Ok(Self {
-            monitor: Monitor::read_only(catalog, ssh.into(), rex).with_daemon(&state),
-            fleet_bin: binary,
-            enriched_path: path
-                .into_string()
+        Ok(Self::configured(
+            Monitor::read_only(catalog, ssh.into(), rex).with_daemon(&state),
+            binary,
+            path.into_string()
                 .map_err(|_| anyhow::anyhow!("Invalid PATH"))?,
             extra_env,
-        })
+        ))
     }
 
     pub fn is_demo(&self) -> bool {

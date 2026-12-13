@@ -3,7 +3,6 @@ if command -v node >/dev/null 2>&1; then V="$(node -v 2>&1 | head -n 1 | tr "\n"
 if command -v yarn >/dev/null 2>&1; then V="$(yarn -v 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "yarn" "$V"; else printf "%s=__MISSING__\n" "yarn"; fi
 if command -v pnpm >/dev/null 2>&1; then V="$(pnpm -v 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "pnpm" "$V"; else printf "%s=__MISSING__\n" "pnpm"; fi
 if command -v bun >/dev/null 2>&1; then V="$(bun --version 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "bun" "$V"; else printf "%s=__MISSING__\n" "bun"; fi
-if command -v python3 >/dev/null 2>&1; then V="$(python3 --version 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "python3" "$V"; else printf "%s=__MISSING__\n" "python3"; fi
 if command -v uv >/dev/null 2>&1; then V="$(uv --version 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "uv" "$V"; else printf "%s=__MISSING__\n" "uv"; fi
 if command -v ruby >/dev/null 2>&1; then V="$(ruby -v 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "ruby" "$V"; else printf "%s=__MISSING__\n" "ruby"; fi
 if command -v bundle >/dev/null 2>&1; then V="$(bundle -v 2>&1 | head -n 1 | tr "\n" " ")"; printf "%s=%s\n" "bundle" "$V"; else printf "%s=__MISSING__\n" "bundle"; fi

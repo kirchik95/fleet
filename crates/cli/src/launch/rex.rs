@@ -60,9 +60,7 @@ pub async fn launch(c: &Client<'_>, h: &HostConfig, id: &str, answer: &mut Value
     } else {
         // A lost Rex acknowledgement must never run the payload twice. Both launchers
         // claim the same starting marker using an atomic link in the worker script.
-        let script = format!(
-            r#"( trap '' HUP; exec sh "$HOME/.local/state/fleet/logs/{id}.run.sh" ) >/dev/null 2>&1 </dev/null &"#
-        );
+        let script = super::detach(id);
         checked(c.remote(h, &script, 10).await?)
             .with_context(|| format!("Check job {id} before retrying"))?;
     }

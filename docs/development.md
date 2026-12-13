@@ -9,7 +9,7 @@
 | Real SSH workers | `FleetLive` | `fleet` | `dist/compat/` |
 | Offline demonstration | `FleetNext` | `fleet-next-rs` | `dist/release/` |
 
-The package named `fleet-next-rs` builds both command-line binaries. The app package defaults to `FleetLive`. Use an explicit binary for the demo. The packaged demo uses a private simulator CLI and its own catalog. See [the simulator guide](../RUST-CLI.md) for standalone CLI overrides.
+The package named `fleet-next-rs` builds both clients and the standalone `fleet-agent` worker binary. The app package defaults to `FleetLive`. Use an explicit binary for the demo. The packaged demo uses a private simulator CLI and its own catalog. See [the simulator guide](../RUST-CLI.md) for standalone CLI overrides.
 
 ```text
 crates/app  (GPUI views + controller) ----> crates/macos (menu, preferences, alerts)
@@ -17,17 +17,18 @@ crates/app  (GPUI views + controller) ----> crates/macos (menu, preferences, ale
        +--------------> crates/core <--------------+
                             ^
                             |
-                       crates/cli -----> worker scripts over SSH
+                       crates/cli -----> SSH -----> worker scripts + optional fleet-agent
 ```
 
 - [Core](../crates/core/src) owns the worker catalog, state models, monitoring and the app's client. [The daemon](../crates/core/src/monitor/daemon.rs) publishes status and events. Keep scheduling and cleanup decisions on direct probes.
-- [CLI](../crates/cli/src) owns public command parsing, selection, transfers, job control and worker scripts. [The Python reference](../cli/reference.py) supports compatibility tests.
+- [CLI](../crates/cli/src) owns public command parsing, selection, transfers, job control and worker scripts.
+- [Worker agent](../crates/cli/src/bin/fleet-agent) shares one sampler between subscribers. The same binary supervises jobs and hashes outputs in separate processes. See [worker setup](worker-agent.md).
 - [App](../crates/app/src) keeps asynchronous work in controllers and renders the current state from views. Update English and Russian strings together.
 - [macOS](../crates/macos/src) implements platform integration. Job notifications use UserNotifications in an application bundle. The user must turn them on in Settings. Tests must leave the real permission state alone.
 
 ## Build and test
 
-Use stable Rust with edition 2024 support, rustfmt, Clippy, Python 3, rsync and Git. The app and full workspace checks need a Mac with Xcode command line tools. The app targets macOS 14 or newer. From the repository root, first check formatting and run the suites that apply to the change.
+Use stable Rust with edition 2024 support, rustfmt, Clippy, Bash, rsync and Git. The app and full workspace checks need a Mac with Xcode command line tools. The app targets macOS 14 or newer. From the repository root, first check formatting and run the suites that apply to the change.
 
 ```sh
 cargo fmt --all -- --check
@@ -36,18 +37,16 @@ cargo test --locked --workspace
 cargo test --locked --release --workspace
 ```
 
-For the CLI on a Unix worker without the macOS SDK, use `cargo test --locked -p fleet-core -p fleet-next-rs`. The [compatibility harness](../crates/cli/tests/compatibility.rs) locates both Cargo binaries and runs isolated Python checks. These tests need local subprocesses, Unix sockets and access to `ps`. They substitute local SSH workers.
+For the CLI on a Unix worker without the macOS SDK, use `cargo test --locked -p fleet-core -p fleet-next-rs`. The [compatibility suite](../crates/cli/tests/compatibility.rs) uses Cargo's binaries and temporary worker homes. It checks agent lifecycle, job timeouts, recovery, transfers, the simulator and operation without an agent. The [contract suite](../crates/cli/tests/contracts.rs) verifies actual CLI output against the app's data models. These tests need subprocesses, Unix sockets and access to `ps`. They put failing `python` and `python3` stubs on the test path so an accidental runtime dependency fails the suite.
 
-To test the final executables on macOS, build both profiles and run the standalone checks. Adjust `target` if you set `CARGO_TARGET_DIR`.
+For release-mode CLI checks on Linux or macOS run these commands.
 
 ```sh
-cargo build --locked --release -p fleet-app -p fleet-next-rs --bins
-python3 -B cli/tests/native_integration.py --compat ./target/release/fleet
-python3 -B cli/tests/daemon.py ./target/release/fleet
-python3 -B cli/tests/test_next.py
+cargo build --locked --release -p fleet-next-rs --bins
+cargo test --locked --release -p fleet-next-rs --test compatibility --test contracts
 ```
 
-The [daemon suite](../cli/tests/daemon.py) supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
+The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
 
 ## Package and verify on macOS
 

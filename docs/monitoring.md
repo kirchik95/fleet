@@ -7,7 +7,7 @@ Fleet can read worker status over a new SSH command on every refresh or share a 
 ## Turn monitoring on or off
 
 1. Check direct access with `fleet status --direct --json`. Fix any SSH errors before starting the monitor.
-2. Run `fleet daemon start` or enable **Settings → Monitoring → Background monitoring** in Fleet Next Live.
+2. On each worker where you want streaming, [install the agent](worker-agent.md) and run `fleet agent start HOST`. Then run `fleet daemon start` on the client or enable **Settings → Monitoring → Background monitoring** in Fleet Next Live.
 3. Run `fleet daemon status`. Allow time for the first reading. A worker switches from direct SSH to streaming independently of the others.
 
 ![Monitoring settings with three connected workers](screenshots/monitoring.png)
@@ -21,26 +21,28 @@ UI or status client -> local Unix socket -> Rust daemon
                                                |
                                     one SSH session per worker
                                                |
-                                      Python 3 observer
+                                      Rust worker agent
                                                |
                                  read-only shell probe + job files
 ```
 
 The local daemon runs as the current user. It stores the most recent reading for each worker in memory. It opens no TCP port. It creates a private `daemon/` directory under `FLEET_STATE_DIR`, normally `~/.local/state/fleet/daemon/`. The socket and process lock are scoped to the catalog path and SSH executable. The client also checks the worker name and SSH target when requesting a reading.
 
-The observer uses Python 3 and the existing [shell probe](../crates/core/src/monitor/probe.sh). Fleet sends the observer over SSH for the lifetime of the connection. It installs no worker package or persistent service. The observer stops on EOF or after 40 seconds without a signal from the client. The job runner runs separately.
+Each client daemon connects over SSH using `fleet-agent stream 1`. The relay subscribes to a private Unix socket on the worker. The agent runs the [same shell probe](../crates/core/src/monitor/probe.sh) as direct SSH and shares its results across clients. The relay closes on EOF or after 40 seconds without a heartbeat. The agent outlives the relay and stops probing when no clients remain.
+
+Use `fleet agent status HOST --json` to see the running version, process ID and subscriber count. `fleet agent stop HOST` disables the worker monitor for all clients of this worker account. `fleet daemon stop` disconnects just this client daemon. Both leave jobs running. After a worker reboot, the first subscription starts an enabled agent.
 
 | What changes | How Fleet reacts |
 | --- | --- |
-| Job directory, exclusive lock or history | The observer checks file metadata twice per second. A change triggers a new probe. |
-| CPU, RAM, disk, Docker and processes | The observer also refreshes every 3 seconds with active or starting jobs and every 15 seconds otherwise. |
+| Job directory, exclusive lock or history | The agent checks file metadata twice per second. A change triggers a new probe. |
+| CPU, RAM, disk, Docker and processes | The agent also refreshes every 3 seconds with active or starting jobs and every 15 seconds otherwise. |
 | Data becomes old | Readings expire after 7 seconds with active slots or 20 seconds when idle. Fleet uses direct SSH for that worker. |
 | The connection drops | The daemon discards that reading and retries after 1, 2, 4 seconds and so on, up to 60 seconds. |
 | The catalog changes | Every 3 seconds the daemon reconciles names and SSH targets. An invalid catalog suspends streams until corrected. |
 
 The full `fleet status --json` response has a `transport` field per host. A value of `daemon` means Fleet used a recent reading. A value of `ssh` means a direct probe. Use `--direct` to force a new reading. Requests for more than 12 history entries or a nondefault timeout also bypass the daemon. The compact response keeps its original fields.
 
-Automatic selection, slot admission, job control, log following, transfers and cleanup do not rely on cached readings. A worker with no observer can still run jobs. The simulator never connects to this socket.
+Automatic selection, slot admission, job control, log following, transfers and cleanup do not rely on cached readings. A worker with no agent can still run jobs. The simulator never connects to this socket.
 
 ## Events
 
@@ -66,7 +68,7 @@ After a daemon restart, CLI subscribers must reconnect. The app reconnects autom
 | Symptom | Check |
 | --- | --- |
 | The app and CLI disagree | Compare the absolute catalog, state directory and SSH executable. Finder can start apps without your shell environment. |
-| A worker stays on direct SSH | Compare `fleet daemon status --json` with `fleet status HOST --direct --json`. Check that Python 3 is available to non-interactive SSH and the shell prints no startup banner. |
+| A worker stays on direct SSH | Compare `fleet daemon status --json` with `fleet status HOST --direct --json`. Check `fleet agent status HOST --json`, the protocol version and any extra shell output during SSH login. |
 | The daemon will not start | Run `fleet daemon serve`. Check that the socket directory is private, user-owned and short enough for a Unix socket. |
 | A reading looks stale | Use `fleet status HOST --direct --history 12 --json`. Check `age_ms` and `retries` in `fleet daemon status --json`. |
 | Upgrading a running daemon | Stop the old daemon before updating. Restart it with the upgraded CLI and compare the reported version with `fleet --version`. |

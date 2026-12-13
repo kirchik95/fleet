@@ -36,6 +36,8 @@ enum Request {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct WorkerStatus {
+    #[serde(default)]
+    pub agent_version: Option<String>,
     pub name: String,
     pub connected: bool,
     pub age_ms: Option<u64>,

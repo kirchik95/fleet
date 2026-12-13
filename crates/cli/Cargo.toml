@@ -9,6 +9,7 @@ repository.workspace = true
 description.workspace = true
 
 [dependencies]
+libc = "0.2"
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }

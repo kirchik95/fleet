@@ -18,6 +18,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     cli = cli
         .name("fleet")
         .subcommand(crate::daemon::command())
+        .subcommand(crate::agent::command())
         .mut_subcommand("status", |s| {
             s.arg(
                 Arg::new("direct")

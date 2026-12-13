@@ -71,6 +71,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                     .iter()
                                     .zip([480, 1250, 5600])
                                     .map(|(h, age)| WorkerStatus {
+                                        agent_version: Some(env!("CARGO_PKG_VERSION").into()),
                                         name: h.name.clone(),
                                         age_ms: Some(age),
                                         connected: true,

@@ -1,0 +1,65 @@
+# Set up a Fleet worker agent
+
+[Русский](worker-agent.ru.md) · [Monitoring](monitoring.md) · [Jobs and files](operations.md)
+
+Fleet 0.4.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
+
+```text
+fleet status / Fleet Next Live
+         |
+    fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
+
+fleet run ---------- SSH ---> runner.sh ---> fleet-agent supervise / artifacts
+```
+
+## Install a matching binary
+
+Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.
+
+**Build on the worker.** From the Fleet repository, run the following command on the client.
+
+```sh
+fleet run --host builder --sync --isolated --no-profile --bg --json -- \
+  'cargo build --locked --release --bin fleet-agent && cp "${CARGO_TARGET_DIR:-target}/release/fleet-agent" "$FLEET_OUT/"'
+```
+
+Use the returned job ID instead of `JOB_ID`. Wait for `status=finished` and `exit_code=0` before pulling the file. If `wait` reports `status=timeout`, repeat the wait with the same ID.
+
+```sh
+fleet wait builder JOB_ID --timeout 600 --json
+fleet pull builder JOB_ID
+fleet agent install builder --binary fleet-out/builder/JOB_ID/fleet-agent
+```
+
+**Build locally for a matching worker.** If the client and worker use the same platform, you can build and install directly.
+
+```sh
+cargo build --locked --release --bin fleet-agent
+fleet agent install builder --binary "${CARGO_TARGET_DIR:-target}/release/fleet-agent"
+```
+
+The installer checks SHA-256, protocol and version before replacing `~/.local/share/fleet/agent/fleet-agent`. It refuses to overwrite an unmanaged file. A first install leaves monitoring disabled. Individual jobs can now use this binary for time limits, process groups and file checksums. Without it, Fleet uses Bash and `sha256sum` or `shasum`.
+
+## Enable and verify monitoring
+
+```sh
+fleet agent start builder
+fleet agent status builder --json
+fleet daemon start
+fleet daemon status --json
+```
+
+Check `running` and `enabled` in the agent status. The local daemon reports `connected` and `agent_version` after the first reading. A retry can take up to 60 seconds. Check `fleet status builder --json` for `transport=daemon`. A missing or stale stream falls back to direct SSH for that worker.
+
+The monitor runs as the SSH user. It stores `enabled`, `v1.lock` and the private Unix socket `v1.sock` under `~/.local/state/fleet/agent/`. It opens no TCP port and registers no system service. It survives the SSH connection and pauses probes when the last subscriber disconnects. After a reboot, the first subscription starts an enabled monitor.
+
+## Upgrade or stop
+
+| Goal | Action |
+| --- | --- |
+| Upgrade an active agent | Repeat the install with a matching binary. Run `fleet agent restart builder`. Compare `version` and `installed_version` in `fleet agent status builder --json`. |
+| Disconnect this client's daemon | Run `fleet daemon stop`. Other clients can keep reading the worker. |
+| Disable monitoring for this worker account | Run `fleet agent stop builder`. This disables automatic startup and leaves the installed job helpers available. |
+| Check a reading independently | Run `fleet status builder --direct --json`. |
+
+Running jobs are independent of both monitors. Keep the host and job ID for `fleet wait` and `fleet pull`.

@@ -12,7 +12,6 @@ const TOOLS: &[&str] = &[
     "yarn",
     "pnpm",
     "bun",
-    "python3",
     "uv",
     "ruby",
     "bundle",

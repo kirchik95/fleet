@@ -16,13 +16,14 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 
 | Путь | Назначение |
 | --- | --- |
-| `crates/core/src/monitor/` | Опрос по SSH, разбор ответов, локальный демон и наблюдатель на Python 3 |
+| `crates/core/src/monitor/` | Прямой опрос по SSH, разбор ответов и локальный демон |
 | `crates/core/src/cli/` | Вызовы CLI из приложения и выбор машины |
 | `crates/cli/src/` | Команды, передача файлов, запуск задач и управление ими |
-| `crates/cli/src/worker/` | Сценарии для рабочих машин |
+| `crates/cli/src/bin/fleet-agent/` | Агент на Rust, общий опрос, контроль времени и проверка файлов |
+| `crates/cli/src/worker/` | Сценарии для рабочих машин, в том числе для машин без агента |
 | `crates/app/src/` | Интерфейс GPUI, состояние окна и обработка событий |
 | `crates/macos/src/` | Строка меню, настройки macOS и системные уведомления |
-| `cli/tests/` | Проверки совместимости с локальной имитацией SSH |
+| `crates/cli/tests/` | Проверки совместимости с локальной имитацией SSH |
 | `Packaging/`, `install.sh` | Сборка, подпись, проверка и установка |
 | `skill/SKILL.md` | Команды и правила для агентов, которые используют Fleet |
 
@@ -30,9 +31,9 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 
 - Команда `fleet` и приложение `Fleet Next Live` работают с реальными машинами. Их сборки находятся в `dist/compat/`.
 - Для демонстрации используйте `./Packaging/build-app.sh --preview`. Симулятор находится в `dist/release/`. Не устанавливайте `fleet-next-rs` под именем `fleet`.
-- Меняйте рабочий CLI в Rust. Файл `cli/reference.py` нужен для сравнения версий. Сохраняйте поля JSON, коды возврата и поиск задач по паре `host` и `job_id`.
+- Пишите CLI, агент и тесты на Rust. Сохраняйте поля JSON, коды возврата и поиск задач по паре `host` и `job_id`.
 - Демон передаёт данные для отображения. При выборе машины и перед очисткой запрашивайте свежие данные. Для прямого опроса используйте `fleet status --direct`.
-- В тестах задайте временные `HOME`, `FLEET_CONFIG` и `FLEET_STATE_DIR`. Подмените SSH через `FLEET_SSH` по примеру [daemon.py](cli/tests/daemon.py). Для передачи файлов подмените и `FLEET_RSYNC`.
+- В тестах задайте временные `HOME`, `FLEET_CONFIG` и `FLEET_STATE_DIR`. Подмените SSH через `FLEET_SSH` по примеру [тестов совместимости](crates/cli/tests/compatibility.rs). Для передачи файлов подмените и `FLEET_RSYNC`.
 - Сохраните явное включение мониторинга и системных уведомлений. Тесты не должны запрашивать разрешение macOS или останавливать рабочий демон.
 
 ## Как проверить изменения
@@ -60,8 +61,8 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 | Изменение | Дополнительная проверка |
 | --- | --- |
 | Rust | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
-| CLI или обмен данными с машиной | `python3 -B cli/tests/native_integration.py --compat ./target/release/fleet` после сборки |
-| Мониторинг | `python3 -B cli/tests/daemon.py ./target/release/fleet`. Проверьте потерю связи и возврат к прямому опросу. |
+| CLI или обмен данными с машиной | `cargo test --locked -p fleet-next-rs --test compatibility --test contracts` |
+| Мониторинг | Проверьте две машины с агентом и без него. Проверьте потерю связи и возврат к прямому опросу. |
 | Установка | Сначала выполните `./Packaging/build-app.sh --live`. Затем запустите `bash Packaging/test-install.sh`. |
 | Интерфейс | Проверьте оба языка и обе темы. Для снимков используйте только [демонстрационные данные](docs/development.md#refresh-the-screenshots). |
 
@@ -71,4 +72,4 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 При смене версии проверьте `Cargo.toml`, `Cargo.lock`, `Packaging/Info.plist` и [инструкцию по переходу](MIGRATION.md).
 Укажите результаты проверок и оставшиеся ограничения. Отделяйте сборку от установки на компьютер пользователя и публикации в GitHub.
 
-[Сборка и тесты](docs/development.md) · [Работа с задачами](docs/operations.md) · [Мониторинг](docs/monitoring.ru.md)
+[Сборка и тесты](docs/development.md) · [Работа с задачами](docs/operations.md) · [Мониторинг](docs/monitoring.ru.md) · [Агент](docs/worker-agent.ru.md)

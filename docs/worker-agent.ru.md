@@ -1,0 +1,78 @@
+# Как установить агент Fleet на рабочую машину
+
+[English](worker-agent.md) · [Мониторинг](monitoring.ru.md) · [Работа с задачами](operations.md)
+
+Fleet 0.4.0 может запускать задачи, проверять файлы и опрашивать машину по SSH без агента.
+Установите `fleet-agent`, чтобы контролировать задачи на Rust и передавать данные нескольким клиентам.
+Мониторинг включается отдельно. Вместо `builder` подставьте имя машины из `fleet hosts`.
+
+```text
+fleet status / Fleet Next Live
+         |
+    fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
+
+fleet run ---------- SSH ---> runner.sh ---> fleet-agent supervise / artifacts
+```
+
+## Как установить агент
+
+Используйте доверенную сборку той же версии Fleet для системы и процессора рабочей машины.
+Например, для Mac с Apple Silicon и Linux на x86-64 нужны разные файлы.
+Rust нужен только на машине, где вы собираете агент. Сначала проверьте связь командой `fleet status builder --direct`.
+
+**Сборка на рабочей машине.** На клиенте откройте каталог проекта Fleet. Отправьте задачу на выбранную машину.
+
+```sh
+fleet run --host builder --sync --isolated --no-profile --bg --json -- \
+  'cargo build --locked --release --bin fleet-agent && cp "${CARGO_TARGET_DIR:-target}/release/fleet-agent" "$FLEET_OUT/"'
+```
+
+Вместо `JOB_ID` подставьте номер задачи из ответа. Если `wait` вернёт `status=timeout`, повторите ожидание с тем же номером.
+Получите файл только после того, как задача вернёт `status=finished` и `exit_code=0`. Затем установите агент.
+
+```sh
+fleet wait builder JOB_ID --timeout 600 --json
+fleet pull builder JOB_ID
+fleet agent install builder --binary fleet-out/builder/JOB_ID/fleet-agent
+```
+
+**Сборка на клиенте.** Если обе машины используют одну платформу, соберите агент на клиенте.
+
+```sh
+cargo build --locked --release --bin fleet-agent
+fleet agent install builder --binary "${CARGO_TARGET_DIR:-target}/release/fleet-agent"
+```
+
+Установщик проверяет контрольную сумму SHA-256, протокол и версию перед заменой `~/.local/share/fleet/agent/fleet-agent`.
+Установщик сохраняет посторонний файл с таким же именем и сообщает об ошибке.
+После первой установки мониторинг выключен. Для контроля времени, остановки групп процессов и проверки файлов Fleet уже использует Rust.
+Если агент отсутствует, Fleet использует Bash и `sha256sum` или `shasum`.
+
+## Как включить и проверить мониторинг
+
+```sh
+fleet agent start builder
+fleet agent status builder --json
+fleet daemon start
+fleet daemon status --json
+```
+
+В ответе агента проверьте поля `running` и `enabled`. После первого опроса локальный демон заполнит поля `connected` и `agent_version`.
+Повторное подключение может занять до 60 секунд. Проверьте поле `transport` командой `fleet status builder --json`.
+Значение `daemon` означает, что клиент получил данные от демона. Если данные устарели, клиент опросит эту машину по SSH.
+
+Агент работает от имени пользователя SSH. Он хранит файлы `enabled`, `v1.lock` и сокет `v1.sock` в закрытом каталоге `~/.local/state/fleet/agent/`.
+Агент не открывает сетевой порт. Установщик не создаёт системную службу.
+После отключения последнего клиента агент прекращает опросы и ждёт подключения. После перезагрузки машины первая подписка запустит включённый агент.
+
+## Как обновить или остановить агент
+
+| Цель | Действие |
+| --- | --- |
+| Обновить запущенный агент | Повторите установку с новой сборкой. Выполните `fleet agent restart builder`. Сравните `version` и `installed_version` в ответе `fleet agent status builder --json`. |
+| Отключить локальный демон | Выполните `fleet daemon stop`. Остальные клиенты продолжат получать данные. |
+| Отключить мониторинг для всей учётной записи машины | Выполните `fleet agent stop builder`. Команда отключит запуск при подключении. Fleet продолжит использовать установленный файл для задач. |
+| Проверить показания напрямую | Выполните `fleet status builder --direct --json`. |
+
+Запущенные задачи продолжат работу после остановки демона или агента.
+Сохраните имя машины и номер задачи для `fleet wait` и `fleet pull`.

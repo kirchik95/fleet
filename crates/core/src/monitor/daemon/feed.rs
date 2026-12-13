@@ -1,7 +1,7 @@
 //! One read-only observer per catalog entry. It has no access to the launch or kill paths.
-use super::{Event, HISTORY, MAX_FRAME, WorkerStatus, read_line};
+use super::{Event, MAX_FRAME, WorkerStatus, read_line};
 use crate::hosts_config::validate_ssh_target;
-use crate::monitor::{Machine, parse, transport::PROBE};
+use crate::monitor::{Machine, parse};
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -33,6 +33,7 @@ struct Sample {
 }
 
 struct Frame {
+    version: String,
     raw: String,
     arrived: Instant,
     wall: SystemTime,
@@ -91,6 +92,7 @@ impl Feed {
         let s = self.latest.borrow();
         WorkerStatus {
             name: name.into(),
+            agent_version: s.frame.as_ref().map(|f| f.version.clone()),
             connected: s.frame.as_ref().is_some_and(Frame::fresh),
             age_ms: s.frame.as_ref().map(|f| f.age().as_millis() as u64),
             updates: s.updates,
@@ -100,6 +102,13 @@ impl Feed {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Observation {
+    protocol: String,
+    version: String,
+    snapshot: String,
+}
+
 async fn stream(
     machine: &Machine,
     program: &Path,
@@ -107,16 +116,7 @@ async fn stream(
     events: &broadcast::Sender<Event>,
 ) -> Result<()> {
     validate_ssh_target(&machine.config.ssh)?;
-    let probe = format!("HIST_N={HISTORY}\nAFF_DIR=''\n{PROBE}");
-    let script = format!(
-        "PROBE = {}\n{}",
-        serde_json::to_string(&probe)?,
-        include_str!("observer.py")
-    );
-    let remote = format!(
-        "export PATH=\"/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH\"; exec python3 -u -c '{}'",
-        script.replace('\'', "'\"'\"'")
-    );
+    let remote = r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -130,7 +130,7 @@ async fn stream(
             "ServerAliveCountMax=2",
             "--",
             &machine.config.ssh,
-            &remote,
+            remote,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -142,13 +142,16 @@ async fn stream(
     let mut output = BufReader::new(child.stdout.take().context("Observer stdout")?);
     let mut previous = None;
     loop {
-        // The worker expires even if the SSH server does not notice a dead connection.
+        // A lost heartbeat closes only the relay. The agent continues serving other clients.
         timeout(Duration::from_secs(2), input.write_all(b"\n")).await??;
         let line = timeout(Duration::from_secs(26), read_line(&mut output, MAX_FRAME))
             .await
             .context("SSH observer timeout")?
-            .context("SSH observer closed")?;
-        let raw: String = serde_json::from_slice(&line).context("Invalid SSH observer response")?;
+            .context("Agent stream closed. Check fleet agent status on this worker")?;
+        let message: Observation =
+            serde_json::from_slice(&line).context("Invalid agent response")?;
+        ensure!(message.protocol == "1", "Incompatible Fleet agent");
+        let raw = message.snapshot;
         ensure!(
             raw.starts_with("===META===\n") && raw.contains("\n===PROCS===\n"),
             "Incomplete probe"
@@ -172,6 +175,7 @@ async fn stream(
         previous = Some(signature);
         tx.send_modify(|s| {
             s.frame = Some(Frame {
+                version: message.version,
                 raw,
                 arrived: Instant::now(),
                 wall: SystemTime::now(),
@@ -191,6 +195,7 @@ mod tests {
     #[test]
     fn active_frames_expire_sooner_and_sleep_invalidates_both() {
         let mut frame = Frame {
+            version: "test".into(),
             raw: String::new(),
             arrived: Instant::now(),
             wall: SystemTime::now() - Duration::from_secs(10),

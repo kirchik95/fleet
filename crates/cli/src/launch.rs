@@ -272,6 +272,10 @@ impl Plan {
                 ("q_cwd", quote(meta["cwd"].as_str().unwrap_or(""))),
                 ("env_block", self.environment()),
                 ("q_cmd", quote(&cmd)),
+                (
+                    "helpers",
+                    crate::agent::supervise() + &crate::agent::artifacts(),
+                ),
             ],
         )?;
         let mut reserve = meta.clone();
@@ -293,12 +297,20 @@ impl Plan {
             ],
         )?;
         if !rex::requested(c, h) {
-            stage.push_str(&format!(
-                "( trap '' HUP; exec sh {runner} ) >/dev/null 2>&1 </dev/null &\n"
-            ));
+            stage.push_str(&detach(id));
         }
         Ok(stage)
     }
+}
+
+// A regular background shell inherits ignored SIGINT and SIGQUIT. Bash job control
+// keeps the default handlers for workers running without a native supervisor.
+fn detach(id: &str) -> String {
+    let script = r#"set -m; ( trap "" HUP; exec /bin/sh "$1" ) </dev/null >/dev/null 2>&1 &"#;
+    format!(
+        "/bin/bash -c {} fleet-detach \"$HOME/.local/state/fleet/logs/{id}.run.sh\"\n",
+        quote(script)
+    )
 }
 
 // Single pass. A placeholder-like value inside a user command is literal.
@@ -361,7 +373,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         quote(value(c.a, "cwd")),
         quote(&command(c.a)?),
         number(c.a, "timeout", 60),
-        include_str!("worker/exec.sh")
+        crate::agent::supervise() + include_str!("worker/exec.sh")
     );
     let mut ssh = c.ssh(&h, &script)?;
     if c.a.get_flag("stdin") {

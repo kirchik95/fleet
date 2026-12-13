@@ -137,7 +137,7 @@ impl Monitor {
         Self::demo_at(crate::next::next_config_dir())
     }
 
-    pub(crate) fn demo_at(dir: PathBuf) -> Self {
+    pub fn demo_at(dir: PathBuf) -> Self {
         Self {
             catalog: dir.join("hosts.json"),
             remote: None,

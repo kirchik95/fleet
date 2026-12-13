@@ -116,6 +116,17 @@ pub(super) fn render(
         }
         panel = panel.child(table);
     }
+    if state
+        .status
+        .as_ref()
+        .is_none_or(|status| status.workers.iter().any(|w| !w.connected && w.retries > 0))
+    {
+        panel = panel.child(div().line_height(px(18.)).child(L10n::pick(
+            lang,
+            "Для потока данных запустите fleet-agent на рабочей машине. Проверьте его командой fleet agent status HOST.",
+            "Streaming needs fleet-agent on the worker. Check it with fleet agent status HOST.",
+        )));
+    }
     panel.child(div().line_height(px(18.)).child(L10n::pick(lang,
         "Демон работает после закрытия Fleet. После перезагрузки Mac включите его снова.",
         "The daemon keeps running when Fleet quits. Start it again after restarting your Mac.")))

@@ -146,16 +146,14 @@ fn parse_blocks(text: &str) -> Vec<RexBlock> {
 mod tests {
     use super::*;
     #[test]
-    fn embedded_probe_matches_the_standalone_python_driver() {
-        let python = include_str!("../../../../cli/reference.py");
-        let body = python
-            .split_once("PROBE_SCRIPT = r'''")
-            .unwrap()
-            .1
-            .split_once("'''")
-            .unwrap()
-            .0;
-        assert_eq!(PROBE.trim(), body.trim());
+    fn probe_sections_are_in_wire_order() {
+        let mut tail = PROBE;
+        for section in ["META", "JOBS", "HIST", "DOCKER", "PROCS"] {
+            tail = tail
+                .split_once(&format!("==={section}==="))
+                .expect("Missing probe section")
+                .1;
+        }
     }
 
     #[test]

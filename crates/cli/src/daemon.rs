@@ -147,7 +147,11 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
                 state,
                 age,
                 worker.retries,
-                worker.error.as_deref().unwrap_or("")
+                worker
+                    .agent_version
+                    .map(|v| format!("agent {v}"))
+                    .or(worker.error)
+                    .unwrap_or_default()
             )?;
         }
     } else {

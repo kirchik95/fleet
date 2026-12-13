@@ -7,7 +7,7 @@ description: "Offload heavy operations (tests, builds, benchmarks, Docker Compos
 
 Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rspec`, `pytest`), benchmarks, Docker stacks, and Playwright — to the remote SSH workers configured in `~/.config/fleet/hosts.json`. Keep code editing, `git`, and coding agents on your laptop.
 
-Use the `fleet` executable selected by the operator's `PATH`. The installed Rust CLI and Fleet Next Live share a worker catalog and job history. The legacy Python CLI can resume jobs by host and job ID. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
+Use the `fleet` executable selected by the operator's `PATH`. The installed Rust CLI and Fleet Next Live share a worker catalog and job history. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
 
 **Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host.
 
@@ -97,6 +97,9 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet pull [<host>] <job_id> \| --last [dest \| --to DEST] [--max-mb 500] [--overwrite] [--json]` | Download `$FLEET_OUT` files with SHA-256 verification (skips symlinks) |
 | `fleet jobs [hosts] [--mine] [--history 5 \| --limit 5] [--id-only] [--json]` | Active and recently finished jobs |
 | `fleet status [hosts] [--json] [--compact] [--history N] [--rex] [--direct]` | CPU, RAM, disk, slots and Docker containers. In Fleet 0.3+, `--direct` forces a fresh SSH reading. Full JSON includes `transport` per worker. Add `--rex` for Rex tabs in JSON. |
+| `fleet agent status <host> --json` | Inspect the optional Rust agent on a worker. Workers without an agent support direct SSH, jobs and file transfer. |
+| `fleet agent install <host> --binary <path>` | Install a trusted binary for this worker's OS, architecture and Fleet version only when requested. Installation enables Rust job helpers. It leaves worker monitoring off on first install. |
+| `fleet agent start <host>` / `restart` / `stop` | Manage worker monitoring for all clients of this account only when requested. Use `restart` after an upgrade if monitoring was running. `stop` disables automatic startup on the next subscription. Jobs continue. |
 | `fleet daemon status [--json]` | Inspect the optional local monitor, including connection state and reading age. Normal commands do not start it. |
 | `fleet daemon events --json` | Stream changes until interrupted. Read `fleet status --json` after `ready` or `resync`. Use `wait` for the final outcome of a specific job. |
 | `fleet daemon start` / `fleet daemon stop` | Enable or disable background monitoring when requested. Jobs continue independently. Unavailable or stale readings fall back to SSH per worker. |
@@ -115,7 +118,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
 - Check `stage` on failure. `run` means the command failed. `setup` means the profile setup failed before the command started. For `validate`, `select`, `sync`, `launch`, `wait` or `pull`, inspect `error` and any `rsync_exit`. The job may still be running after a connection failure.
 - After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
-- If Rust reports `stage=wait` with `Lost connection`, check `fleet wait <host> <job_id>` before restarting the job. The legacy Python client can report `status=disconnected` instead. A finished job can itself exit with `255`.
+- If Rust reports `stage=wait` with `Lost connection`, check `fleet wait <host> <job_id>` before restarting the job. A finished job can itself exit with `255`.
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
@@ -150,7 +153,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 1. Write reports, screenshots, or dumps into `$FLEET_OUT`. Retrieve them with `--pull` on a foreground run or with `fleet pull <host> <job_id>` later. Existing local files that differ are kept unless you pass `--overwrite`.
 2. Transfer environment files only when the job requires them. Select a trusted worker explicitly with `--host`. For `fleet run --sync`, `sync.include_env` must be a JSON boolean. Omitting it or setting it to `false` excludes all `.env*` files. Strings such as `"false"` fail validation.
 3. Setting `sync.include_env` to `true` or passing `--include-env` to standalone `fleet sync` permits `.env` and `.env.*` files such as `.env.local`. Other exclusions still apply, including `.envrc`, `.env-dev`, and key files. Review the file list with `--dry-run` before transfer.
-4. Avoid `fleet sync --no-default-excludes` for sensitive files. Python disables the default filter. Rust allows build directories and retains filters for Git data, keys and environment files. The explicit `--include-env` rule still applies on Rust.
+4. Avoid `fleet sync --no-default-excludes` for sensitive files. Fleet allows build directories and retains filters for Git data, keys and environment files. The explicit `--include-env` rule still applies.
 
 If a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutagen or development environment commands, follow it and wrap long runs in `fleet run`.
 
