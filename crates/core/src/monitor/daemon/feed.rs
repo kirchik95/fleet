@@ -69,14 +69,19 @@ impl Frame {
 }
 
 impl Feed {
-    pub fn spawn(machine: Machine, program: PathBuf, events: broadcast::Sender<Event>) -> Self {
+    pub fn spawn(
+        machine: Machine,
+        program: PathBuf,
+        events: broadcast::Sender<Event>,
+        recorder: mpsc::Sender<super::statistics::Sample>,
+    ) -> Self {
         let ssh = machine.config.ssh.clone();
         let (tx, latest) = watch::channel(Sample::default());
         let task = tokio::spawn(async move {
             let mut delay = 1;
             loop {
                 let updates = tx.borrow().updates;
-                let failure = stream(&machine, &program, &tx, &events).await;
+                let failure = stream(&machine, &program, &tx, &events, &recorder).await;
                 if tx.borrow().updates > updates {
                     delay = 1;
                 }
@@ -197,7 +202,13 @@ async fn stream(
     program: &Path,
     tx: &watch::Sender<Sample>,
     events: &broadcast::Sender<Event>,
+    recorder: &mpsc::Sender<super::statistics::Sample>,
 ) -> Result<()> {
+    let mut last_sample = None::<Instant>;
+    let mut traffic = {
+        let s = tx.borrow();
+        s.rx_bytes + s.tx_bytes
+    };
     validate_ssh_target(&machine.config.ssh)?;
     let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
@@ -295,6 +306,22 @@ async fn stream(
             Some(last) if last != &signature => "jobs",
             _ => "metrics",
         };
+        if kind != "metrics" || last_sample.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+            let count = {
+                let s = tx.borrow();
+                s.rx_bytes + s.tx_bytes
+            };
+            if recorder
+                .try_send(super::statistics::Sample::from_host(
+                    &row.host,
+                    count.saturating_sub(traffic),
+                ))
+                .is_ok()
+            {
+                last_sample = Some(Instant::now());
+                traffic = count;
+            }
+        }
         previous = Some(signature);
         tx.send_modify(|s| {
             s.frame = Some(Frame {

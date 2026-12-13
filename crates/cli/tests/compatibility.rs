@@ -1486,3 +1486,40 @@ fn oversized_log_uses_direct_ssh_without_losing_bytes() {
     assert_eq!(p.online()["workers"][0]["rpc_requests"], 1);
     assert_eq!(p.ok(&["status", "w1"])["hosts"][0]["transport"], "daemon");
 }
+
+#[test]
+fn diagnostics_and_statistics_are_observations_until_confirmed() {
+    let p = Pool::new();
+    p.catalog(
+        json!([{"name":"w1","ssh":"w1","docker":"colima"},{"name":"zmissing","ssh":"nowhere"}]),
+    );
+    let missing = p.ok(&["diagnose", "zmissing"]);
+    assert!(missing["ssh_error"].is_string() && missing["ssh_ms"].is_null());
+    let first = p.ok(&["diagnose", "w1"]);
+    assert!(
+        first["ssh_ms"].is_number() && first["agent"].is_null() && first["free_gb"].is_number()
+    );
+    assert!(
+        p.ok(&["stats", "--days", "1"])["workers"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!p.state().exists());
+    p.get(&["diagnose", "w1", "--start-docker-at", "wrong"], 1);
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let current = p.ok(&["diagnose", "w1"]);
+    assert_eq!(current["compatible"], true);
+    assert_eq!(current["connected"], true);
+    eventually(|| {
+        p.ok(&["stats", "w1", "--days", "7"])["workers"][0]["samples"]
+            .as_u64()
+            .filter(|n| *n > 0)
+    });
+    p.ok(&["daemon", "stop"]);
+    executable(&p.root().join("ssh"), "#!/bin/sh\nexit 123\n");
+    assert_eq!(p.ok(&["stats"])["workers"][0]["name"], "w1");
+    executable(&p.root().join("ssh"), include_str!("fixtures/ssh.sh"));
+}

@@ -19,6 +19,18 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .name("fleet")
         .subcommand(crate::daemon::command())
         .subcommand(crate::agent::command())
+        .subcommand(crate::diagnostics::command())
+        .subcommand(
+            Command::new("stats")
+                .about("Show local worker statistics without contacting workers")
+                .arg(Arg::new("hosts").num_args(0..).value_name("HOST"))
+                .arg(
+                    Arg::new("days")
+                        .long("days")
+                        .value_parser(["1", "7", "30"])
+                        .default_value("7"),
+                ),
+        )
         .mut_subcommand("status", |s| {
             s.arg(
                 Arg::new("direct")

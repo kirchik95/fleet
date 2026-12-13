@@ -2,6 +2,7 @@
 mod feed;
 pub mod protocol;
 mod server;
+pub mod statistics;
 
 use super::{Machine, Query, Reading, parse};
 use crate::workers::executable;

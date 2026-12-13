@@ -25,6 +25,7 @@ impl Registry {
         hosts: Result<Vec<Machine>>,
         ssh: &Path,
         updates: &broadcast::Sender<Event>,
+        recorder: &mpsc::Sender<super::statistics::Sample>,
     ) {
         let machines = match hosts {
             Ok(machines) => {
@@ -46,7 +47,9 @@ impl Registry {
         for machine in machines {
             self.workers
                 .entry(machine.config.name.clone())
-                .or_insert_with(|| Feed::spawn(machine, ssh.to_owned(), updates.clone()));
+                .or_insert_with(|| {
+                    Feed::spawn(machine, ssh.to_owned(), updates.clone(), recorder.clone())
+                });
         }
         if changed {
             let _ = updates.send(Event::new("catalog", None));
@@ -121,7 +124,11 @@ impl Endpoint {
         let (shutdown, mut stop) = mpsc::channel(1);
         let (updates, _) = broadcast::channel(128);
         let registry = Arc::new(Mutex::new(Registry::default()));
-        registry.lock().unwrap().reload(Ok(first), ssh, &updates);
+        let recorder = self.statistics_writer();
+        registry
+            .lock()
+            .unwrap()
+            .reload(Ok(first), ssh, &updates, &recorder);
         let slots = Arc::new(Semaphore::new(64));
         let mut reload = interval(Duration::from_secs(3));
         reload.tick().await;
@@ -133,7 +140,7 @@ impl Endpoint {
                 _ = tokio::signal::ctrl_c() => break,
                 _ = reload.tick() => {
                     let hosts = monitor.hosts();
-                    registry.lock().unwrap().reload(hosts, ssh, &updates);
+                    registry.lock().unwrap().reload(hosts, ssh, &updates,&recorder);
                 },
                 incoming = listener.accept() => {
                     let (socket, _) = incoming?;

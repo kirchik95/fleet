@@ -25,6 +25,8 @@ pub struct RunTaskRequest {
 }
 
 mod agent;
+mod diagnostics;
+pub use diagnostics::Diagnostics;
 mod launch;
 mod live;
 pub use agent::{AgentAction, AgentInstall, AgentStatus};
