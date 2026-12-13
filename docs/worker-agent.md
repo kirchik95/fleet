@@ -2,7 +2,7 @@
 
 [Русский](worker-agent.ru.md) · [Monitoring](monitoring.md) · [Jobs and files](operations.md)
 
-Fleet 0.6.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
+Fleet 0.7.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
 
 ```text
 fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
@@ -12,13 +12,13 @@ fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
 fleet run ---------- SSH ---> stage 1 or sh -s ---> runner.sh ---> supervise / artifacts
 ```
 
-The development build also supports [first installation in Fleet Next Live](monitoring.md#add-a-worker-and-install-the-agent). It uses two optional checks in `fleet agent install`. Pass `--if-missing-at SSH_TARGET` with the exact catalog name and the `ssh` value from `fleet agent status HOST --json` to prevent replacement or installation at a changed target. Pass `--sha256 DIGEST` from the trusted manifest to check the local file before transfer. Omit `--if-missing-at` for an intentional upgrade.
+Fleet 0.7.0 also supports [first installation in Fleet Next Live](monitoring.md#add-a-worker-and-install-the-agent). It uses two optional checks in `fleet agent install`. Pass `--if-missing-at SSH_TARGET` with the exact catalog name and the `ssh` value from `fleet agent status HOST --json` to prevent replacement or installation at a changed target. Pass `--sha256 DIGEST` from the trusted manifest to check the local file before transfer. Omit `--if-missing-at` for an intentional upgrade.
 
 ## Install a matching binary
 
 Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.
 
-**Use a release archive.** Both [Fleet 0.6.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
+**Use a release archive.** Both [Fleet 0.7.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.7.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
 
 ```sh
 (cd dist/agents && shasum -a 256 -c SHA256SUMS)

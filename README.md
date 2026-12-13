@@ -4,7 +4,7 @@
 
 [Русский](README.ru.md) · [Quick start](#quick-start) · [Monitoring](docs/monitoring.md) · [Command reference](skill/SKILL.md) · [Development](docs/development.md)
 
-[Fleet 0.6.0](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) adds [agent controls in the Mac app](docs/monitoring.md#manage-a-worker-agent) and [optional stream compression](docs/agent-protocol.md#optional-stream-compression). Repeat syncs of shared Git copies skip the prune upload when the path list is unchanged.
+[Fleet 0.7.0](https://github.com/kirchik95/fleet/releases/tag/v0.7.0) lets you [install a worker agent from the Mac app](docs/monitoring.md#add-a-worker-and-install-the-agent). Repeated reads of a 102 KB log used [75–82% less worker CPU time](docs/performance.md#ssh-log-reads-after-060) than in 0.6.0 in our tests.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
@@ -19,7 +19,7 @@ The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent s
 
 ## Quick start
 
-1. **Install the CLI.** For a prebuilt CLI, unpack the [release archive](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) and run `./install.sh --from-dist --skill` in its top directory. Add `--app` on macOS to install Fleet Next Live. To build from source, use stable Rust and the commands below. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
+1. **Install the CLI.** For a prebuilt CLI, unpack the [release archive](https://github.com/kirchik95/fleet/releases/tag/v0.7.0) and run `./install.sh --from-dist --skill` in its top directory. Add `--app` on macOS to install Fleet Next Live. To build from source, use stable Rust and the commands below. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
 
    ```sh
    git clone https://github.com/kirchik95/fleet.git
@@ -85,7 +85,7 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 ## Rust worker agents
 
-The development build can [install the agent from the Mac app](docs/monitoring.md#add-a-worker-and-install-the-agent). It also reduces [worker CPU time on repeated log reads](docs/performance.md#ssh-log-reads-after-060). For the published 0.6.0 build, use the CLI instructions below.
+In Fleet Next Live, open **Settings → Add Machine**, enable **Set up the agent after adding this worker** and check SSH. Verify the target before you click **Install**. Existing agents can be [updated through the CLI](docs/worker-agent.md#upgrade-or-stop).
 
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 

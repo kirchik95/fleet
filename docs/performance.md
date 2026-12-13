@@ -4,7 +4,7 @@
 
 ## SSH log reads after 0.6.0
 
-[Paired SSH results](benchmarks/ssh-log-tails.json) compare 0.6.0 with the [binary log reply](agent-protocol.md#binary-log-replies-after-060) in the development build.
+[Paired SSH results](benchmarks/ssh-log-tails.json) compare 0.6.0 with the [binary log reply](agent-protocol.md#binary-log-replies-after-060) in the candidate for 0.7.0.
 Each arrow goes from 0.6.0 to the candidate. CPU time covers the worker's `fleet-agent stream 1` process across the entire block. Latencies cover individual CLI calls on the Mac. The stream counters include framing and any monitor updates. They exclude SSH transport overhead.
 
 | Worker | Read pattern | Reads per build | Worker CPU, ms | Median, ms | 95th percentile, ms |

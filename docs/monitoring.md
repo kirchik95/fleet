@@ -14,7 +14,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Add a worker and install the agent
 
-The development build of Fleet Next Live can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For Fleet 0.6.0 use the [CLI installer](worker-agent.md).
+Fleet Next Live 0.7.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use the [CLI upgrade instructions](worker-agent.md#upgrade-or-stop).
 
 1. Open **Settings → Add Machine**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Check SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
@@ -28,7 +28,7 @@ For an existing worker, open **Settings → Monitoring → Manage** and choose *
 
 ## Manage a worker agent
 
-Fleet 0.6.0 adds agent controls to the Mac app. The [CLI controls](worker-agent.md) remain available.
+Since Fleet 0.6.0, you can control installed agents in the Mac app. The [CLI controls](worker-agent.md) remain available.
 
 1. Click the connection indicator in the title bar or open **Settings → Monitoring**.
 2. Click **Manage** beside a worker. Fleet reads its agent status over SSH. **Check** refreshes this reading.
@@ -72,7 +72,7 @@ Automatic selection, slot admission, job control, log following, transfers and c
 
 ## Live job reads
 
-The 0.6.0 daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
+Since 0.6.0, the daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
 
 Since 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
 
