@@ -1,4 +1,5 @@
 //! Read-only fleet queries. The app and the CLI consume the same status stream.
+pub mod daemon;
 mod demo;
 mod parse;
 mod pick;
@@ -147,12 +148,36 @@ impl Monitor {
     pub fn read_only(catalog: PathBuf, ssh: PathBuf, rex: Option<PathBuf>) -> Self {
         Self {
             catalog,
-            remote: Some(transport::Ssh { ssh, rex }),
+            remote: Some(transport::Ssh {
+                ssh,
+                rex,
+                daemon: None,
+            }),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.catalog
+    }
+
+    /// Only interactive readers opt in. Scheduling, cleanup and audits always probe directly.
+    pub fn with_daemon(mut self, state: &Path) -> Self {
+        if let Some(remote) = &mut self.remote {
+            remote.daemon = Some(daemon::Endpoint::new(state, &self.catalog, &remote.ssh));
+        }
+        self
+    }
+
+    pub fn daemon(&self) -> Option<&daemon::Endpoint> {
+        self.remote.as_ref()?.daemon.as_ref()
+    }
+
+    pub(crate) fn direct(&self) -> Self {
+        let mut monitor = self.clone();
+        if let Some(remote) = &mut monitor.remote {
+            remote.daemon = None;
+        }
+        monitor
     }
     pub fn is_demo(&self) -> bool {
         self.remote.is_none()
@@ -283,6 +308,17 @@ async fn probe(worker: &Machine, source: &Source, query: &Query) -> Reading {
             simulation.probe(&worker.config, query.history).await
         }
         Source::Remote(ssh) => {
+            if let Some(endpoint) = &ssh.daemon
+                && let Some(mut row) = endpoint.cached(worker, query).await
+            {
+                row.host.probe_ms = start.elapsed().as_millis() as u64;
+                if query.include_rex
+                    && let Some(alias) = &row.host.rex
+                {
+                    row.host.rex_blocks = ssh.blocks(alias).await;
+                }
+                return row;
+            }
             h.transport = "ssh".into();
             ssh.probe(&worker.config, query).await
         }

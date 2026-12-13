@@ -17,6 +17,15 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     let caller = caller();
     cli = cli
         .name("fleet")
+        .subcommand(crate::daemon::command())
+        .mut_subcommand("status", |s| {
+            s.arg(
+                Arg::new("direct")
+                    .long("direct")
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Bypass the daemon and probe SSH directly"),
+            )
+        })
         .about("Fleet for real SSH workers. Uses the installed Fleet catalog and session.")
         .mut_arg("allow-write", |a| a.hide(true))
         .mut_arg("config", |a| {

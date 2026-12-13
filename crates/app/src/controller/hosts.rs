@@ -35,6 +35,8 @@ impl FleetController {
         self.reload_host_configs(cx);
         if tab == HostsTab::Notifications {
             self.refresh_notification_permission(cx);
+        } else if tab == HostsTab::Monitoring {
+            self.check_daemon(cx);
         }
         self.active_modal = ActiveModal::ManageHosts;
         cx.emit(AppEvent::ModalOpened(ActiveModal::ManageHosts));
@@ -51,6 +53,8 @@ impl FleetController {
                 self.reload_host_configs(cx);
             } else if tab == HostsTab::Notifications {
                 self.refresh_notification_permission(cx);
+            } else if tab == HostsTab::Monitoring {
+                self.check_daemon(cx);
             }
             cx.notify();
         }

@@ -1,0 +1,35 @@
+[
+  {
+    "name": "forge", "short_name": "LNX", "primary": true, "os": "linux", "arch": "x86_64",
+    "cpu_model": "Ryzen 9", "docker_mode": "native", "capabilities": ["docker", "linux", "heavy-ram"],
+    "reachable": true, "state": "light", "transport": "daemon", "cores": 16, "max_jobs": 4,
+    "load": [5.21, 4.12, 3.99], "cpu_pct": 35, "ram_total_gb": 64, "ram_used_gb": 26.4, "ram_avail_gb": 37.6,
+    "disk_total_gb": 960, "disk_free_gb": 384, "disk_used_pct": 60,
+    "jobs": [
+      {"id": "102435-api-a42d9281", "project": "catalog", "label": "integration tests", "caller": "codex",
+       "branch": "main", "cmd": "cargo test --release --test integration -- --nocapture", "elapsed_s": 138, "bg": true}
+    ],
+    "active_procs": [
+      {"comm":"integration", "args":"integration --nocapture", "pid":2841, "pcpu":94.5, "pmem":2.1, "etime":"02:17"},
+      {"comm":"postgres", "args":"postgres catalog_test", "pid":2820, "pcpu":27.2, "pmem":0.8, "etime":"02:19"}
+    ],
+    "containers": [
+      {"id":"aaaaaaaaaaaa", "name":"catalog-postgres", "status":"Up 2 minutes", "image":"postgres:17", "running_for":"2 minutes"},
+      {"id":"bbbbbbbbbbbb", "name":"catalog-redis", "status":"Up 2 minutes", "image":"redis:7", "running_for":"2 minutes"},
+      {"id":"cccccccccccc", "name":"catalog-cache", "status":"Up 2 days", "image":"redis:7", "running_for":"2 days", "age_hours":48,"stale":true}
+    ]
+  },
+  {
+    "name": "studio", "short_name": "M4", "os": "macos", "arch": "arm64", "cpu_model": "Apple M4",
+    "reachable": true, "state":"exclusive", "transport":"daemon", "cores":10, "max_jobs":2,
+    "load":[7.48, 5.26, 3.84], "cpu_pct":78, "ram_total_gb":32, "ram_used_gb":18.2,"ram_avail_gb":13.8,
+    "disk_total_gb":480, "disk_free_gb":216,"disk_used_pct":55,
+    "jobs":[{"id":"102207-index-3abc1234", "project":"search","label":"index benchmark","caller":"user","cmd":"cargo bench","elapsed_s":286,"exclusive":true}]
+  },
+  {
+    "name":"mini", "short_name":"M2","os":"macos","arch":"arm64","cpu_model":"Apple M2",
+    "reachable":true,"state":"idle","transport":"daemon","cores":8,"max_jobs":2,
+    "load":[0.52,0.44,0.36],"cpu_pct":5,"ram_total_gb":16,"ram_used_gb":5.1,"ram_avail_gb":10.9,
+    "disk_total_gb":240,"disk_free_gb":192,"disk_used_pct":20
+  }
+]

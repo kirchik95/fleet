@@ -1,4 +1,11 @@
 fn main() -> anyhow::Result<()> {
+    #[cfg(feature = "screenshots")]
+    if std::env::args().nth(1).as_deref() == Some("--screenshots") {
+        let out = std::env::args_os()
+            .nth(2)
+            .ok_or_else(|| anyhow::anyhow!("Specify an empty output directory"))?;
+        return fleet_app::screenshots::export(std::path::PathBuf::from(out));
+    }
     anyhow::ensure!(
         !std::env::args().any(|arg| arg == "--check-live"),
         "Use FleetLive to check real workers"

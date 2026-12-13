@@ -1,6 +1,7 @@
 mod add;
 mod form;
 mod list;
+mod monitoring;
 mod notifications;
 
 use super::controls::{close_button, modal_backdrop, modal_card};
@@ -38,13 +39,16 @@ pub fn render_hosts_sheet<V: 'static>(
     let saving = ctrl.editor.saving;
     let configs = &ctrl.editor.configs;
     let notifications = tab == HostsTab::Notifications;
-    let form_error = ctrl.editor.error.as_ref().filter(|_| !notifications);
+    let monitoring = tab == HostsTab::Monitoring;
+    let local = monitoring || notifications;
+    let form_error = ctrl.editor.error.as_ref().filter(|_| !local);
     let cfg_path = ctrl.client.catalog();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 
     let ctrl_tab_list = controller.clone();
     let ctrl_tab_add = controller.clone();
     let ctrl_tab_notifications = controller.clone();
+    let ctrl_tab_monitoring = controller.clone();
     let ctrl_footer_cancel = controller.clone();
     let ctrl_footer_add_tab = controller.clone();
 
@@ -81,7 +85,7 @@ pub fn render_hosts_sheet<V: 'static>(
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
-                                        .child(if notifications {
+                                        .child(if local {
                                             L10n::pick(lang, "На этом Mac", "On this Mac")
                                                 .to_string()
                                         } else {
@@ -123,6 +127,17 @@ pub fn render_hosts_sheet<V: 'static>(
                             move |_, _, cx| {
                                 ctrl_tab_add
                                     .update(cx, |c, cx| c.set_hosts_modal_tab(HostsTab::Add, cx));
+                            },
+                        ))
+                        .child(render_modal_tab(
+                            "settings-tab-monitoring",
+                            L10n::pick(lang, "Мониторинг", "Monitoring").to_string(),
+                            monitoring,
+                            theme,
+                            move |_, _, cx| {
+                                ctrl_tab_monitoring.update(cx, |c, cx| {
+                                    c.set_hosts_modal_tab(HostsTab::Monitoring, cx)
+                                });
                             },
                         ))
                         .child(render_modal_tab(
@@ -171,6 +186,9 @@ pub fn render_hosts_sheet<V: 'static>(
                             HostsTab::Add => {
                                 render_add_host_tab(form, ctrl, theme, cx, cb).into_any_element()
                             }
+                            HostsTab::Monitoring => {
+                                monitoring::render(controller, ctrl, theme).into_any_element()
+                            }
                             HostsTab::Notifications => {
                                 notifications::render(controller, ctrl, theme).into_any_element()
                             }
@@ -198,6 +216,8 @@ pub fn render_hosts_sheet<V: 'static>(
                                         "Изменения сохраняются сразу",
                                         "Changes are saved automatically",
                                     )
+                                } else if monitoring {
+                                    "fleet daemon status"
                                 } else if ctrl.client.is_demo() {
                                     L10n::pick(lang, "Тестовые машины", "Demo machines")
                                 } else {
@@ -237,7 +257,7 @@ pub fn render_hosts_sheet<V: 'static>(
                                                 .update(cx, |c, cx| c.close_modal(cx));
                                         }),
                                 )
-                                .when(!notifications, |row| {
+                                .when(!local, |row| {
                                     row.child(if tab == HostsTab::List {
                                         div()
                                             .id("hosts-footer-go-add-btn")

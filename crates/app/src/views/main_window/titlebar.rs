@@ -11,7 +11,16 @@ impl MainWindowView {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let (online, total) = ctrl.online_count();
-        let probe_s = format!("{:.2}s", ctrl.probe_ms as f64 / 1000.0);
+        let streams = ctrl
+            .hosts
+            .iter()
+            .filter(|h| h.transport == "daemon")
+            .count();
+        let source = if streams > 0 {
+            format!("{} {streams}/{total}", L10n::pick(lang, "поток", "stream"))
+        } else {
+            format!("{:.2}s", ctrl.probe_ms as f64 / 1000.0)
+        };
         let hygiene = ctrl.total_hygiene_issues();
         let auto_on = ctrl.auto_refresh;
         let is_polling = ctrl.is_polling;
@@ -96,7 +105,7 @@ impl MainWindowView {
                                     .font_family(MONO_FONT)
                                     .text_size(px(11.0))
                                     .text_color(theme.text_muted)
-                                    .child(format!("· {probe_s}")),
+                                    .child(format!("· {source}")),
                             ),
                     ),
             )

@@ -4,6 +4,7 @@ mod audit;
 mod client;
 mod commands;
 mod compat;
+mod daemon;
 mod dashboard;
 mod demo;
 mod jobs;
@@ -74,7 +75,16 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
         Err(msg) => return error(output, as_json, msg, 2),
     };
     let (name, cmd) = args.subcommand().expect("required command");
+    let monitor = if mode == Mode::Fleet
+        && matches!(name, "status" | "top" | "daemon")
+        && !(name == "status" && cmd.get_flag("direct"))
+    {
+        monitor.with_daemon(args.get_one::<std::path::PathBuf>("state-dir").unwrap())
+    } else {
+        monitor
+    };
     match name {
+        "daemon" => daemon::dispatch(output, &monitor, cmd).await,
         "top" => dashboard::show(output, &monitor, cmd).await,
         "init" => dashboard::init(output, &monitor, cmd, mode),
         "hosts" => {

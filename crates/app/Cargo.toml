@@ -4,6 +4,9 @@ default-run = "FleetLive"
 version.workspace = true
 edition.workspace = true
 
+[features]
+screenshots = ["gpui-kit/test-support"]
+
 [[bin]]
 name = "FleetNext"
 path = "src/main.rs"

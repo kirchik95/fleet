@@ -140,6 +140,16 @@ impl FleetClient {
         request.preview_with(&format!("FLEET_CONFIG={config} {cli}"))
     }
 
+    pub async fn set_daemon_running(&self, enable: bool) -> Result<()> {
+        anyhow::ensure!(!self.is_demo(), "The simulator cannot manage a daemon");
+        let action = if enable { "start" } else { "stop" };
+        let response: serde_json::Value = self
+            .request_json(&["daemon".into(), action.into(), "--json".into()])
+            .await?;
+        anyhow::ensure!(response["running"] == enable, "Unexpected daemon response");
+        Ok(())
+    }
+
     async fn request_json<T: DeserializeOwned>(&self, args: &[String]) -> Result<T> {
         let action = &args[0];
         let out = self
@@ -169,7 +179,7 @@ impl FleetClient {
         // checks its lock and capacity again when admitting the job.
         let mut plan = LaunchPlan::build(req, None);
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {
-            let candidates = self.monitor.snapshot(Default::default()).await?;
+            let candidates = self.monitor.direct().snapshot(Default::default()).await?;
             let needs = crate::monitor::Requirements {
                 fast_single: req.fast_single,
                 exclusive: req.exclusive,

@@ -57,7 +57,7 @@ impl FleetClient {
             ("FLEET_STATE_DIR".into(), utf8(&state)?),
         ];
         Ok(Self {
-            monitor: Monitor::read_only(catalog, ssh.into(), rex),
+            monitor: Monitor::read_only(catalog, ssh.into(), rex).with_daemon(&state),
             fleet_bin: binary,
             enriched_path: path
                 .into_string()
@@ -68,6 +68,10 @@ impl FleetClient {
 
     pub fn is_demo(&self) -> bool {
         self.monitor.is_demo()
+    }
+
+    pub fn daemon(&self) -> Option<&crate::monitor::daemon::Endpoint> {
+        self.monitor.daemon()
     }
 
     pub fn catalog(&self) -> &Path {

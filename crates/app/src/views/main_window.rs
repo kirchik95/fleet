@@ -34,6 +34,18 @@ pub struct MainWindowView {
 }
 
 impl MainWindowView {
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_example(&self, window: &mut Window, cx: &mut App) {
+        let form = &self.run_form;
+        for (input, value) in [
+            (&form.label_input, "integration tests"),
+            (&form.cwd_input, "~/fleet-work/catalog"),
+            (&form.cmd_input, "cargo test --release --test integration"),
+        ] {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+    }
+
     pub fn new(
         controller: Entity<FleetController>,
         window: &mut Window,

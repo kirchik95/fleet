@@ -1,0 +1,7 @@
+Running tests/integration.rs (target/release/deps/integration)
+running 28 tests
+test catalog::search_by_category ... ok
+test catalog::sort_by_price ... ok
+test catalog::apply_discount ... ok
+test checkout::reserve_items ... ok
+test checkout::confirm_order ... ok

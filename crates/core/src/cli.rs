@@ -181,6 +181,7 @@ impl FleetClient {
         let start = Instant::now();
         let rows = self
             .monitor
+            .direct()
             .snapshot(Query {
                 include_rex: !no_rex,
                 history: 12,

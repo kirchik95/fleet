@@ -1,6 +1,8 @@
 pub mod actions;
 pub mod assets;
 pub mod controller;
+#[cfg(feature = "screenshots")]
+pub mod screenshots;
 pub mod theme;
 pub mod views;
 

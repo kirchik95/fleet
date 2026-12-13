@@ -1,5 +1,6 @@
 mod actions;
 mod cleanup;
+mod daemon;
 mod hosts;
 mod logs;
 mod monitor;
@@ -28,6 +29,7 @@ pub enum HostsTab {
     #[default]
     List,
     Add,
+    Monitoring,
     Notifications,
 }
 
@@ -71,6 +73,7 @@ pub struct FleetController {
     pub theme_preference: ThemePreference,
     pub language: Language,
     pub(crate) notifications: notifications::JobNotifications,
+    pub(crate) daemon: daemon::DaemonSettings,
 
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
@@ -110,6 +113,7 @@ impl FleetController {
             theme_preference: load_theme_preference(),
             language: load_language(),
             notifications: notifications::JobNotifications::new(),
+            daemon: Default::default(),
             dock_tab: DockTab::LiveLog,
             show_protected_containers: false,
             editor: Default::default(),

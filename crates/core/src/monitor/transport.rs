@@ -9,12 +9,13 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-const PROBE: &str = include_str!("probe.sh");
+pub(super) const PROBE: &str = include_str!("probe.sh");
 
 #[derive(Debug, Clone)]
 pub(super) struct Ssh {
     pub ssh: PathBuf,
     pub rex: Option<PathBuf>,
+    pub daemon: Option<super::daemon::Endpoint>,
 }
 
 impl Ssh {

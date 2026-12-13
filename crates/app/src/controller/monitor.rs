@@ -60,6 +60,7 @@ impl Retries {
 #[derive(Default)]
 pub(super) struct FleetMonitor {
     started: bool,
+    subscription: Option<AbortHandle>,
     generation: u64,
     task: Option<AbortHandle>,
     queued: bool,
@@ -96,6 +97,9 @@ impl FleetMonitor {
 
 impl Drop for FleetMonitor {
     fn drop(&mut self) {
+        if let Some(task) = self.subscription.take() {
+            task.abort();
+        }
         self.cancel();
     }
 }
@@ -143,11 +147,50 @@ impl PollOrder {
 }
 
 impl FleetController {
+    /// Event bursts are hints to refresh once. Status rows still come from the normal
+    /// ordered poll, including direct fallback for workers without a fresh snapshot.
+    fn subscribe_to_jobs(&mut self, cx: &mut Context<Self>) {
+        let Some(endpoint) = self.client.daemon().cloned() else {
+            return;
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let task = self.runtime.spawn(async move {
+            loop {
+                if let Ok(mut events) = endpoint.subscribe().await {
+                    while let Ok(event) = events.next().await {
+                        if !matches!(event.kind.as_str(), "metrics" | "heartbeat") {
+                            let _ = tx.try_send(());
+                        }
+                    }
+                    let _ = tx.try_send(());
+                }
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        });
+        self.monitor.subscription = Some(task.abort_handle());
+        cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_some() {
+                if this
+                    .update(cx, |ctrl, cx| {
+                        if ctrl.auto_refresh {
+                            ctrl.refresh_status(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
         if self.monitor.started {
             return;
         }
         self.monitor.started = true;
+        self.subscribe_to_jobs(cx);
         self.refresh_status_opts(true, Vec::new(), cx);
         self.refresh_clean_audit(cx);
 
@@ -168,6 +211,11 @@ impl FleetController {
     }
 
     fn poll_due(&mut self, cx: &mut Context<Self>) {
+        if self.active_modal == ActiveModal::ManageHosts
+            && self.editor.tab == super::HostsTab::Monitoring
+        {
+            self.check_daemon(cx);
+        }
         if self
             .toast
             .as_ref()

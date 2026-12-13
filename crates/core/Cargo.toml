@@ -7,7 +7,7 @@ edition.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "signal"] }
 regex = "1"
 sha2 = "0.11"
 tempfile = "3"

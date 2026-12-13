@@ -28,3 +28,8 @@ fn python_reference_matches_rust_on_local_workers() {
 fn installed_commands_skills_and_shared_history() {
     check("compatibility.py", env!("CARGO_BIN_EXE_fleet"));
 }
+
+#[test]
+fn live_daemon_with_local_workers() {
+    check("daemon.py", env!("CARGO_BIN_EXE_fleet"));
+}
