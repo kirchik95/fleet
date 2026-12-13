@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>История изменений — Fleet</title>
+  <meta name="description" content="Что изменилось в каждом выпуске Fleet для macOS и Linux. Сравните версии, откройте заметки и скачайте нужную сборку.">
+  <link rel="icon" href="../fleet.svg" type="image/svg+xml">
+  <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../fleet.css?v=0.10.0">
+  <link rel="stylesheet" href="changelog.css?v=0.10.0">
+  <script defer src="changelog.js?v=0.10.0"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="prompt" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-2h8"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14m0-14L5 19"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.55v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.7 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.4-5.25 5.69.42.35.78 1.06.78 2.14v3.16c0 .31.21.66.8.55A11.5 11.5 0 0 0 12 .7Z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap navigation">
+      <a class="brand" data-home href="../#top"><img src="../fleet.svg" alt="" width="30" height="30">Fleet</a>
+      <nav id="links">
+        <a data-home href="../#how" data-en="How it works">Как это работает</a>
+        <a class="mobile" data-home href="../#demo" data-en="Demo">Демо</a>
+        <a data-home href="../#app" data-en="App">Приложение</a>
+        <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
+        <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.10.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+      </nav>
+      <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
+      <div class="tools">
+        <div class="languages">
+          <select id="language" name="lang" aria-label="Язык">
+            <option value="ru" lang="ru">RU</option>
+            <option value="en" lang="en">EN</option>
+          </select>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </div>
+        <a class="github" href="https://github.com/kirchik95/fleet" aria-label="GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
+        <button class="mobile" id="menu" type="button" aria-controls="links" aria-expanded="false" aria-label="Меню"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main class="wrap history">
+    <div class="history-heading">
+      <div>
+        <a class="back" data-home href="../" data-en="← Back to Fleet">← На главную</a>
+        <h1 data-en="Changelog">История изменений</h1>
+      </div>
+      <label class="picker" hidden>
+        <span data-en="Show changes since">Показать изменения с</span>
+        <select id="since">
+          <option value="" data-en="All versions">Все версии</option>
+<option value="v0.9.0">v0.9.0</option>
+<option value="v0.8.0">v0.8.0</option>
+<option value="v0.7.0">v0.7.0</option>
+<option value="v0.6.0">v0.6.0</option>
+<option value="v0.5.0">v0.5.0</option>
+<option value="v0.4.0">v0.4.0</option>
+        </select>
+      </label>
+    </div>
+    <div class="comparison" hidden>
+      <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
+      <button id="reset" type="button" data-en="Show all versions">Все версии</button>
+    </div>
+    <div id="entries" data-latest="0.10.0">
+<article id="v0.10.0" class="release" aria-labelledby="title-v0.10.0">
+<div class="stamp"><a href="#v0.10.0">v0.10.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.10.0"><span lang="ru">Задачи ИИ-агентов и управление машинами</span><span lang="en">AI agent activity and worker controls</span></h2><ul>
+<li><span lang="ru">В меню macOS сгруппируйте задачи по сессиям ИИ-агентов или по проектам. Откройте журнал задачи прямо из меню.</span><span lang="en">Group jobs by AI agent session or project in the macOS menu. Open any job’s log from the same menu.</span></li>
+<li><span lang="ru">Команда <code>fleet run</code> принимает <code>--agent</code> и <code>--task</code>. Прежние параметры <code>--caller</code> и <code>--label</code> продолжают работать.</span><span lang="en">Use <code>--agent</code> and <code>--task</code> with <code>fleet run</code>. Existing <code>--caller</code> and <code>--label</code> flags still work.</span></li>
+<li><span lang="ru">Приостановите новые запуски на время обслуживания. Задайте рабочие часы и число параллельных задач. Укажите порог загрузки CPU и минимум свободной памяти и места на диске.</span><span lang="en">Pause new jobs during maintenance. Set working hours, concurrent jobs and thresholds for CPU load, free RAM and disk space.</span></li>
+<li><span lang="ru">Проверьте объём временных копий и кешей Cargo. По умолчанию Fleet не очищает копии автоматически и не запускает демон при входе в macOS.</span><span lang="en">Review disk space used by temporary copies and Cargo caches. Automatic cleanup and starting the daemon at login are both off by default.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
+</div></div>
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.10.0" alt="Задачи по проектам в меню Fleet">
+<figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
+</article>
+<article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
+<div class="stamp"><a href="#v0.9.0">v0.9.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.9.0"><span lang="ru">Карта машин и выбор иконок</span><span lang="en">Machine map and custom icons</span></h2><ul>
+<li><span lang="ru">Переключайтесь между схемой и списком машин. Fleet сохраняет выбор машины и показывает её задачи.</span><span lang="en">Switch between the map and the machine list. Fleet keeps the selected worker and shows its jobs.</span></li>
+<li><span lang="ru">Выберите одну из девяти иконок для каждой машины. Fleet запомнит выбор на этом Mac.</span><span lang="en">Choose from nine icons for each machine. Fleet saves the selection on this Mac.</span></li>
+<li><span lang="ru">Перед остановкой задачи или удалением контейнеров Fleet показывает, что затронет операция, и запрашивает подтверждение.</span><span lang="en">Fleet shows the selected job or containers and asks for confirmation before stopping a job or removing containers.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.9.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.8.0...v0.9.0"><span lang="ru">Сравнить с v0.8.0</span><span lang="en">Compare with v0.8.0</span></a>
+</div></div>
+</article>
+<article id="v0.8.0" class="release" aria-labelledby="title-v0.8.0">
+<div class="stamp"><a href="#v0.8.0">v0.8.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.8.0"><span lang="ru">Диагностика, обновления и статистика</span><span lang="en">Diagnostics, updates and history</span></h2><ul>
+<li><span lang="ru">Проверьте SSH, демон, агент, свободное место, Docker и rsync в настройках машины или через <code>fleet diagnose</code>.</span><span lang="en">Check SSH, the daemon, the agent, disk space, Docker and rsync in Settings or with <code>fleet diagnose</code>.</span></li>
+<li><span lang="ru">Обновите клиент и агентов из приложения. Если включить установку в фоне, Fleet дождётся освобождения машин.</span><span lang="en">Update Fleet and installed agents from the app. Optional background installation waits until workers are idle.</span></li>
+<li><span lang="ru">Просмотрите загрузку машин и результаты задач за 24 часа, 7 или 30 дней. Fleet хранит статистику на этом Mac.</span><span lang="en">Review resource use and job results for the last 24 hours, 7 days or 30 days. Fleet keeps statistics on this Mac.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.8.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.7.0...v0.8.0"><span lang="ru">Сравнить с v0.7.0</span><span lang="en">Compare with v0.7.0</span></a>
+</div></div>
+</article>
+<article id="v0.7.0" class="release" aria-labelledby="title-v0.7.0">
+<div class="stamp"><a href="#v0.7.0">v0.7.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.7.0"><span lang="ru">Установка агента с Mac и чтение журналов</span><span lang="en">Worker setup and faster log processing</span></h2><ul>
+<li><span lang="ru">При добавлении машины проверьте SSH и установите агент из приложения на Mac. Мониторинг можно включить отдельно.</span><span lang="en">Check SSH and install the worker agent from the Mac app when adding a machine. You can enable monitoring separately.</span></li>
+<li><span lang="ru">В тесте агент 1 000 раз прочитал неизменённый журнал размером 102 КБ. Расход процессорного времени снизился на 82% в Linux и на 75% в macOS.</span><span lang="en">In a test reading an unchanged 102 KB log 1,000 times, the agent’s stream process used 82% less CPU time on Linux and 75% less on macOS.</span></li>
+<li><span lang="ru">Для нового формата журналов обновите клиент и агент. С версией 0.6.0 Fleet продолжит использовать прежний формат.</span><span lang="en">Upgrade both the client and the agent for the new log format. Fleet keeps using the earlier format with 0.6.0 peers.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.7.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.6.0...v0.7.0"><span lang="ru">Сравнить с v0.6.0</span><span lang="en">Compare with v0.6.0</span></a>
+</div></div>
+</article>
+<article id="v0.6.0" class="release" aria-labelledby="title-v0.6.0">
+<div class="stamp"><a href="#v0.6.0">v0.6.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.6.0"><span lang="ru">Синхронизация Git и управление агентами</span><span lang="en">Git sync and agent controls</span></h2><ul>
+<li><span lang="ru">В разделе «Мониторинг» можно проверить трафик, запустить, остановить или перезапустить агент на выбранной машине.</span><span lang="en">Monitor traffic and start, stop or restart an agent on a selected machine.</span></li>
+<li><span lang="ru">При повторной синхронизации Git Fleet пропускает один запрос SSH, если список файлов не изменился. В наших тестах медианное время сократилось на 20,5% на Linux и на 25,8% на macOS.</span><span lang="en">Repeat Git syncs skip one SSH call when the file list is unchanged. In our tests, median sync time fell 20.5% on Linux and 25.8% on macOS.</span></li>
+<li><span lang="ru">Для больших журналов Fleet использует сжатие LZ4, если его поддерживают клиент и агент.</span><span lang="en">Large log responses use LZ4 compression when both the client and the agent support it.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.6.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.5.0...v0.6.0"><span lang="ru">Сравнить с v0.5.0</span><span lang="en">Compare with v0.5.0</span></a>
+</div></div>
+</article>
+<article id="v0.5.0" class="release" aria-labelledby="title-v0.5.0">
+<div class="stamp"><a href="#v0.5.0">v0.5.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.5.0"><span lang="ru">Одно соединение SSH для чтения задач</span><span lang="en">Shared SSH connection for job reads</span></h2><ul>
+<li><span lang="ru">Команды <code>jobs</code>, <code>logs</code> и <code>wait</code> используют открытое соединение мониторинга. Если связь прервётся, CLI сможет запросить данные напрямую.</span><span lang="en">The <code>jobs</code>, <code>logs</code> and <code>wait</code> commands reuse the monitoring connection. If it drops, the CLI can read directly over SSH.</span></li>
+<li><span lang="ru">Команда <code>pull</code> получает список файлов по тому же соединению. Файлы по-прежнему передаёт rsync.</span><span lang="en">The <code>pull</code> command retrieves the file list over the same connection. Files still transfer with rsync.</span></li>
+<li><span lang="ru">Если ответ на запуск задачи потерялся, Fleet не отправляет команду повторно.</span><span lang="en">If a launch acknowledgment is lost, Fleet avoids submitting the same job twice.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.5.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.4.0...v0.5.0"><span lang="ru">Сравнить с v0.4.0</span><span lang="en">Compare with v0.4.0</span></a>
+</div></div>
+</article>
+<article id="v0.4.0" class="release" aria-labelledby="title-v0.4.0">
+<div class="stamp"><a href="#v0.4.0">v0.4.0</a>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.4.0"><span lang="ru">Агент на Rust для Linux и macOS</span><span lang="en">Rust worker agent for Linux and macOS</span></h2><ul>
+<li><span lang="ru">Для CLI, приложения, рабочих сценариев и тестов Fleet больше не нужен Python. Задачи на Python по-прежнему можно запускать.</span><span lang="en">The CLI, Mac app, worker scripts and tests no longer require Python. Workers can still run Python jobs.</span></li>
+<li><span lang="ru">Агент передаёт данные мониторинга нескольким клиентам. После отключения последнего клиента агент приостанавливает сбор данных.</span><span lang="en">The worker agent shares a status feed across clients. It pauses sampling after the last client disconnects.</span></li>
+<li><span lang="ru">Задачи продолжают работать при перезапуске агента. Если агента нет, Fleet опрашивает машину напрямую по SSH.</span><span lang="en">Jobs continue through agent restarts. Fleet uses direct SSH to monitor a machine without an agent.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.4.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+</div></div>
+</article>
+    </div>
+    <a class="back" href="#top" data-en="↑ Back to top">↑ Наверх</a>
+  </main>
+  <footer class="wrap">
+    <a class="brand" data-home href="../"><img src="../fleet.svg" alt="" width="24" height="24">Fleet</a>
+    <a class="source" href="https://github.com/kirchik95/fleet/blob/main/CHANGELOG.ru.md" data-en="Changelog on GitHub">История на GitHub</a>
+    <a href="https://github.com/kirchik95/fleet/releases" data-en="All releases">Все выпуски</a>
+  </footer>
+</body>
+</html>

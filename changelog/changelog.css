@@ -1,0 +1,64 @@
+/* Version history uses the landing page's type, navigation and color variables. */
+:root [hidden], html[lang=ru] span[lang=en], html[lang=en] span[lang=ru] { display: none }
+nav [aria-current] { color: var(--accent) }
+.history { max-width: 1160px; padding-block: clamp(44px, 5.4vw, 84px) 68px }
+.history-heading, .comparison, .more, .picker { display: flex; align-items: center; flex-wrap: wrap }
+.history-heading { align-items: end; gap: 28px; justify-content: space-between; padding-bottom: 44px }
+.back, .more, .picker, .comparison { font-size: .94rem; font-weight: 500; color: var(--quiet) }
+.back:hover, .stamp a:hover, #reset:hover { color: var(--accent) }
+.history h1 { margin-top: 21px; font-size: clamp(2.4rem, 4.65vw, 4.2rem); line-height: 1.06; letter-spacing: -.055em }
+.picker { gap: 12px; margin-bottom: 3px }
+.picker select { padding: .8rem 2.45rem .8rem .9rem; font-size: .96rem; font-weight: 560; color: var(--ink);
+  border: 1px solid #b5bdc6; border-radius: 7px; appearance: none;
+  background: white url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' width='16' height='16'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%2317191d' fill='none' stroke-width='1.6'/%3E%3C/svg%3E") right .85rem center no-repeat }
+.picker select:hover { border-color: var(--ink) }
+.comparison { justify-content: space-between; gap: 12px; background: #fff4e1; border-radius: 8px; padding: 16px 20px; margin-bottom: 25px }
+.history .line { margin: 0; line-height: 1.65 }
+.release {
+  display: grid;
+  grid-template-columns: minmax(152px, 18%) minmax(0, 1fr);
+  column-gap: clamp(20px, 3.2vw, 48px);
+  align-items: start;
+  border-top: 1px solid var(--muted);
+  padding-block: 48px 56px;
+  position: relative;
+  scroll-margin-top: 24px;
+}
+.release:target { border-color: #ba6500 }
+.release:first-child { grid-template-columns: minmax(152px, 18%) minmax(0, 1fr) clamp(224px, 23vw, 305px) }
+.stamp { display: grid; justify-items: start; gap: 13px; padding-top: 4px }
+.stamp a { font: 500 1.32rem/1.2 var(--mono); letter-spacing: -.04em }
+.stamp time { color: var(--quiet); font: 500 .86rem var(--mono) }
+.latest { grid-row: 3; color: #733900; background: #fff1d8; padding: 6px 10px; font-size: .81rem; font-weight: 620; border-radius: 6px }
+.latest::before { content: ''; display: inline-block; vertical-align: 1px; border-radius: 50%; width: .48rem; height: .48rem; background: #e88700; margin-right: 7px }
+.notes { max-width: 764px }
+.notes h2 { font-size: clamp(1.6rem,2.25vw,2.1rem); line-height: 1.15; letter-spacing: -.04em; font-weight: 640; text-wrap: balance }
+.notes ul { list-style: none; margin: 1.45rem 0 1.9rem; padding: 0; line-height: 1.57; font-size: 1.055rem; color: #39414b }
+.notes li { position: relative; margin-bottom: 13px; padding-left: 21px }
+.notes li::before { content: ''; background: var(--signal); width: 7px; height: 7px; border-radius: 2px; position: absolute; top: .61em; left: 0 }
+.notes code { font: 500 .9em var(--mono); padding: 1px 5px; background: var(--paper); border-radius: 4px; color: var(--ink); overflow-wrap: anywhere }
+.more { column-gap: 24px; row-gap: 10px }
+.menu-preview { align-self: start; text-align: center }
+.menu-preview img { width: 100%; max-width: 316px; height: auto; display: block; border-radius: 3%; box-shadow: 0 10px 24px #17243514, 0 2px 6px #17243510 }
+.menu-preview figcaption { margin-top: 16px; font-size: .83rem; color: var(--quiet) }
+@media (max-width: 1040px) {
+  .release:first-child { grid-template-columns: minmax(0,1fr) 240px }
+  .release:first-child .stamp { grid-column: 1 / -1; display: flex; gap: 16px; align-items: center; margin-bottom: 22px }
+  .release:first-child time { order: 1 }
+}
+@media (max-width: 805px) {
+  .history { max-width: 540px; padding-block: 32px 42px }
+  .history-heading { padding-bottom: 28px; gap: 22px }
+  .history h1 { margin-top: 16px; font-size: clamp(2.1rem, 9.25vw, 3rem); text-wrap: balance }
+  .release, .release:first-child { display: block; padding-block: 30px 38px }
+  .stamp, .release:first-child .stamp { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 18px }
+  .stamp a { font-size: 1.08rem }
+  .stamp time { font-size: .78rem; order: 1 }
+  .latest { padding: 5px 7px; font-size: .75rem }
+  .notes ul { font-size: 1rem; margin-block: 1.05rem 1.35rem }
+  .notes li { padding-left: 16px }
+  .menu-preview { max-width: 296px; margin: 30px auto 0 }
+  .picker { gap: 9px; font-size: .88rem }
+  .picker select { padding: .75rem 1.9rem .75rem .7rem; font-size: .9rem }
+  .more { font-size: .87rem; column-gap: 18px }
+}

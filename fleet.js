@@ -5,7 +5,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const defaults = new Map($$('[data-en]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
-const version = '0.9.0';
+const version = '0.10.0';
 let english = url.searchParams.get('lang') === 'en';
 let view = 'main';
 let light = true;
@@ -249,6 +249,7 @@ function updateLanguage() {
     'Fleet запускает сборки и тесты на ваших компьютерах с Linux и macOS через SSH. Управляйте задачами из приложения для Mac или терминала.',
     'Run builds and tests on your Linux and macOS workers over SSH. Manage jobs in the Mac app or from the terminal.');
   for (const [el, ru] of defaults) el.textContent = t(ru, el.dataset.en);
+  for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
   for (const el of $$('[data-doc]')) el.href = root + '/blob/v' + version + '/' + el.dataset.doc + t('.ru.md','.md');
   for (const button of $$('[data-copy]')) button.setAttribute('aria-label', t('Скопировать команду','Copy command'));
   $('menu').setAttribute('aria-label', t('Меню','Menu'));
