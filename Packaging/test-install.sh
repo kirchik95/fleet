@@ -12,7 +12,7 @@ app="$HOME/Applications/Fleet Next Live.app"
 cli="$HOME/.local/bin/fleet"
 brew="$FLEET_HOMEBREW_BIN/fleet"
 config="$HOME/.config/fleet/hosts.json"
-mkdir -p "$skill" "$HOME/.cursor" "$FLEET_HOMEBREW_BIN"
+mkdir -p "$skill" "$FLEET_HOMEBREW_BIN" "$HOME"/{.claude,.codex,.cursor,.gemini,.grok,.zcode,.omp/agent}
 echo "Local instructions" > "$skill/SKILL.md"
 
 ./install.sh --from-dist --app --skill
@@ -22,7 +22,18 @@ cmp "$cli" "$app/Contents/Resources/cli/fleet"
 "$cli" hosts --json >/dev/null
 [ "$(readlink "$brew")" = "$(readlink "$cli")" ]
 [ "$(readlink "$skill/scripts/fleet")" = "$(readlink "$cli")" ]
-grep -Fxq 'Local instructions' "$HOME/.cursor/skills/remote-hosts/SKILL.md"
+for agent in .claude .cursor .gemini .grok .zcode .omp/agent; do
+  target="$HOME/$agent/skills/remote-hosts"
+  [ "$(readlink "$target")" = "$skill" ]
+  grep -Fxq 'Local instructions' "$target/SKILL.md"
+  cmp "$cli" "$target/scripts/fleet"
+done
+[ ! -L "$HOME/.codex/skills/remote-hosts" ]
+# A custom skill in an agent's own directory must survive the shared update.
+custom="$HOME/.grok/skills/remote-hosts"
+unlink "$custom"
+mkdir "$custom"
+echo 'Grok only' > "$custom/SKILL.md"
 echo '[{"name":"mine","ssh":"mine.invalid"}]' > "$config"
 echo keep > "$temp/expected"
 mkdir -p "$HOME/.local/state/fleet"
@@ -30,6 +41,8 @@ index="$HOME/.local/state/fleet/client-jobs.jsonl"
 cp "$temp/expected" "$index"
 ./install.sh --from-dist --update-skill
 cmp skill/SKILL.md "$skill/SKILL.md"
+grep -Fxq 'Grok only' "$custom/SKILL.md"
+cmp "$HOME/.omp/agent/skills/remote-hosts/SKILL.md" "$skill/SKILL.md"
 grep -Fxq 'Local instructions' "$skill"/SKILL.md.bak.*
 grep -Fq mine.invalid "$config"
 cmp "$temp/expected" "$index"

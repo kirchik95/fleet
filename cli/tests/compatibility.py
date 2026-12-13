@@ -87,6 +87,25 @@ class Compatibility(unittest.TestCase):
         self.assertEqual((Path(fetched["dest"]) / "a").read_bytes(), (project / "a.txt").read_bytes())
         self.assertEqual(self.cli("exec", "--host", "w1", "--", "echo ok", raw=True), "ok\n")
 
+    def test_lost_connection_is_distinct_from_a_command_exiting_255(self):
+        task = self.cli("run", "--host", "w1", "--bg", "--json", "--", "exit 255")
+        wait = ("wait", task["host"], task["job_id"], "--json")
+        self.tool("offline", "echo 'unreachable' >&2; exit 255")
+        offline = dict(self.env, FLEET_SSH=str(self.bin / "offline"))
+        error = self.cli(*wait, "--timeout", "1", env=offline, code=1)
+        self.assertEqual(error["stage"], "wait")
+        self.assertIn("Lost connection", error["error"])
+        self.assertNotIn("exit_code", error)
+        result = self.cli(*wait, code=255)
+        self.assertEqual((result["status"], result["exit_code"]), ("finished", 255))
+
+    def test_gc_reports_incomplete_cleanup_per_worker(self):
+        self.tool("gc-reply", r"printf 'FAILED\t0\t/tmp/fleet-work/demo\n'")
+        env = dict(self.env, FLEET_SSH=str(self.bin / "gc-reply"))
+        result = self.cli("gc", "w1", "--json", env=env)
+        self.assertFalse(result["applied"])
+        self.assertEqual(result["hosts"][0]["failed"], ["~/fleet-work/demo"])
+
     def test_build_output_opt_in_keeps_key_and_git_filters(self):
         project = self.fixture.make_repo()
         (project / "target").mkdir()

@@ -54,7 +54,7 @@ How it behaves:
 1. Put a multi-line script into a file in the project (for example `scripts/check.sh`) and run `fleet run --sync -- bash scripts/check.sh`. Do not pass a multi-line script inside quotes: nested quoting breaks, and every fix costs a full run.
 2. Leave out `--isolated` while you retry. The shared copy keeps installed dependencies and build caches, and a repeated sync sends only the changed files.
 3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
-4. When a Docker container writes into the mounted copy, start it with `--user "$(id -u):$(id -g)"`. Files owned by root cannot be removed without Docker.
+4. If the container supports it, run it with `--user "$(id -u):$(id -g)"` on the worker so the worker account can clean up the files it creates.
 
 ## 2. Long Jobs
 
@@ -102,7 +102,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
-| `fleet gc [hosts] [--older-than 7] [--apply]` | Remove old logs, results, artifacts, and one-off work dirs (root-owned leftovers go through Docker). Dry run unless `--apply` |
+| `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains and version drift. Also tests the local `rsync` with the flags that `fleet sync` uses |
 | `fleet toolchain status [hosts] [--json]` | Read-only: compares each worker with the pinned tool versions (`~/.config/fleet/mise.toml`). Exit code `1` when a worker differs |
 | `fleet toolchain apply <host> [<host> ...] [--force] [--json]` | Copies the pinned file and installs the tools with `mise`. Rust requires an existing `mise` installation on the worker. This changes tool versions for all jobs. Run it only when the user asks |
@@ -110,9 +110,9 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 **Exit codes & JSON:**
 
 - Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
-- `"stage"` names the step that failed. `"run"`: your command failed. `"setup"`: the profile `setup` command failed and your command did not start. `"validate"`, `"select"`, `"sync"`, `"launch"`, `"watch"`, `"pull"`: `fleet` or the connection failed (`"ok": false` with `"error"`), and the code under test did not produce this result. Do not change the code because of such a failure; fix the cause or run again. A failed `rsync` also adds `"rsync_exit"`.
+- Check `stage` on failure. `run` means the command failed. `setup` means the profile setup failed before the command started. For `validate`, `select`, `sync`, `launch`, `wait` or `pull`, inspect `error` and any `rsync_exit`. The job may still be running after a connection failure.
 - After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
-- Exit code `255` with `"status": "disconnected"` means the connection dropped and the job state is unknown. Call `fleet wait <host> <job_id>`.
+- If Rust reports `stage=wait` with `Lost connection`, check `fleet wait <host> <job_id>` before restarting the job. The legacy Python client can report `status=disconnected` instead. A finished job can itself exit with `255`.
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.

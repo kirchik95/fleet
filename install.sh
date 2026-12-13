@@ -130,7 +130,8 @@ if [ "$skill" = 1 ]; then
       echo "Keeping custom $file"
     fi
   fi
-  for agent in .claude .cursor .gemini; do
+  # Codex reads the shared skill directly. Keep each agent's own overrides.
+  for agent in .claude .cursor .gemini .grok .zcode .omp/agent; do
     target="$HOME/$agent/skills/remote-hosts"
     if [ -d "$HOME/$agent" ] && [ ! -e "$target" ] && [ ! -L "$target" ]; then
       mkdir -p "$(dirname "$target")"

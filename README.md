@@ -17,7 +17,7 @@
 Fleet combines three lightweight pieces in one repository:
 
 1. **`fleet`** — the Rust CLI in `crates/cli/` selects workers, syncs code, launches tracked jobs, checks tool versions and verifies downloaded artifacts with SHA-256.
-2. **`skill/SKILL.md`** — ready-to-use agent skill for Claude Code, Codex, Cursor, and Antigravity so coding agents offload heavy commands with one call: `fleet run --sync -- <command>`.
+2. **`skill/SKILL.md`** gives coding agents instructions for offloading work with `fleet run --sync -- <command>`.
 3. **`Fleet Next Live.app`** — native macOS Menu Bar + desktop monitor built in Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit) with light/dark themes, live logs, task launcher, and two-step hygiene cleanup.
 
 ## Architecture
@@ -50,7 +50,7 @@ Laptop (IDE, git, coding agents, Fleet Next Live.app)
 - **Clean termination (`fleet kill`):** kills the entire job process group (no orphan grandchildren), removes containers tagged `label=fleet.job=$FLEET_JOB_ID`, and releases locks.
 - **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run, removed after a successful job), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
 - **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
-- **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty` (the copy also held uncommitted files). A failed run names its step in `--json` as `stage`: `run` and `setup` are the job, `select`, `sync`, `launch`, `watch`, and `pull` are `fleet` or the connection.
+- **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty`. On failure, check the `stage` field in the JSON output. The job reports `run` or `setup`. Fleet reports `validate`, `select`, `sync`, `launch`, `wait` or `pull`.
 - **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, the local `rsync` (a functional test of the sync flags), stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
 - **Native macOS UI (`Fleet Next Live.app`):** Menu Bar icon with live hover summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
 
@@ -67,6 +67,8 @@ Use a stable Rust toolchain from the project root. Workers need Python 3 and rsy
 # Quit Fleet Next Live before installing the skill and the app on macOS
 ./install.sh --skill --app
 ```
+
+`--skill` installs `remote-hosts` in `~/.agents/skills/`, where Codex reads it. It links the shared skill into existing Claude Code, Cursor, Gemini, Grok, Zcode and OMP profiles. Existing agent overrides stay in place.
 
 ### 2. Configure your workers
 
