@@ -26,7 +26,10 @@ impl Retries {
     fn record(&mut self, hosts: &[HostStatus], started: Instant) {
         // Only a completed poll can forget a worker or change its retry interval.
         let mut previous = std::mem::take(&mut self.0);
-        for host in hosts.iter().filter(|h| !h.reachable) {
+        for host in hosts
+            .iter()
+            .filter(|h| !h.reachable && h.transport != "disabled")
+        {
             let last = previous.remove(&host.name).filter(|p| p.ssh == host.ssh);
             if host.transport == "deferred" {
                 if let Some(last) = last {

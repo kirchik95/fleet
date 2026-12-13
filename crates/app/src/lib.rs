@@ -277,7 +277,7 @@ fn toggle_menu_bar_popover(
     }
 
     activate_app();
-    let width = 360.0_f64;
+    let width = 386.0_f64;
     let height = f64::from(views::MENU_HEIGHT).min((anchor.screen_height - 64.).max(260.));
     let x = (anchor.center_x - width / 2.0)
         .max(8.0)

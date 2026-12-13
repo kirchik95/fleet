@@ -39,6 +39,7 @@ pub(super) fn reading(host: HostStatus, worker: &Machine, data: &str) -> Result<
     }
     metadata.apply(&mut row.host);
     row.host.reachable = true;
+    row.host.admission_blocked = worker.config.admission(&row.host).map(str::to_owned);
     row.host.state = state(&row.host, worker);
     Ok(row)
 }

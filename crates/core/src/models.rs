@@ -132,6 +132,8 @@ pub struct HostStatus {
     pub disk_used_pct: u32,
     #[serde(default)]
     pub max_jobs: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_blocked: Option<String>,
     #[serde(default = "default_disk_limit")]
     pub min_free_disk_gb: f64,
     #[serde(default)]
@@ -346,6 +348,31 @@ pub struct FleetJob {
     pub log: Option<String>,
     #[serde(default)]
     pub elapsed_s: u64,
+}
+
+impl FleetJob {
+    pub fn origin(&self) -> &str {
+        match self.caller.trim() {
+            "codex" => "Codex",
+            "claude" => "Claude",
+            "cursor" => "Cursor",
+            "gemini" => "Gemini",
+            "opencode" => "OpenCode",
+            "" | "user" | "fleet-next" | "fleet" => "",
+            name => name,
+        }
+    }
+
+    /// Keep the full identifier for grouping. Only abbreviate it for presentation.
+    pub fn session_tag(&self) -> String {
+        let text = self.session.trim();
+        if text.is_empty() {
+            return String::new();
+        }
+        let mut tail = text.chars().rev().take(6).collect::<Vec<_>>();
+        tail.reverse();
+        format!(" · #{}", tail.into_iter().collect::<String>())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

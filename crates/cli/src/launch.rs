@@ -107,7 +107,16 @@ impl Plan {
         } else {
             std::env::current_dir()?
         };
-        let project = Project::detect(&local).await?;
+        let mut project = Project::detect(&local).await?;
+        // Directory sync already discloses the basename to the worker. Plain commands
+        // outside Git should not expose an arbitrary local directory.
+        if sync && project.project.is_empty() {
+            project.project = local
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default()
+                .into();
+        }
         let mut profile = if a.get_flag("no-profile") {
             Profile::default()
         } else {
@@ -264,7 +273,9 @@ async fn choose(
 ) -> Result<(HostConfig, String)> {
     let target = value(c.a, "host");
     if target != "auto" {
-        return Ok((c.host(target)?, "explicit".into()));
+        let host = c.host(target)?;
+        crate::policy::check(c, &host).await?;
+        return Ok((host, "explicit".into()));
     }
     let rows = c
         .monitor
@@ -361,6 +372,17 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
             return plan.preview(c, &h, &reason, copy, out);
         }
         c.stage = "launch";
+        let current = c.host(&h.name)?;
+        ensure!(
+            current == h,
+            "Worker settings changed during preparation. Retry selection"
+        );
+        if plan.copy.is_some() {
+            crate::policy::check(c, &current).await?;
+        }
+        if let Some(reason) = current.fleet_policy.blocked() {
+            bail!("{}: policy: {reason}", h.name)
+        }
         let mut meta = plan.resolve(copy);
         let label = meta["label"].as_str().unwrap_or("job");
         let id = format!(

@@ -440,6 +440,7 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
         (target, project::Project::default().remote(&local)?)
     };
     let h = c.host(name)?;
+    crate::policy::check(c, &h).await?;
     let plan = CopyPlan {
         tracked: false,
         local,

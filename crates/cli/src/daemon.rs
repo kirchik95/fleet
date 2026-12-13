@@ -72,7 +72,10 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
     let json = cmd.get_flag("json");
     let status = match cmd.subcommand_name() {
         Some("serve") => {
-            endpoint.serve(monitor).await?;
+            tokio::select! {
+                result=endpoint.serve(monitor)=>result?,
+                _=crate::storage::scheduled(monitor,cmd)=>unreachable!(),
+            }
             return Ok(0);
         }
         Some("start") => Some(start(endpoint, monitor, cmd).await?),

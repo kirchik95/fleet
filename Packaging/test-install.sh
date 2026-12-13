@@ -32,6 +32,17 @@ if [ -d "$agents" ]; then
 fi
 [ -f "$config" ]
 "$cli" hosts --json >/dev/null
+
+# Exercise the installed path, including the space in the test user's home.
+# Nothing is registered in the current login session.
+login_item="$HOME/Library/LaunchAgents/io.github.kirchik95.fleet.monitor.plist"
+test ! -e "$login_item"
+"$cli" autostart status --json | grep -F '"enabled":false' >/dev/null
+"$cli" autostart enable --json | grep -F '"enabled":true' >/dev/null
+plutil -lint "$login_item"
+test "$(plutil -extract ProgramArguments.0 raw "$login_item")" = "$cli"
+test "$(plutil -extract ProgramArguments.1 raw "$login_item")" = daemon
+test "$(plutil -extract ProgramArguments.2 raw "$login_item")" = serve
 [ "$(readlink "$brew")" = "$(readlink "$cli")" ]
 [ "$(readlink "$skill/scripts/fleet")" = "$(readlink "$cli")" ]
 for agent in .claude .cursor .gemini .grok .zcode .omp/agent; do
@@ -58,6 +69,9 @@ cmp "$HOME/.omp/agent/skills/remote-hosts/SKILL.md" "$skill/SKILL.md"
 grep -Fxq 'Local instructions' "$skill"/SKILL.md.bak.*
 grep -Fq mine.invalid "$config"
 cmp "$temp/expected" "$index"
+"$cli" autostart status --json | grep -F '"enabled":true' >/dev/null
+"$cli" autostart disable --json | grep -F '"enabled":false' >/dev/null
+test ! -e "$login_item"
 
 # An unmanaged second destination must leave even the first link unchanged.
 unlink "$brew"

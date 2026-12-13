@@ -2,6 +2,8 @@
 
 [Quick start](../README.md#quick-start) · [Command reference](../skill/SKILL.md) · [Monitoring](monitoring.md) · [Development](development.md)
 
+For the development CLI, see [agent labels and worker controls](infrastructure.md). On a mixed fleet, check `fleet --help` before using a new command.
+
 ## Choose a worker
 
 Give each worker a unique `name` in [hosts.json](../hosts.example.json). Use that name in Fleet commands. The `ssh` field selects the SSH destination. The local SSH configuration controls the account, port and connection options. Run `fleet hosts` to inspect the catalog without making a connection.
@@ -34,7 +36,7 @@ Host linux-box mac-worker
 | Command | Source and lifetime |
 | --- | --- |
 | `fleet run --sync -- cargo test` | Reusable copy under `~/fleet-work/`. Useful for repeated builds on one worker. |
-| `fleet run --sync --isolated -- cargo test` | Separate working copy for a parallel run. Fleet removes it on success and keeps it on failure. Add `--keep` to preserve it on success. |
+| `fleet run --sync --isolated -- cargo test` | Separate working copy for a parallel run. Fleet removes it after success. The optional [retention policy](infrastructure.md#storage) can later remove an unchanged failed copy. Add `--keep` to retain it in both cases. |
 | `fleet run --sync --ref HEAD -- cargo test` | Isolated copy of a Git revision. Local edits stay on the client. The local project profile still applies. |
 | `fleet run --host builder --cwd /tmp -- pwd` | Uses a directory already on the worker. Skips the file transfer. |
 

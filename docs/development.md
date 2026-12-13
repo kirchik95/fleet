@@ -106,7 +106,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all 40 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics and updates. Check the icon picker, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all 44 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics and updates. Check worker schedules, limits, storage, the icon picker, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

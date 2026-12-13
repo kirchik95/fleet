@@ -181,6 +181,7 @@ impl AddHostFormState {
             protected_containers: Vec::new(),
             protected_services: Vec::new(),
             max_jobs: self.max_jobs.max(1),
+            fleet_policy: Default::default(),
             busy_cpu_pct: if is_linux { 700.0 } else { 400.0 },
             min_free_ram_gb: if is_linux { 4.0 } else { 2.5 },
             min_free_disk_gb: 15.0,

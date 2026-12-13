@@ -5,6 +5,7 @@ mod reads;
 mod relay;
 mod runtime;
 mod service;
+mod storage;
 // Share the schema and templates directly. Linking the CLI also loads CoreFoundation on macOS.
 #[path = "../../stage.rs"]
 mod stage;
@@ -30,6 +31,7 @@ async fn main() -> Result<ExitCode> {
             let files = runtime::artifacts(path.as_ref())?;
             println!("{}", serde_json::to_string(&files)?);
         }
+        ["storage", action, extra @ ..] => storage::command(action, extra)?,
         ["stage", "1"] => return receive_stage().await,
         ["stream", version] => {
             ensure!(*version == PROTOCOL, "Unsupported Fleet protocol");

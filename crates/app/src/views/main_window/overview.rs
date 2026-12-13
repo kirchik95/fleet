@@ -246,7 +246,10 @@ impl MainWindowView {
             } else {
                 144.
             };
-            let status = if !h.reachable {
+            let blocked = L10n::admission_hint(lang, h);
+            let status = if let Some(reason) = blocked {
+                reason
+            } else if !h.reachable {
                 L10n::pick(lang, "Нет связи", "Offline")
             } else if exclusive(h) {
                 L10n::pick(lang, "Занята целиком", "Exclusive")
@@ -291,12 +294,14 @@ impl MainWindowView {
                         .text_size(px(if narrow { 10.5 } else { 11.5 }))
                         .text_color(if !h.reachable {
                             theme.text_muted
-                        } else if busy(h) {
+                        } else if busy(h) || blocked.is_some() {
                             theme.amber.fg
                         } else {
                             theme.green.fg
                         })
-                        .child(if h.reachable {
+                        .child(if blocked.is_some() {
+                            status.to_owned()
+                        } else if h.reachable {
                             if narrow && exclusive(h) {
                                 format!("{status} · {}%", h.display_cpu_pct())
                             } else {

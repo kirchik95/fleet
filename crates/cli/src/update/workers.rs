@@ -21,8 +21,11 @@ pub async fn inspect_all(c: &Client<'_>, latest: &str) -> Result<Vec<WorkerUpdat
     for batch in hosts.chunks(8) {
         let mut pending = Vec::with_capacity(batch.len());
         for host in batch {
+            // Do not probe a disabled machine during a scheduled update check.
+            let disabled = host.fleet_policy.current_mode() == fleet_core::policy::Mode::Off;
             let cmd = c.ssh(host, INSPECT)?;
             pending.push(tokio::spawn(async move {
+                ensure!(!disabled, "Worker disabled in settings");
                 capture(cmd, None, 10).await.and_then(checked)
             }));
         }

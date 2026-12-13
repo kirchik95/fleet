@@ -61,6 +61,28 @@ pub(super) fn render(
         theme,
         move |_, _, cx| owner.update(cx, |c, cx| c.toggle_daemon(!running, cx)),
     ));
+    if let Some(enabled) = ctrl.login.enabled {
+        let owner = controller.clone();
+        panel = panel.child(render_toggle_row(
+            "settings-login",
+            L10n::pick(
+                lang,
+                "Запускать демон при входе в macOS",
+                "Start daemon at login",
+            ),
+            L10n::pick(
+                lang,
+                "Действует со следующего входа. Приложение открывать не нужно.",
+                "Takes effect at next login. The app can stay closed.",
+            ),
+            enabled,
+            theme,
+            move |_, _, cx| owner.update(cx, |c, cx| c.login_item(Some(!enabled), cx)),
+        ));
+    }
+    if let Some(e) = &ctrl.login.error {
+        panel = panel.child(div().text_color(theme.orange.fg).child(e.clone()));
+    }
     if let Some(error) = state
         .status
         .as_ref()

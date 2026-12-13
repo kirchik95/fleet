@@ -1,0 +1,158 @@
+use crate::client::{Client, Writer, value};
+use anyhow::{Context, Result, ensure};
+use clap::{Arg, Command, value_parser};
+use fleet_core::{
+    HostConfig,
+    monitor::{Query, timestamp},
+    policy::{Mode, Settings},
+};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+pub fn command() -> Command {
+    let opt = |k: &'static str| Arg::new(k).long(k);
+    Command::new("policy")
+        .about("Show or change local worker admission rules. No jobs are stopped")
+        .arg(Arg::new("worker").required(true))
+        .arg(opt("mode").value_parser(["active", "drain", "maintenance", "off"]))
+        .arg(
+            opt("minutes")
+                .requires("mode")
+                .value_parser(value_parser!(u32).range(1..=525600))
+                .help("Resume automatically after this interval"),
+        )
+        .arg(opt("hours").help("Daily local HH:MM-HH:MM or 'off' to remove a schedule"))
+        .arg(opt("slots").value_parser(value_parser!(u32).range(1..=256)))
+        .arg(
+            opt("cpu")
+                .value_parser(value_parser!(u8).range(0..=100))
+                .help("Block launches at this CPU percent. 0 removes the cap"),
+        )
+        .arg(opt("ram").help("Minimum free RAM, in GiB"))
+        .arg(opt("disk").help("Minimum free disk, in GiB"))
+        .arg(
+            opt("limits")
+                .value_parser(["strict", "normal"])
+                .help("Enforce RAM and disk thresholds for pinned launches too"),
+        )
+        .arg(
+            opt("cleanup-days")
+                .value_parser(value_parser!(u16).range(0..=3650))
+                .help("Automatically remove failed disposable copies after N days, 0 to disable"),
+        )
+        .arg(opt("revision").help("Reject a stale edit from another client"))
+}
+
+fn settings(h: &HostConfig) -> Result<Settings> {
+    // Hash only settings and destination, not arbitrary fields in the catalog.
+    let mut s = Settings {
+        name: h.name.clone(),
+        ssh: h.ssh.clone(),
+        revision: String::new(),
+        policy: h.fleet_policy.clone(),
+        max_jobs: h.max_jobs,
+        min_free_ram_gb: h.min_free_ram_gb,
+        min_free_disk_gb: h.min_free_disk_gb,
+    };
+    s.revision = crate::transfer::hex(Sha256::digest(serde_json::to_vec(&s)?));
+    Ok(s)
+}
+
+pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    let a = c.a;
+    let prev = c.host(value(a, "worker"))?;
+    if let Some(rev) = a.get_one::<String>("revision") {
+        ensure!(
+            settings(&prev)?.revision == *rev,
+            "Settings changed. Reload this worker"
+        )
+    }
+    let mut next = prev.clone();
+    let p = &mut next.fleet_policy;
+    if let Some(mode) = a.get_one::<String>("mode") {
+        p.mode = serde_json::from_value(json!(mode))?;
+        p.until = a
+            .get_one::<u32>("minutes")
+            .map(|m| timestamp() + i64::from(*m) * 60);
+        ensure!(
+            p.mode != Mode::Active || p.until.is_none(),
+            "Active mode cannot expire"
+        );
+    }
+    if let Some(hours) = a.get_one::<String>("hours") {
+        p.hours = (hours != "off").then(|| hours.clone());
+    }
+    if let Some(slots) = a.get_one::<u32>("slots") {
+        next.max_jobs = *slots;
+    }
+    if let Some(cpu) = a.get_one::<u8>("cpu") {
+        p.cpu_limit = (*cpu > 0).then_some(*cpu);
+    }
+    for (name, field) in [
+        ("ram", &mut next.min_free_ram_gb),
+        ("disk", &mut next.min_free_disk_gb),
+    ] {
+        if let Some(v) = a.get_one::<String>(name) {
+            let limit = v.parse::<f64>()?;
+            ensure!((0.0..=1_000_000.).contains(&limit), "Invalid {name} limit");
+            *field = limit;
+            p.enforce_limits = true;
+        }
+    }
+    if let Some(limits) = a.get_one::<String>("limits") {
+        p.enforce_limits = limits == "strict";
+    }
+    if let Some(days) = a.get_one::<u16>("cleanup-days") {
+        p.cleanup_days = (*days > 0).then_some(*days);
+        p.cleanup_target = p.cleanup_days.map(|_| next.ssh.clone());
+    }
+    if next != prev {
+        fleet_core::hosts_config::update_policy(c.monitor.path(), &prev, &next)?;
+    }
+    let s = settings(&next)?;
+    let mode = s.policy.current_mode();
+    let human = format!(
+        "{} · {mode:?} · {} slots · RAM ≥ {} GiB · disk ≥ {} GiB · CPU {} · hours {} · automatic cleanup {}",
+        s.name,
+        s.max_jobs,
+        s.min_free_ram_gb,
+        s.min_free_disk_gb,
+        s.policy.cpu_limit.map_or("off".into(), |n| format!("{n}%")),
+        s.policy.hours.as_deref().unwrap_or("all day"),
+        s.policy
+            .cleanup_days
+            .map_or("off".into(), |n| format!("{n}d"))
+    );
+    c.emit(
+        out,
+        &json!({"ok":true,"settings":s,"mode":mode,"blocked":s.policy.blocked()}),
+        human,
+    )?;
+    Ok(0)
+}
+
+/// A pinned name may bypass scoring, never a maintenance window.
+pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
+    let p = &h.fleet_policy;
+    if let Some(reason) = p.blocked() {
+        anyhow::bail!("{}: policy: {reason}", h.name)
+    }
+    if p.enforce_limits || p.cpu_limit.is_some() {
+        let mut rows = c
+            .monitor
+            .snapshot(Query {
+                names: vec![h.name.clone()],
+                ..Default::default()
+            })
+            .await?;
+        let row = rows.pop().context("Worker missing")?.host;
+        ensure!(
+            row.reachable && row.ssh == h.ssh,
+            "Worker unavailable or changed"
+        );
+        if let Some(reason) = h.admission(&row) {
+            anyhow::bail!("{}: policy: {reason}", h.name)
+        }
+    }
+    Ok(())
+}

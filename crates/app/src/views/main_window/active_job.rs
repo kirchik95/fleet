@@ -37,7 +37,9 @@ impl MainWindowView {
             let ready = ctrl.last_error.is_none()
                 && super::sidebar::free_slots(host) > 0
                 && host.starting_jobs == 0;
-            let subtitle = if ctrl.last_error.is_some() || !host.reachable {
+            let subtitle = if let Some(reason) = L10n::admission_hint(lang, host) {
+                reason
+            } else if ctrl.last_error.is_some() || !host.reachable {
                 L10n::pick(lang, "Машина недоступна", "Machine unavailable")
             } else if super::sidebar::exclusive(host) {
                 L10n::pick(lang, "Занята целиком", "Exclusive")
@@ -78,7 +80,11 @@ impl MainWindowView {
                         .gap(px(4.))
                         .child(
                             design::label(
-                                L10n::pick(lang, "Нет активных задач", "No active tasks"),
+                                if host.reachable {
+                                    L10n::pick(lang, "Нет активных задач", "No active tasks")
+                                } else {
+                                    L10n::pick(lang, "Нет данных", "No readings")
+                                },
                                 theme,
                             )
                             .text_size(px(16.)),
@@ -128,7 +134,7 @@ impl MainWindowView {
         let log_id = job.id.clone();
         let can_stop = can_stop_job(ctrl, host, &job.id);
 
-        let mut details = format!("{caller}  ·  {}", job.id);
+        let mut details = format!("{caller}{}  ·  {}", job.session_tag(), job.id);
         if is_excl {
             details.insert_str(0, L10n::pick(lang, "Занята целиком  ·  ", "Exclusive  ·  "));
         }

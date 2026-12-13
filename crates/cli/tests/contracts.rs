@@ -52,11 +52,12 @@ case "$*" in
 esac
 "#;
 
-/// Fake `df`: a nearly full disk (5 GB free), so `fleet clean` reports a disk warning.
-const FAKE_DF: &str = r#"#!/bin/sh
-echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
-echo 'fake 104857600 99614720 5242880 95% /'
-"#;
+/// Both volumes are synthetic. Free space on the machine running the test can vary.
+fn fake_df(row: &str) -> String {
+    format!(
+        "#!/bin/sh\necho 'Filesystem 1024-blocks Used Available Capacity Mounted on'\necho 'fake 104857600 {row} /'\n"
+    )
+}
 
 /// Fake `mutagen`: one session with conflicts, so `fleet clean` reports a mutagen issue.
 const FAKE_MUTAGEN: &str = r#"#!/bin/sh
@@ -114,7 +115,14 @@ impl FakeFleet {
             );
         }
         // Only w2 has a nearly full disk, so w1 stays a normal target for jobs.
-        write_exec(&root.join("workers/w2/.fake/df"), FAKE_DF);
+        write_exec(
+            &root.join("workers/w1/.fake/df"),
+            &fake_df("41943040 62914560 40%"),
+        );
+        write_exec(
+            &root.join("workers/w2/.fake/df"),
+            &fake_df("99614720 5242880 95%"),
+        );
         write_exec(&root.join("bin/mutagen"), FAKE_MUTAGEN);
         write_exec(&root.join("fake-ssh"), &fake_ssh_script());
 
@@ -360,6 +368,7 @@ async fn clean_audit_output_matches_rust_types() {
         .fetch_clean_audit()
         .await
         .expect("fetch_clean_audit");
+    assert_eq!(audit.disk_warnings.len(), 1);
     assert_eq!(audit.disk_warnings[0].host, "w2");
     let issues = fleet.client.fetch_mutagen_issues().await.unwrap();
     assert_eq!(issues.len(), 1);

@@ -1,5 +1,7 @@
 mod health;
+mod infrastructure;
 mod stats;
+pub(super) use infrastructure::infrastructure;
 mod updates;
 pub(super) use health::diagnostics;
 pub(super) use stats::statistics;

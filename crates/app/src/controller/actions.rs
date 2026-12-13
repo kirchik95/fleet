@@ -49,7 +49,7 @@ impl FleetController {
     }
 
     pub fn submit_run_task(&mut self, req: RunTaskRequest, cx: &mut Context<Self>) {
-        if self.busy_action {
+        if self.busy_action || self.launch_blocked(&req.host).is_some() {
             return;
         }
         self.busy_action = true;

@@ -12,7 +12,7 @@ The [Machines and Map views](fleet-settings.md#machines-and-map) work with eithe
 2. On each worker where you want streaming, [install the agent](worker-agent.md) and run `fleet agent start HOST`. Then run `fleet daemon start` on the client or enable **Settings → Monitoring → Background monitoring** in Fleet Next Live.
 3. Run `fleet daemon status`. Allow time for the first reading. A worker switches from direct SSH to streaming independently of the others.
 
-Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. The installer does not register a login service. Start it again after restarting your computer. Use `fleet daemon serve` for foreground operation and startup diagnostics.
+Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. By default, start it again after restarting your computer. The development build offers [opt-in startup at login on macOS](infrastructure.md#monitoring-at-login). Use `fleet daemon serve` for foreground operation and startup diagnostics.
 
 ## Add a worker and install the agent
 

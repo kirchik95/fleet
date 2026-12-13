@@ -20,6 +20,16 @@ while [ "$ADMIT_TRY" -lt 50 ]; do
     ADMIT_GOT=1
     break
   fi
+  # A cleanup can take longer than a normal admission. Recover its lock only
+  # after the storage helper exited without running its destructor.
+  CLEAN_PID="$(cat "$ADMIT/cleanup.pid" 2>/dev/null || true)"
+  case "$CLEAN_PID" in
+    ""|*[!0-9]*) ;;
+    *) if ! kill -0 "$CLEAN_PID" 2>/dev/null; then
+         rm -f "$ADMIT/cleanup.pid" 2>/dev/null || true
+         rmdir "$ADMIT" 2>/dev/null || true
+       fi ;;
+  esac
   ATS="$(cat "$ADMIT/ts" 2>/dev/null || true)"
   NOW_A="$(date +%s)"
   if [ -n "$ATS" ] && [ $((NOW_A - ATS)) -ge 15 ]; then

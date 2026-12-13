@@ -371,7 +371,9 @@ fn command_preview(
 }
 
 fn unavailable(host: &HostStatus, lang: Language) -> Option<&'static str> {
-    if !host.reachable || host.state == HostState::Offline {
+    if let Some(reason) = L10n::admission_hint(lang, host) {
+        Some(reason)
+    } else if !host.reachable || host.state == HostState::Offline {
         Some(L10n::pick(
             lang,
             "Нет связи с машиной. Выберите «Авто».",
@@ -474,7 +476,9 @@ fn host_selector<V: 'static>(
                     let enabled = unavailable(h, lang).is_none();
                     let max = h.effective_max_jobs() as usize;
                     let free = max.saturating_sub(h.occupied_slots());
-                    let (status, color) = if !h.reachable || h.state == HostState::Offline {
+                    let (status, color) = if let Some(reason) = L10n::admission_hint(lang, h) {
+                        (reason.into(), theme.text_secondary)
+                    } else if !h.reachable || h.state == HostState::Offline {
                         (
                             L10n::pick(lang, "Нет связи", "Offline").into(),
                             theme.text_secondary,

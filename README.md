@@ -4,6 +4,8 @@
 
 [Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download Fleet 0.9.0](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
+**In development** · [AI agents in the macOS menu, worker schedules, resource limits and cleanup](docs/infrastructure.md)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
@@ -164,8 +166,10 @@ Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` re
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-bar-popover.png">
-  <img alt="Worker capacity and two active jobs in the menu bar" src="docs/screenshots/menu-bar-popover-light.png" width="360">
+  <img alt="Worker capacity and two active jobs in the menu bar" src="docs/screenshots/menu-bar-popover-light.png" width="386">
 </picture>
+
+In this development build, group tasks by AI agent session or by project. Click **Log** to open a task's output. Fleet asks for confirmation before stopping the selected job.
 
 Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
 

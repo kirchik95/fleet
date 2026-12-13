@@ -51,6 +51,22 @@ impl L10n {
         }
     }
 
+    pub fn admission_hint(lang: Language, h: &crate::HostStatus) -> Option<&'static str> {
+        let (ru, en) = match h.admission_blocked.as_deref()? {
+            "off" => ("Отключена", "Disabled"),
+            "drain" if !h.reachable => ("Нет связи", "Offline"),
+            "drain" if h.occupied_slots() == 0 => ("Готова к обслуживанию", "Drained"),
+            "drain" => ("Завершает задачи", "Draining"),
+            "maintenance" => ("Обслуживание", "Maintenance"),
+            "schedule" => ("Вне расписания", "Off hours"),
+            "cpu" => ("Высокая загрузка CPU", "CPU limit"),
+            "ram" => ("Мало памяти", "Low RAM"),
+            "disk" => ("Мало места на диске", "Low disk space"),
+            _ => ("Запуск приостановлен", "Launches paused"),
+        };
+        Some(Self::pick(lang, ru, en))
+    }
+
     pub fn theme_label(lang: Language, pref: ThemePreference) -> &'static str {
         match (lang, pref) {
             (Language::Ru, ThemePreference::System) => "Авто",

@@ -60,7 +60,7 @@ pub fn render_hosts_sheet<V: 'static>(
         .plan
         .as_ref()
         .is_some_and(|p| p.available || p.agents.iter().any(|a| a.upgrade));
-    let current_tab = if tab == HostsTab::Diagnostics {
+    let current_tab = if matches!(tab, HostsTab::Diagnostics | HostsTab::Infrastructure) {
         HostsTab::List
     } else {
         tab
@@ -111,6 +111,13 @@ pub fn render_hosts_sheet<V: 'static>(
         L10n::pick(lang, "Версии Fleet и агентов", "Fleet and agent versions").into()
     } else if tab == HostsTab::Diagnostics {
         L10n::pick(lang, "Диагностика машины", "Machine diagnostics").into()
+    } else if tab == HostsTab::Infrastructure {
+        L10n::pick(
+            lang,
+            "Режим работы и ресурсы машины",
+            "Availability and resources",
+        )
+        .into()
     } else if monitoring {
         L10n::pick(
             lang,
@@ -133,6 +140,8 @@ pub fn render_hosts_sheet<V: 'static>(
         "fleet daemon status"
     } else if tab == HostsTab::Diagnostics {
         "fleet diagnose <host>"
+    } else if tab == HostsTab::Infrastructure {
+        "fleet policy <host>"
     } else if tab == HostsTab::Statistics {
         match ctrl.stats.days {
             1 => "fleet stats --days 1",
@@ -151,6 +160,7 @@ pub fn render_hosts_sheet<V: 'static>(
         )
     };
     let body = match tab {
+        HostsTab::Infrastructure => operations::infrastructure(controller, ctrl, theme),
         HostsTab::Diagnostics => operations::diagnostics(controller, ctrl, theme),
         HostsTab::Statistics => operations::statistics(controller, ctrl, theme),
         HostsTab::Updates => operations::updates(controller, ctrl, theme),

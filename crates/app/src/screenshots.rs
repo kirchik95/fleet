@@ -128,6 +128,18 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ThemePreference::Dark,
                         ActiveModal::ManageHosts,
                     ),
+                    (
+                        "infrastructure",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "infrastructure-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    ("limits", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("storage", ThemePreference::Light, ActiveModal::ManageHosts),
                     ("updates", ThemePreference::Light, ActiveModal::ManageHosts),
                     (
                         "updates-dark",
@@ -233,6 +245,10 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.probe_ms = 8;
                         ctrl.selected_host = ctrl.hosts[0].name.clone();
                         ctrl.language = lang;
+                        if lang == Language::Ru {
+                            ctrl.hosts[0].jobs[0].label = "Тесты каталога".into();
+                            ctrl.hosts[1].jobs[0].label = "Замер скорости поиска".into();
+                        }
                         ctrl.theme_preference = theme;
                         ctrl.active_modal = modal;
                         ctrl.mark_demo_snapshot_fresh();
@@ -245,7 +261,54 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
-                        if file.starts_with("diagnostics")
+                        if file.starts_with("menu-bar-popover") {
+                            ctrl.hosts[2].disk_free_gb = 12.;
+                            ctrl.hosts[2].min_free_disk_gb = 15.;
+                            ctrl.group_by_project = file.ends_with("light");
+                        }
+                        if file.starts_with("infrastructure")
+                            || file == "storage"
+                            || file == "limits"
+                        {
+                            ctrl.editor.tab = HostsTab::Infrastructure;
+                            ctrl.infra.name = ctrl.selected_host.clone();
+                            let settings = fleet_core::policy::Settings {
+                                name: ctrl.infra.name.clone(),
+                                ssh: "build@forge".into(),
+                                max_jobs: 4,
+                                min_free_ram_gb: 6.,
+                                min_free_disk_gb: 25.,
+                                revision: "demo".into(),
+                                policy: fleet_core::policy::Policy {
+                                    cpu_limit: Some(85),
+                                    enforce_limits: true,
+                                    hours: (file != "storage").then(|| "09:00-21:00".into()),
+                                    ..Default::default()
+                                },
+                            };
+                            ctrl.infra.original = Some(settings.clone());
+                            ctrl.infra.draft = Some(settings);
+                            if file == "limits" {
+                                ctrl.infra.section = crate::controller::WorkerSection::Limits;
+                            }
+                            if file == "storage" {
+                                ctrl.infra.section = crate::controller::WorkerSection::Disk;
+                                use fleet_core::cli::infrastructure::{Cache, Storage};
+                                ctrl.infra.storage = Some(Storage {
+                                    host: ctrl.infra.name.clone(),
+                                    ssh: "build@forge".into(),
+                                    idle: true,
+                                    days: 14,
+                                    copies: 2,
+                                    bytes: 618659840,
+                                    caches: vec![Cache {
+                                        name: "catalog".into(),
+                                        bytes: 1233125376,
+                                        token: "demo".into(),
+                                    }],
+                                });
+                            }
+                        } else if file.starts_with("diagnostics")
                             || file.starts_with("statistics")
                             || file.starts_with("updates")
                         {
@@ -262,6 +325,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         } else if file.starts_with("install-agent") {
                             ctrl.editor.tab = HostsTab::Monitoring;
                             ctrl.daemon.known = true;
+                            ctrl.login.enabled = Some(false);
                             let mut status = AgentStatus {
                                 host: ctrl.selected_host.clone(),
                                 ssh: Some("build@forge".into()),
@@ -277,6 +341,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         } else if file.starts_with("monitoring") {
                             ctrl.editor.tab = HostsTab::Monitoring;
                             ctrl.daemon.known = true;
+                            ctrl.login.enabled = Some(false);
                             ctrl.agent.host = Some(ctrl.selected_host.clone());
                             ctrl.agent.status = Some(fleet_core::cli::AgentStatus {
                                 host: ctrl.selected_host.clone(),
@@ -376,7 +441,7 @@ fn capture(
 ) -> anyhow::Result<()> {
     let menu = file.starts_with("menu-bar-popover");
     let size = if menu {
-        size(px(360.), px(crate::views::MENU_HEIGHT))
+        size(px(386.), px(crate::views::MENU_HEIGHT))
     } else {
         size(px(1160.), px(800.))
     };

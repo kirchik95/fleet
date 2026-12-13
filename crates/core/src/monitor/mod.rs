@@ -62,6 +62,7 @@ impl Machine {
             load: vec![0.0; 3],
             cpu_pct: Some(0.0),
             max_jobs: c.max_jobs.max(1),
+            admission_blocked: c.fleet_policy.blocked().map(str::to_owned),
             min_free_disk_gb: c.min_free_disk_gb,
             ..Default::default()
         }
@@ -301,6 +302,12 @@ enum Source {
 
 async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool) -> Reading {
     let mut h = worker.initial();
+    // Explicit job lookups remain possible when passive monitoring is off.
+    if !jobs_only && h.admission_blocked.as_deref() == Some("off") {
+        h.transport = "disabled".into();
+        h.error = Some("Monitoring disabled".into());
+        return Reading::new(h);
+    }
     if query
         .deferred
         .iter()

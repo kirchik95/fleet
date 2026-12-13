@@ -4,6 +4,8 @@
 
 [Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.9.0](https://github.com/kirchik95/fleet/releases/tag/v0.9.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
 
+**В разработке** · [Задачи ИИ-агентов в меню macOS, расписание машин, лимиты и очистка](docs/infrastructure.ru.md)
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/map-dark.png">
   <img alt="На схеме Fleet две машины выполняют задачи, а Mac mini свободен" src="docs/screenshots/ru/map-light.png" width="100%">
@@ -182,8 +184,11 @@ fleet daemon stop            # Остановите мониторинг без 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/menu-bar-popover.png">
-  <img alt="Загрузка трёх машин и две активные задачи в меню macOS" src="docs/screenshots/ru/menu-bar-popover-light.png" width="360">
+  <img alt="Загрузка трёх машин и две активные задачи в меню macOS" src="docs/screenshots/ru/menu-bar-popover-light.png" width="386">
 </picture>
+
+В сборке этой ветки меню группирует задачи по сессиям ИИ-агентов или по проектам.
+Нажмите «Лог», чтобы открыть журнал выбранной задачи. Перед остановкой Fleet запросит подтверждение.
 
 Нажмите `⌘0`, чтобы открыть главное окно. Клавиша `Esc` закрывает диалог.
 Параметр `--silent` запускает приложение в строке меню. После закрытия окна приложение продолжает работать.

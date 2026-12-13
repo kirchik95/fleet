@@ -47,6 +47,9 @@ impl Requirements {
     }
 
     fn score(&self, h: &HostStatus, needs: &[String]) -> Result<f64, String> {
+        if let Some(reason) = &h.admission_blocked {
+            return Err(format!("policy: {reason}"));
+        }
         if !h.reachable {
             return Err(if h
                 .error

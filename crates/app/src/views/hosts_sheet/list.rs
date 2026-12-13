@@ -102,15 +102,17 @@ pub(super) fn render_hosts_list_tab(
             let row = div().flex().items_center().gap(px(14.))
                 .child(icon.button(controller, theme, art, idx, editable, open))
                 .child(details)
-                .when(!ctrl.client.is_demo() && !is_confirming && !ctrl.editor.saving, |row| {
-                    let owner=controller.clone();
-                    let name=cfg.name.clone();
-                    row.child(div().id(("diagnose",idx)).cursor_pointer()
-                        .flex_shrink_0().px(px(9.)).py(px(6.)).rounded(px(7.)).bg(theme.surface)
-                        .border_1().border_color(theme.border).text_color(theme.text_secondary)
-                        .hover(|s|s.bg(theme.surface_hover)).text_size(px(12.))
-                        .child(L10n::pick(lang,"Диагностика","Diagnose"))
-                        .on_click(move|_,_,cx|owner.update(cx,|c,cx|c.diagnose(name.clone(),false,cx))))
+                .when((!ctrl.client.is_demo() || cfg!(feature = "screenshots")) && !is_confirming && !ctrl.editor.saving, |row| {
+                    let owner = controller.clone();
+                    let name = cfg.name.clone();
+                    let host = name.clone();
+                    let settings = controller.clone();
+                    row.child(design::button(("rules", idx), Action::Secondary, theme)
+                        .child(L10n::pick(lang, "Управление", "Manage"))
+                        .on_click(move |_, _, cx| settings.update(cx, |c, cx| c.load_rules(host.clone(), cx))))
+                    .child(design::button(("diagnose", idx), Action::Secondary, theme)
+                        .child(L10n::pick(lang, "Диагностика", "Diagnose"))
+                        .on_click(move |_, _, cx| owner.update(cx, |c, cx| c.diagnose(name.clone(), false, cx))))
                 })
                 .child(if !can_remove {
                     design::hint(if ctrl.editor.saving {L10n::pick(lang,"Сохранение…","Saving…")}else{L10n::pick(lang,"Последняя машина","Last machine")},theme).into_any_element()

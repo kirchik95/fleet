@@ -7,7 +7,7 @@
     "load": [5.21, 4.12, 3.99], "cpu_pct": 35, "ram_total_gb": 64, "ram_used_gb": 26.4, "ram_avail_gb": 37.6,
     "disk_total_gb": 960, "disk_free_gb": 384, "disk_used_pct": 60,
     "jobs": [
-      {"id": "102435-api-a42d9281", "project": "catalog", "label": "integration tests", "caller": "codex",
+      {"id": "102435-api-a42d9281", "project": "catalog", "label": "integration tests", "caller": "codex", "session":"demo-21be73",
        "branch": "main", "cmd": "cargo test --release --test integration -- --nocapture", "elapsed_s": 138, "bg": true}
     ],
     "active_procs": [
@@ -26,7 +26,7 @@
     "history":[{"id":"demo-1", "project":"catalog", "label":"docker build", "finished_at":2700, "exit_code":0, "duration_s":201}],
     "load":[7.48, 5.26, 3.84], "cpu_pct":78, "ram_total_gb":32, "ram_used_gb":18.2,"ram_avail_gb":13.8,
     "disk_total_gb":480, "disk_free_gb":216,"disk_used_pct":55,
-    "jobs":[{"id":"102207-index-3abc1234", "project":"search","label":"index benchmark","caller":"user","cmd":"cargo bench","elapsed_s":286,"exclusive":true}]
+    "jobs":[{"id":"102207-index-3abc1234", "project":"search","label":"index benchmark","caller":"claude","session":"demo-7dc814","cmd":"cargo bench","elapsed_s":286,"exclusive":true}]
   },
   {
     "name":"mini", "short_name":"M2","os":"macos","arch":"arm64","cpu_model":"Apple M2",

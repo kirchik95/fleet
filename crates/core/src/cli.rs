@@ -26,6 +26,7 @@ pub struct RunTaskRequest {
 
 mod agent;
 mod diagnostics;
+pub mod infrastructure;
 mod updates;
 pub use diagnostics::Diagnostics;
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};

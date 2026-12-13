@@ -56,6 +56,8 @@ pub struct HostConfig {
     pub protected_services: Vec<String>,
     #[serde(default = "default_max_jobs")]
     pub max_jobs: u32,
+    #[serde(default, skip_serializing_if = "crate::policy::Policy::is_default")]
+    pub fleet_policy: crate::policy::Policy,
     #[serde(default = "default_busy_cpu_pct")]
     pub busy_cpu_pct: f64,
     #[serde(default = "default_min_free_ram_gb")]
@@ -92,6 +94,7 @@ impl Default for HostConfig {
             protected_containers: Vec::new(),
             protected_services: Vec::new(),
             max_jobs: default_max_jobs(),
+            fleet_policy: Default::default(),
             busy_cpu_pct: default_busy_cpu_pct(),
             min_free_ram_gb: default_min_free_ram_gb(),
             min_free_disk_gb: default_min_free_disk_gb(),
@@ -145,6 +148,9 @@ pub(crate) fn read_catalog(path: &Path) -> Result<(Vec<serde_json::Value>, Vec<H
         .collect::<Result<_, _>>()
         .with_context(|| format!("Invalid host in {}", path.display()))?;
     for h in &mut hosts {
+        h.fleet_policy
+            .validate()
+            .with_context(|| format!("Invalid policy for {}", h.name))?;
         if h.ssh.trim().is_empty() {
             h.ssh = h.name.clone();
         }
@@ -214,11 +220,60 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     Ok(())
 }
 
+/// Serialize read-modify-write across the app and separate CLI invocations.
+fn edit_lock(path: &Path) -> Result<fs::File> {
+    reject_linked_catalog(path)?;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("fleet-lock"))?;
+    // A concurrent fork can briefly inherit the previous lock before exec.
+    for _ in 0..50 {
+        if file.try_lock().is_ok() {
+            return Ok(file);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    file.try_lock()
+        .context("Catalog is being edited. Try again")?;
+    Ok(file)
+}
+
+pub fn update_policy(path: &Path, original: &HostConfig, next: &HostConfig) -> Result<()> {
+    let _guard = edit_lock(path)?;
+    let (mut raw, hosts) = read_catalog(path)?;
+    let i = hosts
+        .iter()
+        .position(|h| h == original)
+        .context("Machine changed. Refresh settings")?;
+    if next.name != original.name || next.ssh != original.ssh {
+        bail!("Cannot change worker identity")
+    }
+    next.fleet_policy.validate()?;
+    let row = &mut raw[i];
+    row["fleet_policy"] = serde_json::to_value(&next.fleet_policy)?;
+    if original.max_jobs != next.max_jobs {
+        row["max_jobs"] = next.max_jobs.into();
+    }
+    if original.min_free_ram_gb != next.min_free_ram_gb {
+        row["min_free_ram_gb"] = next.min_free_ram_gb.into();
+    }
+    if original.min_free_disk_gb != next.min_free_disk_gb {
+        row["min_free_disk_gb"] = next.min_free_disk_gb.into();
+    }
+    write_catalog(path, &raw)
+}
+
 pub fn add_host_config(new_host: HostConfig) -> Result<Vec<HostConfig>> {
     add_host_config_to(&hosts_config_path(), new_host)
 }
 
 pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostConfig>> {
+    let _guard = edit_lock(path)?;
     host.name = host.name.trim().to_string();
     host.ssh = host.ssh.trim().to_string();
     host.short_name = host.short_name.trim().to_string();
@@ -314,6 +369,7 @@ pub fn remove_host_config(name: &str) -> Result<Vec<HostConfig>> {
 }
 
 pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig>> {
+    let _guard = edit_lock(path)?;
     let target = name.trim();
     if target.is_empty() {
         bail!("Host name is empty");

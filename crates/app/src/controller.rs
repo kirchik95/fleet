@@ -4,6 +4,8 @@ pub(crate) use agents::{AgentIntent, AgentPanel};
 mod cleanup;
 mod daemon;
 mod hosts;
+mod infrastructure;
+pub(crate) use infrastructure::Section as WorkerSection;
 mod logs;
 mod monitor;
 mod notifications;
@@ -35,6 +37,7 @@ pub enum HostsTab {
     Monitoring,
     Notifications,
     Diagnostics,
+    Infrastructure,
     Statistics,
     Updates,
 }
@@ -78,12 +81,15 @@ pub struct FleetController {
     pub last_error: Option<String>,
     pub is_polling: bool,
     pub auto_refresh: bool,
+    pub(crate) group_by_project: bool,
     pub theme_preference: ThemePreference,
     pub language: Language,
     pub(crate) notifications: notifications::JobNotifications,
     pub(crate) daemon: daemon::DaemonSettings,
     pub(crate) agent: AgentPanel,
     pub(crate) health: operations::Health,
+    pub(crate) infra: infrastructure::Panel,
+    pub(crate) login: infrastructure::Login,
     pub(crate) stats: operations::Statistics,
     pub(crate) updates: operations::Updates,
 
@@ -122,6 +128,8 @@ impl FleetController {
         Self {
             runtime,
             health: Default::default(),
+            infra: Default::default(),
+            login: Default::default(),
             stats: Default::default(),
             updates: operations::Updates::new(&client),
             machine_icons: if client.is_demo() {
@@ -138,6 +146,7 @@ impl FleetController {
             last_error: None,
             is_polling: false,
             auto_refresh: true,
+            group_by_project: false,
             theme_preference: load_theme_preference(),
             language: load_language(),
             notifications: notifications::JobNotifications::new(),
@@ -165,8 +174,21 @@ impl FleetController {
     }
 
     pub fn online_count(&self) -> (usize, usize) {
-        let online = self.hosts.iter().filter(|h| h.reachable).count();
-        (online, self.hosts.len())
+        let monitored = self.hosts.iter().filter(|h| h.transport != "disabled");
+        (
+            monitored.clone().filter(|h| h.reachable).count(),
+            monitored.count(),
+        )
+    }
+
+    pub fn launch_blocked(&self, target: &str) -> Option<&'static str> {
+        if target == "auto" {
+            return None;
+        }
+        self.hosts
+            .iter()
+            .find(|h| h.name == target)
+            .and_then(|h| fleet_core::L10n::admission_hint(self.language, h))
     }
 
     pub fn total_stale_containers(&self) -> usize {

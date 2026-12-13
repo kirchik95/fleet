@@ -27,7 +27,7 @@ impl Registry {
         updates: &broadcast::Sender<Event>,
         recorder: &mpsc::Sender<super::statistics::Sample>,
     ) {
-        let machines = match hosts {
+        let mut machines = match hosts {
             Ok(machines) => {
                 self.catalog_error = None;
                 machines
@@ -37,6 +37,7 @@ impl Registry {
                 Vec::new()
             }
         };
+        machines.retain(|m| m.config.fleet_policy.current_mode() != crate::policy::Mode::Off);
         let old_count = self.workers.len();
         self.workers.retain(|name, feed| {
             machines

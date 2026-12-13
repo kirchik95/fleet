@@ -141,6 +141,241 @@ impl Drop for Pool {
 }
 
 #[test]
+fn policy_guards_pinned_jobs_and_preserves_catalog_and_existing_jobs() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","custom":42,"min_free_disk_gb":0.001},{"name":"w2","min_free_disk_gb":0.001}]));
+    let launch = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--bg",
+        "--no-rex",
+        "--agent",
+        "codex",
+        "--task",
+        "Проверка API",
+        "--project",
+        "demo",
+        "--",
+        "sleep 1",
+    ]);
+    assert_eq!(launch["caller"], "codex");
+    assert_eq!(launch["session"], "test-one");
+    let id = launch["job_id"].as_str().unwrap();
+    let before = p.ok(&["policy", "w1"]);
+    p.ok(&[
+        "policy",
+        "w1",
+        "--mode",
+        "drain",
+        "--minutes",
+        "30",
+        "--slots",
+        "3",
+    ]);
+    p.get(
+        &[
+            "policy",
+            "w1",
+            "--mode",
+            "active",
+            "--revision",
+            before["settings"]["revision"].as_str().unwrap(),
+        ],
+        1,
+    );
+    let list = p.ok(&["status", "w1", "--compact", "--no-rex"]);
+    assert_eq!(list["hosts"][0]["admission_blocked"], "drain");
+    assert_eq!(p.ok(&["pick"])["host"], "w2");
+    p.get(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--force",
+            "--bg",
+            "--",
+            "touch forbidden",
+        ],
+        1,
+    );
+    p.get(&["exec", "--host", "w1", "--", "touch forbidden"], 1);
+    assert!(!p.worker().join("forbidden").exists());
+    p.ok(&["policy", "w1", "--mode", "off"]);
+    assert_eq!(
+        p.ok(&["status", "w1", "--no-rex"])["hosts"][0]["transport"],
+        "disabled"
+    );
+    let done = p.ok(&["wait", "w1", id, "--timeout", "15"]);
+    assert_eq!(done["exit_code"], 0);
+    p.ok(&["policy", "w1", "--mode", "active", "--ram", "999999"]);
+    p.get(&["run", "--host", "w1", "--dry-run", "--", "true"], 1);
+    p.get(&["policy", "w1", "--hours", "oops"], 1);
+    let rows: Value =
+        serde_json::from_slice(&fs::read(p.root().join("hosts.json")).unwrap()).unwrap();
+    assert_eq!(rows[0]["custom"], 42);
+    assert_eq!(rows[0]["max_jobs"], 3);
+    assert_eq!(rows[1], json!({"name":"w2","min_free_disk_gb":0.001}));
+}
+
+#[test]
+fn automatic_origin_and_explicit_names_survive_the_agent() {
+    let p = Pool::new();
+    p.install();
+    let run = p
+        .cmd(CLI)
+        .env_remove("FLEET_SESSION")
+        .env("CLAUDE_CODE_SESSION_ID", "terminal-456")
+        .env("FLEET_TASK", "Проверка типов")
+        .args([
+            "--json",
+            "run",
+            "--project",
+            "shop",
+            "--host",
+            "w1",
+            "--bg",
+            "--no-rex",
+            "--",
+            "sleep 1",
+        ])
+        .output()
+        .unwrap();
+    let meta: Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(meta["caller"], "claude");
+    assert_eq!(meta["label"], "Проверка типов");
+    assert_eq!(meta["session"], "terminal-456");
+    let id = meta["job_id"].as_str().unwrap();
+    p.ok(&["wait", "w1", id, "--timeout", "20"]);
+    let entry =
+        p.ok(&["status", "w1", "--history", "2", "--no-rex"])["hosts"][0]["history"][0].clone();
+    assert_eq!(entry["project"], "shop");
+    assert_eq!(entry["caller"], "claude");
+    assert_eq!(entry["session"], "terminal-456");
+    assert_eq!(entry["label"], "Проверка типов");
+}
+
+#[test]
+fn sync_without_git_names_the_cache_and_recovers_an_interrupted_cleanup() {
+    let p = Pool::new();
+    p.install();
+    fs::create_dir(p.root().join("catalog")).unwrap();
+    let lock = p.state().join("admit.lock");
+    fs::create_dir_all(&lock).unwrap();
+    fs::write(lock.join("cleanup.pid"), "2147483647").unwrap();
+    let result = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--no-rex",
+        "--sync",
+        "catalog",
+        "--isolated",
+        "--cache",
+        "--",
+        r#"test "$CARGO_TARGET_DIR" = "$HOME/fleet-cache/cargo-target/catalog""#,
+    ]);
+    assert_eq!(result["exit_code"], 0);
+    assert!(!lock.exists());
+    let report = p.ok(&["storage", "w1"]);
+    assert_eq!(report["caches"][0]["name"], "catalog");
+}
+
+#[test]
+fn disposable_cleanup_is_opt_in_and_preserves_kept_work_and_outputs() {
+    let p = Pool::new();
+    p.install();
+    fs::create_dir(p.root().join("repo")).unwrap();
+    let fail = |keep: bool| {
+        let mut flags = vec![
+            "run",
+            "--host",
+            "w1",
+            "--sync",
+            "repo",
+            "--isolated",
+            "--no-rex",
+        ];
+        if keep {
+            flags.push("--keep");
+        }
+        flags.extend(["--", "exit 17"]);
+        p.get(&flags, 17)
+    };
+    let failed = fail(false);
+    let id = failed["id"].as_str().or(failed["job_id"].as_str()).unwrap();
+    let receipt = p.state().join("failed-copies").join(id);
+    let saved: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    let dir = p
+        .worker()
+        .join("fleet-work")
+        .join(saved["name"].as_str().unwrap());
+    assert!(dir.is_dir());
+    fail(true);
+    assert_eq!(fs::read_dir(receipt.parent().unwrap()).unwrap().count(), 1);
+    assert_eq!(p.ok(&["storage", "w1"])["copies"], 0);
+    let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400);
+    fs::File::open(&dir).unwrap().set_modified(aged).unwrap();
+    for entry in fs::read_dir(&dir).unwrap() {
+        fs::File::open(entry.unwrap().path())
+            .unwrap()
+            .set_modified(aged)
+            .unwrap();
+    }
+    fs::File::open(&receipt)
+        .unwrap()
+        .set_modified(aged)
+        .unwrap();
+    assert_eq!(p.ok(&["storage", "w1"])["copies"], 1);
+    p.get(&["storage", "w1", "--sweep", "--at", "different-host"], 1);
+    assert!(dir.exists());
+    let out = p.state().join("out").join(id).join("unpulled");
+    fs::write(&out, b"report").unwrap();
+    assert_eq!(
+        p.ok(&["storage", "w1", "--sweep", "--at", "w1"])["removed"],
+        0
+    );
+    assert!(dir.exists());
+    fs::remove_file(out).unwrap();
+    p.ok(&["policy", "w1", "--cleanup-days", "14"]);
+    assert!(dir.exists());
+    p.ok(&["daemon", "start"]);
+    eventually(|| (!dir.exists() && !receipt.exists()).then_some(()));
+    p.ok(&["daemon", "stop"]);
+    assert!(!dir.exists() && !receipt.exists());
+    assert!(
+        p.state()
+            .join("results")
+            .join(format!("{id}.json"))
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_dir(p.worker().join("fleet-work"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn disabling_a_worker_stops_polling_until_reenabled() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    p.ok(&["policy", "w1", "--mode", "off"]);
+    eventually(|| {
+        let d = p.ok(&["daemon", "status"]);
+        (d["workers"] == json!([])).then_some(())
+    });
+    p.ok(&["policy", "w1", "--mode", "active"]);
+    p.online();
+    p.ok(&["daemon", "stop"]);
+}
+
+#[test]
 fn dashboard_controls_only_the_selected_agent() {
     use fleet_core::{
         FleetClient, HostConfig, add_host_config_to, cli::AgentAction, monitor::Monitor,
@@ -1575,20 +1810,9 @@ fn desktop_updater_requires_a_live_client_and_an_explicit_handoff() {
     );
     let p = Pool::new();
     let root = p.root();
-    let helper = root.join("helper");
-    executable(
-        &helper,
-        r#"#!/bin/sh
-set -eu
-case "$*" in
-  *'--plan client-only --handoff') name=manual;;
-  *'--plan with-agents --agents --when-idle --handoff') name=background;;
-  *) echo '{"error":"wrong arguments"}'; exit 1;;
-esac
-echo FLEET_READY
-if read -r reply && [ "$reply" = confirm ]; then echo yes > "$HOME/$name"; else echo no > "$HOME/$name"; fi
-"#,
-    );
+    // A script written while another test forks can still be open for writing in
+    // the child. Execute a fixed fixture so exec cannot race that writer on Linux.
+    let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/update-handoff.sh");
     let client = FleetClient::configured(
         Monitor::read_only(root.join("hosts.json"), root.join("ssh"), None),
         helper,

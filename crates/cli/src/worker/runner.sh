@@ -145,6 +145,10 @@ cleanup() {
   chmod 600 "$RES_TMP" 2>/dev/null || true
   mv -f "$RES_TMP" "$RES_FILE" 2>/dev/null || true
   printf '%s%s,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s"}\n'     "$PREFIX" "$STAGE_JSON" "$$" "$START_TS" "$END_TS" "$DUR" "$FINAL_RC" "$LOG_FILE" "$OUT_DIR" "$RES_FILE" >> "$HIST"
+  # A separate receipt identifies only failed disposable copies. Older agents simply skip it.
+  if [ "$RM_WORK" = "1" ] && [ "$FINAL_RC" != "0" ] && [ -x "$HOME/.local/share/fleet/agent/fleet-agent" ]; then
+    "$HOME/.local/share/fleet/agent/fleet-agent" storage record "$JOB_ID" "$WORK_DIR" >/dev/null 2>&1 || true
+  fi
   rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
   if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
     LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"

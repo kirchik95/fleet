@@ -63,6 +63,10 @@ impl Updates {
 impl FleetController {
     pub(super) fn operations_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         self.health.confirm = false;
+        self.infra.confirm = None;
+        if tab == HostsTab::Monitoring {
+            self.login_item(None, cx);
+        }
         self.updates.confirm = false;
         self.updates.confirm_scope = false;
         if tab == HostsTab::Statistics {

@@ -2,6 +2,7 @@
 mod agent;
 mod args;
 mod audit;
+mod autostart;
 mod client;
 mod commands;
 mod compat;
@@ -11,10 +12,12 @@ mod demo;
 mod diagnostics;
 mod jobs;
 mod launch;
+mod policy;
 mod project;
 mod render;
 mod stage;
 mod statistics;
+mod storage;
 mod toolchain;
 mod transfer;
 mod update;
@@ -170,12 +173,13 @@ fn compact_row(row: &Reading) -> Value {
         .map(|job| {
             json!({
                 "id":job["id"],"label":job["label"],"caller":job["caller"],
+                "project":job["project"],"session":job["session"],
                 "exclusive":job["exclusive"].as_bool().unwrap_or(false),"elapsed_s":job["elapsed_s"]
             })
         })
         .collect::<Vec<_>>();
     json!({"name":h.name,"reachable":h.reachable,"state":h.state,"slots":slots,
-        "max_jobs":h.max_jobs,"load1":h.load1(),"cores":h.cores,"cpu_pct":h.cpu_pct,
+        "admission_blocked":h.admission_blocked,"max_jobs":h.max_jobs,"load1":h.load1(),"cores":h.cores,"cpu_pct":h.cpu_pct,
         "ram_avail_gb":h.ram_avail_gb,"ram_total_gb":h.ram_total_gb,"disk_free_gb":h.disk_free_gb,
         "disk_used_pct":h.disk_used_pct,"capabilities":h.capabilities,"jobs":jobs,
         "stale_containers":h.stale_containers.len()})

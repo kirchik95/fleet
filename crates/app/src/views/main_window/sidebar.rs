@@ -30,7 +30,7 @@ pub(super) fn exclusive(host: &HostStatus) -> bool {
 }
 
 pub(super) fn free_slots(host: &HostStatus) -> usize {
-    if !host.reachable || exclusive(host) {
+    if !host.reachable || host.admission_blocked.is_some() || exclusive(host) {
         0
     } else {
         (host.effective_max_jobs() as usize).saturating_sub(host.occupied_slots())
@@ -38,6 +38,9 @@ pub(super) fn free_slots(host: &HostStatus) -> usize {
 }
 
 pub(super) fn capacity(host: &HostStatus, lang: Language, detail: bool) -> String {
+    if let Some(reason) = L10n::admission_hint(lang, host) {
+        return reason.into();
+    }
     if !host.reachable {
         return L10n::pick(lang, "Нет связи", "Offline").into();
     }

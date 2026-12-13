@@ -18,6 +18,9 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     cli = cli
         .name("fleet")
         .subcommand(crate::daemon::command())
+        .subcommand(crate::policy::command())
+        .subcommand(crate::storage::command())
+        .subcommand(crate::autostart::command())
         .subcommand(crate::agent::command())
         .subcommand(crate::diagnostics::command())
         .subcommand(crate::update::command())
@@ -64,8 +67,20 @@ pub fn configure(mut cli: Command) -> Result<Command> {
             })
         })
         .mut_subcommand("run", |s| {
-            s.mut_arg("caller", |a| {
-                a.default_value(caller.clone()).hide_default_value(true)
+            s.mut_arg("label", |a| {
+                let a = a
+                    .visible_alias("task")
+                    .help("Short display title, without command arguments or private data");
+                if let Some(task) = setting("FLEET_TASK") {
+                    a.default_value(task).hide_default_value(true)
+                } else {
+                    a
+                }
+            })
+            .mut_arg("caller", |a| {
+                a.visible_alias("agent")
+                    .default_value(caller.clone())
+                    .hide_default_value(true)
             })
         })
         .mut_subcommand("jobs", |s| {
@@ -92,19 +107,23 @@ pub fn configure(mut cli: Command) -> Result<Command> {
 }
 
 fn caller() -> String {
-    if let Some(value) = setting("FLEET_CALLER") {
+    if let Some(value) = setting("FLEET_CALLER").or_else(|| setting("FLEET_AGENT")) {
         return value;
     }
     for (name, keys, prefix) in [
         (
             "claude",
-            &["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"][..],
+            &[
+                "CLAUDECODE",
+                "CLAUDE_CODE_ENTRYPOINT",
+                "CLAUDE_CODE_SESSION_ID",
+            ][..],
             None,
         ),
         ("codex", &[], Some("CODEX_")),
         ("agy", &["AGY_SESSION"], Some("ANTIGRAVITY_")),
         ("pi", &["PI_SESSION", "PI_CODING_AGENT"], None),
-        ("cursor", &["CURSOR_AGENT"], None),
+        ("cursor", &["CURSOR_AGENT", "CURSOR_TRACE_ID"], None),
         ("opencode", &["OPENCODE"], Some("OPENCODE_")),
         ("gemini", &["GEMINI_CLI"], None),
     ] {
