@@ -1,6 +1,59 @@
-# Fleet 0.5.0 · Performance / Производительность
+# Fleet · Performance / Производительность
 
 [Protocol and reproduction](agent-protocol.md) · [Протокол и повторение замеров](agent-protocol.ru.md)
+
+## SSH log reads and sync after 0.5.0
+
+Клиент на Mac по очереди проверял две версии на одном компьютере с Linux и на одном Mac mini.
+Версия `0.5.0` служила базой для каждого сравнения. Рабочие установки не менялись.
+Сборка `bfd8def` читает каждый фрагмент журнала один раз. Для больших сообщений она использует LZ4.
+
+The [first comparison](benchmarks/ssh-eaec496.json) used zlib for all eligible responses in `eaec496`.
+The client read a 102,200-byte log in 100 pairs per worker.
+Median latency rose from 12.262 to 16.305 ms on Linux and from 16.038 to 16.998 ms on macOS.
+The [follow-up data](benchmarks/ssh-adaptive.json) compare `0.5.0` with `bfd8def` over SSH. Each arrow starts at the baseline measured in that run.
+
+| Operation | Pairs per worker | Linux x86_64, ms | macOS arm64, ms |
+| --- | ---: | ---: | ---: |
+| Full log, p50 | 1,000 | 11.966 → 11.930 | 14.028 → 13.397 |
+| Full log, p95 | 1,000 | 16.369 → 15.894 | 23.616 → 23.889 |
+| Last 8 lines, p50 | 240 | 8.321 → 8.343 | 10.172 → 10.189 |
+| Growing log, p50 | 24 | 12.418 → 12.166 | 14.170 → 13.473 |
+| Unchanged Git sync, p50 | 10 | 181.197 → 144.053 | 213.412 → 158.425 |
+| One file changed, same paths, p50 | 4 | 198.140 → 141.957 | 220.617 → 154.177 |
+| Pull and verify a 4 MiB file, p50 | 10 | 160.498 → 154.262 | 161.981 → 164.428 |
+
+Демон получил на 50,5% меньше байтов в серии с полным журналом. Счётчики учитывают заголовки сообщений и фоновые обновления.
+Они исключают служебный трафик SSH и передачу файлов через `rsync`.
+Время повторной синхронизации сократилось на 20,5% в Linux и на 25,8% в macOS. При неизменном списке файлов Fleet пропускает один вызов SSH.
+
+### Cost and variability
+
+На Linux процесс `fleet-agent stream` затратил 1790 мс процессорного времени на 1000 чтений. В версии `0.5.0` он затратил 1090 мс.
+На macOS он израсходовал 1150 мс против 890 мс. Разница за одно чтение составила 0,70 и 0,26 мс соответственно.
+В первой сборке с zlib дополнительные затраты достигали 4,50 мс на Linux и 1,60 мс на macOS.
+На Mac mini время ответа в 95-м процентиле выросло на 0,273 мс. Короткие запросы к журналу почти не изменились.
+
+The table pools the 300-pair main series and a separate 700-pair repeat for the full log. Percentiles use the nearest rank of all samples.
+In the first series, p95 rose from 17.036 to 18.391 ms on Linux and from 33.320 to 38.113 ms on macOS.
+In the repeat, p95 fell from 15.926 to 15.299 ms on Linux and from 18.089 to 17.568 ms on macOS.
+Network variability limits conclusions about slow responses. Few transfers were timed. The data do not establish a general change in file throughput.
+
+### Test conditions
+
+Each CLI and daemon pair ran in its own directory on the client Mac. An exclusive Fleet job isolated the two agent homes on each worker.
+The client selected the remote test home through `fleet exec --stdin`.
+Each read had a warm-up. The client alternated the order of the versions in successive pairs.
+Elapsed times include CLI startup. CPU counters cover the worker relay and the local daemon separately. They exclude the CLI, SSH, rsync and other processes.
+The log contained 1,024 synthetic test lines with a varying case number, digest and duration. The growing-log test appended a line before each pair.
+The Git fixture contained 162 files, including a 4 MiB binary. Each pull used a fresh destination and verified SHA-256.
+
+Все ответы совпали с ожидаемыми данными. За время замеров соединения не прерывались.
+На каждой платформе старый клиент прочитал журнал у нового агента, а новый клиент — у старого.
+В отдельном тесте клиент перешёл на прямое соединение SSH после остановки тестового агента.
+После перезапуска агента клиент восстановил общее соединение. Задача завершилась с кодом 0. Журнал и файл результата сохранились.
+
+## Fleet 0.4.0 and 0.5.0
 
 Мы сравнили 0.4.0 и 0.5.0 на одинаковых тестовых задачах. Обе версии использовали включённый мониторинг.
 CLI читает задачи, журналы и результаты через открытое соединение. Для запуска по-прежнему нужен отдельный вызов SSH.
@@ -92,7 +145,7 @@ A separate run of 100 iterations per command on each OS completed without a stre
 
 [Measured data](benchmarks/0.5.0.json)
 
-## Incoming compression in development builds
+## Earlier local zlib experiment
 
 The [development run](benchmarks/stream-compression.json) used the same Linux local transport with monitoring enabled. Each command ran once to warm up and 30 times for measurement. The source still has the 0.5.0 version string. The public 0.5.0 release lacks this compression feature.
 
