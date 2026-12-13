@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fleet — сборки и тесты на ваших машинах</title>
+  <meta name="description" content="Fleet запускает сборки и тесты на ваших компьютерах с Linux и macOS через SSH. Управляйте задачами из приложения для Mac или терминала.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="icon" href="fleet.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="fleet.css">
+  <script defer src="fleet.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="prompt" viewBox="0 0 24 24"><path d="m4 5 7 7-7 7m9-2h8"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
+    <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
+    <symbol id="moon" viewBox="0 0 24 24"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m5 5 14 14m0-14L5 19"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.5 11.5 0 0 0-3.64 22.4c.58.1.79-.25.79-.55v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.7 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.4-5.25 5.69.42.35.78 1.06.78 2.14v3.16c0 .31.21.66.8.55A11.5 11.5 0 0 0 12 .7Z"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap navigation">
+      <a class="brand" href="#top"><img src="fleet.svg" alt="" width="30" height="30">Fleet</a>
+      <nav id="links">
+        <a href="#how" data-en="How it works">Как это работает</a>
+        <a class="mobile" href="#demo" data-en="Demo">Демо</a>
+        <a href="#app" data-en="App">Приложение</a>
+        <a class="mobile" href="#install" data-en="Install">Установка</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.8.0/README.ru.md" data-doc="README" data-en="Docs">Документация</a>
+      </nav>
+      <a class="button secondary" href="#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
+      <div class="tools">
+        <div class="languages">
+          <select id="language" name="lang" aria-label="Язык">
+            <option value="ru" lang="ru">RU</option>
+            <option value="en" lang="en">EN</option>
+          </select>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </div>
+        <a class="github" href="https://github.com/kirchik95/fleet" aria-label="GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
+        <button class="mobile" id="menu" type="button" aria-controls="links" aria-expanded="false" aria-label="Меню"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+      </div>
+    </div>
+  </header>
+  <main>
+    <div class="wrap intro">
+      <div class="pitch">
+        <h1><span data-en="Code on Mac.">Код на Mac.</span><br><span data-en="Build on">Сборка на</span> <em>Linux.</em></h1>
+        <p class="desktop" data-en="Fleet picks an available machine and sends your project over SSH. Your build keeps running even when your laptop sleeps.">Fleet выберет свободную машину и отправит ей проект по SSH. Сборка продолжится, даже если ноутбук уснёт.</p>
+        <p class="mobile" data-en="Fleet sends your project to a free machine over SSH. Your build keeps running even when your laptop sleeps.">Fleet отправит проект на свободную машину по SSH. Сборка продолжится, даже если ноутбук уснёт.</p>
+        <div class="actions">
+          <a class="button primary" href="#demo" id="start-demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-en="Run demo">Запустить демо</span></a>
+          <span class="desktop" data-en="No install needed">Без установки</span>
+          <a class="button secondary mobile" href="#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download">Скачать</span></a>
+        </div>
+      </div>
+      <figure class="network">
+        <img src="machines.svg" width="700" height="576" fetchpriority="high" alt="Ноутбук по SSH запускает сборку на ПК с Linux и тесты на Mac mini.">
+        <figcaption aria-hidden="true">
+          <span class="laptop" data-en="Your laptop">Ваш ноутбук</span>
+          <span class="job pc" data-en="Build on Linux">Сборка на Linux</span>
+          <span class="job mini" data-en="Tests on Mac mini">Тесты на Mac mini</span>
+        </figcaption>
+      </figure>
+    </div>
+    <section class="wrap examples" aria-labelledby="sample-title">
+      <div class="sample-heading">
+        <h2 id="sample-title"><svg aria-hidden="true"><use href="#prompt"/></svg><span data-en="Terminal command">Команда для терминала</span></h2>
+        <div role="group" class="sample-tabs" aria-labelledby="sample-title">
+          <button type="button" data-sample="build" aria-pressed="true" data-en="Build">Сборка</button>
+          <button type="button" data-sample="test" aria-pressed="false" data-en="Tests">Тесты</button>
+          <button type="button" data-sample="docker" aria-pressed="false">Docker</button>
+        </div>
+      </div>
+      <div class="snippet">
+        <code id="sample-command" aria-live="polite">fleet run <span>--host auto --need linux --sync --</span> <b>cargo build --release</b></code>
+        <button type="button" class="copy" data-copy="sample-command"><svg aria-hidden="true"><use href="#copy"/></svg><span data-en="Copy">Скопировать</span></button>
+      </div>
+    </section>
+    <section class="wrap how" id="how" aria-labelledby="how-title">
+      <h2 id="how-title" data-en="How it works">Как это работает</h2>
+      <ol role="list">
+        <li>
+          <span aria-hidden="true">01</span>
+          <h3 data-en="Connect your machines">Подключите машины</h3>
+          <p data-en="Add your Linux or macOS computers to Fleet. Each one needs SSH access.">Добавьте в Fleet компьютеры с Linux или macOS. Для подключения нужен SSH.</p>
+        </li>
+        <li>
+          <span aria-hidden="true">02</span>
+          <h3 data-en="Enter a command">Задайте команду</h3>
+          <p><span data-en="Enter a build command like">Укажите команду сборки, например</span> <code>cargo build</code><span data-en=". To run it on Linux, add">. Для запуска на Linux добавьте</span> <code>--need linux</code>.</p>
+        </li>
+        <li>
+          <span aria-hidden="true">03</span>
+          <h3 data-en="Send your project">Передайте проект</h3>
+          <p><span data-en="Fleet picks a free Linux PC. With">Fleet выберет свободный ПК. С флагом</span> <code>--sync</code> <span data-en="it copies your project before the build.">он скопирует проект перед сборкой.</span></p>
+        </li>
+        <li>
+          <span aria-hidden="true">04</span>
+          <h3 data-en="Get the results">Заберите результат</h3>
+          <p><span data-en="Follow the build log. Use">Следите за сборкой в журнале. Команда</span> <code>fleet pull</code> <span data-en="to download files saved in">скачает файлы из</span> <code>$FLEET_OUT</code>.</p>
+        </li>
+      </ol>
+    </section>
+    <section class="band" id="demo" aria-labelledby="demo-title">
+      <div class="wrap split" id="terminal">
+        <div class="detail">
+          <span class="kicker" data-en="Interactive demo">Интерактивное демо</span>
+          <h2 id="demo-title" data-en="Run your first job">Запустите задачу</h2>
+          <p data-en="Choose a worker and a task. This simulation runs in your browser without connecting to your machines.">Выберите машину и задачу. Демо работает в браузере без подключения к вашим компьютерам.</p>
+          <fieldset id="workers">
+            <legend data-en="Worker">Машина</legend>
+            <label>
+              <input type="radio" name="worker" value="auto" checked>
+              <strong data-en="Auto">Автовыбор</strong>
+              <span data-en="Let Fleet pick a worker">Машину выберет Fleet</span>
+            </label>
+            <label>
+              <input type="radio" name="worker" value="mini">
+              <strong>mini</strong><span>macOS</span>
+              <span class="load"><i></i><span>CPU 5%</span></span>
+            </label>
+            <label>
+              <input type="radio" name="worker" value="forge">
+              <strong>forge</strong><span>Linux</span>
+              <span class="load"><i></i><span>CPU 35%</span></span>
+            </label>
+          </fieldset>
+          <label id="build-option" hidden><input type="checkbox" id="commit-only"> <span data-en="Build the latest Git commit only">Собрать только последний коммит Git</span></label>
+        </div>
+        <div class="terminal">
+          <div class="lineup">
+            <div class="tabs" role="group" aria-label="Задача / Task">
+              <button type="button" data-task="test" aria-pressed="true" data-en="Tests">Тесты</button>
+              <button type="button" data-task="build" aria-pressed="false" data-en="Build">Сборка</button>
+              <button type="button" data-task="docker" aria-pressed="false">Docker</button>
+            </div>
+            <button type="button" class="copy" data-copy="command"><svg aria-hidden="true"><use href="#copy"/></svg></button>
+          </div>
+          <pre><code id="command">fleet run --host auto --sync --isolated -- cargo test</code></pre>
+          <p id="command-info" aria-live="polite"></p>
+          <ol class="steps" aria-live="polite" aria-atomic="true">
+            <li><span data-en="Worker">Машина</span><samp></samp></li>
+            <li><span data-en="Sync">Синхронизация</span><samp></samp></li>
+            <li><span id="job-label">Тесты</span><samp></samp></li>
+          </ol>
+          <div class="demo-actions">
+            <button type="button" class="button primary" id="run-demo">
+              <svg aria-hidden="true"><use href="#play"/></svg><span data-en="Run demo">Запустить демо</span>
+            </button>
+            <a class="line" href="https://github.com/kirchik95/fleet/blob/v0.8.0/skill/SKILL.md" data-en="All commands">Все команды</a>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section class="wrap gallery" id="app" aria-labelledby="gallery-title">
+      <div class="toolbar">
+        <h2 class="smalltitle" id="gallery-title" data-en="Fleet for macOS">Fleet для macOS</h2>
+        <div class="tabs" role="group" aria-labelledby="gallery-title">
+          <button type="button" data-view="main" aria-pressed="true" data-en="Machines">Машины</button>
+          <button type="button" data-view="map" aria-pressed="false" data-en="Map">Схема</button>
+          <button type="button" data-view="run-task" aria-pressed="false" data-en="Run a job">Запуск</button>
+          <button type="button" data-view="monitoring" aria-pressed="false" data-en="Agents">Агенты</button>
+        </div>
+        <div class="icons">
+          <button type="button" id="appearance" aria-label="Тёмная тема"><svg aria-hidden="true"><use href="#moon"/></svg></button>
+          <button type="button" id="fullscreen" aria-label="Увеличить"><svg aria-hidden="true"><use href="#expand"/></svg></button>
+        </div>
+      </div>
+      <div class="showcase">
+        <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        <img loading="lazy" id="screen" width="1160" height="800" src="screens/ru/main-light.png" alt="Задачи, нагрузка машин и журнал тестов в Fleet">
+      </div>
+      <p class="caption" id="caption" aria-live="polite">Демонстрационные данные. Следите за нагрузкой машин и читайте журнал задачи.</p>
+      <dialog id="gallery-zoom" aria-labelledby="gallery-title">
+        <form method="dialog"><button class="dismiss" aria-label="Закрыть"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
+        <div id="zoom-port"><img id="zoom-image" alt=""></div>
+      </dialog>
+    </section>
+    <section class="wrap split install" id="install">
+      <div class="detail">
+        <span class="kicker" data-en="Install">Установка</span>
+        <h2 data-en="Get Fleet">Скачать Fleet</h2>
+        <p data-en="Download the archive, check its SHA-256 checksum, then unpack it. Run the installer from the extracted directory.">Проверьте контрольную сумму SHA-256 скачанного архива. Распакуйте архив. Запустите установщик из распакованной папки.</p>
+        <div class="resources">
+          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.8.0/SHA256SUMS">SHA256SUMS</a>
+          <a class="line" href="https://github.com/kirchik95/fleet/blob/v0.8.0/README.ru.md" data-doc="README" data-en="Connect a worker">Подключить машину</a>
+        </div>
+      </div>
+      <div class="package">
+        <div class="tabs" role="group" aria-label="OS">
+          <button type="button" data-os="mac" aria-pressed="true">macOS</button>
+          <button type="button" data-os="linux" aria-pressed="false">Linux</button>
+        </div>
+        <h3 id="platform-title">macOS 14+ · Apple Silicon</h3>
+        <p id="package-info" aria-live="polite"></p>
+        <div class="install-code">
+          <code id="installer">./install.sh --from-dist --app --skill</code>
+          <button type="button" class="copy" data-copy="installer"><svg aria-hidden="true"><use href="#copy"/></svg></button>
+        </div>
+        <a class="button primary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.8.0/fleet-0.8.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.8.0 · ZIP</span></a>
+        <div id="notice"></div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a href="#top" class="brand"><img src="fleet.svg" alt="" width="24" height="24">Fleet</a>
+    <a href="https://github.com/kirchik95/fleet/blob/v0.8.0/LICENSE">MIT</a>
+    <a href="https://github.com/kirchik95/fleet/releases" data-en="Releases">Выпуски</a>
+    <a href="https://github.com/kirchik95/fleet">GitHub</a>
+  </footer>
+  <div id="feedback" role="status"></div>
+</body>
+</html>
