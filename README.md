@@ -145,6 +145,12 @@ Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the
 
 </details>
 
+## New in the development build
+
+Open **Settings → Machines** to diagnose a connection. **Updates** checks the app, CLI and installed agents. Background installation is opt-in. **Statistics** compares machine load and job outcomes over 24 hours, 7 days or 30 days.
+
+[Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
+
 ## Build and contribute
 
 - [Development guide](docs/development.md) covers Rust workspace checks, packaging and reproducible screenshots.

@@ -99,6 +99,8 @@ After a daemon restart, CLI subscribers must reconnect. The app reconnects autom
 
 ## Diagnose a problem
 
+The development build adds [per-worker diagnostics, updates and local statistics](fleet-settings.md).
+
 | Symptom | Check |
 | --- | --- |
 | The app and CLI disagree | Compare the absolute catalog, state directory and SSH executable. Finder can start apps without your shell environment. |

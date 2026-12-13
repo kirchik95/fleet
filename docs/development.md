@@ -48,6 +48,12 @@ cargo test --locked --release -p fleet-next-rs --test compatibility --test contr
 
 The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
 
+### Test the settings workflow
+
+Keep the live catalog and daemon out of tests. The [compatibility suite](../crates/cli/tests/compatibility.rs) uses disposable homes and a fake SSH transport. It covers mixed workers, SSH loss, local statistics, Docker confirmation and the application's update handshake. The [updater](../crates/cli/src/update.rs) tests cover stable release selection, digest changes, target changes, rollback and inactive monitors.
+
+A full upgrade rehearsal needs a disposable home, an older build containing the updater, a test SSH transport and a newer published build. Set `HOME`, `CFFIXED_USER_HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH` to test paths. Set `FLEET_HOMEBREW_BIN` to an empty string. Review the [update plan](fleet-settings.md#cli-updates) and verify that changing a worker invalidates it. After applying the matching plan, check the installed CLI, app signature, daemon and agent versions. Never invoke the system app launcher on a live remote desktop during automated tests.
+
 ## Package and verify on macOS
 
 1. Build the two bundles. Each command stages a separate directory, signs the CLI and app locally, checks the profile in a disposable home and writes `SHA256SUMS`.
@@ -100,7 +106,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all twelve PNG files per language. Check both appearances of the dashboard, monitoring panel, add-worker form and agent confirmation. Check the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all eighteen PNG files per language. Check both appearances of the dashboard, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics and updates. Check the menu bar, task launch, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

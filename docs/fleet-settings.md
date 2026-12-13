@@ -1,0 +1,100 @@
+# Diagnostics, updates and statistics
+
+[Back to Fleet](../README.md) · [Русский](fleet-settings.ru.md) · [Monitoring](monitoring.md)
+
+These features are in the development build on this branch. Fleet 0.7.0 predates them.
+Press Command-Comma in Fleet Next Live to open Settings. Replace `builder` with a name from `fleet hosts`.
+
+## Check a worker
+
+1. Open **Machines** and click **Diagnose** next to the worker.
+2. Check the SSH target and the individual results. The SSH time includes running the probe.
+3. After resolving the issue, click **Check again**.
+
+[![Diagnostics for a demo worker](screenshots/diagnostics.png)](screenshots/diagnostics-dark.png)
+
+| Finding | What to check |
+| --- | --- |
+| SSH failed | Verify network access and noninteractive SSH to the configured destination. Remote service checks require SSH. |
+| Local daemon off | Fleet can still use direct SSH. Open **Monitoring and agent** for a persistent connection. |
+| No stream | Check the local daemon and remote agent. Starting an agent requires separate confirmation. |
+| Versions differ | Check **Updates**. Older agents may still support some protocol features. |
+| Low space | Compare free space on the home volume with the configured floor. Diagnostics uses a minimum of 1 GiB. |
+| Missing rsync | Check both ends. `fleet doctor builder` also tests the local transfer flags. |
+| Docker unavailable | Check permissions. If Fleet offers to start Docker, review the target before confirming. |
+
+`fleet diagnose builder --json` is read-only. The `ok` field indicates that Fleet produced a report. Look for an SSH failure under `ssh_error`. The `compatible` flag compares installed and running versions. It does not negotiate protocol features.
+
+If `can_start_docker` is true, `fleet diagnose builder --start-docker-at SSH_TARGET` requests a start. Use the exact catalog name and the report's `ssh` value. Fleet rechecks the target and the service. Supported options are Colima, Docker Desktop on macOS and the native Docker service on Linux. Fleet never requests sudo. The service may need time to start.
+
+## Update Fleet
+
+[![Installed versions and settings](screenshots/updates.png)](screenshots/updates-dark.png)
+
+1. Open **Settings → Updates**. Fleet checks the latest stable GitHub release and inspects worker agents over SSH.
+2. Review worker names, targets and versions. Turn off **Also update agents** for a client-only update.
+3. Click **Update Fleet…** or **Update agents…**. Review the changes, then click **Install**.
+
+By default, the app checks GitHub at startup and once a day while running. Turn off automatic checks to check manually through the **Updates** tab. Fleet does not send the worker list or job history to GitHub.
+
+**Background installation is off by default.** To opt in, enable automatic checks and wait for every worker to respond. Turn on **Install updates in the background**, review the list and click **Allow**. Changes to worker names, SSH targets, agent platforms or which agents are installed require new approval.
+
+```text
+GitHub Releases -> version check -> worker checks
+                                         |
+                                         v
+     restart <- installation <- archive verification
+```
+
+Leave Fleet in the menu bar, close its main window and keep data refresh enabled. Fleet waits for fresh readings from every worker. It performs direct checks before downloading and again before installation. An unreachable worker, active job, reserved slot or exclusive lock delays installation. These checks do not reserve capacity. Another client could start a job after the check.
+
+### Source and recovery
+
+Fleet downloads a [project release](https://github.com/kirchik95/fleet/releases) over HTTPS. It verifies the archive against the SHA-256 digest reported by GitHub and checks individual file hashes. It also checks the Mac app's signature and bundle identifier. **The ad hoc signature does not establish a publisher identity with Apple.** GitHub supplies both the archive and its digest. Enable background installation only if you trust that source.
+
+The updater supports installations managed by `install.sh` on Apple Silicon Macs and x86-64 Linux. The Mac app quits after preparation and reopens after installation. Fleet restarts the local daemon if it was running and restarts upgraded, active agents. Use [Monitoring](monitoring.md#add-a-worker-and-install-the-agent) for first-time agent installation.
+
+If startup fails, Fleet attempts to restore the previous client or agent. A failed worker upgrade leaves successful upgrades in place. Inspect **Updates** for the last result, fix the issue and check again. The default result path is `~/.local/state/fleet/last-update.json`. Previous CLI versions remain in `~/.local/share/fleet/releases/` and app backups in `~/.local/share/fleet/rollback/`. Workers retain their previous agent in `~/.local/share/fleet/agent/.previous.*/`.
+
+### CLI updates
+
+```sh
+fleet update --json
+fleet update --agents --json
+```
+
+Both commands are read-only. The second includes installed agents. To apply an update from the CLI, quit Fleet Next Live on macOS first. Replace `PLAN_ID` with the `plan` value from the second response.
+
+```sh
+fleet update --agents --apply --plan PLAN_ID --when-idle --json
+```
+
+`--when-idle` requires `--agents` and `--plan`. If a worker is busy, the command exits with an error. Check again later. Use `fleet update --apply --plan PLAN_ID` with the first response for just the client. A changed release or worker list invalidates the plan.
+
+## Read the statistics
+
+1. Open **Settings → Statistics**. Select 24 hours, 7 days or 30 days.
+2. Select a machine to compare CPU and RAM over time and inspect failed job exit codes.
+3. Compare counts, failures and mean duration by project. Click **Refresh** to read the latest samples.
+
+[![Demo machine utilization and job outcomes](screenshots/statistics.png)](screenshots/statistics-dark.png)
+
+```sh
+fleet stats --days 1
+fleet stats builder --days 7 --json
+fleet stats --days 30 --json
+```
+
+The app and CLI read local SQLite data without contacting workers. The daemon samples its existing streams about every 30 seconds and on job changes. Direct mode uses SSH responses already received by the app. With the app closed, only a running daemon with active agent streams can collect new samples.
+
+| Metric | Interpretation |
+| --- | --- |
+| CPU, RAM, disk | Mean utilization over available samples. An empty bar represents missing data. |
+| Idle | Share of samples without running or starting Fleet jobs. Other processes may still be busy. |
+| Daemon stream | Observed monitoring bytes in both directions. Excludes rsync project and artifact traffic. |
+| Failed | Completed jobs with nonzero exit codes. |
+| Average duration | Mean duration of observed completions, including failures. |
+
+The report includes only jobs this client observed. A reading includes up to 12 recent results. Longer gaps can leave jobs out. Fleet deduplicates results by worker, job ID and completion time.
+
+The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.
