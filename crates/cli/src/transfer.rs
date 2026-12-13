@@ -118,6 +118,42 @@ fn patterns(list: &[String]) -> Result<GlobSet> {
 fn excluded(path: &Path, set: &GlobSet) -> bool {
     path.ancestors().any(|p| set.is_match(p))
 }
+
+/// Shared Git copies remember which paths Fleet may prune on the next sync.
+/// The byte order and newline rule must match the existing worker index (LC_ALL=C sort -u).
+struct PathIndex {
+    key: String,
+    body: String,
+}
+
+impl PathIndex {
+    fn new(local: &Path, remote: &str, paths: &[String]) -> Self {
+        let key = hex(Sha256::digest(format!("{}\0{remote}", local.display())));
+        let mut names: Vec<_> = paths.iter().filter(|s| !s.contains('\n')).collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut body = String::new();
+        for name in names {
+            body.push_str(name);
+            body.push('\n');
+        }
+        Self {
+            key: format!("next-{}", &key[..20]),
+            body,
+        }
+    }
+
+    fn matches(&self, remote_sha: Option<&str>) -> bool {
+        remote_sha.is_some_and(|sha| sha == hex(Sha256::digest(self.body.as_bytes())))
+    }
+}
+
+struct Prepared {
+    absolute: String,
+    exists: bool,
+    index_sha: Option<String>,
+}
+
 async fn files(dir: &Path, exclude: &GlobSet) -> Result<(Vec<String>, bool)> {
     let raw = git_output(
         dir,
@@ -196,7 +232,8 @@ impl CopyPlan {
         h: &HostConfig,
         remote: &str,
         dry: bool,
-    ) -> Result<(String, bool)> {
+        index: Option<&PathIndex>,
+    ) -> Result<Prepared> {
         destination(remote)?;
         let tracked = self.tracked;
         if (self.delete || (tracked && !dry)) && !self.isolated && !c.a.get_flag("force") {
@@ -214,11 +251,12 @@ impl CopyPlan {
             );
         }
         let script = format!(
-            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\n{}",
+            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\n{}",
             quote(remote),
             u8::from(self.isolated),
             u8::from(dry),
             u8::from(self.cache),
+            index.map_or("", |i| i.key.as_str()),
             include_str!("worker/directory.sh")
         );
         let response = checked(c.remote(h, &script, 10).await?)?;
@@ -231,31 +269,31 @@ impl CopyPlan {
             absolute.starts_with('/'),
             "Expected an absolute worker directory"
         );
-        Ok((absolute.into(), exists))
+        let index_sha = response
+            .lines()
+            .find_map(|s| s.strip_prefix("FLEET_INDEX="))
+            .map(str::to_owned);
+        Ok(Prepared {
+            absolute: absolute.into(),
+            exists,
+            index_sha,
+        })
     }
     async fn prune(
         &self,
         c: &Client<'_>,
         h: &HostConfig,
         remote: &str,
-        paths: &[String],
+        index: &PathIndex,
     ) -> Result<u64> {
-        let key = hex(Sha256::digest(format!(
-            "{}\0{remote}",
-            self.local.display()
-        )));
         let script = format!(
-            "RDIR={}\nMKEY=next-{}\n{}",
+            "RDIR={}\nMKEY={}\n{}",
             quote(remote),
-            &key[..20],
+            index.key,
             include_str!("worker/prune.sh")
         );
-        let manifest = paths
-            .iter()
-            .filter(|s| !s.contains('\n'))
-            .map(|s| format!("{s}\n"))
-            .collect::<String>();
-        let response = checked(capture(c.ssh(h, &script)?, Some(manifest.as_bytes()), 25).await?)?;
+        let response =
+            checked(capture(c.ssh(h, &script)?, Some(index.body.as_bytes()), 25).await?)?;
         Ok(response.strip_prefix("PRUNED=").unwrap_or("0").parse()?)
     }
 
@@ -309,7 +347,13 @@ impl CopyPlan {
         if dry {
             cmd.args(["--dry-run", "--out-format=%n"]);
         }
-        let (absolute, exists) = self.prepare(c, h, &remote, dry).await?;
+        let index = (!dry && self.git && !self.isolated)
+            .then(|| PathIndex::new(&self.local, &remote, &paths));
+        let Prepared {
+            absolute,
+            exists,
+            index_sha,
+        } = self.prepare(c, h, &remote, dry, index.as_ref()).await?;
         let empty = tempfile::tempdir()?;
         let dest = if dry && !exists {
             format!("{}/", empty.path().display())
@@ -326,11 +370,13 @@ impl CopyPlan {
             c.extra["rsync_exit"] = r.status.code().into();
             bail!("rsync failed: {}", text(&r.stderr));
         }
-        let pruned = if !dry && self.git && !self.isolated {
-            self.prune(c, h, &remote, &paths).await?
-        } else {
-            0
-        };
+        // A matching list skips the prune call. Rsync still runs its normal file checks.
+        let pruned =
+            if let Some(index) = index.as_ref().filter(|i| !i.matches(index_sha.as_deref())) {
+                self.prune(c, h, &remote, index).await?
+            } else {
+                0
+            };
         let stdout = String::from_utf8_lossy(&r.stdout);
         let stats = stdout
             .lines()

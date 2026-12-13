@@ -80,6 +80,7 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                         rpc: true,
                                         rpc_requests: 0,
                                         rx_bytes: 0,
+                                        saved_bytes: 0,
                                         tx_bytes: 0,
                                         error: None,
                                     })

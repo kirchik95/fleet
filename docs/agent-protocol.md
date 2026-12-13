@@ -28,6 +28,12 @@ Remote procedure calls (RPC) let several clients ask for data at the same time. 
 
 The relay accepts job IDs and fixed operations. It cannot run commands or read arbitrary paths through this protocol. The local daemon checks the catalog entry and SSH target. A request may be up to 4 KiB, a frame up to 2 MiB and a log chunk up to 256 KiB. Each connection supports 16 in-flight requests. A watch waits at most one second per request. A larger tail, a full queue, a missing result that requires history recovery or an expired connection triggers the existing direct SSH path. Filtered streams switch to the line reader at an unfinished line.
 
+## Optional compression in development builds
+
+The daemon sets `FLEET_WIRE_ZLIB=1` alongside `FLEET_READ_RPC=1`. The relay requires both flags. An older daemon never asks for compression and an older relay ignores the new flag. Either combination retains plain JSON.
+
+For each snapshot or reply of at least 2,048 bytes, the relay uses zlib level 1 and Base64. It sends a `z1:` line only when the entire encoded line is smaller. Each line is independent. The daemon enforces the 2 MiB limit on both wire and expanded frames. `saved_bytes` counts the difference between original bytes and received bytes before SSH framing.
+
 ## Launch and recovery
 
 The CLI asks the local daemon whether this worker announced `stage 1`. It sends a [JSON job specification](../crates/cli/src/stage.rs) up to 1 MiB to `fleet-agent stage 1` over a separate SSH invocation. In all other cases it renders the existing script locally. Both paths use the same admission lock, slot rules, environment, runner and job ID. Automatic selection and cleanup still query workers directly.

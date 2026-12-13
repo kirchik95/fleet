@@ -1006,6 +1006,108 @@ fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
 }
 
 #[test]
+fn shared_git_sync_skips_only_unchanged_path_indexes() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    assert!(
+        p.cmd("git")
+            .current_dir(&repo)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let fake = include_str!("fixtures/ssh.sh").replace(
+        "exec /bin/sh",
+        "case \"$*\" in *'PRUNED='*) echo prune >> calls ;; esac\nexec /bin/sh",
+    );
+    executable(&p.root().join("ssh"), &fake);
+    let sync = ["sync", "repo", "w1:fleet-work/example", "--git"];
+    let calls = || {
+        fs::read_to_string(p.worker().join("calls"))
+            .unwrap()
+            .lines()
+            .count()
+    };
+    let target = p.worker().join("fleet-work/example");
+    fs::write(repo.join("one file"), "initial").unwrap();
+    fs::write(repo.join("abc"), "old").unwrap();
+    p.ok(&sync);
+    assert_eq!(calls(), 1);
+    fs::write(repo.join("one file"), "content changed").unwrap();
+    p.ok(&sync);
+    assert_eq!(calls(), 1);
+    assert_eq!(
+        fs::read_to_string(target.join("one file")).unwrap(),
+        "content changed"
+    );
+    fs::write(target.join("local"), "keep").unwrap();
+    fs::remove_file(repo.join("abc")).unwrap();
+    p.ok(&[&sync[..], &["--dry-run"]].concat());
+    assert_eq!(calls(), 1);
+    assert!(target.join("abc").is_file());
+    assert_eq!(p.ok(&sync)["pruned"], 1);
+    assert!(!target.join("abc").exists());
+    assert!(target.join("local").is_file());
+    assert_eq!(calls(), 2);
+    let index = fs::read_dir(p.state().join("sync"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::remove_file(index).unwrap();
+    p.ok(&sync);
+    assert_eq!(calls(), 3);
+}
+
+#[test]
+fn compressed_reads_round_trip_without_an_extra_connection() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let log = p.state().join("logs");
+    fs::create_dir_all(&log).unwrap();
+    let data = "test output with utf8 · результат\n".repeat(3000);
+    fs::write(log.join("large.log"), &data).unwrap();
+    let before = p.online()["workers"][0]["saved_bytes"].as_u64().unwrap();
+    executable(&p.root().join("ssh"), "#!/bin/sh\nexit 255\n");
+    let output = p.raw(&["logs", "w1", "large", "-n", "3000"], 0);
+    assert_eq!(output.stdout, data.as_bytes());
+    let after = p.online()["workers"][0]["saved_bytes"].as_u64().unwrap();
+    assert!(after - before > data.len() as u64);
+}
+
+#[test]
+fn plain_rpc_worker_remains_connected_without_compression() {
+    let p = Pool::new();
+    p.start();
+    let binary = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    let plain = binary.with_extension("plain");
+    executable(
+        &plain,
+        &format!(
+            "#!/bin/sh\nunset FLEET_WIRE_ZLIB\nexec '{}' \"$@\"\n",
+            AGENT
+        ),
+    );
+    fs::rename(plain, binary).unwrap();
+    p.ok(&["daemon", "start"]);
+    assert_eq!(p.online()["workers"][0]["rpc"], true);
+    fs::create_dir_all(p.state().join("logs")).unwrap();
+    let data = "long line ".repeat(1200);
+    fs::write(p.state().join("logs/plain.log"), &data).unwrap();
+    assert_eq!(p.raw(&["logs", "w1", "plain"], 0).stdout, data.as_bytes());
+    let status = p.online();
+    let row = &status["workers"][0];
+    assert_eq!(row["saved_bytes"], 0);
+    assert_eq!(row["retries"], 0);
+    assert_eq!(row["rpc_requests"], 1);
+}
+
+#[test]
 fn shared_reads_use_current_jobs_and_never_open_another_ssh_session() {
     let p = Pool::new();
     p.start();

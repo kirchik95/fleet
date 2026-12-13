@@ -40,6 +40,8 @@ Host linux-box mac-worker
 
 Git projects include tracked and non-ignored untracked files for a working-tree sync. Outside Git, rsync applies the file filters. Check `commit` and `dirty` in the result before attributing a test run to a commit. Use `--dry-run` to inspect the plan.
 
+In development builds, a repeated sync to a shared Git copy compares the SHA-256 digest of the worker's previous path list during directory preparation. An identical list avoids uploading it again and skips one SSH invocation. Rsync still runs for edited files. A missing digest or a changed list retains the normal prune pass after a successful transfer. Isolated copies, previews and revision archives bypass this check.
+
 Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust keeps these filters even with `sync --no-default-excludes`. Only enable `sync.include_env` on a trusted worker when the job requires it. This option takes a JSON boolean. The standalone `fleet sync` command accepts `--include-env`. Both options permit `.env` and `.env.*`. Files such as `.envrc`, `.env-dev` and private keys remain excluded. Inspect the other files in your project before copying them.
 
 ## Project defaults

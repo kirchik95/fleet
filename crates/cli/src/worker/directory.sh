@@ -28,3 +28,12 @@ if [ "$CACHE" = 1 ] && [ "$DRY" = 0 ]; then
   mkdir -p "$HOME/fleet-cache/bundle" "$HOME/fleet-cache/npm" "$HOME/fleet-cache/uv"
 fi
 printf 'FLEET_RDIR=%s\n' "$RDIR"
+if [ -n "$MKEY" ]; then
+  index="$HOME/.local/state/fleet/sync/$MKEY.list"
+  if [ -f "$index" ] && [ ! -L "$index" ]; then
+    # Older workers without a hash utility still use the full prune pass.
+    if digest=$(sha256sum 2>/dev/null < "$index" || shasum -a 256 2>/dev/null < "$index"); then
+      printf 'FLEET_INDEX=%s\n' "${digest%% *}"
+    fi
+  fi
+fi

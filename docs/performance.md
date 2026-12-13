@@ -91,3 +91,13 @@ Resident set size (RSS) was sampled once per process after the run. The sum can 
 A separate run of 100 iterations per command on each OS completed without a stream reconnect. The 0.4.0 CLI with the new agent and the new CLI with the 0.4.0 agent also completed every workload. Both mixed pairs reused monitoring and kept direct SSH for job reads.
 
 [Measured data](benchmarks/0.5.0.json)
+
+## Incoming compression in development builds
+
+The [development run](benchmarks/stream-compression.json) used the same Linux local transport with monitoring enabled. Each command ran once to warm up and 30 times for measurement. The source still has the 0.5.0 version string. The public 0.5.0 release lacks this compression feature.
+
+The daemon received 77,884 bytes and reported 61,289 bytes saved. Adding the two counters gives 139,173 bytes for the same frames in plain JSON. This is a 44.0% reduction for that incoming stream, including background snapshots and warm-ups. It does not measure TCP traffic, rsync, elapsed build time or net CPU cost. Reproduce with [agent_bench](agent-protocol.md#measure-a-change) and 30 runs. The mix of processes on the worker affects the result.
+
+В [тесте на Linux](benchmarks/stream-compression.json) демон получил 77 884 байта. Те же сообщения без сжатия занимают 139 173 байта.
+Экономия составила 44% для входящего потока демона. Тест использовал локальную имитацию SSH и 30 повторов каждой команды.
+Замер не учитывает передачу файлов через rsync, сетевые расходы SSH и время сборки проекта.

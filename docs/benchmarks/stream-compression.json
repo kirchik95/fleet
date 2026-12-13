@@ -1,0 +1,53 @@
+{
+  "agent_rss_kib": 3764,
+  "agent_version": "0.5.0",
+  "daemon_rss_kib": 7072,
+  "jobs": {
+    "client_cpu_ms": 164.494,
+    "p50_us": 7630,
+    "p95_us": 7957,
+    "payload_bytes": 15284,
+    "ssh_calls": 0
+  },
+  "logs": {
+    "client_cpu_ms": 168.97999999999996,
+    "p50_us": 6725,
+    "p95_us": 6918,
+    "payload_bytes": 7230,
+    "ssh_calls": 0
+  },
+  "pull": {
+    "client_cpu_ms": 173.91999999999996,
+    "p50_us": 6885,
+    "p95_us": 7153,
+    "payload_bytes": 6830,
+    "ssh_calls": 0
+  },
+  "relay_rss_kib": 4100,
+  "rpc_requests": 155,
+  "run": {
+    "client_cpu_ms": 1821.8270000000002,
+    "p50_us": 124939,
+    "p95_us": 240923,
+    "payload_bytes": 55930,
+    "ssh_calls": 30
+  },
+  "runs": 30,
+  "rx_bytes": 77884,
+  "saved_bytes": 61289,
+  "status": {
+    "client_cpu_ms": 208.43099999999998,
+    "p50_us": 6621,
+    "p95_us": 11823,
+    "payload_bytes": 0,
+    "ssh_calls": 0
+  },
+  "version": "0.5.0",
+  "wait": {
+    "client_cpu_ms": 170.265,
+    "p50_us": 6828,
+    "p95_us": 6965,
+    "payload_bytes": 14580,
+    "ssh_calls": 0
+  }
+}

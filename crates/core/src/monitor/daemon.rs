@@ -65,6 +65,8 @@ pub struct WorkerStatus {
     #[serde(default)]
     pub rx_bytes: u64,
     #[serde(default)]
+    pub saved_bytes: u64,
+    #[serde(default)]
     pub tx_bytes: u64,
     pub error: Option<String>,
 }

@@ -4,6 +4,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub mod wire;
+
 pub const MAX_FRAME: u64 = 2 * 1024 * 1024;
 pub const MAX_REQUEST: u64 = 4096;
 pub const MAX_PENDING: usize = 16;

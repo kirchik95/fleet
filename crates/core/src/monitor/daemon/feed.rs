@@ -1,6 +1,6 @@
 //! One read-only observer per catalog entry. It has no access to the launch or kill paths.
 use super::protocol::{
-    MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame,
+    MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame, wire,
 };
 use super::{Event, WorkerStatus, read_line};
 use crate::hosts_config::validate_ssh_target;
@@ -43,6 +43,7 @@ struct Sample {
     stage: bool,
     rpc_requests: u64,
     rx_bytes: u64,
+    saved_bytes: u64,
     tx_bytes: u64,
 }
 
@@ -128,6 +129,7 @@ impl Feed {
             rpc: s.rpc.is_some() && s.frame.as_ref().is_some_and(Frame::fresh),
             rpc_requests: s.rpc_requests,
             rx_bytes: s.rx_bytes,
+            saved_bytes: s.saved_bytes,
             tx_bytes: s.tx_bytes,
             error: s.error.clone(),
         }
@@ -197,8 +199,7 @@ async fn stream(
     events: &broadcast::Sender<Event>,
 ) -> Result<()> {
     validate_ssh_target(&machine.config.ssh)?;
-    let remote =
-        r#"export FLEET_READ_RPC=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
+    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -245,7 +246,12 @@ async fn stream(
                     }
                 }
             };
-            tx.send_modify(|s| s.rx_bytes += line.len() as u64 + 1);
+            let received = line.len();
+            let line = wire::decode(line)?;
+            tx.send_modify(|s| {
+                s.rx_bytes += received as u64 + 1;
+                s.saved_bytes += line.len().saturating_sub(received) as u64;
+            });
             match serde_json::from_slice(&line).context("Invalid agent response")? {
                 Incoming::Hello {
                     rpc: 1,

@@ -266,6 +266,8 @@ fn main() -> Result<()> {
         "observer disconnected during benchmark: {worker}"
     );
     report["rpc_requests"] = worker["rpc_requests"].clone();
+    report["rx_bytes"] = worker["rx_bytes"].clone();
+    report["saved_bytes"] = worker["saved_bytes"].clone();
     report["agent_version"] = agent["version"].clone();
     let relay = fs::read_to_string(f.tmp.path().join("relay.pid"))?.parse::<u64>()?;
     report["relay_rss_kib"] = json!(rss_kib(relay)?);
