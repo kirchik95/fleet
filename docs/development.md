@@ -118,7 +118,7 @@ git status --short
 
 ## Publish the landing page
 
-The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 360 × 544 for the menu. Expect 3480 × 2400 pixels and 1080 × 1632 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
+The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 386 × 544 for the menu. Expect 3480 × 2400 pixels and 1158 × 1632 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
 
 Keep [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.ru.md](../CHANGELOG.ru.md) in sync. Add the newest entry first using a linked version heading, ISO release date, title, bullets and a comparison link. The static page uses matching bullets in both files. Use plain text or inline code in each bullet. The build rejects mismatched dates, versions or bullet counts.
 
