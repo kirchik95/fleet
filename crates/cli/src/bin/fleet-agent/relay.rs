@@ -43,20 +43,26 @@ fn input(enabled: bool) -> mpsc::Receiver<Option<RequestFrame>> {
     rx
 }
 
-fn respond(out: &mut impl Write, mut frame: ResponseFrame, compress: bool) -> Result<()> {
+fn respond(out: &mut impl Write, mut frame: ResponseFrame, codec: wire::Compression) -> Result<()> {
     let mut bytes = serde_json::to_vec(&frame)?;
     if bytes.len() as u64 >= MAX_FRAME {
         frame.reply = ReadReply::Unavailable;
         bytes = serde_json::to_vec(&frame)?;
     }
-    wire::send(out, &bytes, compress)?;
+    wire::send(out, &bytes, codec)?;
     out.flush()?;
     Ok(())
 }
 
 pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
     let enabled = std::env::var("FLEET_READ_RPC").as_deref() == Ok("1");
-    let compress = enabled && std::env::var("FLEET_WIRE_ZLIB").as_deref() == Ok("1");
+    let codec = if !enabled || std::env::var("FLEET_WIRE_ZLIB").as_deref() != Ok("1") {
+        wire::Compression::Plain
+    } else if std::env::var("FLEET_WIRE_LZ4").as_deref() == Ok("1") {
+        wire::Compression::Adaptive
+    } else {
+        wire::Compression::Zlib
+    };
     let mut rx = input(enabled);
     let mut stream = BufReader::new(socket);
     let mut out = std::io::stdout().lock();
@@ -79,7 +85,7 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
                 Some(None) => deadline.as_mut().reset(Instant::now() + heartbeat),
                 Some(Some(RequestFrame {seq, query})) => {
                     if pending.len() >= MAX_PENDING || query.validate().is_err() {
-                        respond(&mut out, ResponseFrame {seq, reply:ReadReply::Unavailable}, compress)?;
+                        respond(&mut out, ResponseFrame {seq, reply:ReadReply::Unavailable}, codec)?;
                         continue;
                     }
                     let state = state.clone();
@@ -90,12 +96,12 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
                 }
             },
             Some(result) = pending.join_next(), if !pending.is_empty() => {
-                respond(&mut out, result?, compress)?;
+                respond(&mut out, result?, codec)?;
             }
             n = reader.read_until(b'\n', &mut frame) => {
                 if n? == 0 { break; }
                 ensure!(frame.pop() == Some(b'\n'), "Incomplete snapshot");
-                wire::send(&mut out, &frame, compress)?;
+                wire::send(&mut out, &frame, codec)?;
                 out.flush()?;
                 frame.clear();
             }

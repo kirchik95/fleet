@@ -1,17 +1,37 @@
-//! Optional encoding for one SSH line. Never shares a dictionary across frames.
+//! Independent SSH frames. Older peers only use JSON lines or zlib in Base64.
+use super::super::read_line;
 use super::MAX_FRAME;
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
+use lz4_flex::block;
 use miniz_oxide::{deflate::compress_to_vec_zlib, inflate::decompress_to_vec_zlib_with_limit};
 use std::io::Write;
+use tokio::io::{AsyncBufRead, AsyncReadExt};
 
 const PREFIX: &[u8] = b"z1:";
 const MIN_BYTES: usize = 2048;
+const LARGE_FRAME: usize = 8192;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    Plain,
+    Zlib,
+    Adaptive,
+}
 
 /// The caller supplies one complete unframed JSON value, without its newline.
-pub fn send(out: &mut impl Write, json: &[u8], compress: bool) -> Result<()> {
+pub fn send(out: &mut impl Write, json: &[u8], codec: Compression) -> Result<()> {
     ensure!(json.len() < MAX_FRAME as usize, "Oversized observation");
-    if compress && json.len() >= MIN_BYTES {
+    if codec == Compression::Adaptive && json.len() >= LARGE_FRAME {
+        // A byte count lets us send the block directly, including embedded newlines.
+        let packed = block::compress_prepend_size(json);
+        let mut frame = format!("l1:{}\n", packed.len()).into_bytes();
+        if frame.len() + packed.len() <= json.len() {
+            frame.extend_from_slice(&packed);
+            out.write_all(&frame)?;
+            return Ok(());
+        }
+    } else if codec != Compression::Plain && json.len() >= MIN_BYTES {
         let packed = compress_to_vec_zlib(json, 1);
         let encoded_len = PREFIX.len() + 4 * packed.len().div_ceil(3);
         if encoded_len < json.len() {
@@ -29,8 +49,38 @@ pub fn send(out: &mut impl Write, json: &[u8], compress: bool) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn decode(line: Vec<u8>) -> Result<Vec<u8>> {
-    ensure!(line.len() < MAX_FRAME as usize, "Oversized agent frame");
+/// Read a complete frame under the caller's single deadline. Count framing bytes too.
+pub(crate) async fn receive(input: &mut (impl AsyncBufRead + Unpin)) -> Result<(Vec<u8>, usize)> {
+    let line = read_line(input, MAX_FRAME).await?;
+    let received = line.len() + 1;
+    if let Some(length) = line.strip_prefix(b"l1:") {
+        ensure!(
+            length.len() <= 10 && length.iter().all(u8::is_ascii_digit),
+            "Invalid LZ4 length"
+        );
+        let count = std::str::from_utf8(length)?.parse::<usize>()?;
+        ensure!(
+            (5..=MAX_FRAME as usize - received).contains(&count),
+            "Invalid LZ4 frame size"
+        );
+        let mut packed = vec![0; count];
+        input.read_exact(&mut packed).await?;
+        let (size, compressed) = block::uncompressed_size(&packed)?;
+        ensure!(
+            (1..MAX_FRAME as usize).contains(&size),
+            "Invalid expanded frame size"
+        );
+        let mut json = vec![0; size];
+        ensure!(
+            block::decompress_into(compressed, &mut json)? == size,
+            "Incomplete LZ4 frame"
+        );
+        return Ok((json, received + count));
+    }
+    Ok((decode_line(line)?, received))
+}
+
+fn decode_line(line: Vec<u8>) -> Result<Vec<u8>> {
     let Some(encoded) = line.strip_prefix(PREFIX) else {
         return Ok(line);
     };
@@ -45,9 +95,9 @@ pub(crate) fn decode(line: Vec<u8>) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn line(input: &[u8], compress: bool) -> Vec<u8> {
+    fn line(input: &[u8], codec: Compression) -> Vec<u8> {
         let mut output = Vec::new();
-        send(&mut output, input, compress).unwrap();
+        send(&mut output, input, codec).unwrap();
         assert_eq!(output.pop(), Some(b'\n'));
         assert!(!output.contains(&b'\n'));
         output
@@ -55,30 +105,83 @@ mod tests {
 
     #[test]
     fn preserve_plain_small_and_incompressible_lines() {
-        assert_eq!(line(b"{}", true), b"{}");
+        assert_eq!(line(b"{}", Compression::Adaptive), b"{}");
         let message = "test".repeat(1500);
-        assert_eq!(line(message.as_bytes(), false), message.as_bytes());
+        assert_eq!(
+            line(message.as_bytes(), Compression::Plain),
+            message.as_bytes()
+        );
         let mut seed = 41_u32;
-        let random: Vec<_> = (0..4096)
+        let random: Vec<_> = (0..16384)
             .map(|_| {
                 seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
                 (seed >> 24).max(11) as u8
             })
             .collect();
-        assert_eq!(line(&random, true), random);
+        assert_eq!(line(&random, Compression::Adaptive), random);
+        assert_eq!(line(&random, Compression::Zlib), random);
     }
 
     #[test]
     fn individual_frames_round_trip_and_bound_expansion() {
         let message = "worker linux · сборка\t".repeat(500);
-        let bytes = line(message.as_bytes(), true);
+        let bytes = line(message.as_bytes(), Compression::Zlib);
         assert!(bytes.starts_with(PREFIX));
-        assert_eq!(decode(bytes).unwrap(), message.as_bytes());
-        assert!(decode(b"z1:??".to_vec()).is_err());
-        assert!(decode(b"z1:YWJj".to_vec()).is_err());
+        assert_eq!(decode_line(bytes).unwrap(), message.as_bytes());
+        assert!(decode_line(b"z1:??".to_vec()).is_err());
+        assert!(decode_line(b"z1:YWJj".to_vec()).is_err());
         let too_big = vec![b'x'; MAX_FRAME as usize];
         let packed = compress_to_vec_zlib(&too_big, 1);
-        assert!(decode(format!("z1:{}", STANDARD.encode(packed)).into_bytes()).is_err());
-        assert!(send(&mut Vec::new(), &too_big, true).is_err());
+        assert!(decode_line(format!("z1:{}", STANDARD.encode(packed)).into_bytes()).is_err());
+        assert!(send(&mut Vec::new(), &too_big, Compression::Adaptive).is_err());
+    }
+
+    #[tokio::test]
+    async fn mixed_frames_preserve_boundaries_and_byte_counts() {
+        let large = "log output / журнал ".repeat(5000);
+        let small = "worker".repeat(600);
+        let frames = [
+            (large.as_bytes(), Compression::Adaptive, b"l1:".as_slice()),
+            (b"{}", Compression::Adaptive, b"{}"),
+            (small.as_bytes(), Compression::Adaptive, b"z1:"),
+            (large.as_bytes(), Compression::Zlib, b"z1:"),
+            (large.as_bytes(), Compression::Plain, b"log"),
+        ];
+        let mut bytes = vec![];
+        let mut sizes = vec![];
+        for (message, codec, prefix) in frames {
+            let start = bytes.len();
+            send(&mut bytes, message, codec).unwrap();
+            assert!(bytes[start..].starts_with(prefix));
+            sizes.push(bytes.len() - start);
+        }
+        let mut input = tokio::io::BufReader::with_capacity(3, &bytes[..]);
+        for ((message, _, _), expected) in frames.into_iter().zip(sizes) {
+            let (decoded, received) = receive(&mut input).await.unwrap();
+            assert_eq!(decoded, message);
+            assert_eq!(received, expected);
+        }
+        assert!(receive(&mut input).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reject_invalid_lengths_and_truncated_blocks() {
+        for data in [
+            "l1:\n",
+            "l1:-1\n",
+            "l1:0\n",
+            "l1:2097152\n",
+            "l1:99999999999999999999999\n",
+            "l1:29\nabc",
+        ] {
+            assert!(receive(&mut data.as_bytes()).await.is_err());
+        }
+        let mut packed = block::compress_prepend_size(b"test");
+        for size in [0, 3, 5, MAX_FRAME as u32, u32::MAX] {
+            packed[..4].copy_from_slice(&size.to_le_bytes());
+            let mut frame = format!("l1:{}\n", packed.len()).into_bytes();
+            frame.extend_from_slice(&packed);
+            assert!(receive(&mut frame.as_slice()).await.is_err());
+        }
     }
 }

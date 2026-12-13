@@ -1778,6 +1778,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "libc",
+ "lz4_flex",
  "miniz_oxide 0.9.1",
  "regex",
  "serde",
@@ -1811,6 +1812,7 @@ dependencies = [
  "fleet-core",
  "globset",
  "libc",
+ "memchr",
  "regex",
  "serde",
  "serde_json",
@@ -4180,6 +4182,12 @@ dependencies = [
  "lyon_geom",
  "num-traits",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.14.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f56455fff36934a9500d69062aec1c77037179b6f0669e4d5d6b72b84722d6a3"
 
 [[package]]
 name = "mac"

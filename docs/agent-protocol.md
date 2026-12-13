@@ -30,9 +30,15 @@ The relay accepts job IDs and fixed operations. It cannot run commands or read a
 
 ## Optional compression in development builds
 
-The daemon sets `FLEET_WIRE_ZLIB=1` alongside `FLEET_READ_RPC=1`. The relay requires both flags. An older daemon never asks for compression and an older relay ignores the new flag. Either combination retains plain JSON.
+The daemon requests compression with `FLEET_READ_RPC=1`, `FLEET_WIRE_ZLIB=1` and `FLEET_WIRE_LZ4=1`. A 0.5.0 peer on either end keeps the stream in plain JSON. A development peer that only supports zlib uses the existing `z1:` format for eligible messages. Requests and heartbeats keep their original format.
 
-For each snapshot or reply of at least 2,048 bytes, the relay uses zlib level 1 and Base64. It sends a `z1:` line only when the entire encoded line is smaller. Each line is independent. The daemon enforces the 2 MiB limit on both wire and expanded frames. `saved_bytes` counts the difference between original bytes and received bytes before SSH framing.
+| Snapshot or reply size | Encoding when both peers support LZ4 |
+| --- | --- |
+| Under 2,048 bytes | Plain JSON line |
+| 2,048–8,191 bytes | `z1:` followed by Base64 of the level 1 zlib stream and a newline |
+| 8,192 bytes or more | `l1:<N>\n` followed by exactly N binary bytes. The first four bytes give the original JSON length as a little-endian unsigned integer. The remaining bytes form one LZ4 block. |
+
+The relay sends plain JSON whenever the encoded frame including its header would save no bytes. The daemon reads the entire frame under one deadline and checks both lengths before allocating buffers. The 2 MiB limit includes the wire header or the final newline of the expanded JSON. The `saved_bytes` counter includes header costs and excludes SSH overhead and file transfers.
 
 ## Launch and recovery
 

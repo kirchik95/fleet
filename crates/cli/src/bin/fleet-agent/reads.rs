@@ -73,28 +73,39 @@ fn tail(file: &File, lines: u64, limit: u64) -> Result<(Vec<u8>, u64)> {
     if lines == 0 || end == 0 {
         return Ok((Vec::new(), end));
     }
-    let mut cursor = end;
-    let mut count = 0;
-    let first = end.saturating_sub(limit + 1);
-    while cursor > first {
-        let start = cursor.saturating_sub(8192).max(first);
-        let chunk = range(file, start, cursor - start)?;
-        for (index, b) in chunk.iter().enumerate().rev() {
-            if *b == b'\n' && start + index as u64 + 1 != end {
-                count += 1;
-                if count == lines {
-                    let offset = start + index as u64 + 1;
-                    if cursor == end {
-                        return Ok((chunk[index + 1..].to_vec(), end));
-                    }
-                    return Ok((range(file, offset, end - offset)?, end));
-                }
+    // Keep at most one extra byte to detect a newline just before a full tail.
+    let window = usize::try_from(end.min(limit.saturating_add(1)))?;
+    let mut chunk = 8192;
+    let mut buf = vec![0; window.min(chunk)];
+    let mut cursor = buf.len();
+    let mut remaining = lines;
+    while cursor > 0 {
+        let start = cursor.saturating_sub(chunk);
+        let file_offset = end - (buf.len() - start) as u64;
+        file.read_exact_at(&mut buf[start..cursor], file_offset)?;
+        // A delimiter at EOF terminates the last line.
+        let stop = cursor.min(buf.len() - 1);
+        for index in memchr::memrchr_iter(b'\n', &buf[start..stop]) {
+            remaining -= 1;
+            if remaining == 0 {
+                let offset = start + index + 1;
+                buf.copy_within(offset.., 0);
+                buf.truncate(buf.len() - offset);
+                return Ok((buf, end));
             }
         }
         cursor = start;
+        // Most requests fit in the first block. Grow once and retain those bytes.
+        if cursor == 0 && buf.len() < window {
+            cursor = window - buf.len();
+            let mut expanded = vec![0; window];
+            expanded[cursor..].copy_from_slice(&buf);
+            buf = expanded;
+        }
+        chunk *= 2;
     }
     ensure!(end <= limit, "Requested tail exceeds frame budget");
-    Ok((range(file, 0, end)?, end))
+    Ok((buf, end))
 }
 
 fn jobs(state: &Path, lines: usize) -> Result<ReadReply> {
@@ -254,5 +265,26 @@ mod tests {
         f.write_all(&vec![b'a'; 16384]).unwrap();
         assert_eq!(tail(&f, 1, 16384).unwrap().0.len(), 16384);
         assert!(tail(&f, 1, 16383).is_err());
+    }
+
+    #[test]
+    fn tails_cross_buffer_boundaries_and_follow_appends() {
+        let mut f = tempfile::tempfile().unwrap();
+        let mut expected = Vec::new();
+        f.write_all(b"old\n").unwrap();
+        for n in [8191, 8192, 8193, 24576, 65536] {
+            let row = [vec![0xff; n - 1], vec![b'\n']].concat();
+            f.write_all(&row).unwrap();
+            expected.extend_from_slice(&row);
+            assert_eq!(tail(&f, 1, n as u64).unwrap().0, row);
+            assert!(tail(&f, 1, n as u64 - 1).is_err());
+        }
+        let len = expected.len() as u64;
+        assert_eq!(tail(&f, 5, len).unwrap(), (expected, len + 4));
+        f.write_all(b"\nnew").unwrap();
+        let (short, offset) = tail(&f, 2, LOG_LIMIT).unwrap();
+        assert_eq!(short, b"\nnew");
+        assert_eq!(offset, len + 8);
+        assert!(short.capacity() <= 8192);
     }
 }

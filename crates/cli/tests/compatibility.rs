@@ -1131,6 +1131,17 @@ fn compressed_reads_round_trip_without_an_extra_connection() {
     assert_eq!(output.stdout, data.as_bytes());
     let after = p.online()["workers"][0]["saved_bytes"].as_u64().unwrap();
     assert!(after - before > data.len() as u64);
+
+    // The next response changes size and encoding on the same connection.
+    let updated = [data.as_bytes(), b"\xffnew\n"].concat();
+    fs::write(log.join("large.log"), &updated).unwrap();
+    let output = p.raw(&["logs", "w1", "large", "-n", "3001"], 0);
+    assert_eq!(output.stdout, updated);
+    assert_eq!(
+        p.raw(&["logs", "w1", "large", "-n", "1"], 0).stdout,
+        b"\xffnew\n"
+    );
+    assert_eq!(p.online()["workers"][0]["retries"], 0);
 }
 
 #[test]
@@ -1142,7 +1153,7 @@ fn plain_rpc_worker_remains_connected_without_compression() {
     executable(
         &plain,
         &format!(
-            "#!/bin/sh\nunset FLEET_WIRE_ZLIB\nexec '{}' \"$@\"\n",
+            "#!/bin/sh\nunset FLEET_WIRE_ZLIB FLEET_WIRE_LZ4\nexec '{}' \"$@\"\n",
             AGENT
         ),
     );

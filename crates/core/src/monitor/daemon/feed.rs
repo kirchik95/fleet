@@ -1,8 +1,8 @@
 //! One read-only observer per catalog entry. It has no access to the launch or kill paths.
 use super::protocol::{
-    MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame, wire,
+    MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame, wire,
 };
-use super::{Event, WorkerStatus, read_line};
+use super::{Event, WorkerStatus};
 use crate::hosts_config::validate_ssh_target;
 use crate::monitor::{Machine, parse};
 use anyhow::{Context, Result, ensure};
@@ -199,7 +199,7 @@ async fn stream(
     events: &broadcast::Sender<Event>,
 ) -> Result<()> {
     validate_ssh_target(&machine.config.ssh)?;
-    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
+    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -234,10 +234,10 @@ async fn stream(
         tx.send_modify(|s| s.tx_bytes += 1);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(26);
         let message = loop {
-            // Keep the same read future alive across writes, including partial JSON lines.
-            let read = timeout_at(deadline, read_line(&mut output, MAX_FRAME));
+            // Keep partial headers and bodies alive across concurrent request writes.
+            let read = timeout_at(deadline, wire::receive(&mut output));
             tokio::pin!(read);
-            let line = loop {
+            let (line, received) = loop {
                 tokio::select! {
                     line = &mut read => break line.context("SSH observer timeout")?
                         .context("Agent stream closed. Check fleet agent status on this worker")?,
@@ -246,11 +246,9 @@ async fn stream(
                     }
                 }
             };
-            let received = line.len();
-            let line = wire::decode(line)?;
             tx.send_modify(|s| {
-                s.rx_bytes += received as u64 + 1;
-                s.saved_bytes += line.len().saturating_sub(received) as u64;
+                s.rx_bytes += received as u64;
+                s.saved_bytes += (line.len() + 1).saturating_sub(received) as u64;
             });
             match serde_json::from_slice(&line).context("Invalid agent response")? {
                 Incoming::Hello {
