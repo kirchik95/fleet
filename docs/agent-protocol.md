@@ -1,4 +1,4 @@
-# Agent protocol in Fleet 0.5.0
+# Agent protocol in Fleet 0.6.0
 
 [Русский](agent-protocol.ru.md) · [Set up a worker](worker-agent.md) · [Measurements](performance.md)
 
@@ -28,7 +28,7 @@ Remote procedure calls (RPC) let several clients ask for data at the same time. 
 
 The relay accepts job IDs and fixed operations. It cannot run commands or read arbitrary paths through this protocol. The local daemon checks the catalog entry and SSH target. A request may be up to 4 KiB, a frame up to 2 MiB and a log chunk up to 256 KiB. Each connection supports 16 in-flight requests. A watch waits at most one second per request. A larger tail, a full queue, a missing result that requires history recovery or an expired connection triggers the existing direct SSH path. Filtered streams switch to the line reader at an unfinished line.
 
-## Optional compression in development builds
+## Optional stream compression
 
 The daemon requests compression with `FLEET_READ_RPC=1`, `FLEET_WIRE_ZLIB=1` and `FLEET_WIRE_LZ4=1`. A 0.5.0 peer on either end keeps the stream in plain JSON. A development peer that only supports zlib uses the existing `z1:` format for eligible messages. Requests and heartbeats keep their original format.
 

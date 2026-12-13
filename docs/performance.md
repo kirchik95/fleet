@@ -154,3 +154,4 @@ The daemon received 77,884 bytes and reported 61,289 bytes saved. Adding the two
 В [тесте на Linux](benchmarks/stream-compression.json) демон получил 77 884 байта. Те же сообщения без сжатия занимают 139 173 байта.
 Экономия составила 44% для входящего потока демона. Тест использовал локальную имитацию SSH и 30 повторов каждой команды.
 Замер не учитывает передачу файлов через rsync, сетевые расходы SSH и время сборки проекта.
+The tested Rust sources in `eaec496` and `bfd8def` match the release branch at `eab24d8` and `c14200b`, respectively.

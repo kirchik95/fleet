@@ -4,7 +4,7 @@
 
 [Русский](README.ru.md) · [Quick start](#quick-start) · [Monitoring](docs/monitoring.md) · [Command reference](skill/SKILL.md) · [Development](docs/development.md)
 
-This branch adds [agent controls in the Mac app](docs/monitoring.md#manage-a-worker-agent) and [optional stream compression](docs/agent-protocol.md#optional-compression-in-development-builds). Repeat syncs of shared Git copies skip the prune upload when the path list is unchanged. These changes are under development and are outside the [0.5.0 release](https://github.com/kirchik95/fleet/releases/tag/v0.5.0).
+[Fleet 0.6.0](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) adds [agent controls in the Mac app](docs/monitoring.md#manage-a-worker-agent) and [optional stream compression](docs/agent-protocol.md#optional-stream-compression). Repeat syncs of shared Git copies skip the prune upload when the path list is unchanged.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
@@ -19,7 +19,7 @@ The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent s
 
 ## Quick start
 
-1. **Install the CLI.** Use stable Rust on the client. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
+1. **Install the CLI.** For a prebuilt CLI, unpack the [release archive](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) and run `./install.sh --from-dist --skill` in its top directory. Add `--app` on macOS to install Fleet Next Live. To build from source, use stable Rust and the commands below. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either sha256sum or shasum. Install rsync on both ends for file transfers.
 
    ```sh
    git clone https://github.com/kirchik95/fleet.git
@@ -83,11 +83,11 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 
 [Job profiles, sync rules and recovery](docs/operations.md) · [Agent skill](skill/SKILL.md)
 
-## Rust worker agents in 0.5.0
+## Rust worker agents
 
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 
-Build the agent on a machine with the worker's OS and CPU architecture. Use a matching binary from the same Fleet version. Replace `builder` with a name from `fleet hosts`. [Build for a different platform](docs/worker-agent.md)
+Use a [prebuilt agent](docs/worker-agent.md#install-a-matching-binary) from the release or build the agent on a machine with the worker's OS and CPU architecture. Use a matching binary from the same Fleet version. Replace `builder` with a name from `fleet hosts`. [Build for a different platform](docs/worker-agent.md)
 
 ```sh
 cargo build --locked --release --bin fleet-agent
@@ -98,7 +98,7 @@ fleet agent status builder --json
 
 On the client, enable **Settings → Monitoring → Background monitoring** or run `fleet daemon start`. The app and CLI use the same local daemon.
 
-With a 0.5.0 agent, `jobs`, `logs`, `wait` and the manifest lookup for `pull` reuse the open SSH connection. These requests read current job files. The daemon accepts no job submissions. The CLI sends each launch over a separate SSH connection and checks file hashes after download. Older workers keep working over SSH. [Protocol and performance measurements](docs/agent-protocol.md)
+With a daemon and agent running 0.5.0 or later, `jobs`, `logs`, `wait` and the manifest lookup for `pull` reuse the open SSH connection. These requests read current job files. The daemon accepts no job submissions. The CLI sends each launch over a separate SSH connection and checks file hashes after download. Older workers keep working over SSH. [Protocol and performance measurements](docs/agent-protocol.md)
 
 ```text
 fleet status / fleet top / Fleet Next Live

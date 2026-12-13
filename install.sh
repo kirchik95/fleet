@@ -36,6 +36,13 @@ for arg in "$@"; do
 done
 
 die() { echo "$*" >&2; exit 1; }
+if command -v shasum >/dev/null 2>&1; then
+  sha256=(shasum -a 256)
+elif command -v sha256sum >/dev/null 2>&1; then
+  sha256=(sha256sum)
+else
+  die "Fleet installation requires shasum or sha256sum"
+fi
 home_bin="$HOME/.local/bin"
 brew_bin="${FLEET_HOMEBREW_BIN-/opt/homebrew/bin}"
 skill_dir="$HOME/.agents/skills/remote-hosts"
@@ -58,7 +65,7 @@ fi
 
 if [ "$prebuilt" = 1 ] || [ "$app" = 1 ]; then
   if [ "$prebuilt" = 0 ]; then "$ROOT/Packaging/build-app.sh" --live; fi
-  (cd "$package" && shasum -a 256 -c SHA256SUMS)
+  (cd "$package" && "${sha256[@]}" -c SHA256SUMS)
   binary="$package/fleet"
   if [ "$app" = 1 ]; then
     codesign --verify --deep --strict "$package/$bundle"
@@ -77,7 +84,7 @@ if [ "$app" = 1 ]; then
   app_version="$(plutil -extract CFBundleShortVersionString raw "$package/$bundle/Contents/Info.plist")"
   [ "$app_version" = "$expected" ] || die "App and CLI versions differ"
 fi
-digest="$(shasum -a 256 "$binary" | cut -c1-16)"
+digest="$("${sha256[@]}" "$binary" | cut -c1-16)"
 release="$store/releases/${version#fleet }-$digest"
 program="$release/fleet"
 

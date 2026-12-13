@@ -2,7 +2,7 @@
 
 [Русский](worker-agent.ru.md) · [Monitoring](monitoring.md) · [Jobs and files](operations.md)
 
-Fleet 0.5.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
+Fleet 0.6.0 can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
 
 ```text
 fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
@@ -15,6 +15,15 @@ fleet run ---------- SSH ---> stage 1 or sh -s ---> runner.sh ---> supervise / a
 ## Install a matching binary
 
 Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.
+
+**Use a release archive.** Both [Fleet 0.6.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.6.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
+
+```sh
+(cd dist/agents && shasum -a 256 -c SHA256SUMS)
+fleet agent install builder --binary ./dist/agents/linux-x86_64/fleet-agent
+```
+
+For an active agent, run `fleet agent restart builder` after installation. See [Upgrade or stop](#upgrade-or-stop).
 
 **Build on the worker.** From the Fleet repository, run the following command on the client.
 
@@ -53,7 +62,7 @@ Check `running` and `enabled` in the agent status. The local daemon reports `con
 
 The monitor runs as the SSH user. It stores `enabled`, `v1.lock` and the private Unix socket `v1.sock` under `~/.local/state/fleet/agent/`. It opens no TCP port and registers no system service. It survives the SSH connection and pauses probes when the last subscriber disconnects. After a reboot, the first subscription starts an enabled monitor.
 
-The 0.5.0 daemon and agent negotiate read requests on the existing stream. Check `workers[].rpc` in `fleet daemon status --json`. A value of `false` is expected with an older agent. [Protocol and benchmark](agent-protocol.md)
+Since 0.5.0, the daemon and agent negotiate read requests on the existing stream. Check `workers[].rpc` in `fleet daemon status --json`. A value of `false` is expected with agents older than 0.5.0. [Protocol and benchmark](agent-protocol.md)
 
 ## Upgrade or stop
 

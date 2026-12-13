@@ -14,7 +14,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Manage a worker agent
 
-The new panel is available in builds from this branch. For the 0.5.0 release, use the [CLI controls](worker-agent.md).
+Fleet 0.6.0 adds agent controls to the Mac app. The [CLI controls](worker-agent.md) remain available.
 
 1. Click the connection indicator in the title bar or open **Settings → Monitoring**.
 2. Click **Manage** beside a worker. Fleet reads its agent status over SSH. **Check** refreshes this reading.
@@ -58,9 +58,9 @@ Automatic selection, slot admission, job control, log following, transfers and c
 
 ## Live job reads
 
-The new daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
+The 0.6.0 daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
 
-On 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
+Since 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
 
 `jobs`, `logs`, `wait` and manifest lookups use the relay on demand. A stream failure causes direct SSH fallback. The CLI sends a launch only over its own SSH invocation. [Protocol, limits and benchmarks](agent-protocol.md)
 
