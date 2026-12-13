@@ -1,275 +1,137 @@
 # Fleet
 
-> The Rust `fleet` command and Fleet Next Live share one worker catalog and job index. Read the [migration guide](MIGRATION.md) before upgrading. Run `./Packaging/build-app.sh --preview` to build the [simulator](RUST-CLI.md).
+**Run a build on another machine and keep working on your laptop.** Fleet picks a Linux or macOS worker over SSH, copies your project, and streams the output. If your laptop sleeps, the job keeps running. Use the same job ID to read its log or download the result.
 
-**Offload heavy builds, test suites, benchmarks, and Docker workloads from your laptop to your remote SSH machines — with zero background daemons.**
+[Русский](README.ru.md) · [Quick start](#quick-start) · [Monitoring](docs/monitoring.md) · [Command reference](skill/SKILL.md) · [Development](docs/development.md)
 
-[Русская версия (README.ru.md)](README.ru.md)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="Fleet monitoring integration tests on a Linux worker alongside two Macs" src="docs/screenshots/main-light.png" width="100%">
+</picture>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/main-light.png">
-    <img alt="Fleet Next Live.app — native macOS GPUI monitor" src="docs/screenshots/main-dark.png" width="100%">
-  </picture>
-</p>
+```sh
+fleet run --host auto --sync --isolated -- cargo test --workspace
+```
 
-Fleet combines three lightweight pieces in one repository:
+The Rust CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent skill share one worker catalog. The screenshots use demo data rendered by the app. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
 
-1. **`fleet`** — the Rust CLI in `crates/cli/` selects workers, syncs code, launches tracked jobs, checks tool versions and verifies downloaded artifacts with SHA-256.
-2. **`skill/SKILL.md`** gives coding agents instructions for offloading work with `fleet run --sync -- <command>`.
-3. **`Fleet Next Live.app`** — native macOS Menu Bar + desktop monitor built in Rust + [GPUI (`gpui-kit`)](https://crates.io/crates/gpui-kit) with light/dark themes, live logs, task launcher, and two-step hygiene cleanup.
+## Quick start
 
-## Architecture
+1. **Install the CLI.** Use stable Rust on the client. The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell and Python 3. Install rsync on both ends for file transfers.
+
+   ```sh
+   git clone https://github.com/kirchik95/fleet.git
+   cd fleet
+   ./install.sh
+   ```
+
+   On macOS, use `./install.sh --app --skill` to include the app and agent instructions. Quit Fleet Next Live first. The installer preserves existing settings and custom skills. [Upgrade notes](MIGRATION.md)
+
+2. **Choose workers.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. Match each `ssh` value to a working SSH alias. Set `max_jobs` to the number of tasks that may run together. See [the sample catalog](hosts.example.json).
+
+   ```json
+   [
+     {
+       "name": "builder",
+       "ssh": "linux-box",
+       "os": "linux",
+       "arch": "x86_64",
+       "max_jobs": 2,
+       "capabilities": ["linux", "docker"],
+       "protected_containers": ["dev-postgres"]
+     }
+   ]
+   ```
+
+3. **Check the connection.** Run the last command inside a project that has Rust tests. Review its plan before removing `--dry-run`.
+
+   ```sh
+   fleet status --direct
+   fleet doctor
+   fleet run --host auto --sync --isolated --dry-run -- cargo test
+   ```
+
+## Keep track of a job
+
+```sh
+fleet run --host auto --sync --isolated --bg --json -- \
+  'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
+```
+
+Save `host` and `job_id` from the response. Replace `HOST` and `JOB_ID` below with those values. If the connection drops, check the original job before starting another copy.
+
+```sh
+fleet wait HOST JOB_ID --timeout 600 --json
+fleet pull HOST JOB_ID
+```
+
+Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HOST/JOB_ID/`. In this example the test output goes to the artifact. For live output, omit the redirection and use `fleet logs HOST JOB_ID -f`.
+
+| Goal | Command |
+| --- | --- |
+| Check slots and memory | `fleet status --compact --json` |
+| Run a clean copy of a commit | `fleet run --sync --ref HEAD -- cargo test` |
+| Require Docker | `fleet run --sync --need docker -- docker compose build` |
+| Reserve a worker for a benchmark | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
+| Check disk space without occupying a slot | `fleet exec --host builder -- df -h` |
+| List active jobs | `fleet jobs --json` |
+| Stop one job and its process group | `fleet kill HOST JOB_ID` |
+| Inspect old containers and disk usage | `fleet clean` |
+| Preview old job data eligible for removal | `fleet gc` |
+
+[Job profiles, sync rules and recovery](docs/operations.md) · [Agent skill](skill/SKILL.md)
+
+## Background monitoring in 0.3.0
+
+Enable **Settings → Monitoring → Background monitoring** or run `fleet daemon start`. The optional local daemon shares one SSH observation stream per worker across the CLI and the app. Job changes trigger a refresh. The settings panel shows how old each reading is.
 
 ```text
-Laptop (IDE, git, coding agents, Fleet Next Live.app)
-  │
-  ├─ fleet run --sync -- <cmd>            one call: pick ▶ sync ▶ run ▶ result
-  │     ├──▶ pick: one SSH probe per worker (ControlMaster socket, ~25–35 ms)
-  │     ├──▶ sync: rsync over SSH (no .git, no secrets, prunes deleted files)
-  │     └──▶ run:  the job starts detached on the worker; the client only
-  │                watches it and re-attaches if the connection drops
-  │
-  ├─ fleet run --bg  ▶  fleet wait --last
-  │     ├──▶ Rex remote session `fleet` (live observable tab, survives sleep)
-  │     └──▶ fallback: detached process (when Rex is not configured)
-  │
-  └─ fleet status / jobs / logs / kill / pull / exec / clean / gc / doctor
-        └──▶ plain SSH; job state lives in ~/.local/state/fleet on the worker
+fleet status / fleet top / Fleet Next Live
+                 |
+          local Unix socket
+                 |
+            fleet daemon
+             /        \
+          SSH          SSH
+          /              \
+   Linux observer    macOS observer
 ```
 
-## Features
-
-- **Zero daemons on workers:** plain SSH + POSIX `/bin/sh` wrappers + JSON files in `~/.local/state/fleet/`.
-- **One-call offload (`fleet run --sync`):** picks a worker, copies the working tree, runs the command inside the copy, and returns its exit code. `--tail N` and `--json` keep the output short for agents; `--pull` downloads the artifacts.
-- **Smart auto-routing (default):** picks the best idle worker based on slots, CPU, available RAM, disk space, and capabilities (`--need docker`, `--need heavy-ram`, `--fast-single`). It prefers a worker that already holds a copy of the project and moves to the next worker if the first one fills up.
-- **Jobs survive the client:** a foreground job runs detached on the worker. `Ctrl-C` stops it; a tool timeout or a dropped connection does not — `fleet wait --last` picks it up again.
-- **Project profile (`.fleet.json`):** per-repository defaults for capabilities, environment, cache, setup command, job timeout, and sync excludes.
-- **Atomic concurrency control:** worker-side admission lock (`admit.lock`), slot limits (`max_jobs`), `--exclusive` host locks for benchmarks/shared DBs, and `--wait-lock SEC`.
-- **Clean termination (`fleet kill`):** kills the entire job process group (no orphan grandchildren), removes containers tagged `label=fleet.job=$FLEET_JOB_ID`, and releases locks.
-- **Code sync (`fleet run --sync`, `fleet sync`):** tracked + untracked non-ignored files by default, `--isolated` (unique directory per run, removed after a successful job), `--ref <sha|branch>` (`git archive`), secret excludes (`.env*`, `*.pem`, `*.key`, `*.p12`), and broad-path `--delete` protection.
-- **Verified artifacts (`$FLEET_OUT` + `fleet pull`):** every job gets a private `$FLEET_OUT` directory and atomic `results/<job_id>.json` with SHA-256 hashes; `fleet pull` verifies hashes, skips symlinks, and never clobbers modified local files without `--overwrite`.
-- **Results tied to the code.** After `--sync`, the job manifest records `commit` and `dirty`. On failure, check the `stage` field in the JSON output. The job reports `run` or `setup`. Fleet reports `validate`, `select`, `sync`, `launch`, `wait` or `pull`.
-- **Toolchain parity (`fleet doctor`) & hygiene (`fleet clean`, `fleet gc`):** read-only audits for tool versions, the local `rsync` (a functional test of the sync flags), stale containers (>24h), Mutagen conflicts, and `~/fleet-work` disk usage. `fleet gc` removes old logs, results, artifacts, and one-off work dirs (dry run unless `--apply`).
-- **Native macOS UI (`Fleet Next Live.app`):** Menu Bar icon with live hover summary (`PC:ok M1:1j M2:ok`), streamed log viewer, a notification when a long job ends, adaptive idle polling, EN/RU localization, and two-step stale container cleanup.
-
-## Quick Start
-
-### 1. Install the CLI (and optionally the agent skill & macOS app)
-
-Use a stable Rust toolchain from the project root. Workers need Python 3 and rsync.
-
-```bash
-# CLI + starter ~/.config/fleet/hosts.json
-./install.sh
-
-# Quit Fleet Next Live before installing the skill and the app on macOS
-./install.sh --skill --app
+```sh
+fleet daemon status          # Connections, data age and retries
+fleet daemon events --json   # Watch changes until Ctrl-C
+fleet status --direct        # Get a new reading over SSH
+fleet daemon stop            # Leave running jobs alone
 ```
 
-`--skill` installs `remote-hosts` in `~/.agents/skills/`, where Codex reads it. It links the shared skill into existing Claude Code, Cursor, Gemini, Grok, Zcode and OMP profiles. Existing agent overrides stay in place.
+If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling and cleanup checks always use fresh probes. No service installation is required on workers. Start the daemon again after a reboot. [How monitoring works](docs/monitoring.md)
 
-### 2. Configure your workers
+## Fleet Next Live for macOS
 
-Edit `~/.config/fleet/hosts.json` (created from [hosts.example.json](hosts.example.json)) to match your `~/.ssh/config` host aliases:
+Use `⌘,` for settings, `⌘N` to launch a job and `⌘K` to review cleanup. `⌘P` pauses the window's automatic updates. `⌘R` refreshes the dashboard. `⌘T` changes the theme and `⌘L` switches English and Russian.
 
-```json
-[
-  {
-    "name": "linux-box",
-    "short_name": "LNX",
-    "primary": true,
-    "ssh": "linux-box",
-    "rex": "",
-    "os": "linux",
-    "arch": "x86_64",
-    "docker": "native",
-    "capabilities": ["linux", "x86_64", "docker", "heavy-ram"],
-    "protected_containers": ["dev-postgres", "dev-redis"],
-    "max_jobs": 4,
-    "overflow_priority": 10
-  }
-]
-```
+| Background monitoring | Native macOS notifications |
+| --- | --- |
+| [![Per-worker connections and reading ages](docs/screenshots/monitoring.png)](docs/screenshots/monitoring.png) | [![Notifications turned off in Settings](docs/screenshots/notifications.png)](docs/screenshots/notifications.png) |
+| **Run a task** | **Review cleanup** |
+| [![Target selection and command preview](docs/screenshots/run-task.png)](docs/screenshots/run-task.png) | [![Review old containers before removal](docs/screenshots/clean-hygiene.png)](docs/screenshots/clean-hygiene.png) |
 
-### 3. Enable fast SSH multiplexing for workers (recommended)
+**Notifications are off by default.** Choose **Settings → Notifications → Show macOS notifications** to request permission. Fleet uses Apple's notification center for jobs that run for at least 20 seconds. In-app messages remain visible with the switch off.
 
-Create `~/.ssh/cm` (`chmod 700`) and add a scoped block to `~/.ssh/config` for your worker aliases only (not `Host *`):
+<details>
+<summary>Menu bar view and shortcuts</summary>
 
-```sshconfig
-Host linux-box mac-worker
-  ControlMaster auto
-  ControlPath ~/.ssh/cm/%C
-  ControlPersist 300
-  ServerAliveInterval 15
-  ServerAliveCountMax 2
-```
+<img src="docs/screenshots/menu-bar-popover.png" alt="Worker capacity and two active jobs in the menu bar" width="360">
 
-This drops round-trip probe latency from ~600 ms to ~30 ms and speeds up `rsync` as well.
+Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
 
-### 4. Verify your fleet
+</details>
 
-```bash
-fleet status
-fleet doctor
-fleet clean
-```
+## Build and contribute
 
-## Common CLI Usage
+- [Development guide](docs/development.md) covers Rust workspace checks, packaging and reproducible screenshots.
+- [AGENTS.md](AGENTS.md) explains the repository layout and test boundaries.
+- [Offline simulator](RUST-CLI.md) uses its own data. Run `./Packaging/build-app.sh --preview` to build it.
+- [Migration guide](MIGRATION.md) covers existing installations and rollback.
 
-<p align="center">
-  <img alt="Fleet CLI — status, isolated sync, background run, wait, and SHA-256 artifact pull" src="docs/screenshots/cli-terminal.png" width="100%">
-</p>
-
-```bash
-# Pick a free worker, copy the working tree, run the tests, stream the output
-fleet run --sync -- cargo test --workspace
-
-# Same, but print only the last 40 lines and the result (short output for agents)
-fleet run --sync --tail 40 -- cargo test --workspace
-
-# A clean snapshot of a commit in a one-off directory
-fleet run --sync --ref HEAD -- cargo test --workspace
-
-# Stop a command that may hang after 15 minutes (exit code 124)
-fleet run --sync --timeout 900 -- cargo test --workspace
-
-# Show the plan only: chosen worker, files to copy, commit, final command
-fleet run --sync --dry-run -- cargo test --workspace
-
-# Run a background benchmark with an exclusive lock and save an artifact
-fleet run --sync --need heavy-ram --exclusive --wait-lock 300 --bg --json \
-  -- 'pytest --json-report --json-report-file="$FLEET_OUT/report.json"'
-
-# Wait for the latest job of this session and pull its verified artifacts
-fleet wait --last --json
-fleet pull --last                      # into ./fleet-out/<host>/<job_id>/
-
-# Look around without taking a slot
-fleet status --json --compact          # 1-line JSON for agents
-fleet exec --host linux-box -- 'df -h ~ | tail -1'
-fleet hosts                            # worker catalog from hosts.json
-fleet gc                               # what old job data could be removed (dry run)
-```
-
-### Pinned tool versions (`fleet toolchain`)
-
-Keep one [mise](https://mise.jdx.dev) config for all workers. The file is `~/.config/fleet/mise.toml` (or `$FLEET_TOOLCHAIN`); [toolchain/mise.toml](toolchain/mise.toml) is an example.
-
-```bash
-fleet toolchain status          # compare the workers with the file (read-only)
-fleet toolchain apply mac-worker # install tools using mise already present on the worker
-```
-
-`apply` writes `~/.config/mise/config.toml` on the worker and runs `mise install` as a tracked job. It keeps a mise config that it did not write (`--force` replaces it). Every job gets `~/.local/share/mise/shims` first in `PATH`, so jobs use the pinned versions. Tools from the OS package manager (Docker, PostgreSQL, git) stay as they are; `fleet doctor` reports them.
-
-### Project profile (`.fleet.json`)
-
-Put the defaults of a project next to its code. `fleet run` reads the file from the repository root; command-line flags win.
-
-```json
-{
-  "need": ["docker"],
-  "cache": true,
-  "env": {"RAILS_ENV": "test"},
-  "setup": "bundle install --quiet",
-  "sync": {"exclude": ["tmp/", "log/"]}
-}
-```
-
-`setup` runs before the command on every `--sync` run. `"timeout": 900` stops a job after 900 seconds. `cache` points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
-
-## macOS App (`Fleet Next Live.app`)
-
-Requires macOS 14+ and a stable Rust toolchain.
-
-### Screenshots
-
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img alt="Main Window — Dark theme" src="docs/screenshots/main-dark.png" width="100%"><br>
-      <sub><b>Main Window (Dark)</b> — host metrics, active job, Docker &amp; history</sub>
-    </td>
-    <td width="50%" align="center">
-      <img alt="Main Window — Light theme" src="docs/screenshots/main-light.png" width="100%"><br>
-      <sub><b>Main Window (Light)</b> — pinned live log viewer &amp; exclusive lock status</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
-      <img alt="Run Task sheet" src="docs/screenshots/run-task.png" width="100%"><br>
-      <sub><b>Run Task (<code>⌘N</code>)</b> — auto-routing, Rex background tab, exclusive lock &amp; sync</sub>
-    </td>
-    <td width="50%" align="center">
-      <img alt="Clean and Hygiene sheet" src="docs/screenshots/clean-hygiene.png" width="100%"><br>
-      <sub><b>Clean &amp; Hygiene (<code>⌘K</code>)</b> — stale Docker (&gt;24h), Mutagen conflicts &amp; disk usage</sub>
-    </td>
-  </tr>
-</table>
-
-<p align="center">
-  <img alt="Menu Bar Popover" src="docs/screenshots/menu-bar-popover.png" width="360"><br>
-  <sub><b>Menu Bar Popover</b> — live fleet summary (<code>LNX:EXCL M3:ok M1:ok M2:1j</code>), active jobs &amp; quick actions</sub>
-</p>
-
-```bash
-# Build the CLI alongside the debug app
-cargo build --locked --bin fleet
-cargo run -p fleet-app
-
-# Menu bar only (no initial main window)
-cargo run -p fleet-app -- --silent
-
-# Build and open the live app
-./Packaging/build-app.sh
-open "dist/compat/Fleet Next Live.app"
-
-# Package a binary that was built elsewhere (for example on a worker)
-FLEET_APP_BINARY=/path/to/FleetLive FLEET_NATIVE_BINARY=/path/to/fleet ./Packaging/build-app.sh
-```
-
-### Notifications
-
-Fleet shows an in-app result when a job finishes after at least 20 seconds.
-macOS notifications are off by default. Open **Settings** (`⌘,`) → **Notifications** and enable **Show macOS notifications**.
-macOS asks for permission the first time you enable this option. If you previously denied permission, allow Fleet Next Live in **System Settings → Notifications**, then check the switch in Fleet.
-Turning off the switch keeps the in-app result visible.
-
-### Keyboard Shortcuts
-
-- `⌘R` — refresh status, history, and hygiene audit
-- `⌘P` — pause / resume adaptive polling
-- `⌘N` — open `Run Task` sheet
-- `⌘K` — open `Clean & Hygiene` sheet
-- `⌘,` — open machine and notification settings
-- `⌘T` — cycle theme (`Auto` / `Light` / `Dark`)
-- `⌘L` — switch language (`EN` / `RU`)
-- `⌘0` — open main window
-- `Esc` — close active modal
-
-## Repository Layout
-
-```text
-.
-├── cli/
-│   ├── fleet                  # Rust CLI launcher
-│   ├── reference.py           # Python reference for compatibility tests
-│   └── tests/test_fleet.py    # Offline unit + integration tests (fake SSH)
-├── skill/
-│   └── SKILL.md               # Generic AI coding agent skill
-├── crates/
-│   ├── cli/                   # Rust worker CLI and simulator
-│   ├── core/                  # JSON models, scoring, async CLI client
-│   ├── macos/                 # NSStatusItem menu bar, defaults, workspace helpers
-│   └── app/                   # GPUI desktop UI & menu bar popover
-├── Packaging/                 # Info.plist, AppIcon.icns, build-app.sh
-├── docs/screenshots/          # Showcase screenshots for README
-├── hosts.example.json         # Starter worker pool template
-└── install.sh                 # Local installer script
-```
-
-## License
-
-[MIT](LICENSE)
+[MIT license](LICENSE)

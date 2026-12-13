@@ -1,0 +1,113 @@
+# Running jobs with Fleet
+
+[Quick start](../README.md#quick-start) · [Command reference](../skill/SKILL.md) · [Monitoring](monitoring.md) · [Development](development.md)
+
+## Choose a worker
+
+Give each worker a unique `name` in [hosts.json](../hosts.example.json). Use that name in Fleet commands. The `ssh` field selects the SSH destination. The local SSH configuration controls the account, port and connection options. Run `fleet hosts` to inspect the catalog without making a connection.
+
+```sh
+fleet status --direct --json
+fleet pick --need docker --min-ram-gb 8 --json
+fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run -- docker compose build
+```
+
+`pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity.
+
+The [optional daemon](monitoring.md) shares readings for display. Worker selection and slot checks use direct probes. For a short diagnostic, `fleet exec --host builder -- df -h` bypasses scheduling and job history. Use `run` for builds and tests.
+
+### Optional SSH connection reuse
+
+OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first.
+
+```sshconfig
+Host linux-box mac-worker
+  ControlMaster auto
+  ControlPath ~/.ssh/cm/%C
+  ControlPersist 300
+  ServerAliveInterval 15
+  ServerAliveCountMax 2
+```
+
+## Choose the files to run
+
+| Command | Source and lifetime |
+| --- | --- |
+| `fleet run --sync -- cargo test` | Reusable copy under `~/fleet-work/`. Useful for repeated builds on one worker. |
+| `fleet run --sync --isolated -- cargo test` | Separate working copy for a parallel run. Fleet removes it on success and keeps it on failure. Add `--keep` to preserve it on success. |
+| `fleet run --sync --ref HEAD -- cargo test` | Isolated copy of a Git revision. Local edits stay on the client. The local project profile still applies. |
+| `fleet run --host builder --cwd /tmp -- pwd` | Uses a directory already on the worker. Skips the file transfer. |
+
+Git projects include tracked and non-ignored untracked files for a working-tree sync. Outside Git, rsync applies the file filters. Check `commit` and `dirty` in the result before attributing a test run to a commit. Use `--dry-run` to inspect the plan.
+
+Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust keeps these filters even with `sync --no-default-excludes`. Only enable `sync.include_env` on a trusted worker when the job requires it. This option takes a JSON boolean. The standalone `fleet sync` command accepts `--include-env`. Both options permit `.env` and `.env.*`. Files such as `.envrc`, `.env-dev` and private keys remain excluded. Inspect the other files in your project before copying them.
+
+## Project defaults
+
+`fleet run` looks for `.fleet.json` in the sync directory or current directory, then at the repository root. Read the file before running a project for the first time. It can execute a setup command on the worker. Use `--no-profile` to ignore the whole file, including for a run with `--ref`.
+
+```json
+{
+  "need": ["linux"],
+  "min_ram_gb": 8,
+  "cache": true,
+  "env": {"CI": "true"},
+  "setup": "cargo fetch --locked",
+  "timeout": 900,
+  "sync": {
+    "isolated": true,
+    "exclude": ["reports/", "tmp/"],
+    "include_env": false
+  }
+}
+```
+
+- Each `--need` adds a requirement to the profile. Automatic selection uses the larger of the two RAM limits.
+- `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
+- `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
+- `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
+
+## Follow a background job
+
+```text
+local tree -> sync -> worker slot -> process group -> result manifest
+                                          |                  |
+                                    log + FLEET_OUT      wait / pull
+```
+
+1. Start a job. Single quotes let the worker expand `$FLEET_OUT`. With `--bg`, Fleet can use a configured Rex tab. Pass `--no-rex` to run detached without a tab.
+
+   ```sh
+   fleet run --host auto --sync --isolated --bg --no-rex --json -- \
+     'cargo test --locked > "$FLEET_OUT/tests.log" 2>&1'
+   ```
+
+2. Record the returned `host` and `job_id`. Substitute them for `HOST` and `JOB_ID`. Wait for the original job even if your terminal closes.
+
+   ```sh
+   fleet wait HOST JOB_ID --timeout 600 --json
+   ```
+
+3. Once it finishes, run `fleet pull HOST JOB_ID`. Check `fleet-out/HOST/JOB_ID/tests.log` even on failure. Fleet checks SHA-256, skips symlinks and preserves conflicting local files unless you specify `--overwrite`.
+
+Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. The example redirects both streams to an artifact. `$FLEET_JOB_ID` identifies the job. `$FLEET_WORK_DIR` identifies the synced copy. The worker keeps artifacts separately from that copy.
+
+### Recover from interruptions
+
+| Observation | Next action |
+| --- | --- |
+| `wait` exits with `124` and `"status":"timeout"` | Only the wait expired. Repeat the same `wait`. |
+| Result contains `"timed_out":true` | The job exceeded its limit and stopped. Inspect the log and artifacts. |
+| A connection drops or `stage=wait` reports a lost connection | Look up `fleet jobs HOST --history 10 --json` and resume with the original ID. Check before submitting a duplicate. |
+| `stage=setup` | Inspect the profile setup command. The requested command has yet to run. |
+| `stage=run` | Inspect the command's exit code and log. A job can itself return `255`. |
+| You need to cancel | Press Ctrl-C during a foreground run, or confirm the exact pair and run `fleet kill HOST JOB_ID`. This targets the job's process group and containers labeled `fleet.job=JOB_ID`. |
+
+A shared `FLEET_SESSION` lets related calls use `--last`. Another launch in that session changes the target. Without a session, `wait`, `logs` and `pull` with `--last` can select a job from another session on the client. `kill --last` refuses that case. Use explicit identifiers for automation. Changing the monitoring daemon does not affect a job.
+
+## Maintain workers
+
+- `fleet clean` audits old containers, Mutagen conflicts and disk usage. Review `protected_containers` with `fleet hosts` before taking action. Age alone does not establish that a service is unused.
+- `fleet gc HOST --older-than 7 --json` previews eligible data. Retrieve any needed files first. Only append `--apply` after reviewing the targets. Check the per-worker `error` and `failed` fields afterwards.
+- `fleet doctor` compares installed tools and checks local rsync support. `fleet toolchain status` compares workers with `~/.config/fleet/mise.toml` or `$FLEET_TOOLCHAIN`. A difference returns exit code `1`. See the [example pins](../toolchain/mise.toml).
+- `fleet toolchain apply HOST` requires mise on that worker. It writes `~/.config/mise/config.toml` and runs `mise install` as a job. An existing unmanaged config is preserved unless you use `--force`. Review it first. Changes affect other jobs through the worker's mise shims.

@@ -96,7 +96,10 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet kill [<host>] <job_id> \| --last [--json]` | Stop the whole process group, remove `label=fleet.job=<id>` containers, release locks |
 | `fleet pull [<host>] <job_id> \| --last [dest \| --to DEST] [--max-mb 500] [--overwrite] [--json]` | Download `$FLEET_OUT` files with SHA-256 verification (skips symlinks) |
 | `fleet jobs [hosts] [--mine] [--history 5 \| --limit 5] [--id-only] [--json]` | Active and recently finished jobs |
-| `fleet status [hosts] [--json] [--compact] [--history N] [--rex]` | Live CPU, RAM, disk, slots, Docker containers. With `--json`, Rex tabs are listed only with `--rex` |
+| `fleet status [hosts] [--json] [--compact] [--history N] [--rex] [--direct]` | CPU, RAM, disk, slots and Docker containers. In Fleet 0.3+, `--direct` forces a fresh SSH reading. Full JSON includes `transport` per worker. Add `--rex` for Rex tabs in JSON. |
+| `fleet daemon status [--json]` | Inspect the optional local monitor, including connection state and reading age. Normal commands do not start it. |
+| `fleet daemon events --json` | Stream changes until interrupted. Read `fleet status --json` after `ready` or `resync`. Use `wait` for the final outcome of a specific job. |
+| `fleet daemon start` / `fleet daemon stop` | Enable or disable background monitoring when requested. Jobs continue independently. Unavailable or stale readings fall back to SSH per worker. |
 | `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--json]` | Show which worker `auto` would choose |
 | `fleet exec [--host H] [--cwd DIR] [--timeout 60] [--stdin] -- <cmd>` | Short diagnostic command: no slot, no log, no history entry |
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
