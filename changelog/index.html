@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.10.0">
-  <link rel="stylesheet" href="changelog.css?v=0.10.0">
-  <script defer src="changelog.js?v=0.10.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.10.1">
+  <link rel="stylesheet" href="changelog.css?v=0.10.1">
+  <script defer src="changelog.js?v=0.10.1"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -35,7 +35,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.10.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.10.1/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -61,6 +61,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.10.0">v0.10.0</option>
 <option value="v0.9.0">v0.9.0</option>
 <option value="v0.8.0">v0.8.0</option>
 <option value="v0.7.0">v0.7.0</option>
@@ -74,10 +75,21 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.10.0">
-<article id="v0.10.0" class="release" aria-labelledby="title-v0.10.0">
-<div class="stamp"><a href="#v0.10.0">v0.10.0</a>
+    <div id="entries" data-latest="0.10.1">
+<article id="v0.10.1" class="release" aria-labelledby="title-v0.10.1">
+<div class="stamp"><a href="#v0.10.1">v0.10.1</a>
 <span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-13">2026-12-13</time></div>
+<div class="notes"><h2 id="title-v0.10.1"><span lang="ru">Общие инструкции и личные правила для ИИ-агентов</span><span lang="en">Shared agent instructions and local rules</span></h2><ul>
+<li><span lang="ru">Fleet поставляет навык <code>remote-hosts</code> вместе с CLI. Общие инструкции хранятся в <code>SKILL.md</code>. Для своих правил используйте соседний файл <code>LOCAL.md</code>.</span><span lang="en">The CLI now includes the <code>remote-hosts</code> skill. Fleet maintains <code>SKILL.md</code>. Keep your own rules in <code>LOCAL.md</code> alongside it.</span></li>
+<li><span lang="ru">После обновления со старой версии выполните <code>fleet skill status</code>. Для обновления стандартного файла выполните <code>fleet skill sync</code>. При следующих обновлениях Fleet сделает это автоматически.</span><span lang="en">After upgrading from an older client, run <code>fleet skill status</code>. Run <code>fleet skill sync</code> for an outdated stock guide. Subsequent upgrades refresh it automatically.</span></li>
+<li><span lang="ru">Команда <code>fleet skill migrate</code> сохраняет резервную копию изменённого навыка и переносит текст в новый <code>LOCAL.md</code>. Если файл уже существует, Fleet сохранит оба файла без изменений.</span><span lang="en">Use <code>fleet skill migrate</code> to back up an edited guide and copy its contents into a new <code>LOCAL.md</code>. If that file exists, migration leaves both files untouched.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.1"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.10.0...v0.10.1"><span lang="ru">Сравнить с v0.10.0</span><span lang="en">Compare with v0.10.0</span></a>
+</div></div>
+</article>
+<article id="v0.10.0" class="release with-preview" aria-labelledby="title-v0.10.0">
+<div class="stamp"><a href="#v0.10.0">v0.10.0</a>
 <time datetime="2026-12-13">2026-12-13</time></div>
 <div class="notes"><h2 id="title-v0.10.0"><span lang="ru">Задачи ИИ-агентов и управление машинами</span><span lang="en">AI agent activity and worker controls</span></h2><ul>
 <li><span lang="ru">В меню macOS сгруппируйте задачи по сессиям ИИ-агентов или по проектам. Откройте журнал задачи прямо из меню.</span><span lang="en">Group jobs by AI agent session or project in the macOS menu. Open any job’s log from the same menu.</span></li>
@@ -87,7 +99,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.10.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.10.1" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
