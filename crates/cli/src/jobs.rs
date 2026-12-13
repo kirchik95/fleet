@@ -3,7 +3,11 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
-    monitor::{Query, timestamp},
+    monitor::{
+        Query,
+        daemon::protocol::{ReadQuery, ReadReply},
+        timestamp,
+    },
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -30,7 +34,7 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                 j["session"] == c.session()
             }
     };
-    let rows = c.monitor.snapshot(query).await?;
+    let rows = c.monitor.jobs(query).await?;
     let mut data = Vec::new();
     let mut any = false;
     for row in &rows {
@@ -146,7 +150,15 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
     let mut pending = JoinSet::new();
     for h in c.hosts(&[])? {
         let cmd = c.ssh(&h, &script)?;
+        let endpoint = c.endpoint();
+        let id = id.to_owned();
         pending.spawn(async move {
+            if let Some(endpoint) = endpoint
+                && let Some(ReadReply::Exists { found }) =
+                    endpoint.read(&h, ReadQuery::Exists { id }).await
+            {
+                return found.then_some(h);
+            }
             capture(cmd, None, 6)
                 .await
                 .ok()

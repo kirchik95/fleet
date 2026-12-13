@@ -179,22 +179,52 @@ fn parse_job(row: &mut Reading, line: &str, now: i64) -> Result<()> {
             .parse()
             .context("invalid reserved slot count")?;
     } else if let Some(raw) = line.strip_prefix("JOB=") {
-        let mut job: serde_json::Map<String, Value> =
-            serde_json::from_str(raw).context("invalid active job")?;
-        let start = job.get("started_at").and_then(Value::as_i64).unwrap_or(now);
-        job.insert("elapsed_s".into(), now.saturating_sub(start).max(0).into());
-        let job = Value::Object(job);
-        // Preserve the raw row for clients that know additional fields.
-        // A job with an incompatible shape must never turn a busy host into a free one.
-        let typed = crate::FleetJob::deserialize(&job).context("invalid active job")?;
-        row.host.jobs.push(typed);
-        row.jobs.push(job);
+        let job = serde_json::from_str(raw).context("invalid active job")?;
+        add_active(row, job, now)?;
     }
     Ok(())
 }
 
+pub(super) fn job_rows(
+    host: HostStatus,
+    active: Vec<Value>,
+    history: Vec<Value>,
+    now: i64,
+) -> Result<Reading> {
+    let mut row = Reading::new(host);
+    for value in active {
+        let Value::Object(job) = value else {
+            anyhow::bail!("invalid active job")
+        };
+        add_active(&mut row, job, now)?;
+    }
+    for job in history {
+        add_history(&mut row, job);
+    }
+    row.host.reachable = true;
+    Ok(row)
+}
+
+fn add_active(row: &mut Reading, mut job: serde_json::Map<String, Value>, now: i64) -> Result<()> {
+    let start = job.get("started_at").and_then(Value::as_i64).unwrap_or(now);
+    job.insert("elapsed_s".into(), now.saturating_sub(start).max(0).into());
+    let job = Value::Object(job);
+    // Preserve the raw row for clients that know additional fields.
+    // A job with an incompatible shape must never turn a busy host into a free one.
+    let typed = crate::FleetJob::deserialize(&job).context("invalid active job")?;
+    row.host.jobs.push(typed);
+    row.jobs.push(job);
+    Ok(())
+}
+
 fn parse_history(row: &mut Reading, line: &str) {
-    if let Ok(Value::Object(mut job)) = serde_json::from_str(line) {
+    if let Ok(job) = serde_json::from_str(line) {
+        add_history(row, job);
+    }
+}
+
+fn add_history(row: &mut Reading, job: Value) {
+    if let Value::Object(mut job) = job {
         job.entry("host")
             .or_insert_with(|| row.host.name.clone().into());
         let job = Value::Object(job);

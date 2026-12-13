@@ -157,6 +157,37 @@ mod tests {
     }
 
     #[test]
+    fn finishing_between_pid_check_and_output_keeps_a_complete_job() {
+        let home = tempfile::tempdir().unwrap();
+        let jobs = home.path().join(".local/state/fleet/jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let job = serde_json::json!({"id":"sample","pid":std::process::id()}).to_string();
+        std::fs::write(jobs.join("sample.json"), &job).unwrap();
+        // Simulate the wrapper releasing its slot as the probe extracts the PID.
+        let hook = r#"sed() {
+            command sed "$@"
+            mv "$JDIR/sample.json" "$JDIR/finished"
+        }"#;
+        let section = PROBE
+            .split_once("echo \"===JOBS===\"")
+            .unwrap()
+            .1
+            .split_once("echo \"===HIST===\"")
+            .unwrap()
+            .0;
+        let result = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("{hook}\n{section}")])
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(result.status.success() && jobs.join("finished").is_file());
+        assert_eq!(
+            String::from_utf8(result.stdout).unwrap(),
+            format!("JOB={job}\nSTARTING_COUNT=0\n")
+        );
+    }
+
+    #[test]
     fn rex_blocks_preserve_non_ascii_labels_and_skip_plain_shells() {
         let rows = parse_blocks(
             "SESSION  WINDOW  ID  LABEL\ns1       w1      1   shell\ns1       w2      2   Сборка приложения\n",

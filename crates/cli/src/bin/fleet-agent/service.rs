@@ -2,7 +2,7 @@ use crate::{PROTOCOL, VERSION, monitor};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
@@ -12,7 +12,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio::time::{sleep, timeout};
 
 const STATUS: u8 = 1;
@@ -211,37 +211,7 @@ impl Agent {
         self.start().await?;
         let mut socket = UnixStream::connect(&self.socket).await?;
         socket.write_u8(STREAM).await?;
-        // SSH sends one heartbeat per frame. EOF must end the relay even on an idle worker.
-        let (tx, mut rx) = mpsc::channel(1);
-        std::thread::spawn(move || {
-            let mut input = std::io::stdin().lock();
-            let mut byte = [0];
-            while input.read_exact(&mut byte).is_ok() && byte[0] == b'\n' {
-                if tx.blocking_send(()).is_err() {
-                    break;
-                }
-            }
-        });
-        let mut buf = vec![0; 65536];
-        let mut out = std::io::stdout().lock();
-        let deadline = sleep(Duration::from_secs(40));
-        tokio::pin!(deadline);
-        loop {
-            tokio::select! {
-                _=&mut deadline=>break,
-                beat=rx.recv()=>{
-                    if beat.is_none() {break}
-                    deadline.as_mut().reset(tokio::time::Instant::now()+Duration::from_secs(40));
-                }
-                n=socket.read(&mut buf)=>{
-                    let n=n?;
-                    if n==0 {break}
-                    out.write_all(&buf[..n])?;
-                    out.flush()?;
-                }
-            }
-        }
-        Ok(())
+        crate::relay::run(socket, self.dir.parent().unwrap().to_owned()).await
     }
 }
 

@@ -1,0 +1,105 @@
+//! Serialize snapshots and replies on one SSH stream. No job control is exposed here.
+use crate::reads;
+use anyhow::{Result, ensure};
+use fleet_core::monitor::daemon::protocol::{
+    MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadReply, RequestFrame, ResponseFrame,
+};
+use std::io::{BufRead, Read, Write};
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep};
+
+fn input(enabled: bool) -> mpsc::Receiver<Option<RequestFrame>> {
+    let (tx, rx) = mpsc::channel(MAX_PENDING);
+    // A blocking stdin read must never hold up runtime shutdown on SSH disconnect.
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        loop {
+            let mut line = Vec::new();
+            if Read::by_ref(&mut stdin)
+                .take(MAX_REQUEST)
+                .read_until(b'\n', &mut line)
+                .is_err()
+                || line.pop() != Some(b'\n')
+            {
+                break;
+            }
+            let request = if line.is_empty() {
+                None
+            } else if enabled && let Ok(request) = serde_json::from_slice(&line) {
+                Some(request)
+            } else {
+                break;
+            };
+            if tx.blocking_send(request).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn respond(out: &mut impl Write, mut frame: ResponseFrame) -> Result<()> {
+    let mut bytes = serde_json::to_vec(&frame)?;
+    if bytes.len() as u64 >= MAX_FRAME {
+        frame.reply = ReadReply::Unavailable;
+        bytes = serde_json::to_vec(&frame)?;
+    }
+    bytes.push(b'\n');
+    out.write_all(&bytes)?;
+    out.flush()?;
+    Ok(())
+}
+
+pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
+    let enabled = std::env::var("FLEET_READ_RPC").as_deref() == Ok("1");
+    let mut rx = input(enabled);
+    let mut stream = BufReader::new(socket);
+    let mut out = std::io::stdout().lock();
+    if enabled {
+        out.write_all(b"{\"rpc\":1,\"stage\":1}\n")?;
+        out.flush()?;
+    }
+    let mut pending = JoinSet::new();
+    let heartbeat = Duration::from_secs(40);
+    let deadline = sleep(heartbeat);
+    tokio::pin!(deadline);
+    let mut frame = Vec::new();
+    loop {
+        // read_until retains a partial snapshot across select iterations.
+        let mut reader = (&mut stream).take(MAX_FRAME - frame.len() as u64);
+        tokio::select! {
+            _ = &mut deadline => break,
+            request = rx.recv() => match request {
+                None => break,
+                Some(None) => deadline.as_mut().reset(Instant::now() + heartbeat),
+                Some(Some(RequestFrame {seq, query})) => {
+                    if pending.len() >= MAX_PENDING || query.validate().is_err() {
+                        respond(&mut out, ResponseFrame {seq, reply:ReadReply::Unavailable})?;
+                        continue;
+                    }
+                    let state = state.clone();
+                    pending.spawn_blocking(move || {
+                        let reply = reads::answer(&state, query).unwrap_or(ReadReply::Unavailable);
+                        ResponseFrame {seq, reply}
+                    });
+                }
+            },
+            Some(result) = pending.join_next(), if !pending.is_empty() => {
+                respond(&mut out, result?)?;
+            }
+            n = reader.read_until(b'\n', &mut frame) => {
+                if n? == 0 { break; }
+                ensure!(frame.last() == Some(&b'\n'), "Incomplete snapshot");
+                out.write_all(&frame)?;
+                out.flush()?;
+                frame.clear();
+            }
+        }
+    }
+    Ok(())
+}

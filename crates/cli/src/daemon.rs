@@ -131,7 +131,9 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
             writeln!(out, "Catalog error: {error}")?;
         }
         for worker in status.workers {
-            let state = if worker.connected {
+            let state = if worker.rpc {
+                "streaming + RPC"
+            } else if worker.connected {
                 "streaming"
             } else {
                 "direct SSH fallback"

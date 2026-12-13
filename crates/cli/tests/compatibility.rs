@@ -418,9 +418,13 @@ fn jobs_supervise_groups_signals_and_time_limits_with_and_without_agent() {
 #[test]
 fn verified_pull_ignores_links_preserves_conflicts_and_can_recover_manifest() {
     let p = Pool::new();
-    for native in [false, true] {
-        if native {
-            p.install()
+    for mode in ["plain", "helper", "rpc"] {
+        if mode == "helper" {
+            p.install();
+        } else if mode == "rpc" {
+            p.ok(&["agent", "start", "w1"]);
+            p.ok(&["daemon", "start"]);
+            assert_eq!(p.online()["workers"][0]["rpc"], true);
         }
         let j=p.ok(&["run","--host","w1","--",r#"cd "$FLEET_OUT"; mkdir sub; printf hello > 'sub/file "x"'; ln -s sub alias; ln -s . loop"#]);
         assert_eq!(j["artifacts_count"], 1);
@@ -999,4 +1003,235 @@ fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
     assert_eq!(exact["commit"], sha);
     assert_eq!(exact["dirty"], false);
     assert!(exact["tail"].as_str().unwrap().contains("committed"));
+}
+
+#[test]
+fn shared_reads_use_current_jobs_and_never_open_another_ssh_session() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    assert_eq!(p.online()["workers"][0]["rpc"], true);
+    let id = p.launch(
+        "echo begin; for i in 1 2 3 4 5 6 7 8; do [ ! -f ready ] || break; sleep 1; done; echo end",
+    );
+    eventually(|| {
+        p.state()
+            .join(format!("logs/{id}.log"))
+            .exists()
+            .then_some(())
+    });
+    // The existing stream stays connected. Any attempt to spawn another SSH must fail.
+    executable(
+        &p.root().join("ssh"),
+        "#!/bin/sh\ntouch \"$HOME/unexpected\"\nexit 255\n",
+    );
+    let row = &p.ok(&["jobs", "w1", "--mine"])["hosts"][0]["jobs"][0];
+    assert_eq!(row["id"], id);
+    assert!(row["elapsed_s"].is_number());
+    let mut waiter = p
+        .cmd(CLI)
+        .args(["wait", "w1", &id, "--timeout", "1", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually(|| (p.online()["workers"][0]["rpc_requests"].as_u64()? >= 2).then_some(()));
+    assert_eq!(p.raw(&["logs", "w1", &id, "-n", "1"], 0).stdout, b"begin\n");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "reads serialized behind wait"
+    );
+    let result = waiter.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(124));
+    let timeout: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(timeout["status"], "timeout");
+    assert_eq!(timeout["tail"], "begin");
+    fs::write(p.worker().join("ready"), "").unwrap();
+    assert_eq!(
+        p.ok(&["wait", "w1", &id, "--verbose"])["tail"],
+        "begin\nend"
+    );
+    assert_eq!(
+        p.raw(&["logs", &id, "-f", "--grep", "^end"], 0).stdout,
+        b"end\n"
+    );
+    assert_eq!(p.ok(&["pull", "w1", &id])["files"], 0);
+    assert_eq!(
+        p.ok(&["jobs", "--history", "1"])["hosts"][0]["history"][0]["id"],
+        id
+    );
+    let data = b"before\n\xff\0last";
+    fs::write(p.state().join("logs/unindexed.log"), data).unwrap();
+    assert_eq!(
+        p.raw(&["logs", "unindexed", "-n", "1"], 0).stdout,
+        b"\xff\0last"
+    );
+    let d = p.online();
+    let w = &d["workers"][0];
+    assert!(w["rpc_requests"].as_u64().unwrap() >= 9);
+    assert!(w["rx_bytes"].as_u64().unwrap() > 0 && w["tx_bytes"].as_u64().unwrap() > 0);
+    assert!(!p.root().join("unexpected").exists());
+}
+
+#[test]
+fn watch_drains_binary_frames_and_recovers_on_a_lost_stream() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let output = p.raw(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--no-rex",
+            "--",
+            "head -c 700000 /dev/zero",
+        ],
+        0,
+    );
+    assert_eq!(output.stdout, vec![0u8; 700000]);
+    let id=p.launch("echo first; for i in 1 2 3 4 5 6 7 8; do [ ! -f ready ] || break; sleep 1; done; echo last");
+    let mut reader = p
+        .cmd(CLI)
+        .args(["logs", "w1", &id, "-f"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut log = BufReader::new(reader.stdout.take().unwrap());
+    let mut line = String::new();
+    log.read_line(&mut line).unwrap();
+    assert_eq!(line, "first\n");
+    p.ok(&["agent", "stop", "w1"]);
+    fs::write(p.worker().join("ready"), "").unwrap();
+    assert!(reader.wait().unwrap().success());
+    let tail: Vec<_> = log.lines().map(Result::unwrap).collect();
+    assert_eq!(tail, ["last"]);
+    p.ok(&["agent", "start", "w1"]);
+    assert_eq!(p.online()["workers"][0]["rpc"], true);
+    assert_eq!(p.ok(&["wait", "w1", &id])["tail"], "first\nlast");
+}
+
+#[test]
+fn legacy_snapshots_and_catalog_changes_disable_rpc() {
+    let p = Pool::new();
+    p.start();
+    let bin = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    let legacy = bin.with_extension("legacy");
+    executable(
+        &legacy,
+        &format!("#!/bin/sh\nunset FLEET_READ_RPC\nexec '{}' \"$@\"\n", AGENT),
+    );
+    fs::rename(legacy, &bin).unwrap();
+    p.ok(&["daemon", "start"]);
+    let status = p.online();
+    assert_eq!(status["workers"][0]["rpc"], false);
+    assert_eq!(p.ok(&["status"])["hosts"][0]["transport"], "daemon");
+    let id = p.launch("echo legacy");
+    assert_eq!(p.ok(&["wait", "w1", &id])["tail"], "legacy");
+    assert_eq!(
+        p.ok(&["jobs", "--history", "1"])["hosts"][0]["history"][0]["id"],
+        id
+    );
+    assert_eq!(p.online()["workers"][0]["rpc_requests"], 0);
+    p.ok(&["daemon", "stop"]);
+    p.ok(&["agent", "install", "w1", "--binary", AGENT]);
+    p.ok(&["daemon", "start"]);
+    assert_eq!(p.online()["workers"][0]["rpc"], true);
+    let log = p.root().join("workers/w2/.local/state/fleet/logs");
+    fs::create_dir_all(&log).unwrap();
+    fs::write(log.join(format!("{id}.log")), "other\n").unwrap();
+    p.catalog(json!([{"name":"w1","ssh":"w2"}]));
+    assert_eq!(p.raw(&["logs", "w1", &id], 0).stdout, b"other\n");
+}
+
+#[test]
+fn lost_stage_acknowledgment_never_replays_a_submission() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let fake = include_str!("fixtures/ssh.sh").replace(
+        "exec /bin/sh -c \"$*\"",
+        r#"
+case "$*" in
+    *"stage 1"*)
+        echo stage >> "$HOME/submissions"
+        /bin/sh -c "$*" 2>/dev/null
+        exit 255 ;;
+    *"exec sh -s"*) echo legacy >> "$HOME/submissions" ;;
+esac
+exec /bin/sh -c "$*""#,
+    );
+    executable(&p.root().join("ssh"), &fake);
+    let result = p.get(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--no-rex",
+            "--",
+            "echo once >> count",
+        ],
+        1,
+    );
+    assert!(
+        result["error"].as_str().unwrap().contains("unconfirmed"),
+        "{result}"
+    );
+    eventually(|| p.state().join("history.jsonl").is_file().then_some(()));
+    assert_eq!(
+        fs::read_to_string(p.worker().join("submissions")).unwrap(),
+        "stage\n"
+    );
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
+fn compact_submission_preserves_environment_busy_status_and_failure() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    fs::write(
+        p.root().join(".fleet.json"),
+        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME"},"cache":true}"#,
+    )
+    .unwrap();
+    let result = p.get(&["run", "--host", "w1", "--", "echo \"$CHECK\"; exit 7"], 7);
+    assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
+    assert_eq!(result["stage"], "run");
+    let id = p.launch("sleep 8");
+    eventually(|| {
+        p.state()
+            .join(format!("jobs/{id}.pgid"))
+            .is_file()
+            .then_some(())
+    });
+    let blocked = p.get(
+        &["run", "--host", "w1", "--exclusive", "--", "touch repeated"],
+        75,
+    );
+    assert_eq!(blocked["status"], "busy");
+    assert!(!p.worker().join("repeated").exists());
+    p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
+fn oversized_log_uses_direct_ssh_without_losing_bytes() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    fs::create_dir_all(p.state().join("logs")).unwrap();
+    let long_line = vec![b'x'; 300_000];
+    fs::write(p.state().join("logs/large.log"), &long_line).unwrap();
+    assert_eq!(
+        p.raw(&["logs", "w1", "large", "-n", "1"], 0).stdout,
+        long_line
+    );
+    assert_eq!(p.online()["workers"][0]["rpc_requests"], 1);
+    assert_eq!(p.ok(&["status", "w1"])["hosts"][0]["transport"], "daemon");
 }

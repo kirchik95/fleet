@@ -1,16 +1,20 @@
 //! One read-only observer per catalog entry. It has no access to the launch or kill paths.
-use super::{Event, MAX_FRAME, WorkerStatus, read_line};
+use super::protocol::{
+    MAX_FRAME, MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame,
+};
+use super::{Event, WorkerStatus, read_line};
 use crate::hosts_config::validate_ssh_target;
 use crate::monitor::{Machine, parse};
 use anyhow::{Context, Result, ensure};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout};
+use tokio::time::{sleep, timeout, timeout_at};
 
 pub(super) struct Feed {
     pub ssh: String,
@@ -24,12 +28,22 @@ impl Drop for Feed {
     }
 }
 
+struct Call {
+    query: ReadQuery,
+    reply: oneshot::Sender<ReadReply>,
+}
+
 #[derive(Default)]
 struct Sample {
     frame: Option<Frame>,
     error: Option<String>,
     updates: u64,
     retries: u64,
+    rpc: Option<mpsc::Sender<Call>>,
+    stage: bool,
+    rpc_requests: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
 }
 
 struct Frame {
@@ -69,6 +83,7 @@ impl Feed {
                 let was_online = tx.borrow().frame.is_some();
                 tx.send_modify(|s| {
                     s.frame = None;
+                    s.rpc = None;
                     s.retries += 1;
                     s.error = message;
                 });
@@ -88,6 +103,19 @@ impl Feed {
         Some(frame.raw.clone())
     }
 
+    pub fn supports_stage(&self) -> bool {
+        let sample = self.latest.borrow();
+        sample.stage && sample.frame.as_ref().is_some_and(Frame::fresh)
+    }
+
+    pub fn request(&self, query: ReadQuery) -> Option<oneshot::Receiver<ReadReply>> {
+        let sample = self.latest.borrow();
+        sample.frame.as_ref().filter(|f| f.fresh())?;
+        let (reply, rx) = oneshot::channel();
+        sample.rpc.as_ref()?.try_send(Call { query, reply }).ok()?;
+        Some(rx)
+    }
+
     pub fn status(&self, name: &str) -> WorkerStatus {
         let s = self.latest.borrow();
         WorkerStatus {
@@ -97,6 +125,10 @@ impl Feed {
             age_ms: s.frame.as_ref().map(|f| f.age().as_millis() as u64),
             updates: s.updates,
             retries: s.retries,
+            rpc: s.rpc.is_some() && s.frame.as_ref().is_some_and(Frame::fresh),
+            rpc_requests: s.rpc_requests,
+            rx_bytes: s.rx_bytes,
+            tx_bytes: s.tx_bytes,
             error: s.error.clone(),
         }
     }
@@ -109,6 +141,55 @@ struct Observation {
     snapshot: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Incoming {
+    Snapshot(Observation),
+    Response(ResponseFrame),
+    Hello {
+        rpc: u8,
+        #[serde(default)]
+        stage: u8,
+    },
+}
+
+/// A new connection owns its queue and pending replies. Dropping it wakes all callers.
+#[derive(Default)]
+struct Pending {
+    sequence: u64,
+    replies: HashMap<u64, oneshot::Sender<ReadReply>>,
+}
+
+impl Pending {
+    async fn dispatch(
+        &mut self,
+        call: Call,
+        input: &mut tokio::process::ChildStdin,
+        tx: &watch::Sender<Sample>,
+    ) -> Result<()> {
+        self.replies.retain(|_, reply| !reply.is_closed());
+        if self.replies.len() >= MAX_PENDING || call.reply.is_closed() {
+            return Ok(());
+        }
+        self.sequence += 1;
+        let mut bytes = serde_json::to_vec(&RequestFrame {
+            seq: self.sequence,
+            query: call.query,
+        })?;
+        bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_REQUEST {
+            return Ok(());
+        }
+        timeout(Duration::from_secs(1), input.write_all(&bytes)).await??;
+        self.replies.insert(self.sequence, call.reply);
+        tx.send_modify(|s| {
+            s.rpc_requests += 1;
+            s.tx_bytes += bytes.len() as u64;
+        });
+        Ok(())
+    }
+}
+
 async fn stream(
     machine: &Machine,
     program: &Path,
@@ -116,7 +197,8 @@ async fn stream(
     events: &broadcast::Sender<Event>,
 ) -> Result<()> {
     validate_ssh_target(&machine.config.ssh)?;
-    let remote = r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
+    let remote =
+        r#"export FLEET_READ_RPC=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -140,16 +222,47 @@ async fn stream(
         .context("Start SSH observer")?;
     let mut input = child.stdin.take().context("Observer stdin")?;
     let mut output = BufReader::new(child.stdout.take().context("Observer stdout")?);
+    let (rpc, mut requests) = mpsc::channel(MAX_PENDING);
+    let mut pending = Pending::default();
+    let mut enabled = false;
+    let mut stage = false;
     let mut previous = None;
     loop {
-        // A lost heartbeat closes only the relay. The agent continues serving other clients.
+        // Reads and replies must not extend the snapshot watchdog.
         timeout(Duration::from_secs(2), input.write_all(b"\n")).await??;
-        let line = timeout(Duration::from_secs(26), read_line(&mut output, MAX_FRAME))
-            .await
-            .context("SSH observer timeout")?
-            .context("Agent stream closed. Check fleet agent status on this worker")?;
-        let message: Observation =
-            serde_json::from_slice(&line).context("Invalid agent response")?;
+        tx.send_modify(|s| s.tx_bytes += 1);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(26);
+        let message = loop {
+            // Keep the same read future alive across writes, including partial JSON lines.
+            let read = timeout_at(deadline, read_line(&mut output, MAX_FRAME));
+            tokio::pin!(read);
+            let line = loop {
+                tokio::select! {
+                    line = &mut read => break line.context("SSH observer timeout")?
+                        .context("Agent stream closed. Check fleet agent status on this worker")?,
+                    Some(call) = requests.recv(), if enabled => {
+                        pending.dispatch(call, &mut input, tx).await?;
+                    }
+                }
+            };
+            tx.send_modify(|s| s.rx_bytes += line.len() as u64 + 1);
+            match serde_json::from_slice(&line).context("Invalid agent response")? {
+                Incoming::Hello {
+                    rpc: 1,
+                    stage: version,
+                } if !enabled && previous.is_none() => {
+                    enabled = true;
+                    stage = version == 1;
+                }
+                Incoming::Snapshot(data) => break data,
+                Incoming::Response(frame) if enabled => {
+                    if let Some(reply) = pending.replies.remove(&frame.seq) {
+                        let _ = reply.send(frame.reply);
+                    }
+                }
+                _ => anyhow::bail!("Unexpected agent frame"),
+            }
+        };
         ensure!(message.protocol == "1", "Incompatible Fleet agent");
         let raw = message.snapshot;
         ensure!(
@@ -181,6 +294,8 @@ async fn stream(
                 wall: SystemTime::now(),
                 active,
             });
+            s.stage = stage;
+            s.rpc = enabled.then(|| rpc.clone());
             s.error = None;
             s.updates += 1;
         });

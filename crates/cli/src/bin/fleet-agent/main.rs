@@ -1,8 +1,13 @@
 //! Worker-side Fleet agent. Only monitoring goes through the socket.
 //! Job helpers run as independent processes with their own lifetime.
 mod monitor;
+mod reads;
+mod relay;
 mod runtime;
 mod service;
+// Share the schema and templates directly. Linking the CLI also loads CoreFoundation on macOS.
+#[path = "../../stage.rs"]
+mod stage;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::process::ExitCode;
@@ -25,6 +30,7 @@ async fn main() -> Result<ExitCode> {
             let files = runtime::artifacts(path.as_ref())?;
             println!("{}", serde_json::to_string(&files)?);
         }
+        ["stage", "1"] => return receive_stage().await,
         ["stream", version] => {
             ensure!(*version == PROTOCOL, "Unsupported Fleet protocol");
             service::Agent::new()?.relay().await?;
@@ -37,4 +43,36 @@ async fn main() -> Result<ExitCode> {
         _ => bail!("Usage: fleet-agent start | stop | restart | status | serve | --version"),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Only this dedicated SSH command can submit a job. Decode the complete input
+/// before reserving a slot. The admission script writes acknowledgments to stderr.
+async fn receive_stage() -> Result<ExitCode> {
+    use std::{io::Read, process::Stdio, time::Duration};
+    use tokio::io::AsyncWriteExt;
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .lock()
+        .take(stage::MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= stage::MAX_BYTES, "Launch exceeds size limit");
+    let spec: stage::Stage = serde_json::from_slice(&bytes)?;
+    let script = spec.render()?;
+    let mut child = tokio::process::Command::new("/bin/sh")
+        .arg("-s")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().context("Missing stage input")?;
+    tokio::time::timeout(Duration::from_secs(18), async {
+        let written = input.write_all(script.as_bytes()).await;
+        drop(input);
+        let status = child.wait().await?;
+        // A busy worker may refuse admission before consuming the whole wrapper.
+        if status.success() {
+            written?;
+        }
+        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+    })
+    .await?
 }

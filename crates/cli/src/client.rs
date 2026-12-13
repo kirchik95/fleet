@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{HostConfig, hosts_config::validate_ssh_target, monitor::Monitor};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
@@ -19,25 +19,8 @@ pub fn value<'a>(a: &'a ArgMatches, k: &str) -> &'a str {
 pub fn number(a: &ArgMatches, k: &str, default: u64) -> u64 {
     a.get_one::<u64>(k).copied().unwrap_or(default)
 }
-pub fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-pub fn nonce(bytes: usize) -> Result<String> {
-    let mut random = vec![0u8; bytes];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    Ok(random.into_iter().map(|b| format!("{b:02x}")).collect())
-}
-pub fn validate_id(id: &str) -> Result<()> {
-    ensure!(
-        id.len() <= 128
-            && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)),
-        "Invalid job_id: {id:?}"
-    );
-    Ok(())
-}
+pub use crate::stage::{nonce, quote};
+pub use fleet_core::monitor::daemon::protocol::validate_id;
 pub fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
@@ -63,6 +46,16 @@ pub struct Client<'a> {
 impl Client<'_> {
     pub fn path(&self, key: &str) -> Option<&Path> {
         self.a.get_one::<PathBuf>(key).map(PathBuf::as_path)
+    }
+    pub fn endpoint(&self) -> Option<fleet_core::monitor::daemon::Endpoint> {
+        if self.monitor.is_demo() {
+            return None;
+        }
+        Some(fleet_core::monitor::daemon::Endpoint::new(
+            self.path("state-dir")?,
+            self.monitor.path(),
+            self.path("ssh")?,
+        ))
     }
     pub fn rsync(&self) -> &Path {
         self.path("rsync-bin").unwrap_or(Path::new("rsync"))

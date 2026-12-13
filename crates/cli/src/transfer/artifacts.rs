@@ -2,6 +2,7 @@
 use super::{hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
+use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
 use fleet_core::{HostConfig, hosts_config::validate_host_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -89,9 +90,17 @@ pub async fn pull(
         !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
-    let script = crate::agent::artifacts()
-        + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
-    let manifest: Value = serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?;
+    let manifest: Value = if let Some(endpoint) = c.endpoint()
+        && let Some(ReadReply::Manifest { job }) = endpoint
+            .read(h, ReadQuery::Manifest { id: id.into() })
+            .await
+    {
+        job
+    } else {
+        let script = crate::stage::artifacts()
+            + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
+        serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?
+    };
     ensure!(
         manifest["artifact_error"] != true,
         "Worker failed to hash artifacts"

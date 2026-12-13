@@ -105,25 +105,3 @@ exec "$bin" {}"#,
     )?;
     Ok(0)
 }
-
-/// A stopped monitor still provides local job helpers. There is no job RPC on its socket.
-fn helper(name: &str, fallback: &str) -> String {
-    format!(
-        r#"fl_{name}() {{
-  if [ -x "$HOME/.local/share/fleet/agent/fleet-agent" ]; then
-    "$HOME/.local/share/fleet/agent/fleet-agent" {name} "$@"
-  else
-    /bin/bash -c {} fleet-{name} "$@"
-  fi
-}}
-"#,
-        quote(fallback)
-    )
-}
-
-pub fn supervise() -> String {
-    helper("supervise", include_str!("worker/supervise.sh"))
-}
-pub fn artifacts() -> String {
-    helper("artifacts", include_str!("worker/artifacts.sh"))
-}

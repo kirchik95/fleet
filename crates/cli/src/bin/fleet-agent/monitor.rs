@@ -78,14 +78,24 @@ pub async fn run(state: PathBuf, frames: watch::Sender<Frame>, refresh: Arc<Noti
     let mut tick = interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        let force = tokio::select! {
-            _ = tick.tick() => false,
-            _ = refresh.notified() => true,
+        let force = if frames.receiver_count() == 0 {
+            // No timer or filesystem polling while this agent has no subscribers.
+            previous = None;
+            // Do not retain a large frame while idle or notify a racing new subscriber.
+            frames.send_if_modified(|item| {
+                *item = None;
+                false
+            });
+            refresh.notified().await;
+            true
+        } else {
+            tokio::select! {
+                _ = tick.tick() => false,
+                _ = refresh.notified() => true,
+                _ = frames.closed() => continue,
+            }
         };
         if frames.receiver_count() == 0 {
-            if previous.take().is_some() {
-                frames.send_replace(None);
-            }
             continue;
         }
         let current = paths.each_ref().map(|p| stamp(p));

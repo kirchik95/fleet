@@ -1,0 +1,258 @@
+//! Worker reads are scoped to Fleet records. A slow or exceptional case can use direct SSH.
+use anyhow::{Context, Result, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use fleet_core::monitor::{
+    daemon::protocol::{ReadQuery, ReadReply, WatchRequest, validate_id},
+    timestamp,
+};
+use serde_json::Value;
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const RECORD_LIMIT: u64 = 1024 * 1024;
+const LOG_LIMIT: u64 = 256 * 1024;
+
+fn open(path: &Path) -> Result<Option<File>> {
+    ensure!(
+        !path.parent().unwrap().is_symlink(),
+        "Linked state directory"
+    );
+    match File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+    {
+        Ok(file) => {
+            ensure!(file.metadata()?.is_file(), "Expected a regular file");
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn record(path: &Path, id: &str, budget: &mut u64) -> Result<Option<Value>> {
+    let Some(file) = open(path)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(*budget + 1).read_to_end(&mut bytes)?;
+    *budget = budget
+        .checked_sub(bytes.len() as u64)
+        .context("Record limit")?;
+    let value: Value = serde_json::from_slice(&bytes)?;
+    ensure!(value["id"] == id, "Mismatched job ID");
+    Ok(Some(value))
+}
+
+fn alive(job: &Value) -> bool {
+    let Some(pid) = job["pid"]
+        .as_i64()
+        .and_then(|n| i32::try_from(n).ok())
+        .filter(|n| *n > 0)
+    else {
+        return false;
+    };
+    // SAFETY: Signal 0 checks the positive PID without sending a signal.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+fn range(file: &File, offset: u64, size: u64) -> Result<Vec<u8>> {
+    let mut bytes = vec![0; usize::try_from(size)?];
+    file.read_exact_at(&mut bytes, offset)?;
+    Ok(bytes)
+}
+
+/// Search backwards, treating a final newline as part of the last line. The offset
+/// and contents always refer to the same file length, even during concurrent writes.
+fn tail(file: &File, lines: u64, limit: u64) -> Result<(Vec<u8>, u64)> {
+    let end = file.metadata()?.len();
+    if lines == 0 || end == 0 {
+        return Ok((Vec::new(), end));
+    }
+    let mut cursor = end;
+    let mut count = 0;
+    let first = end.saturating_sub(limit + 1);
+    while cursor > first {
+        let start = cursor.saturating_sub(8192).max(first);
+        let chunk = range(file, start, cursor - start)?;
+        for (index, b) in chunk.iter().enumerate().rev() {
+            if *b == b'\n' && start + index as u64 + 1 != end {
+                count += 1;
+                if count == lines {
+                    let offset = start + index as u64 + 1;
+                    if cursor == end {
+                        return Ok((chunk[index + 1..].to_vec(), end));
+                    }
+                    return Ok((range(file, offset, end - offset)?, end));
+                }
+            }
+        }
+        cursor = start;
+    }
+    ensure!(end <= limit, "Requested tail exceeds frame budget");
+    Ok((range(file, 0, end)?, end))
+}
+
+fn jobs(state: &Path, lines: usize) -> Result<ReadReply> {
+    let mut active = Vec::new();
+    let mut history = Vec::new();
+    let mut budget = RECORD_LIMIT;
+    let dir = state.join("jobs");
+    if dir.try_exists()? {
+        ensure!(!dir.is_symlink(), "Linked job directory");
+        let mut paths = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|s| s == "json") {
+                ensure!(paths.len() < 1024, "Too many job files");
+                paths.push(path);
+            }
+        }
+        paths.sort_unstable();
+        for path in paths {
+            let id = path
+                .file_stem()
+                .and_then(|n| n.to_str())
+                .context("Job name")?;
+            validate_id(id)?;
+            if let Some(job) = record(&path, id, &mut budget)?
+                && alive(&job)
+            {
+                active.push(job);
+            }
+        }
+    }
+    if lines != 0
+        && let Some(file) = open(&state.join("history.jsonl"))?
+    {
+        let (bytes, _) = tail(&file, lines as u64, budget)?;
+        history.extend(
+            bytes
+                .split(|b| *b == b'\n')
+                .filter_map(|s| serde_json::from_slice::<Value>(s).ok()),
+        );
+    }
+    Ok(ReadReply::Jobs {
+        active,
+        history,
+        now: timestamp(),
+    })
+}
+
+fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
+    let id = &q.id;
+    let result = state.join(format!("results/{id}.json"));
+    let active = state.join(format!("jobs/{id}.json"));
+    let log = state.join(format!("logs/{id}.log"));
+    let deadline = Instant::now() + Duration::from_millis(q.wait_ms);
+    let mut delay = Duration::from_millis(12);
+    loop {
+        let mut budget = RECORD_LIMIT;
+        let running = record(&active, id, &mut budget)?;
+        let job = if running.is_none() {
+            record(&result, id, &mut budget)?
+        } else {
+            None
+        };
+        let expired = Instant::now() >= deadline;
+        if job.is_none() && !running.as_ref().is_some_and(alive) {
+            // Let the compatibility watcher handle history, lost workers and stalled launches.
+            let starting = state.join(format!("jobs/{id}.starting"));
+            if expired || (!starting.is_file() && !result.is_file()) {
+                return Ok(ReadReply::Unavailable);
+            }
+        } else {
+            let mut offset = q.offset;
+            let mut data = Vec::new();
+            let mut done = job.is_some();
+            if q.stream {
+                if let Some(file) = open(&log)? {
+                    if q.start_tail > 0 {
+                        (data, offset) = tail(&file, q.start_tail, LOG_LIMIT)?;
+                    } else {
+                        let size = file.metadata()?.len();
+                        let count = size.saturating_sub(offset).min(LOG_LIMIT);
+                        data = range(&file, offset, count)?;
+                        offset += count;
+                        // Drain all bytes before publishing the final result.
+                        done &= offset >= size;
+                    }
+                }
+            } else if (done || (expired && q.final_window))
+                && q.tail > 0
+                && let Some(file) = open(&log)?
+            {
+                data = tail(&file, q.tail, LOG_LIMIT)?.0;
+            }
+            if done || expired || !data.is_empty() {
+                let elapsed_s = running
+                    .and_then(|j| j["started_at"].as_i64())
+                    .map(|t| timestamp().saturating_sub(t).max(0));
+                return Ok(ReadReply::Progress {
+                    job: if done { job } else { None },
+                    base64: STANDARD.encode(data),
+                    offset,
+                    elapsed_s,
+                });
+            }
+        }
+        std::thread::sleep(delay.min(deadline.saturating_duration_since(Instant::now())));
+        delay = (delay + Duration::from_millis(8)).min(Duration::from_millis(100));
+    }
+}
+
+pub fn answer(state: &Path, query: ReadQuery) -> Result<ReadReply> {
+    match query {
+        ReadQuery::Jobs { history } => jobs(state, history),
+        ReadQuery::Exists { id } => {
+            for name in [
+                format!("jobs/{id}.json"),
+                format!("results/{id}.json"),
+                format!("logs/{id}.log"),
+                format!("jobs/{id}.starting"),
+            ] {
+                if open(&state.join(name))?.is_some() {
+                    return Ok(ReadReply::Exists { found: true });
+                }
+            }
+            Ok(ReadReply::Exists { found: false })
+        }
+        ReadQuery::Manifest { id } => {
+            let mut budget = RECORD_LIMIT;
+            let job = record(&state.join(format!("results/{id}.json")), &id, &mut budget)?
+                .context("Missing manifest")?;
+            Ok(ReadReply::Manifest { job })
+        }
+        ReadQuery::Tail { id, lines } => {
+            let file = open(&state.join(format!("logs/{id}.log")))?.context("Missing log")?;
+            Ok(ReadReply::Tail {
+                base64: STANDARD.encode(tail(&file, lines, LOG_LIMIT)?.0),
+            })
+        }
+        ReadQuery::Watch(q) => watch(state, q),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn bounded_tail_preserves_binary_and_unterminated_lines() {
+        let mut f = tempfile::tempfile().unwrap();
+        f.write_all(b"old\n\0\xff\nlast").unwrap();
+        assert_eq!(tail(&f, 2, 7).unwrap().0, b"\0\xff\nlast");
+        assert!(tail(&f, 3, 7).is_err());
+        f.write_all(b"\n").unwrap();
+        assert_eq!(tail(&f, 1, 5).unwrap().0, b"last\n");
+        assert_eq!(tail(&f, 0, 0).unwrap().0, b"");
+        f.write_all(&vec![b'a'; 16384]).unwrap();
+        assert_eq!(tail(&f, 1, 16384).unwrap().0.len(), 16384);
+        assert!(tail(&f, 1, 16383).is_err());
+    }
+}

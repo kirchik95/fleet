@@ -44,17 +44,10 @@ impl Profile {
             }
             if let Some(env) = raw.get_mut("env").and_then(|v| v.as_object_mut()) {
                 for (key, v) in env {
-                    ensure!(
-                        key.as_bytes()
-                            .first()
-                            .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
-                            && key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'),
-                        "Invalid env key"
-                    );
                     if !v.is_string() {
                         *v = v.to_string().into();
                     }
-                    ensure!(!v.as_str().unwrap().contains('\0'), "NUL in env");
+                    crate::stage::validate_env(key, v.as_str().unwrap())?;
                 }
             }
             return serde_json::from_value(raw)

@@ -27,8 +27,9 @@ isolated() {
   env -i HOME="$TEMP_HOME" CFFIXED_USER_HOME="$TEMP_HOME" PATH=/nonexistent \
     FLEET_SSH="$TEMP_HOME/fake-ssh" FLEET_CONFIG="${CATALOG:-}" "$@"
 }
+# With pipefail, consume all CLI output. An early grep exit can send SIGPIPE to the producer.
 for cli in "$ROOT/fleet" "$APP/Resources/cli/fleet"; do
-  isolated "$cli" status --json --compact --no-rex | grep -q '"reachable":true'
+  isolated "$cli" status --json --compact --no-rex | grep '"reachable":true' >/dev/null
 done
 isolated "$MAC" --check-live
 # Neither the obsolete pilot profile nor the simulator may mask a broken catalog.
@@ -40,5 +41,5 @@ if isolated "$MAC" --check-live >/dev/null 2>&1 || isolated "$ROOT/fleet" hosts 
   exit 1
 fi
 CATALOG="$PREVIOUS" isolated "$MAC" --check-live
-CATALOG="$PREVIOUS" isolated "$ROOT/fleet" hosts --json | grep -q 'fleet-check'
+CATALOG="$PREVIOUS" isolated "$ROOT/fleet" hosts --json | grep 'fleet-check' >/dev/null
 echo "Shared catalog, explicit override, embedded CLI and SSH probe passed"

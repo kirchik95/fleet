@@ -52,11 +52,11 @@ if [ -d "$JDIR" ]; then
   done
   for f in "$JDIR"/*.json; do
     [ -f "$f" ] || continue
-    JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+    # A worker may release the slot at any point. Keep the PID and job body from one read.
+    JOB_JSON="$(tr -d '\n' 2>/dev/null < "$f")" || continue
+    JPID="$(printf '%s\n' "$JOB_JSON" | sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
     if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
-      printf 'JOB='
-      tr -d '\n' < "$f"
-      printf '\n'
+      printf 'JOB=%s\n' "$JOB_JSON"
     fi
   done
 fi

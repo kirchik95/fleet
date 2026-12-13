@@ -5,6 +5,7 @@ use crate::{
     client::*,
     jobs,
     project::{Profile, Project, source},
+    stage::{self, Stage, slug},
     transfer::{self, CopyPlan},
     watch,
 };
@@ -24,15 +25,6 @@ use tokio::{
     time::sleep,
 };
 
-fn slug(s: &str, limit: usize) -> String {
-    let cleaned = Regex::new("[^a-zA-Z0-9_-]+").unwrap().replace_all(s, "-");
-    let slug = cleaned.trim_matches('-');
-    if slug.is_empty() {
-        "job".into()
-    } else {
-        slug.chars().take(limit).collect()
-    }
-}
 pub fn label(a: &ArgMatches, cmd: &str) -> String {
     let named = value(a, "label").trim();
     if !named.is_empty() {
@@ -224,30 +216,8 @@ impl Plan {
         }
         Ok(0)
     }
-    fn environment(&self) -> String {
-        let mut lines = Vec::new();
-        if self.profile.cache {
-            let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
-            for (key, dir) in [
-                ("BUNDLE_PATH", "bundle"),
-                ("npm_config_cache", "npm"),
-                ("YARN_CACHE_FOLDER", "yarn"),
-                ("UV_CACHE_DIR", "uv"),
-                ("PIP_CACHE_DIR", "pip"),
-                ("CARGO_TARGET_DIR", &format!("cargo-target/{project}")),
-            ] {
-                lines.push(format!("mkdir -p \"$HOME/fleet-cache/{dir}\"\nexport {key}=\"${{{key}:-$HOME/fleet-cache/{dir}}}\""));
-            }
-        }
-        for (k, v) in &self.profile.env {
-            lines.push(format!("export {k}={}", quote(v)));
-        }
-        lines.join("\n")
-    }
-    fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Result<String> {
+    fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Stage {
         let a = c.a;
-        let id = meta["id"].as_str().unwrap();
-        validate_id(id)?;
         let cmd = if self.profile.setup.is_empty() {
             self.command.clone()
         } else {
@@ -256,79 +226,36 @@ impl Plan {
                 self.profile.setup, self.command
             )
         };
-        let exclusive = u8::from(self.req.exclusive).to_string();
-        let force = u8::from(a.get_flag("force")).to_string();
-        let remove = copy["isolated"] == true && !a.get_flag("keep");
-        let wrapper = expand(
-            include_str!("worker/runner.sh"),
-            &[
-                ("q_job_id", quote(id)),
-                ("excl_flag", exclusive.clone()),
-                ("force_flag", force.clone()),
-                ("q_work", quote(copy["remote"].as_str().unwrap_or_default())),
-                ("rm_flag", u8::from(remove).to_string()),
-                ("limit_s", self.profile.timeout.to_string()),
-                ("q_meta", quote(&meta.to_string())),
-                ("q_cwd", quote(meta["cwd"].as_str().unwrap_or(""))),
-                ("env_block", self.environment()),
-                ("q_cmd", quote(&cmd)),
-                (
-                    "helpers",
-                    crate::agent::supervise() + &crate::agent::artifacts(),
-                ),
-            ],
-        )?;
-        let mut reserve = meta.clone();
-        reserve["pending"] = true.into();
-        let runner = format!("\"$LDIR/{id}.run.sh\"");
-        let mut stage = expand(
-            include_str!("worker/stage.sh"),
-            &[
-                ("force_flag", force),
-                ("excl_flag", exclusive),
-                ("max_jobs", h.max_jobs.max(1).to_string()),
-                ("q_job_id", quote(id)),
-                ("q_reserve_meta", quote(&reserve.to_string())),
-                ("remote_out", format!("\"$STATE/out/{id}\"")),
-                ("remote_starting", format!("\"$JDIR/{id}.starting\"")),
-                ("remote_runner", runner.clone()),
-                ("eof_tok", format!("__FLEET_EOF_{}__", nonce(16)?)),
-                ("wrapper", wrapper),
-            ],
-        )?;
-        if !rex::requested(c, h) {
-            stage.push_str(&detach(id));
+        Stage {
+            meta: meta.clone(),
+            command: cmd,
+            force: a.get_flag("force"),
+            max_jobs: h.max_jobs,
+            detach: !rex::requested(c, h),
+            work: copy["remote"].as_str().unwrap_or_default().into(),
+            remove: copy["isolated"] == true && !a.get_flag("keep"),
+            cache: self.profile.cache,
+            timeout: self.profile.timeout,
+            env: self.profile.env.clone(),
         }
-        Ok(stage)
     }
 }
 
-// A regular background shell inherits ignored SIGINT and SIGQUIT. Bash job control
-// keeps the default handlers for workers running without a native supervisor.
-fn detach(id: &str) -> String {
-    let script = r#"set -m; ( trap "" HUP; exec /bin/sh "$1" ) </dev/null >/dev/null 2>&1 &"#;
-    format!(
-        "/bin/bash -c {} fleet-detach \"$HOME/.local/state/fleet/logs/{id}.run.sh\"\n",
-        quote(script)
-    )
-}
-
-// Single pass. A placeholder-like value inside a user command is literal.
-fn expand(template: &str, values: &[(&str, String)]) -> Result<String> {
-    let mut s = String::new();
-    for (i, piece) in template.split("@@").enumerate() {
-        if i % 2 == 0 {
-            s.push_str(piece)
-        } else {
-            let (_, value) = values
-                .iter()
-                .find(|(k, _)| *k == piece)
-                .with_context(|| format!("Missing field {piece}"))?;
-            s.push_str(value);
+async fn submit(c: &Client<'_>, h: &HostConfig, stage: Stage) -> Result<std::process::Output> {
+    // Select the wire format before sending anything. Never retry a submission on transport failure.
+    if let Some(endpoint) = c.endpoint()
+        && endpoint.supports_stage(h).await
+    {
+        let envelope = serde_json::to_vec(&stage)?;
+        if envelope.len() <= stage::MAX_BYTES {
+            let command = r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stage 1"#;
+            return capture(c.ssh(h, command)?, Some(&envelope), 20).await;
         }
     }
-    Ok(s)
+    let script = stage.render()?;
+    capture(c.ssh(h, "exec sh -s")?, Some(script.as_bytes()), 20).await
 }
+
 async fn choose(
     c: &Client<'_>,
     req: &Requirements,
@@ -373,7 +300,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         quote(value(c.a, "cwd")),
         quote(&command(c.a)?),
         number(c.a, "timeout", 60),
-        crate::agent::supervise() + include_str!("worker/exec.sh")
+        stage::supervise() + include_str!("worker/exec.sh")
     );
     let mut ssh = c.ssh(&h, &script)?;
     if c.a.get_flag("stdin") {
@@ -443,9 +370,8 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
             nonce(4)?
         );
         meta["id"] = json!(id);
-        let script = plan.stage(&meta, &h, copy, c)?;
         // The script may include profile values. Never expose them in local process arguments.
-        let result = capture(c.ssh(&h, "exec sh -s")?, Some(script.as_bytes()), 20)
+        let result = submit(c, &h, plan.stage(&meta, &h, copy, c))
             .await
             .with_context(|| {
                 format!("Uncertain launch on {}. Check {id} before retrying", h.name)

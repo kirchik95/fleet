@@ -175,6 +175,38 @@ async fn respond(
                 .and_then(Feed::snapshot);
             send(&mut socket, &raw).await
         }
+        Request::StageSupported { name, ssh } => {
+            let supported = registry
+                .lock()
+                .unwrap()
+                .workers
+                .get(&name)
+                .is_some_and(|feed| feed.ssh == ssh && feed.supports_stage());
+            send(&mut socket, &supported).await
+        }
+        Request::Read { name, ssh, query } => {
+            query.validate()?;
+            // Release the registry before waiting on a worker. Other hosts stay independent.
+            let reply = registry
+                .lock()
+                .unwrap()
+                .workers
+                .get(&name)
+                .filter(|feed| feed.ssh == ssh)
+                .and_then(|feed| feed.request(query));
+            let result = match reply {
+                Some(rx) => timeout(Duration::from_secs(2), rx)
+                    .await
+                    .ok()
+                    .and_then(Result::ok),
+                None => None,
+            };
+            send(
+                &mut socket,
+                &result.unwrap_or(super::protocol::ReadReply::Unavailable),
+            )
+            .await
+        }
         Request::Status => {
             let status = registry.lock().unwrap().status();
             send(&mut socket, &status).await

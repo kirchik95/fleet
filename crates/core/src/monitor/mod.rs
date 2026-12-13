@@ -229,6 +229,15 @@ impl Monitor {
     }
 
     pub async fn start(&self, query: Query) -> Result<Poll> {
+        self.poll(query, false).await
+    }
+
+    /// Fetch current jobs without a full host survey. Never use these rows to schedule work.
+    pub async fn jobs(&self, query: Query) -> Result<Vec<Reading>> {
+        self.poll(query, true).await?.ordered().await
+    }
+
+    async fn poll(&self, query: Query, jobs_only: bool) -> Result<Poll> {
         let monitor = self.clone();
         let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
             let workers = monitor.hosts()?;
@@ -248,7 +257,7 @@ impl Monitor {
             let source = Arc::clone(&source);
             let query = Arc::clone(&query);
             tasks.spawn(async move {
-                let row = probe(&worker, &source, &query).await;
+                let row = probe(&worker, &source, &query, jobs_only).await;
                 (index, row)
             });
         }
@@ -290,7 +299,7 @@ enum Source {
     Remote(transport::Ssh),
 }
 
-async fn probe(worker: &Machine, source: &Source, query: &Query) -> Reading {
+async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool) -> Reading {
     let mut h = worker.initial();
     if query
         .deferred
@@ -309,7 +318,11 @@ async fn probe(worker: &Machine, source: &Source, query: &Query) -> Reading {
         }
         Source::Remote(ssh) => {
             if let Some(endpoint) = &ssh.daemon
-                && let Some(mut row) = endpoint.cached(worker, query).await
+                && let Some(mut row) = (if jobs_only {
+                    endpoint.jobs(worker, query.history).await
+                } else {
+                    endpoint.cached(worker, query).await
+                })
             {
                 row.host.probe_ms = start.elapsed().as_millis() as u64;
                 if query.include_rex

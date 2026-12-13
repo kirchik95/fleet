@@ -1,5 +1,6 @@
 //! Optional local cache. Nothing here starts a worker job or accepts a command to run.
 mod feed;
+pub mod protocol;
 mod server;
 
 use super::{Machine, Query, Reading, parse};
@@ -16,7 +17,7 @@ use tokio::net::UnixStream;
 use tokio::time::timeout;
 
 const HISTORY: usize = 12;
-const MAX_FRAME: u64 = 2 * 1024 * 1024;
+use protocol::{MAX_FRAME, ReadQuery, ReadReply};
 const LOCAL_WAIT: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Debug)]
@@ -28,10 +29,24 @@ pub struct Endpoint {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    Snapshot { name: String, ssh: String },
+    Snapshot {
+        name: String,
+        ssh: String,
+    },
+    StageSupported {
+        name: String,
+        ssh: String,
+    },
+    Read {
+        name: String,
+        ssh: String,
+        query: ReadQuery,
+    },
     Status,
     Subscribe,
-    Stop { pid: u32 },
+    Stop {
+        pid: u32,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -43,6 +58,14 @@ pub struct WorkerStatus {
     pub age_ms: Option<u64>,
     pub updates: u64,
     pub retries: u64,
+    #[serde(default)]
+    pub rpc: bool,
+    #[serde(default)]
+    pub rpc_requests: u64,
+    #[serde(default)]
+    pub rx_bytes: u64,
+    #[serde(default)]
+    pub tx_bytes: u64,
     pub error: Option<String>,
 }
 
@@ -129,6 +152,57 @@ impl Endpoint {
         })
         .await
         .context("Fleet daemon did not respond")?
+    }
+
+    /// Capability only. Job submissions must travel over a separate SSH invocation.
+    pub async fn supports_stage(&self, host: &crate::HostConfig) -> bool {
+        self.ask(Request::StageSupported {
+            name: host.name.clone(),
+            ssh: host.ssh.clone(),
+        })
+        .await
+        .unwrap_or(false)
+    }
+
+    /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
+    pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
+        query.validate().ok()?;
+        let request = Request::Read {
+            name: host.name.clone(),
+            ssh: host.ssh.clone(),
+            query,
+        };
+        let mut socket = timeout(LOCAL_WAIT, self.connect(&request))
+            .await
+            .ok()?
+            .ok()?;
+        let line = timeout(
+            Duration::from_millis(2500),
+            read_line(&mut socket, MAX_FRAME),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        match serde_json::from_slice(&line).ok()? {
+            ReadReply::Unavailable => None,
+            reply => Some(reply),
+        }
+    }
+
+    pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Option<Reading> {
+        let ReadReply::Jobs {
+            active,
+            history,
+            now,
+        } = self
+            .read(&worker.config, ReadQuery::Jobs { history })
+            .await?
+        else {
+            return None;
+        };
+        let mut host = worker.initial();
+        host.transport = "agent".into();
+        parse::job_rows(host, active, history, now).ok()
     }
 
     pub async fn status(&self) -> Result<Option<Status>> {

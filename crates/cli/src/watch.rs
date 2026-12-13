@@ -1,7 +1,11 @@
 //! Worker protocol. stdout is log data. Only stderr can contain control frames.
 use crate::{client::*, jobs};
 use anyhow::{Result, bail, ensure};
-use fleet_core::HostConfig;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use fleet_core::{
+    HostConfig,
+    monitor::daemon::protocol::{MAX_WAIT_MS, ReadQuery, ReadReply, WatchRequest},
+};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::process::Stdio;
@@ -22,6 +26,19 @@ pub async fn logs(c: &Client<'_>, h: &HostConfig, id: &str, out: Writer<'_>) -> 
             ..Default::default()
         };
         watcher.observe(c, h, id, out).await?;
+    } else if let Some(endpoint) = c.endpoint()
+        && let Some(ReadReply::Tail { base64 }) = endpoint
+            .read(
+                h,
+                ReadQuery::Tail {
+                    id: id.into(),
+                    lines: n,
+                },
+            )
+            .await
+        && let Ok(data) = STANDARD.decode(base64)
+    {
+        emit(out, &data, regex.as_ref())?;
     } else {
         let script = format!(r#"tail -n {n} "$HOME/.local/state/fleet/logs/{id}.log""#);
         let output = c.remote(h, &script, 20).await?;
@@ -78,6 +95,85 @@ struct Watcher {
     verbose: bool,
 }
 impl Watcher {
+    /// Resume direct observation at the last delivered byte on disconnect. An RPC
+    /// timeout is never a reason to run the job again.
+    async fn observe_agent(
+        &mut self,
+        c: &Client<'_>,
+        h: &HostConfig,
+        id: &str,
+        out: Writer<'_>,
+        start: Instant,
+    ) -> Result<Option<Value>> {
+        let Some(endpoint) = c.endpoint() else {
+            return Ok(None);
+        };
+        loop {
+            let remaining = if self.limit == 0 {
+                Duration::MAX
+            } else {
+                Duration::from_secs(self.limit).saturating_sub(start.elapsed())
+            };
+            let window = remaining.min(Duration::from_millis(MAX_WAIT_MS));
+            let final_window = window == remaining;
+            let query = ReadQuery::Watch(WatchRequest {
+                id: id.into(),
+                stream: self.stream,
+                offset: self.offset,
+                start_tail: self.start_tail,
+                tail: self.tail,
+                wait_ms: window.as_millis() as u64,
+                final_window,
+            });
+            let Some(ReadReply::Progress {
+                job,
+                base64,
+                offset,
+                elapsed_s,
+            }) = endpoint.read(h, query).await
+            else {
+                return Ok(None);
+            };
+            let Ok(bytes) = STANDARD.decode(base64) else {
+                return Ok(None);
+            };
+            let mut tail = String::new();
+            if self.stream {
+                let Some(begin) = offset.checked_sub(bytes.len() as u64) else {
+                    return Ok(None);
+                };
+                if self.start_tail == 0 && begin != self.offset {
+                    return Ok(None);
+                }
+                // A grep match can straddle two frames. Resume the line reader at its start.
+                if self.filter.is_some()
+                    && !bytes.is_empty()
+                    && !bytes.ends_with(b"\n")
+                    && job.is_none()
+                {
+                    self.start_tail = 0;
+                    self.offset = begin;
+                    return Ok(None);
+                }
+                emit(out, &bytes, self.filter.as_ref())?;
+                self.offset = offset;
+                self.start_tail = 0;
+            } else {
+                tail = String::from_utf8_lossy(&bytes)
+                    .trim_end_matches('\n')
+                    .to_owned();
+            }
+            if let Some(job) = job {
+                return jobs::summary(&h.name, id, job, &tail, self.verbose).map(Some);
+            }
+            if final_window {
+                return Ok(Some(
+                    json!({"ok":true,"host":h.name,"job_id":id,"status":"timeout","tail":tail,"elapsed_s":elapsed_s}),
+                ));
+            }
+        }
+    }
+
     async fn observe(
         &mut self,
         c: &Client<'_>,
@@ -86,6 +182,9 @@ impl Watcher {
         out: Writer<'_>,
     ) -> Result<Value> {
         let start = Instant::now();
+        if let Some(result) = self.observe_agent(c, h, id, out, start).await? {
+            return Ok(result);
+        }
         let mut retries = 0;
         loop {
             let remaining = if self.limit == 0 {
