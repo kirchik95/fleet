@@ -2,7 +2,7 @@
 
 [Back to Fleet](../README.md) · [Русский](fleet-settings.ru.md) · [Monitoring](monitoring.md)
 
-These features are in the development build on this branch. Fleet 0.7.0 predates them.
+These settings require Fleet 0.8.0 or later. To upgrade from 0.7.0 or earlier, install the [0.8.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.8.0) first. Use the updater for subsequent releases.
 Press Command-Comma in Fleet Next Live to open Settings. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
