@@ -16,7 +16,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Add a worker and install the agent
 
-Fleet Next Live 0.10.2 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
+Fleet Next Live 0.11.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
 1. Open **Settings → Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.

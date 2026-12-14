@@ -2,7 +2,7 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.10.2](https://github.com/kirchik95/fleet/releases/tag/v0.10.2) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.11.0](https://github.com/kirchik95/fleet/releases/tag/v0.11.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
 **New in 0.11.0** · [Job and agent analytics](docs/fleet-settings.md#job-analytics-in-0110) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
@@ -24,9 +24,9 @@ The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agen
 
 ## Quick start
 
-**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.10.2/fleet-0.10.2-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.10.2/fleet-0.10.2-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.10.2/SHA256SUMS)
+**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.11.0/fleet-0.11.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.11.0/fleet-0.11.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.11.0/SHA256SUMS)
 
-On Fleet 0.8.0 through 0.10.1, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+On Fleet 0.8.0 through 0.10.2, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
 1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live.
 
