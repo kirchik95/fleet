@@ -2814,3 +2814,171 @@ exec {real_rsync} "$@"
         "gc must reclaim stale bases: {remaining_bases:?}"
     );
 }
+
+struct SyncRepo {
+    pool: Pool,
+    repo: PathBuf,
+    rsync: PathBuf,
+}
+
+impl SyncRepo {
+    fn new() -> Self {
+        let pool = Pool::new();
+        let repo = pool.root().join("repo");
+        let rsync = pool.root().join("rsync");
+        executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+        let fixture = Self { pool, repo, rsync };
+        fs::create_dir(&fixture.repo).unwrap();
+        fixture.git(&["init", "-q"]);
+        // Stay eligible for a mirror even with just one selected directory.
+        for i in 0..256 {
+            fs::write(fixture.repo.join(format!("root{i}")), "root").unwrap();
+        }
+        for dir in ["one", "two"] {
+            fs::create_dir(fixture.repo.join(dir)).unwrap();
+            fs::write(fixture.repo.join(dir).join("active"), dir).unwrap();
+        }
+        fixture.git(&["add", "."]);
+        fixture.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "initial",
+        ]);
+        fixture
+    }
+
+    fn git(&self, args: &[&str]) -> Vec<u8> {
+        let out = self
+            .pool
+            .cmd("git")
+            .current_dir(&self.repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    }
+
+    fn sync(&self, expected: &[&str]) -> bool {
+        assert!(self.git(&["status", "--porcelain"]).is_empty());
+        let out = self
+            .pool
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &self.rsync)
+            .args([
+                "--json",
+                "sync",
+                self.repo.to_str().unwrap(),
+                "w1:~/fleet-work/repo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let remote = Path::new(result["remote"].as_str().unwrap());
+        for dir in ["one", "two"] {
+            let path = Path::new(dir).join("active");
+            assert_eq!(self.repo.join(&path).is_file(), expected.contains(&dir));
+            assert_eq!(
+                fs::read(remote.join(&path)).ok(),
+                fs::read(self.repo.join(&path)).ok(),
+                "{dir}: {result}"
+            );
+        }
+        assert!(remote.join("root255").is_file());
+        result["base_hit"] == true
+    }
+}
+
+#[test]
+fn isolated_sync_matches_sparse_and_full_checkouts_at_the_same_commit() {
+    let r = SyncRepo::new();
+    r.git(&["sparse-checkout", "init", "--cone"]);
+    r.git(&["sparse-checkout", "set", "one"]);
+    r.sync(&["one"]);
+    r.git(&["sparse-checkout", "set", "two"]);
+    r.sync(&["two"]);
+    r.git(&["sparse-checkout", "disable"]);
+    r.sync(&["one", "two"]);
+    assert!(
+        r.sync(&["one", "two"]),
+        "full checkout should reuse the base"
+    );
+    r.git(&["sparse-checkout", "init", "--cone"]);
+    r.git(&["sparse-checkout", "set", "one"]);
+    r.sync(&["one"]);
+    r.git(&["sparse-checkout", "disable"]);
+    assert!(
+        r.sync(&["one", "two"]),
+        "sparse sync must preserve the full base"
+    );
+}
+
+#[test]
+fn isolated_sync_does_not_cache_edits_made_during_transfer() {
+    let r = SyncRepo::new();
+    executable(
+        &r.rsync,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" != "--version" ] && [ ! -e "$HOME/edited" ]; then
+    echo temporary > "$HOME/repo/one/active"
+    touch "$HOME/edited"
+fi
+exec rsync "$@"
+"#,
+    );
+    let all = &["one", "two"];
+    assert!(!r.sync(all));
+    assert_eq!(
+        fs::read_to_string(r.repo.join("one/active")).unwrap(),
+        "temporary\n"
+    );
+    r.git(&["restore", "one/active"]);
+    assert!(!r.sync(all), "a racing edit must prevent seeding");
+    assert!(r.sync(all), "stable sync should still seed the cache");
+}
+
+#[test]
+fn isolated_sync_copies_assume_unchanged_files_from_disk() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    assert!(!r.sync(all));
+    r.git(&["update-index", "--assume-unchanged", "one/active"]);
+    fs::write(r.repo.join("one/active"), "local edit").unwrap();
+    assert!(!r.sync(all));
+}
+
+#[test]
+fn base_apply_rejects_a_generation_removed_after_the_initial_check() {
+    let p = Pool::new();
+    let source = p.state().join("sync/bases/base-a/g-1");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("tracked"), "important").unwrap();
+    fs::write(p.state().join("sync/bases/base-a.meta"), "DIR=g-1\n").unwrap();
+    let dest = p.worker().join("dest");
+    fs::create_dir(&dest).unwrap();
+    // Simulate GC after the directory check, before copying any file.
+    let script = format!(
+        "mkdir() {{ command mkdir \"$@\" && mv \"$SRC\" \"$HOME/expired\"; }}\n{}",
+        include_str!("../src/worker/base_apply.sh")
+    );
+    let out = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest)
+        .env("BKEY", "base-a")
+        .env("BGEN", "g-1")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(p.worker().join("expired/tracked").is_file(), "{out:?}");
+    assert!(!out.status.success(), "{out:?}");
+    assert!(dest.is_dir(), "full rsync needs the prepared directory");
+}

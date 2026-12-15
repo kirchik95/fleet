@@ -29,12 +29,10 @@ META="$BASES/$BKEY/.$BGEN.meta.$$"
 cleanup() { rm -rf -- "$TMP" "$META" 2>/dev/null || true; }
 trap cleanup EXIT
 mkdir "$TMP"
-if [ -n "$(ls -A "$RDIR" 2>/dev/null)" ]; then
-  case "$(uname -s)" in
-    Darwin) cp -cRPp "$RDIR/." "$TMP/" 2>/dev/null || cp -RPp "$RDIR/." "$TMP/" ;;
-    *) cp -a --reflink=auto "$RDIR/." "$TMP/" 2>/dev/null || cp -a "$RDIR/." "$TMP/" ;;
-  esac
-fi
+case "$(uname -s)" in
+  Darwin) cp -cRPp "$RDIR/." "$TMP/" 2>/dev/null || cp -RPp "$RDIR/." "$TMP/" ;;
+  *) cp -a --reflink=auto "$RDIR/." "$TMP/" 2>/dev/null || cp -a "$RDIR/." "$TMP/" ;;
+esac
 printf 'DIR=%s\nCOMMIT=%s\n' "$BGEN" "$BCOMMIT" > "$META"
 TAB="$(printf '\t')"
 while IFS= read -r line; do

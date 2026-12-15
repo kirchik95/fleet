@@ -232,7 +232,7 @@ struct GitSnapshot {
     dirty_tracked: Vec<String>,
     untracked: Vec<String>,
     commit: String,
-    common_dir: Option<PathBuf>,
+    base_scope: Option<PathBuf>,
 }
 
 fn valid_commit(s: &str) -> bool {
@@ -259,7 +259,8 @@ fn valid_shell_rel(s: &str) -> bool {
 
 fn base_key(scope: &Path, excludes: &[String]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"base-v1\0");
+    // A v1 generation may have been seeded from a partial checkout.
+    hasher.update(b"base-v2\0");
     hasher.update(scope.as_os_str().as_encoded_bytes());
     for ex in excludes {
         hasher.update(b"\0");
@@ -274,6 +275,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
             dir,
             &[
                 "ls-files",
+                "-v",
                 "-z",
                 "--cached",
                 "--others",
@@ -305,10 +307,15 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
     let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
     let mut files = vec![];
-    for s in std::str::from_utf8(&raw.stdout)?
+    let mut complete_index = true;
+    for entry in std::str::from_utf8(&raw.stdout)?
         .split('\0')
         .filter(|s| !s.is_empty())
     {
+        let (tag, s) = entry.split_once(' ').context("Missing git index tag")?;
+        // Git diff omits skip-worktree and assume-unchanged paths. Only ordinary
+        // tracked (H) and untracked (?) entries can safely seed or reuse a base.
+        complete_index &= matches!(tag, "H" | "?");
         let path = Path::new(s);
         if excluded(path, exclude) {
             continue;
@@ -366,7 +373,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
         dirty_tracked,
         untracked,
         commit,
-        common_dir,
+        base_scope: common_dir.filter(|_| complete_index),
     })
 }
 
@@ -661,7 +668,7 @@ impl CopyPlan {
         let mut paths = Vec::new();
         let mut dirty_tracked = Vec::new();
         let mut untracked = Vec::new();
-        let mut common_dir = None;
+        let mut base_scope = None;
         let (source, mode) = if !self.reference.is_empty() {
             let dir = tempfile::tempdir()?;
             commit = project::archive(&self.local, &self.reference, dir.path()).await?;
@@ -675,22 +682,26 @@ impl CopyPlan {
             dirty_tracked = snap.dirty_tracked;
             untracked = snap.untracked;
             commit = snap.commit;
-            common_dir = snap.common_dir;
+            base_scope = snap.base_scope;
             (self.local.clone(), "git")
         } else {
             (self.local.clone(), "rsync")
         };
         let index = (!dry && self.git && !self.isolated)
             .then(|| PathIndex::new(&self.local, &remote, &paths));
-        let bkey = (self.git
+        let bkey = if self.git
             && self.isolated
             && !dry
             && !self.include_env
             && self.reference.is_empty()
             && !commit.is_empty()
             && self.local.join(".git").exists()
-            && paths.len() >= BASE_MIN_FILES)
-            .then(|| base_key(common_dir.as_deref().unwrap_or(&self.local), &excludes));
+            && paths.len() >= BASE_MIN_FILES
+        {
+            base_scope.as_deref().map(|dir| base_key(dir, &excludes))
+        } else {
+            None
+        };
         let Prepared {
             absolute,
             exists,
@@ -773,6 +784,14 @@ impl CopyPlan {
                 .iter()
                 .chain(&untracked)
                 .all(|p| valid_shell_rel(p))
+            // A file that was clean at selection time may have changed during rsync.
+            // Recheck only when publishing a base, never on a regular cache hit.
+            && let Ok(after) = git_snapshot(&self.local, &patterns(&excludes)?).await
+            && after.base_scope == base_scope
+            && after.commit == commit
+            && after.files == paths
+            && after.dirty_tracked == dirty_tracked
+            && after.untracked == untracked
         {
             let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }

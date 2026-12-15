@@ -99,8 +99,9 @@ if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
       KB="$(du -sk "$bdir" 2>/dev/null | awk '{print $1}')"
       printf 'BASE\t%s\t%s\n' "${KB:-0}" "$bdir"
       if [ "$GC_APPLY" = "1" ]; then
+        # Invalidate readers before removing any files in the current generation.
+        [ ! -L "$bmeta" ] && rm -f -- "$bmeta" 2>/dev/null || continue
         rm -rf -- "$bdir" 2>/dev/null || true
-        [ ! -L "$bmeta" ] && rm -f -- "$bmeta" 2>/dev/null || true
       fi
     elif [ "$GC_APPLY" = "1" ] && [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
       cur="$(sed -n 's/^DIR=//p' "$bmeta" | head -n 1)"

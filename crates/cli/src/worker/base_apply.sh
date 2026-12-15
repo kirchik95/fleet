@@ -24,12 +24,14 @@ TMP="$RDIR.base.$$"
 cleanup() { rm -rf -- "$TMP" 2>/dev/null || true; }
 trap cleanup EXIT
 mkdir "$TMP"
-if [ -n "$(ls -A "$SRC" 2>/dev/null)" ]; then
-  case "$(uname -s)" in
-    Darwin) cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/" ;;
-    *) cp -a --reflink=auto "$SRC/." "$TMP/" 2>/dev/null || cp -a "$SRC/." "$TMP/" ;;
-  esac
-fi
+case "$(uname -s)" in
+  Darwin) cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/" ;;
+  *) cp -a --reflink=auto "$SRC/." "$TMP/" 2>/dev/null || cp -a "$SRC/." "$TMP/" ;;
+esac
+# Cleanup can retire this generation while cp is walking it.
+[ -d "$SRC" ] || exit 2
+IFS= read -r current < "$BASES/$BKEY.meta" || exit 2
+[ "$current" = "DIR=$BGEN" ] || exit 2
 while IFS= read -r rel; do
   [ -n "$rel" ] || continue
   case "$rel" in
