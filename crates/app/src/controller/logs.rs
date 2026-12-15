@@ -22,11 +22,16 @@ pub(crate) struct LogSession {
     pub(crate) text: String,
     pub(crate) loading: bool,
     window_open: bool,
+    dock_hidden: bool,
     generation: u64,
     reader: Reader,
 }
 
 impl LogSession {
+    fn dock_shown(&self) -> bool {
+        self.window_open && !self.dock_hidden
+    }
+
     fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         match std::mem::take(&mut self.reader) {
@@ -47,10 +52,30 @@ impl FleetController {
         self.log.window_open
     }
 
+    pub(crate) fn dock_shown(&self) -> bool {
+        self.log.dock_shown()
+    }
+
     pub(crate) fn set_main_window_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.log.window_open = open;
+        if open {
+            self.log.dock_hidden = false;
+        }
         self.refresh_selected_log(cx);
-        if open && self.dock_tab == DockTab::RexTabs {
+        if self.dock_shown() && self.dock_tab == DockTab::RexTabs {
+            self.refresh_status(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn set_dock_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        let hidden = !visible;
+        if self.log.dock_hidden == hidden {
+            return;
+        }
+        self.log.dock_hidden = hidden;
+        self.refresh_selected_log(cx);
+        if self.dock_shown() && self.dock_tab == DockTab::RexTabs {
             self.refresh_status(cx);
         }
         cx.notify();
@@ -66,7 +91,7 @@ impl FleetController {
 
     /// The reader belongs to the currently visible job. Abort even when no bytes arrive.
     pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
-        if !self.log.window_open || self.dock_tab != DockTab::LiveLog {
+        if !self.dock_shown() || self.dock_tab != DockTab::LiveLog {
             self.log.cancel();
             self.log.loading = false;
             return;
@@ -223,6 +248,7 @@ impl FleetController {
             self.show_protected_containers = false;
         }
         cx.emit(AppEvent::JobInspected);
+        self.log.dock_hidden = false;
         self.dock_tab = DockTab::LiveLog;
         self.log.cancel();
         self.log.key = Some((host, job_id));
@@ -309,5 +335,26 @@ mod tests {
         let mut short = "ok\n".to_string();
         trim_log_head(&mut short, 20);
         assert_eq!(short, "ok\n");
+    }
+
+    #[tokio::test]
+    async fn hiding_dock_pauses_stream_without_clearing_window_open_or_pin() {
+        let mut session = LogSession::default();
+        session.window_open = true;
+        session.dock_hidden = false;
+        session.pinned = true;
+        session.key = Some(("mac1".into(), "job-1".into()));
+        assert!(session.dock_shown());
+        let task = tokio::spawn(std::future::pending::<()>());
+        session.reader = Reader::Streaming(task.abort_handle());
+        session.dock_hidden = true;
+        assert!(session.window_open);
+        assert!(!session.dock_shown());
+        session.cancel();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert!(session.pinned);
+        assert_eq!(session.key, Some(("mac1".into(), "job-1".into())));
+        session.dock_hidden = false;
+        assert!(session.dock_shown());
     }
 }

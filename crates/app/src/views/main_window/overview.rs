@@ -217,7 +217,7 @@ impl MainWindowView {
             .child(routes)
             .child(
                 place(laptop, 216., 208.)
-                    .child(img(self.art.laptop.clone()).size(px(208. * scale)))
+                    .child(img(self.art.laptop()).size(px(208. * scale)))
                     .child(
                         div()
                             .text_size(px(15.))
@@ -232,11 +232,8 @@ impl MainWindowView {
                     ),
             )
             .child(
-                place(hub, 76., 48.).child(
-                    img(self.art.hub.clone())
-                        .w(px(76. * scale))
-                        .h(px(48. * scale)),
-                ),
+                place(hub, 76., 48.)
+                    .child(img(self.art.hub()).w(px(76. * scale)).h(px(48. * scale))),
             );
         for (i, (h, at)) in ctrl.hosts.iter().zip(layout.nodes).enumerate() {
             let active = selected.is_some_and(|s| s.name == h.name);
@@ -324,7 +321,7 @@ impl MainWindowView {
                 .when(!h.reachable, |el| el.opacity(0.6))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if active {
-                        this.dashboard = Dashboard::Machines;
+                        this.set_dashboard(Dashboard::Machines, cx);
                     }
                     this.controller
                         .update(cx, |c, cx| c.select_host(name.clone(), cx));
@@ -526,7 +523,7 @@ impl MainWindowView {
                         .text_color(theme.text_secondary)
                         .child(L10n::pick(lang, "Все задачи ↗", "All tasks ↗"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.dashboard = Dashboard::Machines;
+                            this.set_dashboard(Dashboard::Machines, cx);
                             this.controller
                                 .update(cx, |c, cx| c.set_dock_tab(DockTab::History, cx));
                             cx.notify();

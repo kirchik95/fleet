@@ -1,6 +1,8 @@
 use super::{ActiveModal, FleetController};
-use fleet_core::CleanAuditResponse;
-use fleet_core::{DiskWarningFinding, HostStatus, L10n, Language, StaleContainerFinding};
+use fleet_core::{
+    CleanAuditResponse, DiskWarningFinding, HostStatus, L10n, Language, MutagenIssue,
+    StaleContainerFinding,
+};
 use gpui_kit::Context;
 use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
@@ -14,6 +16,20 @@ pub(crate) struct CleanupState {
     pub(crate) deleting: bool,
     pub(super) mutagen_generation: u64,
     pub(crate) mutagen_inspect_text: Option<(String, String)>,
+}
+
+impl CleanupState {
+    fn apply_mutagen_issues(&mut self, ok: bool, issues: Option<Vec<MutagenIssue>>) -> bool {
+        let mut changed = self.audit.ok != ok;
+        self.audit.ok = ok;
+        if let Some(issues) = issues
+            && self.audit.mutagen_issues != issues
+        {
+            self.audit.mutagen_issues = issues;
+            changed = true;
+        }
+        changed
+    }
 }
 
 type Targets = BTreeMap<String, Vec<String>>;
@@ -91,12 +107,30 @@ impl FleetController {
 
     /// The main poll already carries all remote data shown by the cleanup dialog.
     pub fn refresh_clean_audit(&mut self, cx: &mut Context<Self>) {
+        self.refresh_mutagen(true, cx);
+    }
+
+    pub(super) fn refresh_mutagen_background(&mut self, cx: &mut Context<Self>) {
+        self.refresh_mutagen(false, cx);
+    }
+
+    fn refresh_mutagen(&mut self, explicit: bool, cx: &mut Context<Self>) {
         if self.cleanup.loading {
             return;
         }
         self.monitor.checking_mutagen();
+        let show_loading = explicit || self.active_modal == ActiveModal::Clean;
+        if !self.client.has_mutagen() {
+            let changed = self.cleanup.apply_mutagen_issues(true, Some(Vec::new()));
+            if changed && show_loading {
+                cx.notify();
+            }
+            return;
+        }
         self.cleanup.loading = true;
-        cx.notify();
+        if show_loading {
+            cx.notify();
+        }
 
         let client = self.client.clone();
         let rt = self.runtime.clone();
@@ -108,12 +142,18 @@ impl FleetController {
 
             let _ = this.update(cx, |ctrl, cx| {
                 ctrl.cleanup.loading = false;
-                ctrl.cleanup.audit.ok = result.is_ok();
                 match result {
-                    Ok(issues) => ctrl.cleanup.audit.mutagen_issues = issues,
-                    Err(err) => ctrl.set_toast(err.to_string(), true, cx),
+                    Ok(issues) => {
+                        let changed = ctrl.cleanup.apply_mutagen_issues(true, Some(issues));
+                        if changed || show_loading || ctrl.active_modal == ActiveModal::Clean {
+                            cx.notify();
+                        }
+                    }
+                    Err(err) => {
+                        ctrl.cleanup.apply_mutagen_issues(false, None);
+                        ctrl.set_toast(err.to_string(), true, cx);
+                    }
                 }
-                cx.notify();
             });
         })
         .detach();
@@ -338,5 +378,21 @@ mod tests {
         assert!(removal_targets(&hosts, &selected).is_none());
         hosts[0].containers[0].id.clear();
         assert!(stale_findings(&hosts).is_empty());
+    }
+
+    #[test]
+    fn apply_mutagen_issues_notifies_only_when_state_changes() {
+        let mut state = CleanupState::default();
+        assert!(state.apply_mutagen_issues(true, Some(Vec::new())));
+        assert!(!state.apply_mutagen_issues(true, Some(Vec::new())));
+        let issue = MutagenIssue {
+            name: "sync-a".into(),
+            conflicts: 1,
+            status: "Watching".into(),
+            connected: true,
+        };
+        assert!(state.apply_mutagen_issues(true, Some(vec![issue.clone()])));
+        assert!(!state.apply_mutagen_issues(true, Some(vec![issue])));
+        assert!(state.apply_mutagen_issues(true, Some(Vec::new())));
     }
 }

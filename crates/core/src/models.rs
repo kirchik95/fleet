@@ -545,7 +545,7 @@ pub struct DiskWarningFinding {
     pub disk_used_pct: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MutagenIssue {
     #[serde(default)]
     pub name: String,

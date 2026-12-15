@@ -114,8 +114,7 @@ impl MainWindowView {
             window,
             |this, _, event: &AppEvent, window, cx| match event {
                 AppEvent::JobInspected | AppEvent::OpenMainWindow => {
-                    this.dashboard = Dashboard::Machines;
-                    cx.notify();
+                    this.set_dashboard(Dashboard::Machines, cx);
                 }
                 AppEvent::ThemeChanged | AppEvent::LanguageChanged => {
                     let pref = this.controller.read(cx).theme_preference;
@@ -153,6 +152,16 @@ impl MainWindowView {
             live_log,
             add_host_form,
             _subscriptions: subscriptions,
+        }
+    }
+
+    fn set_dashboard(&mut self, mode: Dashboard, cx: &mut Context<Self>) {
+        if self.dashboard != mode {
+            self.dashboard = mode;
+            self.controller.update(cx, |ctrl, cx| {
+                ctrl.set_dock_visible(mode == Dashboard::Machines, cx)
+            });
+            cx.notify();
         }
     }
 
