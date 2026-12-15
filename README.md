@@ -70,7 +70,9 @@ On Fleet 0.8.0 through 0.10.2, open **Settings → Updates**. For 0.7.0 or earli
 
 Use `fleet run --sync --isolated -- cargo test` for independent tests. Each run has its own working copy. A project can set `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]` in `.fleet.json` to [name resources per job](docs/operations.md#per-job-resource-names). The project manages those resources.
 
-Reserve a worker with `--exclusive` for benchmarks or resources that must be used by one job at a time. **Reserved** means Fleet blocks other launches on this worker even when CPU usage is low. Hover over the status to see the job and slot usage.
+When jobs share a database on a worker, pass `--lock test-db` to every job using it. In **New task**, separate resource names with commas. [Named locks](docs/operations.md#reserve-resources-on-one-worker) coordinate jobs on one worker that request the same name. Other jobs can use the remaining slots.
+
+Reserve a worker with `--exclusive` for benchmarks or jobs that require the whole machine. **Reserved** means Fleet blocks other launches on this worker even when CPU usage is low. Hover over the status to see the job and slot usage.
 
 ## The remote-hosts skill
 
@@ -106,6 +108,7 @@ Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HO
 | Run a clean copy of a commit | `fleet run --sync --ref HEAD -- cargo test` |
 | Require Docker | `fleet run --sync --need docker -- docker compose build` |
 | Reserve a worker for a benchmark | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
+| Reserve a local shared database | `fleet run --sync --isolated --lock test-db --wait-lock 120 -- cargo test` |
 | Check disk space without occupying a slot | `fleet exec --host builder -- df -h` |
 | List active jobs | `fleet jobs --json` |
 | Stop one job and its process group | `fleet kill HOST JOB_ID` |
@@ -199,6 +202,7 @@ Open **Settings → Machines** to diagnose a connection. **Updates** checks the 
 
 From 0.11.0, open [Statistics → Analytics](docs/fleet-settings.md#job-analytics-in-0110) to compare phase timings and agent results.
 Use `fleet stats HOST --job JOB_ID --json` for one job.
+Run `fleet stats --days 7 --compare` to compare wait times, CPU usage and peak parallel jobs across two consecutive weeks.
 
 [Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
 

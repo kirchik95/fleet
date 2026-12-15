@@ -7,7 +7,7 @@ mod tests_analytics;
 use super::Endpoint;
 use crate::monitor::timestamp;
 use crate::{HistoryJob, HostConfig, HostStatus};
-pub use analytics::{Agent, Analytics, JobTiming, Phase};
+pub use analytics::{Agent, Analytics, JobTiming, Phase, Reservation};
 use anyhow::{Context, Result, ensure};
 pub use events::{Launch, Outcome, Pressure};
 use rusqlite::{Connection, OpenFlags, params};
@@ -31,6 +31,7 @@ struct ResultRow {
     code: i32,
     caller: &'static str,
     kind: &'static str,
+    reservation: Option<&'static str>,
     setup_s: Option<i64>,
 }
 
@@ -48,14 +49,14 @@ pub struct Sample {
 
 impl Sample {
     pub fn from_host(h: &HostStatus, traffic: u64) -> Self {
+        let reserved = h.reserved();
         Self {
             key: key(&h.name, &h.ssh),
             cpu: h.cpu_pct,
             ram: (h.ram_total_gb > 0.).then(|| 100. * h.ram_used_gb / h.ram_total_gb),
             disk: (h.disk_total_gb > 0.).then_some(h.disk_used_pct as f64),
-            idle: h.occupied_slots() == 0,
-            full: h.occupied_slots() >= h.effective_max_jobs() as usize
-                || h.exclusive_lock.is_some(),
+            idle: !reserved && h.occupied_slots() == 0,
+            full: reserved || h.occupied_slots() >= h.effective_max_jobs() as usize,
             active: h.jobs.len(),
             traffic,
             jobs: h
@@ -74,6 +75,15 @@ pub struct Report {
     pub days: u32,
     pub workers: Vec<Worker>,
     pub projects: Vec<Project>,
+}
+
+impl Report {
+    fn empty(days: u32) -> Self {
+        Self {
+            days,
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Default, Debug, Serialize)]
@@ -202,6 +212,7 @@ impl Endpoint {
             tx.execute("DELETE FROM capacity WHERE minute<?", [oldest])?;
             tx.execute("DELETE FROM launches WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
+            tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM job_facts WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM completed WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM usage WHERE at<?", [oldest])?;
@@ -223,20 +234,62 @@ impl Endpoint {
         self.read_stats(hosts, days, timestamp(), false)
     }
 
+    /// Two adjacent periods, oldest first, from the same read-only snapshot.
+    /// Fleet-wide statistics include attempts without a selected worker.
+    pub fn compare_statistics(
+        &self,
+        hosts: &[HostConfig],
+        days: u32,
+        all: bool,
+    ) -> Result<(Report, Report)> {
+        self.compare_at(hosts, days, timestamp(), all)
+    }
+
+    /// Path scoped to this catalog and SSH program, in the private monitor directory.
+    pub fn comparison_request(&self) -> Result<std::path::PathBuf> {
+        self.check_directory()?;
+        Ok(self.socket.with_extension("comparison.pending"))
+    }
+
+    pub fn compare_at(
+        &self,
+        hosts: &[HostConfig],
+        days: u32,
+        now: i64,
+        all: bool,
+    ) -> Result<(Report, Report)> {
+        ensure!(matches!(days, 1 | 7), "Compare 1 or 7 days");
+        let Some(mut db) = self.stats_db(false)? else {
+            return Ok((Report::empty(days), Report::empty(days)));
+        };
+        let tx = db.transaction()?;
+        let period = |end| Self::read_period(&tx, hosts, days, end, all);
+        Ok((period(now - days as i64 * DAY)?, period(now)?))
+    }
+
     fn report_at(&self, hosts: &[HostConfig], days: u32, now: i64) -> Result<Report> {
         self.read_stats(hosts, days, now, true)
     }
 
     fn read_stats(&self, hosts: &[HostConfig], days: u32, now: i64, all: bool) -> Result<Report> {
         ensure!(matches!(days, 1 | 7 | 30), "Choose 1, 7 or 30 days");
-        let mut report = Report {
-            days,
-            ..Default::default()
-        };
         let Some(mut db) = self.stats_db(false)? else {
-            return Ok(report);
+            return Ok(Report::empty(days));
         };
-        let db = db.transaction()?;
+        let tx = db.transaction()?;
+        Self::read_period(&tx, hosts, days, now, all)
+    }
+
+    // Apply (from, now] to every observation. An event on a boundary belongs
+    // to the period ending there, even when both reports are requested at once.
+    fn read_period(
+        db: &Connection,
+        hosts: &[HostConfig],
+        days: u32,
+        now: i64,
+        all: bool,
+    ) -> Result<Report> {
+        let mut report = Report::empty(days);
         let from = now - days as i64 * DAY;
         let step = match days {
             1 => 3600,
@@ -244,14 +297,14 @@ impl Endpoint {
             _ => DAY,
         };
         let count = (days as i64 * DAY / step) as usize;
-        let mut metrics = analytics::Accumulator::new(&db)?;
+        let mut metrics = analytics::Accumulator::new(db)?;
         let mut projects = std::collections::BTreeMap::<String, Project>::new();
         for host in hosts {
             let hash = key(&host.name, &host.ssh);
             let mut w = db.query_row(
                 "SELECT sum(n),sum(cpu)/sum(nc),sum(ram)/sum(nr),sum(disk)/sum(nd),
                         100.0*sum(idle)/sum(n),sum(traffic)
-                 FROM usage WHERE worker=? AND at BETWEEN ? AND ?",
+                 FROM usage WHERE worker=? AND at>? AND at<=?",
                 params![hash, from, now],
                 |r| {
                     Ok(Worker {
@@ -269,8 +322,8 @@ impl Endpoint {
                 },
             )?;
             let mut series = db.prepare_cached(
-                "SELECT (at-?2)/?4,sum(cpu)/sum(nc),sum(ram)/sum(nr) FROM usage
-                WHERE worker=?1 AND at BETWEEN ?2 AND ?3 GROUP BY 1",
+                "SELECT (at-?2-1)/?4,sum(cpu)/sum(nc),sum(ram)/sum(nr) FROM usage
+                WHERE worker=?1 AND at>?2 AND at<=?3 GROUP BY 1",
             )?;
             let mut rows = series.query(params![hash, from, now, step])?;
             while let Some(row) = rows.next()? {
@@ -278,12 +331,12 @@ impl Endpoint {
                 w.cpu_series[b] = row.get(1)?;
                 w.ram_series[b] = row.get(2)?;
             }
-            metrics.worker(&db, &hash, from, now, &mut w, &mut projects)?;
+            metrics.worker(db, &hash, from, now, &mut w, &mut projects)?;
             if w.jobs > 0 || w.samples > 0 {
                 report.workers.push(w);
             }
         }
-        report.analytics = metrics.finish(&db, from, now, all && !hosts.is_empty())?;
+        report.analytics = metrics.finish(db, from, now, all && !hosts.is_empty())?;
         report.projects = projects
             .into_values()
             .map(|mut p| {

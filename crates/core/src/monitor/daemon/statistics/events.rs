@@ -35,6 +35,12 @@ impl From<&HistoryJob> for ResultRow {
             code: job.exit_code,
             caller: caller(&job.caller),
             kind,
+            reservation: match job.exclusive {
+                Some(true) => Some("exclusive"),
+                _ if !job.locks.is_empty() => Some("resource"),
+                Some(false) => Some("none"),
+                None => None,
+            },
             setup_s: job
                 .setup_s
                 .and_then(|s| i64::try_from(s).ok())
@@ -57,15 +63,29 @@ impl ResultRow {
                 self.seconds,
                 self.code
             ])?;
-        db.prepare_cached("INSERT OR IGNORE INTO job_facts VALUES(?,?,?,?,?,?)")?
-            .execute(params![
-                worker,
-                self.finished,
-                self.id,
-                self.caller,
-                self.kind,
-                self.setup_s
-            ])?;
+        db.prepare_cached(
+            "INSERT INTO job_facts VALUES(?,?,?,?,?,?)
+             ON CONFLICT(worker,finished,id) DO UPDATE SET caller=excluded.caller
+             WHERE caller='unknown' AND excluded.caller!='unknown'",
+        )?
+        .execute(params![
+            worker,
+            self.finished,
+            self.id,
+            self.caller,
+            self.kind,
+            self.setup_s
+        ])?;
+        // A monitor with an older job schema may omit locks. A positive
+        // observation from wait or pull must win in either arrival order.
+        if let Some(reservation) = self.reservation {
+            db.prepare_cached(
+                "INSERT INTO job_reservations VALUES(?,?,?,?)
+                 ON CONFLICT(worker,finished,id) DO UPDATE SET reservation=excluded.reservation
+                 WHERE reservation='none' AND excluded.reservation!='none'",
+            )?
+            .execute(params![worker, self.finished, self.id, reservation])?;
+        }
         Ok(())
     }
 }
@@ -96,6 +116,8 @@ impl Outcome {
 #[derive(Clone, Copy)]
 pub enum Pressure {
     Slots,
+    Exclusive,
+    Resource,
     Memory,
     Cpu,
     Disk,
@@ -108,7 +130,10 @@ pub enum Pressure {
 impl Pressure {
     fn key(self) -> &'static str {
         match self {
-            Self::Slots => "slots",
+            // Older clients store both full slots and exclusivity as "slots".
+            Self::Slots => "slots_full",
+            Self::Exclusive => "exclusive",
+            Self::Resource => "resource",
             Self::Memory => "memory",
             Self::Cpu => "cpu",
             Self::Disk => "disk",

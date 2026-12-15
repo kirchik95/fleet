@@ -28,14 +28,20 @@ impl LaunchPlan {
         } else {
             req.host.trim()
         });
+        let reservation = |args: &mut Vec<String>| {
+            if req.exclusive {
+                args.push("--exclusive".into());
+            }
+            for name in &req.locks {
+                args.extend(["--lock".into(), name.clone()]);
+            }
+        };
         let pick = needs_pick.then(|| {
             let mut args = vec!["pick".into(), "--json".into()];
             if req.fast_single {
                 args.push("--fast-single".into());
             }
-            if req.exclusive {
-                args.push("--exclusive".into());
-            }
+            reservation(&mut args);
             args
         });
         let sync = target.map(|dir| {
@@ -59,9 +65,7 @@ impl LaunchPlan {
         if !req.bg {
             run.push("--no-rex".into());
         }
-        if req.exclusive {
-            run.push("--exclusive".into());
-        }
+        reservation(&mut run);
         if host == "auto" && req.fast_single {
             run.push("--fast-single".into());
         }
@@ -175,6 +179,10 @@ impl FleetClient {
         if req.cmd.trim().is_empty() {
             bail!("command is empty");
         }
+        anyhow::ensure!(
+            crate::monitor::valid_locks(&req.locks) && (!req.exclusive || req.locks.is_empty()),
+            "Invalid resource locks or incompatible reservation"
+        );
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
         let mut plan = LaunchPlan::build(req, None);
@@ -183,6 +191,7 @@ impl FleetClient {
             let needs = crate::monitor::Requirements {
                 fast_single: req.fast_single,
                 exclusive: req.exclusive,
+                locks: req.locks.clone(),
                 ..Default::default()
             };
             let host = needs

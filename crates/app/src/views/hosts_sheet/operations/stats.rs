@@ -99,7 +99,11 @@ fn detail(w: &Worker, days: u32, l: Language, t: &FleetTheme) -> Div {
                 L10n::pick(l, "Интервалы с CPU", "CPU intervals"),
                 w.cpu_series.iter().flatten().count(),
                 w.cpu_series.len(),
-                L10n::pick(l, "Все слоты заняты, мин", "Full, min"),
+                L10n::pick(
+                    l,
+                    "Все слоты заняты или машина зарезервирована, мин",
+                    "All slots in use or worker reserved, min",
+                ),
                 if w.capacity_minutes > 0 {
                     format!("{}/{}", w.full_minutes, w.capacity_minutes)
                 } else {

@@ -265,6 +265,9 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
+                        if file.starts_with("main-") || file.starts_with("run-task") {
+                            ctrl.hosts[0].jobs[0].locks = vec!["test-db".into(), "port-5432".into()];
+                        }
                         if file.starts_with("reserved-") {
                             let host = &mut ctrl.hosts[1];
                             host.cpu_pct = Some(6.1);
@@ -502,7 +505,7 @@ fn capture(
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
     use fleet_core::monitor::daemon::statistics::{
-        Agent, Analytics, Phase, Project, Report, Worker,
+        Agent, Analytics, Phase, Project, Report, Reservation, Worker,
     };
     let current = env!("CARGO_PKG_VERSION");
     if file.starts_with("diagnostics") {
@@ -607,7 +610,32 @@ fn operations(c: &mut FleetController, file: &str) {
                     accepted: jobs,
                 })
                 .collect(),
-                pressures: [("slots".into(), 14), ("memory".into(), 2)].into(),
+                pressures: [
+                    ("exclusive".into(), 5),
+                    ("resource".into(), 8),
+                    ("slots_full".into(), 3),
+                ]
+                .into(),
+                pressure_wait_ms: [
+                    ("exclusive".into(), 294_100),
+                    ("resource".into(), 159_780),
+                    ("slots_full".into(), 42_000),
+                ]
+                .into(),
+                reservation_samples: 128,
+                reservations: [
+                    ("codex", "resource", 32, 3240),
+                    ("claude", "exclusive", 9, 1260),
+                    ("omp", "resource", 6, 480),
+                ]
+                .into_iter()
+                .map(|(caller, kind, jobs, seconds)| Reservation {
+                    caller: caller.into(),
+                    kind: kind.into(),
+                    jobs,
+                    seconds,
+                })
+                .collect(),
                 outcomes: [("accepted".into(), 136), ("no_worker".into(), 4)].into(),
                 select: phase(140, 72., 193),
                 wait: phase(140, 3542., 21014),

@@ -51,6 +51,16 @@ impl Stage {
         let meta = &self.meta;
         let id = meta["id"].as_str().context("Missing job ID")?;
         validate_id(id)?;
+        let locks = match meta.get("locks") {
+            None => String::new(),
+            Some(raw) => {
+                let names: Vec<String> =
+                    serde_json::from_value(raw.clone()).context("Invalid locks list")?;
+                ensure!(!names.is_empty(), "Empty locks list");
+                validate_locks(&names)?;
+                names.join(" ")
+            }
+        };
         let exclusive = u8::from(
             meta["exclusive"]
                 .as_bool()
@@ -62,6 +72,7 @@ impl Stage {
             include_str!("worker/runner.sh"),
             &[
                 ("q_job_id", quote(id)),
+                ("q_locks", quote(&locks)),
                 ("excl_flag", exclusive.clone()),
                 ("force_flag", force.clone()),
                 ("q_work", quote(&self.work)),
@@ -84,6 +95,7 @@ impl Stage {
                 ("excl_flag", exclusive),
                 ("max_jobs", self.max_jobs.max(1).to_string()),
                 ("q_job_id", quote(id)),
+                ("q_locks", quote(&locks)),
                 ("q_reserve_meta", quote(&reserve.to_string())),
                 ("remote_out", format!("\"$STATE/out/{id}\"")),
                 ("remote_starting", format!("\"$JDIR/{id}.starting\"")),
@@ -147,6 +159,15 @@ pub(crate) fn validate_env(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+// Validate the full set again because the agent can receive a Stage from another client.
+pub(crate) fn validate_locks(names: &[String]) -> Result<()> {
+    ensure!(
+        fleet_core::monitor::valid_locks(names),
+        "Use up to 16 unique resource locks matching [a-z0-9][a-z0-9._-]{{0,63}}"
+    );
+    Ok(())
+}
+
 pub(crate) fn slug(s: &str, limit: usize) -> String {
     // The worker also derives a cache name from the project. Keep regex out of its launch path.
     let mut cleaned = String::new();
@@ -190,4 +211,62 @@ pub fn supervise() -> String {
 }
 pub fn artifacts() -> String {
     helper("artifacts", include_str!("worker/artifacts.sh"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::process::Command;
+
+    #[test]
+    fn resource_names_are_unambiguous_shell_words() {
+        validate_locks(&["db-2".into(), "0.redis_v1".into(), "x".repeat(64)]).unwrap();
+        for bad in ["", "-db", ".db", "Db", "db x", "db\nx", "db*", "db/path"] {
+            assert!(validate_locks(&[bad.into()]).is_err());
+        }
+        assert!(validate_locks(&["x".repeat(65)]).is_err());
+        assert!(validate_locks(&["db".into(), "db".into()]).is_err());
+        assert!(validate_locks(&(0..17).map(|i| i.to_string()).collect::<Vec<_>>()).is_err());
+    }
+
+    #[test]
+    fn pending_resources_are_atomic_and_expire_with_the_start_marker() {
+        let home = tempfile::tempdir().unwrap();
+        let jobs = home.path().join(".local/state/fleet/jobs");
+        // Stage only, without starting a runner. Exercise the gap before Rex
+        // or the SSH fallback has claimed the marker.
+        let reserve = |id: &str, locks: &[&str], force| {
+            let stage = Stage {
+                meta: json!({"id": id, "exclusive": false, "locks": locks}),
+                command: "true".into(),
+                max_jobs: 4,
+                force,
+                detach: false,
+                work: String::new(),
+                remove: false,
+                cache: false,
+                timeout: 0,
+                env: BTreeMap::new(),
+            };
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .arg("-c")
+                .arg(stage.render().unwrap())
+                .output()
+                .unwrap()
+        };
+        assert!(reserve("first", &["db", "cache"], false).status.success());
+        let clash = reserve("other", &["db2", "cache"], true);
+        assert_eq!(clash.status.code(), Some(75));
+        assert!(String::from_utf8_lossy(&clash.stderr).contains("FLEET_LOCKED: resource cache"));
+        assert!(!jobs.join("other.locks").exists());
+        assert!(reserve("second", &["db2"], false).status.success());
+        std::fs::write(jobs.join("first.starting"), "0").unwrap();
+        assert!(reserve("third", &["db"], false).status.success());
+        assert!(!jobs.join("first.locks").exists());
+        assert!(!jobs.join("first.starting").exists());
+    }
 }

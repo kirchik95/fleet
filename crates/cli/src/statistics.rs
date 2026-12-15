@@ -2,8 +2,11 @@ use crate::client::{Client, Writer, value};
 use anyhow::{Context, Result, ensure};
 use fleet_core::monitor::daemon::statistics::{Analytics, JobTiming};
 use std::fmt::Write;
+mod compare;
+mod scheduled;
+pub(crate) use scheduled::monitor_reports;
 
-pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names =
         c.a.get_many::<String>("hosts")
             .into_iter()
@@ -13,6 +16,17 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let hosts = c.hosts(&names)?;
     let days = value(c.a, "days").parse()?;
     let ep = c.endpoint().context("Missing statistics directory")?;
+    if c.a.get_flag("schedule") {
+        ensure!(
+            ep.status().await?.is_some(),
+            "A running local monitor is required to save a future report"
+        );
+        return scheduled::schedule(c, out, &ep, days);
+    }
+    if c.a.get_flag("compare") {
+        let (previous, current) = ep.compare_statistics(&hosts, days, names.is_empty())?;
+        return compare::show(c, out, previous, current);
+    }
     if let Some(id) = c.a.get_one::<String>("job") {
         ensure!(
             names.len() == 1 && hosts.len() == 1,
@@ -83,6 +97,24 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     Ok(0)
 }
 
+fn pressure_label(reason: &str) -> &str {
+    match reason {
+        "slots" => "slots or reservation (legacy)",
+        "slots_full" => "all slots in use",
+        "exclusive" => "whole worker reservation",
+        "resource" => "resource in use",
+        key => key,
+    }
+}
+
+fn reservation_label(scope: &str) -> &str {
+    match scope {
+        "exclusive" => "whole worker",
+        "resource" => "named resources",
+        key => key,
+    }
+}
+
 fn describe(text: &mut String, a: &Analytics) -> Result<()> {
     write!(
         text,
@@ -97,18 +129,55 @@ fn describe(text: &mut String, a: &Analytics) -> Result<()> {
     )?;
     write!(
         text,
-        "\n{} of {} launches accepted · {} waited · {} bytes retrieved",
-        a.accepted, a.attempts, a.waited, a.downloaded_bytes
+        "\n{} of {} launches accepted · {} waited · {} ms total wait · {} bytes retrieved",
+        a.accepted,
+        a.attempts,
+        a.waited,
+        a.pressure_wait_ms.values().sum::<u64>(),
+        a.downloaded_bytes
     )?;
     if a.capacity_minutes > 0 {
         write!(
             text,
-            "\nIdle and full on different workers in {} of {} observed minutes",
+            "\nOne worker idle, another at capacity or reserved in {} of {} observed minutes",
             a.idle_and_full_minutes, a.capacity_minutes
         )?;
     }
-    for (name, n) in a.outcomes.iter().chain(&a.pressures) {
+    for (name, n) in &a.outcomes {
         write!(text, "\n  {name} × {n}")?;
+    }
+    if !a.pressures.is_empty() {
+        text.push_str("\n\nLAST CONSTRAINT   ATTEMPTS   TOTAL WAIT (ms)");
+        for (reason, count) in &a.pressures {
+            let wait = a
+                .pressure_wait_ms
+                .get(reason)
+                .map_or_else(|| "-".into(), u64::to_string);
+            write!(text, "\n{}   {count}   {wait}", pressure_label(reason))?;
+        }
+        text.push_str("\nEach attempt's full wait counts toward its last constraint.");
+    }
+    if a.completed > 0 {
+        write!(
+            text,
+            "\n\nReservation data for {} of {} completed jobs",
+            a.reservation_samples, a.completed
+        )?;
+        if !a.reservations.is_empty() {
+            text.push_str("\nAGENT   RESERVED   JOBS   TOTAL RUNTIME");
+            for entry in &a.reservations {
+                write!(
+                    text,
+                    "\n{}   {}   {}   {}",
+                    entry.caller,
+                    reservation_label(&entry.kind),
+                    entry.jobs,
+                    fleet_core::format_duration(entry.seconds)
+                )?;
+            }
+        } else if a.reservation_samples > 0 {
+            text.push_str("\nNo reservations recorded.");
+        }
     }
     if !a.agents.is_empty() {
         text.push_str("\n\nAGENT   JOBS   NONZERO   COMPUTE   ACCEPTED/ATTEMPTS");
@@ -158,6 +227,18 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
         v(job.pull_ms),
         v(job.bytes)
     );
+    if let Some(reason) = &job.pressure {
+        write!(text, "\nLast constraint · {}", pressure_label(reason))?;
+    }
+    if job.duration_s.is_some() {
+        write!(
+            text,
+            "\nReservation · {}",
+            job.reservation
+                .as_deref()
+                .map_or("unknown", reservation_label)
+        )?;
+    }
     if let Some(rc) = job.exit_code {
         write!(text, "\nExit {rc}")?;
     }
@@ -194,5 +275,51 @@ pub(crate) fn observe_result(
         && let Err(err) = ep.record_result(h, &job, pull)
     {
         eprintln!("Fleet statistics: {err}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Analytics, describe};
+    use fleet_core::monitor::daemon::statistics::Reservation;
+
+    #[test]
+    fn text_report_distinguishes_legacy_constraints_and_missing_reservations() {
+        let report = Analytics {
+            attempts: 4,
+            waited: 3,
+            completed: 3,
+            pressures: [
+                ("slots".into(), 1),
+                ("slots_full".into(), 1),
+                ("resource".into(), 1),
+                ("exclusive".into(), 1),
+            ]
+            .into(),
+            pressure_wait_ms: [
+                ("slots".into(), 0),
+                ("slots_full".into(), 1000),
+                ("resource".into(), 2000),
+                ("exclusive".into(), 3000),
+            ]
+            .into(),
+            reservation_samples: 2,
+            reservations: vec![Reservation {
+                caller: "codex".into(),
+                kind: "resource".into(),
+                jobs: 1,
+                seconds: 62,
+            }],
+            ..Default::default()
+        };
+        let mut text = String::new();
+        describe(&mut text, &report).unwrap();
+        assert!(text.contains("6000 ms total wait"));
+        assert!(text.contains("slots or reservation (legacy)   1   0"));
+        assert!(text.contains("all slots in use   1   1000"));
+        assert!(text.contains("resource in use   1   2000"));
+        assert!(text.contains("whole worker reservation   1   3000"));
+        assert!(text.contains("Reservation data for 2 of 3 completed jobs"));
+        assert!(text.contains("codex   named resources   1   1m 02s"));
     }
 }

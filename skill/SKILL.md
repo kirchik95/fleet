@@ -32,13 +32,14 @@ Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at al
 
 - Repeat `--need` for every required capability on the run itself. Linux with Docker requires `--need linux --need docker`, even after a successful `fleet pick`.
 - Use one normal slot for builds, linters and independent tests. Use `--sync --isolated` for parallel copies. It separates files. Check external resources separately, including databases, cache keys, service names, volumes and host ports.
-- Use `--exclusive` for benchmarks, a shared resource that cannot safely run in parallel, or an explicit operator or project requirement. Name the reason in your report. Docker, a test framework or a project name alone does not require exclusive access. An exclusive reservation prevents other Fleet jobs on this worker even at low CPU usage. It leaves the working directory shared. When both restrictions apply, pass `--sync --isolated --exclusive`.
+- Use `--lock NAME` for one shared resource on a worker when every consumer reserves the same name. Choose names by resource, across projects. Repeat the flag for multiple resources. The worker grants all names together before setup. Other jobs can use the remaining slots. A lock cannot protect a service shared across multiple workers or clients that omit the lock.
+- Use `--exclusive` for benchmarks, a whole-worker requirement or a worker resource whose consumers cannot all use the same lock. Follow explicit operator and project requirements. Explain the reason. Docker or a project name alone does not require exclusive access. A reservation leaves the working directory shared. Pass `--sync --isolated` to separate files.
 - Check how the project provisions and cleans up per-job resources before dropping an existing reservation. Compare one reference run with two or three parallel copies using the same inputs. Keep the reservation if isolation is unverified. A worker reservation only covers other Fleet launches on that worker.
 - For a requested report, write to `"$FLEET_OUT/<filename>"` on the worker. A file in the working directory is lost when Fleet removes the isolated copy. Quote the command so the worker expands the variable, e.g. `-- 'cargo test > "$FLEET_OUT/tests.log" 2>&1'`.
 - For a preview, add only `--dry-run` to the complete launch command. Keep `--bg --json` for background work. If asked for one preview, make exactly one call.
 - Allow time beyond the estimated duration when setting a job timeout, unless the operator set an exact limit.
 
-This example previews a background integration test that needs Linux, Docker, its own working copy and exclusive access to a shared database.
+This example previews an integration test that needs Linux, Docker and a separate working copy. A legacy job uses the same worker database without taking a named lock, so the test reserves the worker.
 
 ```bash
 fleet run --need linux --need docker --sync --isolated --exclusive --bg --json --label integration-tests --dry-run -- cargo test
@@ -129,7 +130,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 | Command | Purpose |
 |---|---|
-| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--exclusive] [--wait-lock SEC] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run; `$FLEET_OUT`, `$FLEET_JOB_ID`, and (with `--sync`) `$FLEET_WORK_DIR` are exported |
+| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
 | `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX]` | Read a log; `-f` follows until the job ends |
@@ -143,7 +144,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet daemon status [--json]` | Inspect the optional local monitor, including connection state and reading age. Since 0.5.0, `rpc` identifies workers that can serve fresh `jobs`, `logs`, `wait` and manifest requests on the shared stream. Since 0.6.0, `saved_bytes` counts bytes saved by compressing incoming frames. Normal commands do not start the daemon. |
 | `fleet daemon events --json` | Stream changes until interrupted. Read `fleet status --json` after `ready` or `resync`. Use `wait` for the final outcome of a specific job. |
 | `fleet daemon start` / `fleet daemon stop` | Enable or disable background monitoring when requested. Jobs continue independently. Unavailable or stale readings fall back to SSH per worker. |
-| `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--json]` | Show which worker `auto` would choose |
+| `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--lock NAME ... \| --exclusive] [--json]` | Show which worker `auto` would choose. Supply lock names explicitly. This only previews availability. |
 | `fleet exec [--host H] [--cwd DIR] [--timeout 60] [--stdin] -- <cmd>` | Short diagnostic command: no slot, no log, no history entry |
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
@@ -151,6 +152,8 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. Missing samples and jobs are possible. Use fresh probes for scheduling. |
+| `fleet stats [HOST...] --days 7 --compare --json` | Compare `previous` and `current` over adjacent 1- or 7-day periods. Check sample counts. The last constraint receives the full wait for each launch attempt. |
+| `fleet stats --days 7 --compare --schedule --json` | When requested, have the running local monitor save one fleet-wide text report after 1 or 7 days. The response gives the due time, pending file and output path. |
 | `fleet stats HOST --job ID --days 1 --json` | Fleet 0.11.0+. Read recorded phases for an exact job. Setup is included in remote duration. Missing phases are unknown. Supply `--local-seconds N` only with a measured local runtime of equivalent work. Do not equate compute time with time saved. |
 | `fleet skill status --json` | Fleet 0.10.1+. Check the shared guide and whether `LOCAL.md` exists. [Handle a custom guide](#updating-a-customized-guide) before migrating. |
 | `fleet update [--agents] --json` | Fleet 0.8.0+. Check the latest stable GitHub release. Include `--agents` to check workers. Only install on explicit request. Review the targets and use the matching `--apply --plan ID`. With `--agents`, add `--when-idle` to defer on busy or unreachable workers. Quit Fleet Next Live before a CLI upgrade on macOS. Check `failed` afterwards. |
@@ -167,7 +170,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
-- Exit code `75` with `"status": "busy"`: no free slot, or an exclusive lock is held.
+- Exit code `75` with `"status": "busy"` means the worker refused admission. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
 - Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
 
@@ -199,6 +202,12 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
+
+### Shared resources on one worker
+
+Use `fleet run --sync --isolated --lock test-db --lock port-8080 --wait-lock 120 -- cargo test` when these names match the shared resources. A profile can add `"locks": ["test-db"]` to every run. List each name only once across flags and profile. Use 1–16 distinct names matching `[a-z0-9][a-z0-9._-]{0,63}`. Keep names public. They appear in job metadata. Avoid combining locks with `--force` or `--exclusive`.
+
+Check `locks` in the `--dry-run --json` plan. Older clients may ignore profile fields. A named lock covers setup and execution after file transfer. It does not allocate a port or create a database. Jobs on different workers may use the same name concurrently.
 
 ### Per-job resource names
 

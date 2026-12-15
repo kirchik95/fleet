@@ -51,6 +51,12 @@ fn opt(key: &'static str) -> Arg {
 fn many(key: &'static str) -> Arg {
     opt(key).action(ArgAction::Append)
 }
+pub(crate) fn resource_lock() -> Arg {
+    many("lock")
+        .value_name("NAME")
+        .conflicts_with("exclusive")
+        .help("Reserve a named resource on this worker (repeatable, all or none)")
+}
 fn number(key: &'static str) -> Arg {
     opt(key).value_parser(value_parser!(u64))
 }
@@ -199,6 +205,7 @@ pub fn extend(base: Command) -> Command {
                 "quiet",
             ],
         )
+        .arg(resource_lock().conflicts_with("force"))
         .arg(opt("label").alias("tag"))
         .arg(optional("sync", "."))
         .arg(opt("ref"))

@@ -129,6 +129,12 @@ impl Plan {
         profile.cache |= a.get_flag("cache");
         profile.timeout = number(a, "timeout", profile.timeout);
         let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
+        req.locks.append(&mut profile.locks);
+        stage::validate_locks(&req.locks)?;
+        ensure!(
+            req.locks.is_empty() || !(req.exclusive || a.get_flag("force")),
+            "Resource locks cannot be combined with --exclusive or --force"
+        );
         req.min_ram_gb = req.min_ram_gb.max(profile.min_ram_gb);
         req.fast_single |= profile.fast_single;
         req.needs.append(&mut profile.need);
@@ -159,6 +165,9 @@ impl Plan {
             "branch":a.get_one::<String>("branch").unwrap_or(&project.branch),"worktree":project.worktree,
             "caller":c.caller(),"session":c.session(),"exclusive":req.exclusive,"bg":a.get_flag("bg"),
             "cmd":command.chars().take(300).collect::<String>()});
+        if !req.locks.is_empty() {
+            meta["locks"] = json!(req.locks);
+        }
         if profile.timeout > 0 {
             meta["timeout_s"] = profile.timeout.into();
         }
@@ -213,6 +222,9 @@ impl Plan {
             writeln!(out, "{data}")?;
         } else {
             writeln!(out, "Dry run on {} ({reason})", h.name)?;
+            if !self.req.locks.is_empty() {
+                writeln!(out, "  locks: {}", self.req.locks.join(", "))?;
+            }
             if self.copy.is_some() {
                 transfer::show(out, copy)?;
             }
@@ -267,7 +279,11 @@ async fn submit(
     has_setup: bool,
 ) -> Result<std::process::Output> {
     // Select the wire format before sending anything. Never retry a submission on transport failure.
-    if let Some(endpoint) = c.endpoint()
+    // Older helpers ignore named locks and can miss the starting-to-running
+    // handoff. Ship the matching admission script for either reservation type.
+    if stage.meta.get("locks").is_none()
+        && stage.meta["exclusive"] == false
+        && let Some(endpoint) = c.endpoint()
         && endpoint.supports_stage(h).await
         // Older agents lack the setup timer. Send the bundled runner for those jobs.
         && (!has_setup || endpoint.status().await.ok().flatten().is_some_and(|s|
@@ -388,7 +404,7 @@ async fn run_tracked(
                 continue;
             }
             Err(e) => {
-                if !skip.is_empty() {
+                if !skip.is_empty() || obs.resource_blocked() {
                     c.code = 75;
                 }
                 return Err(e);
@@ -456,7 +472,7 @@ async fn run_tracked(
             .lines()
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
         if result.status.code() == Some(75) && home.is_none() {
-            obs.refused();
+            obs.blocked(&stderr);
             if auto {
                 skip.insert(h.name);
                 continue;
@@ -486,6 +502,9 @@ async fn run_tracked(
             for k in ["label", "project", "caller", "session", "cwd", "exclusive"] {
                 answer[k] = meta[k].clone();
             }
+            if let Some(locks) = meta.get("locks") {
+                answer["locks"] = locks.clone();
+            }
             if rex::requested(c, &h) {
                 rex::launch(c, &h, &id, &mut answer).await?;
             }
@@ -493,9 +512,10 @@ async fn run_tracked(
                 out,
                 &answer,
                 format!(
-                    "Started {id} on {} ({})",
+                    "Started {id} on {} ({}){}",
                     h.name,
-                    answer["launched_via"].as_str().unwrap_or("detached")
+                    answer["launched_via"].as_str().unwrap_or("detached"),
+                    crate::render::locks(&plan.req.locks)
                 ),
             )?;
             return Ok(0);

@@ -20,6 +20,7 @@ pub struct RunTaskRequest {
     pub cmd: String,
     pub bg: bool,
     pub exclusive: bool,
+    pub locks: Vec<String>,
     pub fast_single: bool,
     pub sync_local_dir: Option<String>,
 }
@@ -418,6 +419,7 @@ mod tests {
             cmd: "bundle exec rspec".to_string(),
             bg: true,
             exclusive: false,
+            locks: Vec::new(),
             fast_single: true,
             sync_local_dir: sync.map(str::to_string),
         }
@@ -429,6 +431,15 @@ mod tests {
         assert!(preview.starts_with("fleet-next run --host auto --sync /path/to/my-repo"));
         assert!(!preview.contains("fleet sync"));
         assert!(!preview.contains("--cwd"));
+    }
+
+    #[test]
+    fn named_locks_apply_to_both_pick_and_run() {
+        let mut req = request("~/work/app", Some("/path/to/my-repo"));
+        req.locks = vec!["db".into(), "port-8080".into()];
+        let preview = req.cli_preview();
+        assert_eq!(preview.matches("--lock db --lock port-8080").count(), 2);
+        assert!(!preview.contains("--exclusive"));
     }
 
     #[test]

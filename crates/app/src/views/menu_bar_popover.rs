@@ -629,7 +629,8 @@ impl MenuBarPopoverView {
                                 ""
                             }
                         ),
-                    )),
+                    ))
+                    .children(reservation::resources(("pop-resources", idx), job, l, t)),
             )
             .child(label(t, format_duration_compact(job.elapsed_s)).font_family(MONO_FONT))
             .child(

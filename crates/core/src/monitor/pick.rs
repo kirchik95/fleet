@@ -1,5 +1,17 @@
 use crate::{HostState, HostStatus};
 
+/// Names must remain unambiguous in the worker's space-delimited reservation file.
+pub fn valid_locks(names: &[String]) -> bool {
+    let alnum = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
+    names.len() <= 16
+        && names.iter().enumerate().all(|(i, name)| {
+            name.len() <= 64
+                && name.bytes().next().is_some_and(alnum)
+                && name.bytes().all(|c| alnum(c) || b"._-".contains(&c))
+                && !names[..i].contains(name)
+        })
+}
+
 /// Used by both the GUI preview and the CLI. The caller still rechecks availability at launch.
 #[derive(Default, Debug)]
 pub struct Requirements {
@@ -7,9 +19,18 @@ pub struct Requirements {
     pub min_ram_gb: f64,
     pub fast_single: bool,
     pub exclusive: bool,
+    pub locks: Vec<String>,
 }
 
 impl Requirements {
+    /// Advisory only. Admission checks starting jobs and rechecks the full set atomically.
+    pub fn conflicting_lock<'a>(&'a self, host: &HostStatus) -> Option<&'a str> {
+        self.locks
+            .iter()
+            .find(|name| host.jobs.iter().any(|job| job.locks.contains(name)))
+            .map(String::as_str)
+    }
+
     pub fn pick<'a>(
         &self,
         hosts: impl IntoIterator<Item = &'a HostStatus>,
@@ -62,23 +83,7 @@ impl Requirements {
             }
             .into());
         }
-        if h.state == HostState::Exclusive {
-            return Err("exclusive lock active".into());
-        }
-        let max = h.effective_max_jobs() as usize;
-        let active = h.occupied_slots();
-        if active >= max {
-            return Err(format!("slots full ({active}/{max})"));
-        }
-        if self.exclusive && active > 0 {
-            return Err(format!("{active} active job(s), cannot take --exclusive"));
-        }
-        if h.disk_free_gb < h.effective_min_free_disk_gb() {
-            return Err(format!(
-                "low disk {:?}G < {:?}G",
-                h.disk_free_gb, h.min_free_disk_gb
-            ));
-        }
+        // A worker without the requested platform cannot be freed by waiting for a lock.
         let has = |cap: &str| h.capabilities.iter().any(|c| c.eq_ignore_ascii_case(cap));
         let missing: Vec<_> = needs
             .iter()
@@ -87,6 +92,26 @@ impl Requirements {
             .collect();
         if !missing.is_empty() {
             return Err(format!("missing {}", missing.join(",")));
+        }
+        if h.reserved() {
+            return Err("exclusive lock active".into());
+        }
+        let max = h.effective_max_jobs() as usize;
+        let active = h.occupied_slots();
+        if self.exclusive && active > 0 {
+            return Err(format!("{active} active job(s), cannot take --exclusive"));
+        }
+        if let Some(name) = self.conflicting_lock(h) {
+            return Err(format!("resource lock active ({name})"));
+        }
+        if active >= max {
+            return Err(format!("slots full ({active}/{max})"));
+        }
+        if h.disk_free_gb < h.effective_min_free_disk_gb() {
+            return Err(format!(
+                "low disk {:?}G < {:?}G",
+                h.disk_free_gb, h.min_free_disk_gb
+            ));
         }
         if self.min_ram_gb > 0.0 && h.ram_avail_gb < self.min_ram_gb {
             return Err(format!(

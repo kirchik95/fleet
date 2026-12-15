@@ -86,6 +86,7 @@ pub fn command() -> Command {
         .subcommand(
             Command::new("pick")
                 .about("Choose a worker without starting a job")
+                .arg(crate::commands::resource_lock())
                 .arg(
                     Arg::new("need")
                         .long("need")
@@ -207,7 +208,17 @@ pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
     if !min_ram_gb.is_finite() {
         return Err("--min-ram-gb requires a finite number");
     }
+    // The untracked exec command has no reservation options.
+    let locks = if args.try_contains_id("lock").unwrap_or(false) {
+        strings(args, "lock")
+    } else {
+        Vec::new()
+    };
+    if !fleet_core::monitor::valid_locks(&locks) {
+        return Err("Use up to 16 unique --lock names matching [a-z0-9][a-z0-9._-]{0,63}");
+    }
     Ok(Requirements {
+        locks,
         needs: strings(args, "need"),
         fast_single: args.get_flag("fast-single"),
         exclusive: args.get_flag("exclusive"),

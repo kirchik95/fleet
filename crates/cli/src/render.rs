@@ -101,6 +101,14 @@ fn duration(seconds: u64) -> String {
     format_duration(seconds).replace(' ', "")
 }
 
+pub(crate) fn locks(names: &[String]) -> String {
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(" [locks: {}]", names.join(", "))
+    }
+}
+
 fn label(row: &Reading) -> String {
     let h = &row.host;
     if h.jobs.is_empty() {
@@ -117,8 +125,9 @@ fn label(row: &Reading) -> String {
             let caller = raw["caller"].as_str().unwrap_or("?");
             let name = raw["label"].as_str().unwrap_or(&job.id);
             format!(
-                "[{tag}{caller}] {}/{name} ({})",
+                "[{tag}{caller}] {}/{name}{} ({})",
                 job.project,
+                locks(&job.locks),
                 duration(job.elapsed_s)
             )
         })
@@ -277,10 +286,11 @@ pub fn swiftbar(out: &mut impl Write, rows: &[Reading]) -> io::Result<()> {
             let field = |key: &str| raw[key].as_str().unwrap_or("None");
             writeln!(
                 out,
-                "-- [{}] {}/{}{tag} ({})",
+                "-- [{}] {}/{}{tag}{} ({})",
                 field("caller"),
                 field("project"),
                 field("label"),
+                locks(&j.locks),
                 duration(j.elapsed_s)
             )?;
         }

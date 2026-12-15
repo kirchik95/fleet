@@ -25,6 +25,31 @@ fn duration(ms: f64, l: Language) -> String {
     }
 }
 
+fn wait_time(ms: u64, l: Language) -> String {
+    if ms >= 60_000 {
+        elapsed(ms / 1000, l)
+    } else {
+        duration(ms as f64, l)
+    }
+}
+
+fn time_bar(t: &FleetTheme, value: Option<f64>, max: f64) -> Div {
+    div()
+        .w(px(100.))
+        .h(px(5.))
+        .rounded(px(3.))
+        .bg(t.track_subtle)
+        .when_some(value.filter(|v| *v > 0.), |bar, v| {
+            bar.child(
+                div()
+                    .h(px(5.))
+                    .rounded(px(3.))
+                    .bg(t.blue.fg)
+                    .w(px((100. * v / max).max(2.) as f32)),
+            )
+        })
+}
+
 fn timing(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
     let phases = [
         (L10n::pick(l, "Выбор машины", "Selection"), &a.select),
@@ -56,22 +81,7 @@ fn timing(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             row()
                 .text_size(px(11.))
                 .child(name(label))
-                .child(
-                    div()
-                        .w(px(100.))
-                        .h(px(5.))
-                        .rounded(px(3.))
-                        .bg(t.track_subtle)
-                        .when_some(p.avg_ms, |bar, v| {
-                            bar.child(div().h(px(5.)).rounded(px(3.)).bg(t.blue.fg).w(px(
-                                if v > 0. {
-                                    (100. * v / max).max(2.) as f32
-                                } else {
-                                    0.
-                                },
-                            )))
-                        }),
-                )
+                .child(time_bar(t, p.avg_ms, max))
                 .child(cell(66., p.count.to_string()))
                 .child(cell(78., time(p.avg_ms)))
                 .child(cell(72., time(p.p95_ms.map(|x| x as f64))))
@@ -84,6 +94,23 @@ fn timing(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
                 "Remote time includes setup. 95% of observations are at or below P95.",
             ),
         ))
+}
+
+fn caller_label(caller: &str, l: Language) -> &str {
+    match caller {
+        "user" => L10n::pick(l, "Вручную", "Manual"),
+        "unknown" => L10n::pick(l, "Нет данных", "Unknown"),
+        "other" => L10n::pick(l, "Другие", "Other"),
+        "omp" => "Oh My Pi",
+        "agy" => "Antigravity",
+        "codex" => "Codex",
+        "claude" => "Claude",
+        "cursor" => "Cursor",
+        "gemini" => "Gemini",
+        "opencode" => "OpenCode",
+        "pi" => "Pi",
+        s => s,
+    }
 }
 
 fn agents(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
@@ -102,23 +129,9 @@ fn agents(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
                 .child(cell(96., L10n::pick(l, "Время", "Compute"))),
         )
         .children(a.agents.iter().map(|agent| {
-            let label = match agent.name.as_str() {
-                "user" => L10n::pick(l, "Вручную", "Manual"),
-                "unknown" => L10n::pick(l, "Нет данных", "Unknown"),
-                "other" => L10n::pick(l, "Другие", "Other"),
-                "omp" => "Oh My Pi",
-                "agy" => "Antigravity",
-                "codex" => "Codex",
-                "claude" => "Claude",
-                "cursor" => "Cursor",
-                "gemini" => "Gemini",
-                "opencode" => "OpenCode",
-                "pi" => "Pi",
-                s => s,
-            };
             row()
                 .text_size(px(11.))
-                .child(name(label))
+                .child(name(caller_label(&agent.name, l)))
                 .child(cell(
                     94.,
                     if agent.attempts == 0 {
@@ -155,11 +168,133 @@ fn agents(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
         ))
 }
 
+fn pressure_label(reason: &str, l: Language) -> &'static str {
+    let (ru, en) = match reason {
+        "exclusive" => ("Резервирование всей машины", "Whole worker reservation"),
+        "resource" => ("Ресурс занят", "Resource in use"),
+        "slots_full" => ("Нет свободных слотов", "All slots in use"),
+        "slots" => (
+            "Слоты или резервирование (старые записи)",
+            "Slots or reservation (legacy)",
+        ),
+        "cpu" => ("Высокая загрузка CPU", "CPU limit"),
+        "memory" => ("Недостаточно памяти", "Low memory"),
+        "disk" => ("Недостаточно места", "Low disk space"),
+        "capability" => ("Не выполнены требования", "Missing capabilities"),
+        "policy" => ("Правила машины", "Worker policy"),
+        "offline" => ("Нет связи", "Offline"),
+        _ => ("Прочие ограничения", "Other constraints"),
+    };
+    L10n::pick(l, ru, en)
+}
+
+fn pressures(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
+    let mut rows = a
+        .pressures
+        .iter()
+        .map(|(key, count)| (key, count, a.pressure_wait_ms.get(key).copied()))
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|(_, _, ms)| std::cmp::Reverse(*ms));
+    let max = rows.first().and_then(|row| row.2).unwrap_or(0).max(1) as f64;
+    card(t)
+        .gap(px(6.))
+        .child(
+            row()
+                .child(heading(
+                    t,
+                    L10n::pick(l, "Что мешало запуску", "Launch constraints"),
+                ))
+                .child(div().flex_1())
+                .child(cell(90., L10n::pick(l, "Попытки", "Attempts")))
+                .child(cell(116., L10n::pick(l, "Ожидание", "Total wait"))),
+        )
+        .children(rows.into_iter().map(|(key, count, ms)| {
+            row()
+                .text_size(px(11.))
+                .child(name(pressure_label(key, l)))
+                .child(time_bar(t, ms.map(|n| n as f64), max))
+                .child(cell(90., count.to_string()))
+                .child(cell(
+                    116.,
+                    ms.map_or_else(|| "—".into(), |n| wait_time(n, l)),
+                ))
+        }))
+        .child(note(
+            t,
+            L10n::pick(
+                l,
+                "Для каждой попытки Fleet относит всё время ожидания к последней причине.",
+                "Fleet counts each attempt’s entire wait under its last constraint.",
+            ),
+        ))
+}
+
+fn reservations(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
+    let title = heading(
+        t,
+        L10n::pick(l, "Кто резервировал", "Reservations by source"),
+    );
+    if a.reservation_samples == 0 {
+        return card(t).child(title).child(note(
+            t,
+            L10n::pick(
+                l,
+                "В записях о завершённых задачах нет данных о резервировании.",
+                "Completed jobs have no reservation data for this period.",
+            ),
+        ));
+    }
+    let coverage = match l {
+        Language::Ru => format!(
+            "Данные о резервировании есть для {} из {} завершённых задач.",
+            a.reservation_samples, a.completed
+        ),
+        Language::En => format!(
+            "Reservation data covers {} of {} completed jobs.",
+            a.reservation_samples, a.completed
+        ),
+    };
+    card(t)
+        .gap(px(6.))
+        .child(
+            row()
+                .child(title)
+                .child(div().flex_1())
+                .child(cell(160., L10n::pick(l, "Что резервировали", "Scope")))
+                .child(cell(90., L10n::pick(l, "Задачи", "Jobs")))
+                .child(cell(116., L10n::pick(l, "Время задач", "Total runtime"))),
+        )
+        .children(a.reservations.iter().map(|item| {
+            let scope = match item.kind.as_str() {
+                "exclusive" => L10n::pick(l, "Вся машина", "Whole worker"),
+                "resource" => L10n::pick(l, "Отдельные ресурсы", "Named resources"),
+                _ => "—",
+            };
+            row()
+                .text_size(px(11.))
+                .child(name(caller_label(&item.caller, l)))
+                .child(cell(160., scope))
+                .child(cell(90., item.jobs.to_string()))
+                .child(cell(116., elapsed(item.seconds, l)))
+        }))
+        .when(a.reservations.is_empty(), |body| {
+            body.child(note(
+                t,
+                L10n::pick(
+                    l,
+                    "Fleet не зафиксировал резервирований.",
+                    "No reservations recorded.",
+                ),
+            ))
+        })
+        .child(note(t, coverage))
+}
+
 fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
     let mut body = card(t)
         .child(heading(
             t,
-            L10n::pick(l, "Ограничения и ошибки", "Capacity and failures"),
+            L10n::pick(l, "Загрузка и ошибки", "Capacity and failures"),
         ))
         .child(note(
             t,
@@ -184,8 +319,8 @@ fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
                 "{} {}/{}",
                 L10n::pick(
                     l,
-                    "Одна машина свободна, другая занята полностью, мин",
-                    "Idle and full on different workers, min"
+                    "Одна машина свободна, на другой заняты все слоты или действует резерв, мин",
+                    "One worker idle, another at capacity or reserved, min"
                 ),
                 a.idle_and_full_minutes,
                 a.capacity_minutes
@@ -205,22 +340,15 @@ fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             ),
         ));
     }
-    for (reason, count) in a.pressures.iter().chain(&a.outcomes) {
+    for (reason, count) in &a.outcomes {
         let (ru, en) = match reason.as_str() {
             "accepted" => continue,
-            "slots" => ("Нет свободных слотов", "All slots reserved"),
-            "cpu" => ("Высокая загрузка CPU", "CPU limit"),
-            "memory" => ("Недостаточно памяти", "Low memory"),
-            "disk" => ("Недостаточно места", "Low disk space"),
-            "capability" => ("Не выполнены требования", "Missing capabilities"),
-            "policy" => ("Правила машины", "Worker policy"),
-            "offline" => ("Нет связи", "Offline"),
             "no_worker" => ("Машина не выбрана", "No worker selected"),
             "sync_failed" => ("Ошибка синхронизации", "Sync failed"),
             "unconfirmed" => ("Запуск не подтверждён", "Launch unconfirmed"),
             "rejected" => ("Отказ при запуске", "Launch rejected"),
             "invalid" => ("Ошибка параметров", "Invalid request"),
-            _ => ("Прочие ограничения", "Other constraints"),
+            _ => ("Прочие ошибки", "Other failures"),
         };
         body = body.child(
             row()
@@ -255,7 +383,7 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
         ))
         .child(metric(
             t,
-            L10n::pick(l, "Ждали машину", "Waited for a worker"),
+            L10n::pick(l, "Попытки с ожиданием", "Attempts with a wait"),
             if a.attempts > 0 {
                 format!("{}/{}", a.waited, a.attempts)
             } else {
@@ -263,15 +391,19 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             },
             format!(
                 "{} {}",
-                L10n::pick(l, "В среднем", "Mean"),
-                a.wait
-                    .avg_ms
-                    .map_or_else(|| "—".to_string(), |v| duration(v, l))
+                L10n::pick(l, "Всего ждали", "Total wait"),
+                if a.attempts > 0 {
+                    wait_time(a.pressure_wait_ms.values().sum(), l)
+                } else {
+                    "—".into()
+                }
             ),
         ));
     panel(t)
         .gap(px(8.))
         .child(top)
+        .when(!a.pressures.is_empty(), |p| p.child(pressures(a, l, t)))
+        .when(a.completed > 0, |p| p.child(reservations(a, l, t)))
         .child(timing(a, l, t))
         .when(!a.agents.is_empty(), |p| p.child(agents(a, l, t)))
         .child(limits(a, l, t))
@@ -283,4 +415,22 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
                 "Compute time is the sum of job durations. Dashes indicate missing data.",
             ),
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, pressure_label, wait_time};
+
+    #[test]
+    fn separate_legacy_and_current_causes_in_both_languages() {
+        for l in [Language::En, Language::Ru] {
+            let labels = ["slots", "slots_full", "exclusive", "resource", "other"]
+                .map(|key| pressure_label(key, l));
+            for (i, label) in labels.iter().enumerate() {
+                assert!(!labels[..i].contains(label));
+            }
+        }
+        assert_eq!(wait_time(42, Language::Ru), "42 мс");
+        assert_eq!(wait_time(61_000, Language::En), "1m 01s");
+    }
 }

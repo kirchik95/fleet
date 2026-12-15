@@ -42,6 +42,11 @@ PREFIX="$(printf '%s' "$BASE_META" | sed 's/}$//')"
 LOCK_OWNED=0
 CLEANED=0
 
+abort_start() {
+  rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
+  exit 75
+}
+
 if [ -d "$EXCL" ]; then
   LOCK_JOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
   if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_JOB" = "$JOB_ID" ]; then
@@ -55,12 +60,10 @@ if [ -d "$EXCL" ]; then
     NOW_CHK="$(date +%s)"
     if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
       echo "FLEET_LOCKED: host has active exclusive lock (pid=$LPID)" >&2
-      rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" 2>/dev/null || true
-      exit 75
+      abort_start
     elif [ -n "$LPTS" ] && [ $((NOW_CHK - LPTS)) -lt 30 ]; then
       echo "FLEET_LOCKED: host has pending exclusive lock" >&2
-      rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" 2>/dev/null || true
-      exit 75
+      abort_start
     else
       rm -rf "$EXCL" 2>/dev/null || true
     fi
@@ -74,8 +77,7 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
       OPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
       if [ -n "$OPID" ] && kill -0 "$OPID" 2>/dev/null; then
         echo "FLEET_BUSY: job $(basename "$f" .json) (pid=$OPID) is active" >&2
-        rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" 2>/dev/null || true
-        exit 75
+        abort_start
       else
         rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
       fi
@@ -84,8 +86,7 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
   if ! mkdir "$EXCL" 2>/dev/null; then
     if [ "$FORCE" != "1" ]; then
       echo "FLEET_LOCKED: could not acquire exclusive lock" >&2
-      rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" 2>/dev/null || true
-      exit 75
+      abort_start
     fi
   fi
   printf '%s' "$$" > "$EXCL/pid"
@@ -95,8 +96,23 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
   LOCK_OWNED=1
 fi
 
-printf '%s,"pid":%s,"started_at":%s,"log":"%s","out_dir":"%s"}\n' "$PREFIX" "$$" "$START_TS" "$LOG_FILE" "$OUT_DIR" > "$JOB_FILE"
-chmod 600 "$JOB_FILE" 2>/dev/null || true
+# Never expose a partial PID record to concurrent admissions. A marker can
+# expire or be cancelled after the claim. Check it after publishing the PID
+# so another job cannot acquire the same resource during the handoff.
+JOB_TMP="$(mktemp "$JDIR/$JOB_ID.XXXXXXXX")" || abort_start
+if ! printf '%s,"pid":%s,"started_at":%s,"log":"%s","out_dir":"%s"}\n' "$PREFIX" "$$" "$START_TS" "$LOG_FILE" "$OUT_DIR" > "$JOB_TMP" ||
+   ! mv -f "$JOB_TMP" "$JOB_FILE"; then
+  rm -f "$JOB_TMP"
+  abort_start
+fi
+if [ -n @@q_locks@@ ]; then
+  staged_at="$(cat "$START_MARKER" 2>/dev/null)"
+  if [ -z "$staged_at" ] || [ $((START_TS - staged_at)) -ge 30 ] ||
+     [ "$(cat "$JDIR/$JOB_ID.locks" 2>/dev/null)" != @@q_locks@@ ]; then
+    rm -f "$JOB_FILE"
+    abort_start
+  fi
+fi
 rm -f "$START_MARKER" "$CLAIM" 2>/dev/null || true
 
 @@helpers@@
@@ -163,7 +179,7 @@ cleanup() {
   if [ "$RM_WORK" = "1" ] && [ "$FINAL_RC" != "0" ] && [ -x "$HOME/.local/share/fleet/agent/fleet-agent" ]; then
     "$HOME/.local/share/fleet/agent/fleet-agent" storage record "$JOB_ID" "$WORK_DIR" >/dev/null 2>&1 || true
   fi
-  rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" 2>/dev/null || true
+  rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
   if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
     LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
     LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"

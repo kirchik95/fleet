@@ -10,6 +10,7 @@ use fleet_core::{
     },
 };
 use regex::Regex;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
@@ -53,16 +54,21 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         } else {
             for j in jobs.iter().chain(&history) {
                 any = true;
+                let locks = j
+                    .get("locks")
+                    .and_then(|v| Vec::<String>::deserialize(v).ok())
+                    .unwrap_or_default();
                 let state = j["exit_code"]
                     .as_i64()
                     .map(|rc| format!("exit={rc}"))
                     .unwrap_or("running".into());
                 writeln!(
                     out,
-                    "{}  {}  {state}  {}",
+                    "{}  {}  {state}  {}{}",
                     h.name,
                     j["id"].as_str().unwrap_or("?"),
-                    j["label"].as_str().unwrap_or("")
+                    j["label"].as_str().unwrap_or(""),
+                    crate::render::locks(&locks)
                 )?;
             }
         }

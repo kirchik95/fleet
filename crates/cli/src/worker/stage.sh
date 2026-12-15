@@ -47,23 +47,58 @@ trap release_admit EXIT INT TERM
 
 NOW_S="$(date +%s)"
 ACTIVE_JOBS=0
-for f in "$JDIR"/*.json; do
-  [ -f "$f" ] || continue
-  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
-  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
-    ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
-  else
-    rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
-  fi
-done
+# A runner publishes its JSON before removing the starting marker. Look at
+# markers first, then count each ID once even if it started during this scan.
+PENDING=" "
 for sf in "$JDIR"/*.starting; do
   [ -f "$sf" ] || continue
   STS="$(cat "$sf" 2>/dev/null || true)"
   if [ -n "$STS" ] && [ $((NOW_S - STS)) -lt 30 ]; then
     ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
+    name="${sf##*/}"
+    PENDING="$PENDING${name%.starting} "
   else
     rm -f "$sf" "${sf%.starting}.claim" 2>/dev/null || true
   fi
+done
+for f in "$JDIR"/*.json; do
+  [ -f "$f" ] || continue
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    name="${f##*/}"
+    case "$PENDING" in
+      *" ${name%.json} "*) ;;
+      *) ACTIVE_JOBS=$((ACTIVE_JOBS + 1)) ;;
+    esac
+  else
+    rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
+  fi
+done
+
+# Reserve all names together under admit.lock, even with --force. Keep the
+# record tied to the job ID so a late cleanup cannot release a newer owner.
+LOCK_NAMES=@@q_locks@@
+for held in "$JDIR"/*.locks; do
+  [ ! -L "$held" ] || { echo "Refusing a linked locks file" >&2; exit 2; }
+  [ -f "$held" ] || continue
+  owner="${held%.locks}"
+  if [ ! -f "$owner.starting" ] && [ ! -f "$owner.json" ]; then
+    rm -f "$held"
+    continue
+  fi
+  [ -n "$LOCK_NAMES" ] || continue
+  if ! names="$(cat "$held" 2>/dev/null)"; then
+    [ ! -f "$held" ] && continue
+    echo "Cannot read resource locks" >&2
+    exit 2
+  fi
+  for resource in $LOCK_NAMES; do
+    case " $names " in
+      *" $resource "*)
+        echo "FLEET_LOCKED: resource $resource held by job ${owner##*/}" >&2
+        exit 75 ;;
+    esac
+  done
 done
 if [ -d "$EXCL" ]; then
   LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
@@ -98,7 +133,7 @@ if [ "@@force_flag@@" != "1" ]; then
 fi
 
 # Reserve only a fresh ID. Do not truncate a job left by a different client.
-for path in @@remote_runner@@ @@remote_starting@@ @@remote_out@@ "$RES_DIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.json; do
+for path in @@remote_runner@@ @@remote_starting@@ @@remote_out@@ "$RES_DIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.locks; do
   if [ -e "$path" ] || [ -L "$path" ]; then echo "Job ID already exists" >&2; exit 2; fi
 done
 if [ "@@excl_flag@@" = "1" ]; then
@@ -110,11 +145,14 @@ fi
 mkdir -p "$STATE/out"
 mkdir @@remote_out@@
 chmod 700 @@remote_out@@ 2>/dev/null || true
-printf '%s' "$NOW_S" > @@remote_starting@@
 cat > @@remote_runner@@ <<'@@eof_tok@@'
 @@wrapper@@
 @@eof_tok@@
 chmod 700 @@remote_runner@@
+if [ -n "$LOCK_NAMES" ]; then
+  printf '%s\n' "$LOCK_NAMES" > "$JDIR/"@@q_job_id@@.locks
+fi
+printf '%s' "$NOW_S" > @@remote_starting@@
 release_admit
 trap - EXIT INT TERM
 printf '__FLEET__ STAGED %s\n' "$HOME" >&2

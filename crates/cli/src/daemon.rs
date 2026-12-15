@@ -74,6 +74,7 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
         Some("serve") => {
             tokio::select! {
                 result=endpoint.serve(monitor)=>result?,
+                _=crate::statistics::monitor_reports(monitor,endpoint)=>unreachable!(),
                 _=crate::storage::scheduled(monitor,cmd)=>unreachable!(),
             }
             return Ok(0);

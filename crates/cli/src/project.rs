@@ -18,6 +18,7 @@ pub struct SyncProfile {
 pub struct Profile {
     pub env: BTreeMap<String, String>,
     pub resource_env: Vec<String>,
+    pub locks: Vec<String>,
     pub setup: String,
     pub need: Vec<String>,
     pub cache: bool,

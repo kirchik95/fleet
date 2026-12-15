@@ -172,11 +172,15 @@ fn compact_row(row: &Reading) -> Value {
         .raw_jobs()
         .iter()
         .map(|job| {
-            json!({
+            let mut summary = json!({
                 "id":job["id"],"label":job["label"],"caller":job["caller"],
                 "project":job["project"],"session":job["session"],
                 "exclusive":job["exclusive"].as_bool().unwrap_or(false),"elapsed_s":job["elapsed_s"]
-            })
+            });
+            if let Some(locks) = job.get("locks") {
+                summary["locks"] = locks.clone();
+            }
+            summary
         })
         .collect::<Vec<_>>();
     json!({"name":h.name,"reachable":h.reachable,"state":h.state,"slots":slots,

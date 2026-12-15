@@ -447,6 +447,12 @@ impl MainWindowView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title(&job.project, &job.label)),
                     )
+                    .children(reservation::resources(
+                        ("map-resources", i),
+                        job,
+                        lang,
+                        theme,
+                    ))
                     .child(
                         div()
                             .flex()

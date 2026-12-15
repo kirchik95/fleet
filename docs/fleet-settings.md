@@ -155,6 +155,7 @@ Use the worker name and job ID returned by `fleet run --bg --json` for an indivi
 
 ```sh
 fleet stats --days 1 --json
+fleet stats --days 7 --compare
 fleet stats builder --job JOB_ID --days 7 --json
 fleet stats builder --job JOB_ID --local-seconds 120
 ```
@@ -162,9 +163,15 @@ fleet stats builder --job JOB_ID --local-seconds 120
 - **Accepted** counts confirmed submissions among local `fleet run` requests. Each request counts once across retries. Previews and `exec` are excluded. Filtered reports omit requests with no selected worker.
 - **Waited** counts requests that paused before retrying. The mean includes zero waits. A constraint is the last observed obstacle to admission. The job may still have started.
 - **Compute time** sums completed job durations. Busy time merges overlapping intervals inside the selected window. Peak concurrency uses the same intervals with one-second precision. Two concurrent one-minute jobs contribute two minutes of compute and one busy minute.
-- **Idle and full** counts minutes with idle and saturated observations on different workers. They may occur at different seconds. A free worker may lack a required capability.
+- **Idle and full** counts minutes with one idle worker and another with all slots occupied or the entire worker reserved. Samples may come from different seconds. A free worker may lack a required capability.
 - **Success** means exit code zero. A test failure can occur on a healthy worker. The agent table counts local submissions separately from observed completions.
 - **P95** is the smallest observed duration covering at least 95% of samples. Check sample counts before comparing phases. Remote runtime includes setup. Dashes and `null` mark missing observations. Only the first verified download counts toward bytes and transfer time.
+
+Each submission's entire wait counts toward its last known constraint. New records distinguish a named resource (`resource`), a whole-worker reservation (`exclusive`) and full slots (`slots_full`). Legacy `slots` records cannot distinguish those causes. Reservations by source count completed jobs and their total runtime once per job, even when a job holds multiple resources. The report shows the number of jobs with known reservation status. The local statistics database retains the reservation type. Resource names appear in job metadata and worker history.
+
+Use `--compare` with `--days 1` or `--days 7` for two adjacent periods. JSON contains both the `previous` and `current` reports. Check the observed minutes and sample counts before comparing. Filtered reports omit requests for which Fleet never selected a worker.
+
+With the local monitor running, use `fleet stats --days 7 --compare --schedule --json` to save a single fleet-wide text report in one week. The response includes the Unix timestamp `due`, future report path `output` and request path `pending`. Remove only the pending file to cancel. Each catalog and SSH program can have one pending report. A sleeping Mac can save the report when monitoring resumes, using the original time boundary. This does not enable login items.
 
 Pass `--local-seconds` only after measuring the same work with equivalent setup locally. For a successful job, `execution_delta_s` is local runtime minus remote runtime. It excludes waiting and transfers. Compute time alone cannot establish time saved.
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::HostState;
 
 fn fixture() -> (tempfile::TempDir, Endpoint, HostConfig) {
     let dir = tempfile::tempdir().unwrap();
@@ -20,6 +21,7 @@ fn history(id: &str, end: i64, seconds: u64) -> HistoryJob {
         project: "test".into(),
         cmd: "never-store-command".into(),
         session: "never-store-session".into(),
+        exclusive: Some(false),
         ..Default::default()
     }
 }
@@ -52,6 +54,188 @@ fn old_database_is_read_only_until_first_write_and_gains_known_callers() {
     assert_eq!(r.analytics.completed, 1);
     assert_eq!(r.analytics.agents[0].name, "codex");
     assert_eq!(r.workers[0].avg_seconds, Some(12.));
+}
+
+#[test]
+fn mixed_version_database_keeps_old_pressure_and_missing_reservations_distinct() {
+    let (_dir, ep, h) = fixture();
+    let db = ep.stats_db(true).unwrap().unwrap();
+    db.execute_batch(include_str!("schema.sql")).unwrap();
+    db.execute_batch("DROP TABLE job_reservations").unwrap();
+    let now = timestamp() - 10;
+    let worker = key(&h.name, &h.ssh);
+    db.execute(
+        "INSERT INTO completed VALUES(?, 'old', ?, 'test', 15, 0)",
+        params![worker, now],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO launches VALUES(?, ?, 'old', 'codex', 'accepted', 'slots', 40, 35, NULL, NULL)",
+        params![worker, now],
+    ).unwrap();
+    let hosts = std::slice::from_ref(&h);
+    let report = ep.statistics(hosts, 1).unwrap().analytics;
+    assert_eq!((report.completed, report.reservation_samples), (1, 0));
+    assert!(report.reservations.is_empty());
+    let old = ep.job_timing(&h, "old", 1).unwrap().unwrap();
+    assert_eq!(
+        (old.reservation, old.pressure.as_deref()),
+        (None, Some("slots"))
+    );
+    assert!(db.prepare("SELECT * FROM job_reservations").is_err());
+    // A legacy wait response must not turn a missing flag into an explicit false.
+    let legacy: HistoryJob = serde_json::from_value(serde_json::json!({
+        "id": "old", "finished_at": now, "duration_s": 15
+    }))
+    .unwrap();
+    ep.record_result(&h, &legacy, None).unwrap();
+    assert!(
+        ep.job_timing(&h, "old", 1)
+            .unwrap()
+            .unwrap()
+            .reservation
+            .is_none()
+    );
+    for (id, pressure, ms) in [
+        ("full", Some(Pressure::Slots), 8),
+        ("host", Some(Pressure::Exclusive), 12),
+        ("name", Some(Pressure::Resource), 3),
+        ("again", Some(Pressure::Resource), 5),
+        ("missing", None, 2),
+    ] {
+        let launch = Launch {
+            pressure,
+            wait: Duration::from_millis(ms),
+            ..Default::default()
+        };
+        ep.record_launch(Some(&h), Some(id), "codex", Outcome::Accepted, &launch)
+            .unwrap();
+    }
+    let a = ep.statistics(hosts, 1).unwrap().analytics;
+    assert_eq!(a.pressures["slots"], 1);
+    assert_eq!(a.pressures["resource"], 2);
+    assert_eq!(a.pressure_wait_ms["slots"], 35);
+    assert_eq!(a.pressure_wait_ms["slots_full"], 8);
+    assert_eq!(a.pressure_wait_ms["exclusive"], 12);
+    assert_eq!(a.pressure_wait_ms["resource"], 8);
+    assert_eq!(a.pressure_wait_ms["other"], 2);
+    assert_eq!(a.pressure_wait_ms.values().sum::<u64>(), 65);
+    assert_eq!(a.reservation_samples, 0);
+    let resource = ep.job_timing(&h, "name", 1).unwrap().unwrap();
+    assert_eq!(resource.pressure.as_deref(), Some("resource"));
+    let mut observed = history("old", now, 15);
+    observed.exclusive = Some(true);
+    ep.record_result(&h, &observed, None).unwrap();
+    ep.record_result(&h, &legacy, None).unwrap();
+    let a = ep.statistics(hosts, 1).unwrap().analytics;
+    assert_eq!((a.completed, a.reservation_samples), (1, 1));
+    assert_eq!(a.reservations[0].caller, "codex");
+}
+
+#[test]
+fn reservations_count_jobs_once_by_caller_without_storing_lock_names() {
+    let (_dir, ep, h) = fixture();
+    let now = timestamp() - 5;
+    let mut job = history("a", now, 12);
+    ep.record_result(&h, &job, None).unwrap();
+    job.locks = vec!["never-store-name".into(), "never-store-port".into()];
+    ep.record_result(&h, &job, None).unwrap();
+    ep.record_result(&h, &history("a", now, 12), None).unwrap();
+    let mut exclusive = history("b", now, 15);
+    exclusive.exclusive = Some(true);
+    let mut other = history("c", now, 8);
+    other.caller = "claude".into();
+    other.exclusive = Some(true);
+    let mut state = HostStatus {
+        name: h.name.clone(),
+        ssh: h.ssh.clone(),
+        history: vec![job, exclusive, other, history("plain", now, 4)],
+        ..Default::default()
+    };
+    let mut second = history("d", now, 3);
+    second.exclusive = Some(true);
+    state.history.push(second);
+    ep.record_statistics(vec![Sample::from_host(&state, 0)])
+        .unwrap();
+    let report = ep
+        .statistics(std::slice::from_ref(&h), 1)
+        .unwrap()
+        .analytics;
+    assert_eq!((report.completed, report.reservation_samples), (5, 5));
+    let groups: Vec<_> = report
+        .reservations
+        .iter()
+        .map(|g| (g.caller.as_str(), g.kind.as_str(), g.jobs, g.seconds))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ("codex", "exclusive", 2, 18),
+            ("codex", "resource", 1, 12),
+            ("claude", "exclusive", 1, 8),
+        ]
+    );
+    for (id, expected) in [("a", "resource"), ("b", "exclusive"), ("plain", "none")] {
+        let timing = ep.job_timing(&h, id, 1).unwrap().unwrap();
+        assert_eq!(timing.reservation.as_deref(), Some(expected));
+    }
+    let raw = fs::read(ep.socket.with_extension("sqlite3")).unwrap();
+    assert!(!String::from_utf8_lossy(&raw).contains("never-store-"));
+    ep.write_statistics(now + 31 * DAY, |_| Ok(())).unwrap();
+    let db = ep.stats_db(false).unwrap().unwrap();
+    let rows: usize = db
+        .query_row("SELECT count(*) FROM job_reservations", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
+fn comparison_periods_count_shared_boundary_exactly_once() {
+    let (_dir, ep, h) = fixture();
+    let hosts = std::slice::from_ref(&h);
+    assert!(ep.compare_statistics(hosts, 30, true).is_err());
+    let (a, b) = ep.compare_statistics(hosts, 7, true).unwrap();
+    assert_eq!((a.days, b.days), (7, 7));
+    assert!(!ep.socket.with_extension("sqlite3").exists());
+    let now = 100 * DAY;
+    let boundary = now - DAY;
+    for (id, at) in [
+        ("outside", now - 2 * DAY),
+        ("boundary", boundary),
+        ("next", boundary + 60),
+        ("latest", now),
+    ] {
+        let mut job = history(id, at, 5);
+        job.exclusive = Some(true);
+        let status = HostStatus {
+            name: h.name.clone(),
+            ssh: h.ssh.clone(),
+            history: vec![job],
+            ..Default::default()
+        };
+        ep.record_at(vec![Sample::from_host(&status, 10)], at)
+            .unwrap();
+        ep.write_statistics(at, |db| {
+            db.execute(
+                "INSERT INTO launches VALUES(?, ?, ?, 'codex', 'accepted', 'exclusive', 3, 2, NULL, NULL)",
+                params![key(&h.name, &h.ssh), at, id],
+            )?;
+            db.execute(
+                "INSERT INTO downloads VALUES(?, ?, ?, 1, 10)",
+                params![key(&h.name, &h.ssh), id, at],
+            )?;
+            Ok(())
+        }).unwrap();
+    }
+    let (before, after) = ep.compare_at(hosts, 1, now, false).unwrap();
+    for (r, n) in [(before, 1), (after, 2)] {
+        let w = &r.workers[0];
+        assert_eq!((w.samples, w.jobs, w.capacity_minutes), (n, n, n));
+        assert_eq!(r.analytics.reservations[0].jobs, n);
+        assert_eq!(r.analytics.attempts, n);
+        assert_eq!(r.analytics.pressure_wait_ms["exclusive"], 2 * n);
+        assert_eq!(r.analytics.downloaded_bytes, 10 * n);
+    }
 }
 
 #[test]
@@ -138,6 +322,31 @@ fn intervals_do_not_double_count_concurrent_or_touching_jobs() {
         ),
         (4, 30, 25, 2)
     );
+}
+
+#[test]
+fn capacity_distinguishes_whole_worker_reservations_from_named_locks() {
+    let mut host = HostStatus {
+        max_jobs: 5,
+        state: HostState::Exclusive,
+        ..Default::default()
+    };
+    let pending = Sample::from_host(&host, 0);
+    assert!(pending.full && !pending.idle);
+    host.state = HostState::Idle;
+    host.exclusive_lock = Some(serde_json::json!({"pending":true}));
+    let pending = Sample::from_host(&host, 0);
+    assert!(pending.full && !pending.idle);
+    host.exclusive_lock = None;
+    host.jobs.push(crate::FleetJob {
+        exclusive: true,
+        ..Default::default()
+    });
+    assert!(Sample::from_host(&host, 0).full);
+    host.jobs[0].exclusive = false;
+    host.jobs[0].locks.push("shared".into());
+    let partial = Sample::from_host(&host, 0);
+    assert!(!partial.idle && !partial.full);
 }
 
 #[test]

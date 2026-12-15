@@ -5,7 +5,7 @@ mod parse;
 mod pick;
 mod transport;
 
-pub use pick::{Requirements, selection_reason};
+pub use pick::{Requirements, selection_reason, valid_locks};
 
 use crate::{HostConfig, HostStatus, hosts_config::read_catalog};
 use anyhow::{Context, Result, bail, ensure};

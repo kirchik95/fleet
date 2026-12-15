@@ -11,8 +11,8 @@ EXCL="$STATE/exclusive.lock"
 HIST="$STATE/history.jsonl"
 
 FOUND=0
-[ -f "$JF" ] && FOUND=1
 [ -f "$SF" ] && FOUND=1
+[ -f "$JF" ] && FOUND=1
 if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = "$JOB_ID" ]; then
   FOUND=1
 fi
@@ -21,6 +21,11 @@ if [ "$FOUND" != "1" ]; then
   exit 1
 fi
 
+# Invalidate the reservation before looking up the PID. A named-lock runner
+# publishes its PID, then checks the marker before running user code.
+if [ -f "$STATE/jobs/$JOB_ID.locks" ]; then
+  rm -f "$SF" || exit 2
+fi
 JOB_SNAPSHOT=""
 JPID=""
 if [ -f "$JF" ]; then
@@ -100,5 +105,5 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   fi
 fi
 
-rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" 2>/dev/null || true
+rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
 echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"

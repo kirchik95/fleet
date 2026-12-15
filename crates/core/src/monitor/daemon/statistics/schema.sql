@@ -39,3 +39,12 @@ CREATE TABLE IF NOT EXISTS capacity (
     PRIMARY KEY(worker,minute)
 );
 CREATE INDEX IF NOT EXISTS capacity_time ON capacity(minute);
+
+-- A missing observation is distinct from a job known to have no reservations.
+-- Older writers can keep using their positional INSERTs into completed and job_facts.
+CREATE TABLE IF NOT EXISTS job_reservations (
+    worker BLOB NOT NULL, finished INTEGER NOT NULL, id TEXT NOT NULL,
+    reservation TEXT NOT NULL CHECK (reservation IN ('none','exclusive','resource')),
+    PRIMARY KEY (worker,finished,id)
+);
+CREATE INDEX IF NOT EXISTS reservation_time ON job_reservations(finished);

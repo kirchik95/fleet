@@ -88,7 +88,31 @@ Use distinct environment names that do not overlap with `env`. Fleet reserves `F
 
 1. Preview the command with `--dry-run --json`. Check that `env` lists the configured names and `FLEET_RESOURCE_ID`. The preview contains names only. Older clients may ignore the setting.
 2. Require the ID before setup or tests access shared state. For a shell script, use `test -n "$FLEET_RESOURCE_ID" || exit 2`. Have the project provision resources under that name and clean up only its own resources. Fleet does not create databases, select free ports or remove external services.
-3. Compare one reference run with three concurrent runs on disposable resources. Use identical inputs and check that each run reads only its own data. Keep `--exclusive` for benchmarks or a resource that still requires one job at a time. The reservation applies only to Fleet jobs on the same worker.
+3. Compare one reference run with three concurrent runs on disposable resources. Use identical inputs and check that each run reads only its own data. Keep `--exclusive` for benchmarks or when other jobs on this worker can still interfere.
+
+## Reserve resources on one worker
+
+Every job using the same worker-local service must request the same name, even across projects. In **New task**, enter comma-separated names. From the CLI, repeat `--lock` once for each resource.
+
+```sh
+fleet pick --lock test-db --lock port-8080 --json
+fleet run --sync --isolated --lock test-db --lock port-8080 --wait-lock 120 -- cargo test
+```
+
+The worker reserves all names together before setup and releases them when the job ends. A waiting job holds no resources. With automatic selection Fleet can choose another worker. A pinned worker returns exit code 75 on conflict unless you allow time to wait. Independent jobs use the remaining slots.
+
+| Jobs on one worker | Can they overlap if slots are free? |
+| --- | --- |
+| `--lock db` and `--lock port-8080` | Yes |
+| `--lock db` and `--lock db --lock cache` | No |
+| `--lock db` and a job without a reservation | Yes |
+| `--exclusive` and a job with any named lock | No |
+
+Use up to 16 distinct names matching `[a-z0-9][a-z0-9._-]{0,63}`. A profile with `"locks": ["test-db"]` adds a lock to every tracked run. Additional CLI names must be distinct. `--no-profile` ignores the profile. Combining named locks with `--force` or `--exclusive` fails validation. Run `fleet run --dry-run --json -- true` to check profile support. Older clients can ignore this field. `pick` only considers explicit names.
+
+Names appear in job metadata and worker history. Use public identifiers. A lock does not bind a port, provision a service or cover file transfers. Use isolated working copies when syncing. Other workers, untracked commands and jobs that omit the name can still access the service. Coordinate shared services across workers separately.
+
+The CLI sends its admission script over SSH for named locks, including on workers with older agents. The worker checks active and starting jobs under the existing admission lock. An abandoned start expires after 30 seconds. A late runner checks ownership again before it runs setup.
 
 ## Follow a background job
 

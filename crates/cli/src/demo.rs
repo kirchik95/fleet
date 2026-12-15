@@ -1,10 +1,7 @@
 //! Only the simulator's JSON files are opened here. Even --sync paths are opaque.
 use crate::{args, client::*, launch};
 use anyhow::{Context, Result, ensure};
-use fleet_core::{
-    HostState,
-    monitor::{Query, timestamp},
-};
+use fleet_core::monitor::{Query, timestamp};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::path::Path;
@@ -80,7 +77,8 @@ pub async fn start(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     };
     ensure!(
         h.reachable
-            && h.state != HostState::Exclusive
+            && !h.reserved()
+            && req.conflicting_lock(h).is_none()
             && h.occupied_slots() < h.max_jobs as usize
             && (!req.exclusive || h.occupied_slots() == 0),
         "Simulated worker unavailable"
@@ -94,13 +92,16 @@ pub async fn start(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         jobs.push(
             json!({"host":h.name,"id":id,"cmd":cmd.chars().take(300).collect::<String>(),
             "label":label,"cwd":value(a,"cwd"),"caller":"fleet-next","exclusive":req.exclusive,
-            "bg":true,"started_at":timestamp()}),
+            "locks":req.locks,"bg":true,"started_at":timestamp()}),
         );
         jobs.drain(..jobs.len().saturating_sub(200));
         save(c, &data)?;
     }
-    let result = json!({"ok":true,"simulated":true,"job_id":id,"host":h.name,"label":label,
+    let mut result = json!({"ok":true,"simulated":true,"job_id":id,"host":h.name,"label":label,
         "launched_via":"simulation","dry_run":dry});
+    if !req.locks.is_empty() {
+        result["locks"] = json!(req.locks);
+    }
     writeln!(out, "{result}")?;
     Ok(0)
 }

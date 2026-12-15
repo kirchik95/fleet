@@ -12,6 +12,15 @@ pub struct Agent {
     pub accepted: u64,
 }
 
+/// One observation per finished job, including jobs holding multiple locks.
+#[derive(Debug, Default, Serialize)]
+pub struct Reservation {
+    pub caller: String,
+    pub kind: String,
+    pub jobs: u64,
+    pub seconds: u64,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Phase {
     pub count: usize,
@@ -61,6 +70,11 @@ pub struct Analytics {
     pub waited: u64,
     pub outcomes: BTreeMap<String, u64>,
     pub pressures: BTreeMap<String, u64>,
+    /// A launch can retry. Attribute its entire wait to its last recorded obstacle.
+    pub pressure_wait_ms: BTreeMap<String, u64>,
+    /// Completed jobs with known reservation status, including unreserved jobs.
+    pub reservation_samples: u64,
+    pub reservations: Vec<Reservation>,
     pub capacity_minutes: usize,
     pub idle_and_full_minutes: usize,
     pub select: Phase,
@@ -75,9 +89,10 @@ pub struct Analytics {
 
 #[derive(Default)]
 pub(super) struct Accumulator {
-    extended: bool,
+    schema: Schema,
     report: Analytics,
     agents: BTreeMap<String, Agent>,
+    reservations: BTreeMap<(String, String), Reservation>,
     // [start, finish) events. Equal timestamps don't inflate parallelism.
     edges: BTreeMap<i64, i64>,
     capacity: BTreeMap<i64, (bool, bool)>,
@@ -91,18 +106,55 @@ pub(super) struct Accumulator {
     pull: Times,
 }
 
-fn extended_schema(db: &Connection) -> Result<bool> {
-    Ok(db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_facts')",
-        [],
-        |row| row.get(0),
-    )?)
+#[derive(Clone, Copy, Default)]
+enum Schema {
+    #[default]
+    Base,
+    Facts,
+    Reservations,
+}
+
+impl Schema {
+    fn read(db: &Connection) -> Result<Self> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_facts'),
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='job_reservations')",
+            [],
+            |r| Ok(match (r.get(0)?, r.get(1)?) {
+                (true, true) => Self::Reservations,
+                (true, false) => Self::Facts,
+                _ => Self::Base,
+            }),
+        )?)
+    }
+
+    // Older databases must remain readable without a write or migration.
+    fn history(self) -> &'static str {
+        match self {
+            Self::Base => {
+                "SELECT finished,duration,code,NULL,NULL,NULL,project,NULL FROM completed"
+            }
+            Self::Facts => {
+                "SELECT finished,duration,code,caller,kind,setup_s,project,NULL
+                 FROM completed LEFT JOIN job_facts USING(worker,finished,id)"
+            }
+            Self::Reservations => {
+                "SELECT finished,duration,code,caller,kind,setup_s,project,reservation
+                 FROM completed LEFT JOIN job_facts USING(worker,finished,id)
+                 LEFT JOIN job_reservations USING(worker,finished,id)"
+            }
+        }
+    }
+}
+
+fn pressure(reason: Option<String>, wait: u64) -> Option<String> {
+    reason.or_else(|| (wait > 0).then(|| "other".into()))
 }
 
 impl Accumulator {
     pub(super) fn new(db: &Connection) -> Result<Self> {
         Ok(Self {
-            extended: extended_schema(db)?,
+            schema: Schema::read(db)?,
             ..Self::default()
         })
     }
@@ -117,7 +169,7 @@ impl Accumulator {
     fn launches(&mut self, db: &Connection, hash: &[u8], from: i64, now: i64) -> Result<()> {
         let mut stmt = db.prepare_cached(
             "SELECT caller,outcome,pressure,select_ms,wait_ms,sync_ms,submit_ms
-            FROM launches WHERE worker=? AND at BETWEEN ? AND ?",
+            FROM launches WHERE worker=? AND at>? AND at<=?",
         )?;
         let mut rows = stmt.query(params![hash, from, now])?;
         while let Some(row) = rows.next()? {
@@ -129,10 +181,16 @@ impl Accumulator {
             self.report.attempts += 1;
             self.report.accepted += accepted;
             *self.report.outcomes.entry(outcome).or_default() += 1;
-            if let Some(reason) = row.get::<_, Option<String>>(2)? {
+            let wait: u64 = row.get(4)?;
+            if let Some(reason) = pressure(row.get(2)?, wait) {
+                let total = self
+                    .report
+                    .pressure_wait_ms
+                    .entry(reason.clone())
+                    .or_default();
+                *total = total.saturating_add(wait);
                 *self.report.pressures.entry(reason).or_default() += 1;
             }
-            let wait: u64 = row.get(4)?;
             self.report.waited += u64::from(wait > 0);
             self.select.push(row.get(3)?);
             self.wait.push(Some(wait));
@@ -151,16 +209,11 @@ impl Accumulator {
         w: &mut Worker,
         projects: &mut BTreeMap<String, Project>,
     ) -> Result<()> {
-        // Old databases can be read in place before the first write by the new client.
-        let query = if self.extended {
-            "SELECT finished,duration,code,coalesce(caller,'unknown'),kind,setup_s,project
-             FROM completed LEFT JOIN job_facts USING(worker,finished,id)
-             WHERE worker=? AND finished BETWEEN ? AND ?"
-        } else {
-            "SELECT finished,duration,code,'unknown',NULL,NULL,project FROM completed
-             WHERE worker=? AND finished BETWEEN ? AND ?"
-        };
-        let mut stmt = db.prepare_cached(query)?;
+        let query = format!(
+            "{} WHERE worker=? AND finished>? AND finished<=?",
+            self.schema.history()
+        );
+        let mut stmt = db.prepare_cached(&query)?;
         let mut rows = stmt.query(params![hash, from, now])?;
         let mut errors = BTreeMap::<i32, u64>::new();
         let mut duration = 0.;
@@ -184,7 +237,25 @@ impl Accumulator {
             if code != 0 {
                 *errors.entry(code).or_default() += 1;
             }
-            let agent = self.agent(row.get(3)?);
+            let caller = row
+                .get::<_, Option<String>>(3)?
+                .unwrap_or_else(|| "unknown".into());
+            if let Some(kind) = row.get::<_, Option<String>>(7)? {
+                self.report.reservation_samples += 1;
+                if kind != "none" {
+                    let group = self
+                        .reservations
+                        .entry((caller.clone(), kind.clone()))
+                        .or_insert_with(|| Reservation {
+                            caller: caller.clone(),
+                            kind,
+                            ..Default::default()
+                        });
+                    group.jobs += 1;
+                    group.seconds = group.seconds.saturating_add(seconds as u64);
+                }
+            }
+            let agent = self.agent(caller);
             agent.jobs += 1;
             agent.failed += failed;
             agent.seconds = agent.seconds.saturating_add(seconds as u64);
@@ -212,12 +283,12 @@ impl Accumulator {
             w.avg_seconds = Some(duration / w.jobs as f64);
         }
         w.failures = errors.into_iter().collect();
-        if !self.extended {
+        if matches!(self.schema, Schema::Base) {
             return Ok(());
         }
         self.launches(db, hash, from, now)?;
         let mut stmt = db.prepare_cached(
-            "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND at BETWEEN ? AND ?",
+            "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND at>? AND at<=?",
         )?;
         let mut rows = stmt.query(params![hash, from, now])?;
         while let Some(row) = rows.next()? {
@@ -225,7 +296,7 @@ impl Accumulator {
             self.report.downloaded_bytes = self.report.downloaded_bytes.saturating_add(row.get(1)?);
         }
         let mut stmt = db.prepare_cached(
-            "SELECT minute,idle,full,peak FROM capacity WHERE worker=? AND minute BETWEEN ? AND ?",
+            "SELECT minute,idle,full,peak FROM capacity WHERE worker=? AND minute>? AND minute<=?",
         )?;
         let mut rows = stmt.query(params![hash, from, now])?;
         while let Some(row) = rows.next()? {
@@ -253,7 +324,7 @@ impl Accumulator {
         now: i64,
         all: bool,
     ) -> Result<Analytics> {
-        if all && self.extended {
+        if all && !matches!(self.schema, Schema::Base) {
             self.launches(db, &[], from, now)?;
         }
         let r = &mut self.report;
@@ -269,6 +340,9 @@ impl Accumulator {
         }
         r.agents = self.agents.into_values().collect();
         r.agents.sort_by_key(|a| std::cmp::Reverse(a.jobs));
+        r.reservations = self.reservations.into_values().collect();
+        r.reservations
+            .sort_by_key(|group| std::cmp::Reverse(group.seconds));
         r.capacity_minutes = self.capacity.len();
         r.idle_and_full_minutes = self.overlap.len();
         r.select = self.select.finish();
@@ -287,6 +361,8 @@ pub struct JobTiming {
     pub host: String,
     pub job_id: String,
     pub caller: Option<String>,
+    pub pressure: Option<String>,
+    pub reservation: Option<String>,
     pub select_ms: Option<u64>,
     pub wait_ms: Option<u64>,
     pub sync_ms: Option<u64>,
@@ -314,11 +390,11 @@ impl Endpoint {
             job_id: id.into(),
             ..Default::default()
         };
-        let extended = extended_schema(&db)?;
-        if extended {
+        let schema = Schema::read(&db)?;
+        if !matches!(schema, Schema::Base) {
             let mut stmt = db.prepare(
-                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms FROM launches
-              WHERE worker=? AND id=? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 1",
+                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms,pressure FROM launches
+              WHERE worker=? AND id=? AND at>? AND at<=? ORDER BY at DESC LIMIT 1",
             )?;
             let mut rows = stmt.query(params![hash, id, from, now])?;
             if let Some(row) = rows.next()? {
@@ -327,31 +403,32 @@ impl Endpoint {
                 job.wait_ms = row.get(2)?;
                 job.sync_ms = row.get(3)?;
                 job.submit_ms = row.get(4)?;
+                job.pressure = pressure(row.get(5)?, job.wait_ms.unwrap_or_default());
             }
-            let mut stmt=db.prepare("SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND id=? AND at BETWEEN ? AND ?")?;
+            let mut stmt = db.prepare(
+                "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND id=? AND at>? AND at<=?",
+            )?;
             let mut rows = stmt.query(params![hash, id, from, now])?;
             if let Some(row) = rows.next()? {
                 job.pull_ms = row.get(0)?;
                 job.bytes = row.get(1)?;
             }
         }
-        let sql = if extended {
-            "SELECT duration,code,caller,kind,setup_s FROM completed LEFT JOIN job_facts USING(worker,finished,id)
-             WHERE worker=? AND id=? AND finished BETWEEN ? AND ? ORDER BY finished DESC LIMIT 1"
-        } else {
-            "SELECT duration,code,NULL,NULL,NULL FROM completed
-             WHERE worker=? AND id=? AND finished BETWEEN ? AND ? ORDER BY finished DESC LIMIT 1"
-        };
-        let mut stmt = db.prepare(sql)?;
+        let sql = format!(
+            "{} WHERE worker=? AND id=? AND finished>? AND finished<=? ORDER BY finished DESC LIMIT 1",
+            schema.history()
+        );
+        let mut stmt = db.prepare(&sql)?;
         let mut rows = stmt.query(params![hash, id, from, now])?;
         if let Some(row) = rows.next()? {
-            job.duration_s = row.get(0)?;
-            job.exit_code = row.get(1)?;
+            job.duration_s = row.get(1)?;
+            job.exit_code = row.get(2)?;
             if job.caller.is_none() {
-                job.caller = row.get(2)?;
+                job.caller = row.get(3)?;
             }
-            job.result = row.get(3)?;
-            job.setup_s = row.get(4)?;
+            job.result = row.get(4)?;
+            job.setup_s = row.get(5)?;
+            job.reservation = row.get(7)?;
         }
         Ok(
             (job.select_ms.is_some() || job.duration_s.is_some() || job.pull_ms.is_some())

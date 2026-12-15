@@ -10,6 +10,10 @@ pub(super) struct Observation {
 }
 
 impl Observation {
+    pub fn resource_blocked(&self) -> bool {
+        matches!(self.timing.pressure, Some(Pressure::Resource))
+    }
+
     pub async fn pause(&mut self) {
         let start = Instant::now();
         sleep(Duration::from_secs(1)).await;
@@ -19,10 +23,16 @@ impl Observation {
     pub fn blocked(&mut self, message: &str) {
         // Only a category leaves this function. Never persist free-form worker errors.
         self.timing.pressure = Some(
-            if message.contains("slots full")
-                || message.contains("exclusive")
-                || message.contains("active job")
+            if message.contains("FLEET_LOCKED: resource ")
+                || message.contains("resource lock active (")
             {
+                Pressure::Resource
+            } else if message.contains("exclusive lock")
+                || message.contains("exclusive job")
+                || message.contains("active job(s), cannot")
+            {
+                Pressure::Exclusive
+            } else if message.contains("slots full") {
                 Pressure::Slots
             } else if message.contains("avail RAM") || message.contains("policy: ram") {
                 Pressure::Memory
@@ -40,10 +50,6 @@ impl Observation {
                 Pressure::Other
             },
         );
-    }
-
-    pub fn refused(&mut self) {
-        self.timing.pressure = Some(Pressure::Slots);
     }
 
     pub fn failed(&mut self, c: &Client<'_>, error: &anyhow::Error) {

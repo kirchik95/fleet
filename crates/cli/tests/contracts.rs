@@ -286,6 +286,7 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         cmd: cmd.into(),
         bg: false,
         exclusive: false,
+        locks: Vec::new(),
         fast_single: false,
         sync_local_dir: None,
     }
@@ -298,9 +299,11 @@ async fn status_output_matches_rust_types() {
     fleet
         .raw_json(["run", "--host", "w2", "--json", "--", "echo done"])
         .await;
+    let mut request = task("w1", "sleep 30");
+    request.locks.push("test-service".into());
     let running = fleet
         .client
-        .run_task(&task("w1", "sleep 30"))
+        .run_task(&request)
         .await
         .expect("run_task through the app code");
 
@@ -329,6 +332,7 @@ async fn status_output_matches_rust_types() {
     let parsed: FleetStatusResponse = assert_contract("fleet status", &cli, &[]);
     assert!(parsed.ok);
     assert_eq!(parsed.hosts[w1].jobs[0].id, running.job_id);
+    assert_eq!(parsed.hosts[w1].jobs[0].locks, request.locks);
 
     // The app code path accepts the same flags and output.
     let snap = fleet.client.fetch_status().await.expect("fetch_status");

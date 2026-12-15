@@ -168,6 +168,13 @@ fn default_disk_limit() -> f64 {
 }
 
 impl HostStatus {
+    /// Only a whole-worker reservation prevents unrelated jobs from sharing slots.
+    pub fn reserved(&self) -> bool {
+        self.state == HostState::Exclusive
+            || self.exclusive_lock.is_some()
+            || self.jobs.iter().any(|job| job.exclusive)
+    }
+
     pub fn occupied_slots(&self) -> usize {
         self.jobs.len() + self.starting_jobs as usize
     }
@@ -247,7 +254,7 @@ impl HostStatus {
     pub fn slots_label(&self) -> String {
         if !self.reachable {
             "—".to_string()
-        } else if self.state == HostState::Exclusive {
+        } else if self.reserved() {
             "LOCK".to_string()
         } else {
             format!("{}/{}", self.occupied_slots(), self.effective_max_jobs())
@@ -338,6 +345,8 @@ pub struct FleetJob {
     pub cmd: String,
     #[serde(default)]
     pub exclusive: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<String>,
     #[serde(default)]
     pub bg: bool,
     #[serde(default)]
@@ -470,8 +479,10 @@ pub struct HistoryJob {
     pub worktree: String,
     #[serde(default)]
     pub cmd: String,
-    #[serde(default)]
-    pub exclusive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locks: Vec<String>,
     #[serde(default)]
     pub started_at: i64,
     #[serde(default)]

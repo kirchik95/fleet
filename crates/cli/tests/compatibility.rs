@@ -1342,6 +1342,297 @@ fn verified_result_keeps_exit_code_and_log_selection() {
 }
 
 #[test]
+fn named_locks_validate_before_contact_and_obey_profile_rules() {
+    let p = Pool::new();
+    let profile = p.root().join(".fleet.json");
+    let plan = [
+        "run",
+        "--host",
+        "w1",
+        "--dry-run",
+        "--lock",
+        "db",
+        "--",
+        "true",
+    ];
+    for raw in [
+        json!({"locks":["db"]}),
+        json!({"locks":["../x"]}),
+        json!({"locks":"db"}),
+        json!({"locks":["UPPER"]}),
+    ] {
+        fs::write(&profile, raw.to_string()).unwrap();
+        assert_eq!(p.get(&plan, 1)["stage"], "validate");
+    }
+    fs::write(&profile, r#"{"locks":["port-8080"]}"#).unwrap();
+    assert_eq!(p.ok(&plan)["locks"], json!(["db", "port-8080"]));
+    assert_eq!(
+        p.ok(&[
+            "run",
+            "--host",
+            "w1",
+            "--no-profile",
+            "--dry-run",
+            "--",
+            "true"
+        ])["locks"],
+        Value::Null
+    );
+    for flag in ["--force", "--exclusive"] {
+        assert_eq!(
+            p.get(&["run", "--host", "w1", flag, "--", "true"], 1)["stage"],
+            "validate"
+        );
+        p.raw(&["run", flag, "--lock", "cache", "--", "true"], 2);
+    }
+    assert!(!p.state().join("jobs").exists());
+}
+
+#[test]
+fn named_locks_block_only_matching_jobs_and_release_on_kill_or_failure() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.start();
+            p.ok(&["daemon", "start"]);
+            p.online();
+        }
+        let launch = p.ok(&[
+            "run",
+            "--host",
+            "w1",
+            "--project",
+            "one",
+            "--bg",
+            "--no-rex",
+            "--lock",
+            "db",
+            "--lock",
+            "port-8080",
+            "--",
+            "sleep 40",
+        ]);
+        let id = launch["job_id"].as_str().unwrap();
+        assert_eq!(launch["locks"], json!(["db", "port-8080"]));
+        eventually(|| {
+            p.state()
+                .join(format!("jobs/{id}.pgid"))
+                .is_file()
+                .then_some(())
+        });
+        let status = p.ok(&["status", "w1", "--direct", "--compact", "--no-rex"]);
+        assert_eq!(status["hosts"][0]["jobs"][0]["locks"], launch["locks"]);
+        assert_eq!(status["hosts"][0]["slots"], "1/2");
+        let conflict = p.get(
+            &[
+                "run",
+                "--host",
+                "w1",
+                "--project",
+                "two",
+                "--lock",
+                "cache",
+                "--lock",
+                "port-8080",
+                "--",
+                "touch conflict",
+            ],
+            75,
+        );
+        assert_eq!(conflict["status"], "busy");
+        assert!(
+            conflict["error"]
+                .as_str()
+                .unwrap()
+                .contains("resource port-8080")
+        );
+        assert!(!p.worker().join("conflict").exists());
+        p.get(&["run", "--host", "w1", "--exclusive", "--", "true"], 75);
+        p.ok(&["run", "--host", "w1", "--lock", "cache", "--", "true"]);
+        p.ok(&["run", "--host", "w1", "--", "true"]);
+        p.ok(&["kill", "w1", id]);
+        let failed = p.get(
+            &[
+                "run", "--host", "w1", "--lock", "db", "--caller", "codex", "--", "exit 5",
+            ],
+            5,
+        );
+        let done = failed["job_id"].as_str().unwrap();
+        let timing = p.ok(&["stats", "w1", "--job", done]);
+        assert_eq!(timing["reservation"], "resource");
+        p.ok(&["run", "--host", "w1", "--lock", "db", "--", "true"]);
+        let a = &p.ok(&["stats", "w1"])["analytics"];
+        assert_eq!(a["pressures"]["resource"], 1);
+        assert_eq!(a["pressures"]["exclusive"], 1);
+        assert!(!a.to_string().contains("port-8080"));
+        assert!(
+            a["reservations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|g| g["caller"] == "codex" && g["kind"] == "resource" && g["jobs"] == 1)
+        );
+    }
+}
+
+#[test]
+fn named_locks_cover_setup_and_release_on_timeout() {
+    let p = Pool::new();
+    let src = p.root().join("project");
+    fs::create_dir(&src).unwrap();
+    fs::write(
+        src.join(".fleet.json"),
+        r#"{"locks":["local-db"],"setup":"touch \"$HOME/setup-started\" && sleep 40"}"#,
+    )
+    .unwrap();
+    let job = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--sync",
+        src.to_str().unwrap(),
+        "--isolated",
+        "--bg",
+        "--no-rex",
+        "--timeout",
+        "3",
+        "--",
+        "touch unexpected",
+    ]);
+    assert_eq!(job["locks"], json!(["local-db"]));
+    eventually(|| p.worker().join("setup-started").exists().then_some(()));
+    let conflict = p.get(
+        &["run", "--host", "w1", "--lock", "local-db", "--", "true"],
+        75,
+    );
+    assert_eq!(conflict["status"], "busy");
+    let result = p.get(&["wait", "w1", job["job_id"].as_str().unwrap()], 124);
+    assert_eq!(result["timed_out"], true);
+    p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--wait-lock",
+        "5",
+        "--lock",
+        "local-db",
+        "--",
+        "true",
+    ]);
+}
+
+#[test]
+fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":4,"min_free_disk_gb":0.001},{"name":"w2","ssh":"w2","min_free_disk_gb":0.001}]));
+    let contenders: Vec<_> = (0..4)
+        .map(|_| {
+            p.cmd(CLI)
+                .args([
+                    "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--json", "--",
+                    "sleep 40",
+                ])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut ids = Vec::new();
+    for contender in contenders {
+        let result = contender.wait_with_output().unwrap();
+        let reply: Value = serde_json::from_slice(&result.stdout).unwrap();
+        match result.status.code() {
+            Some(0) => ids.push(reply["job_id"].as_str().unwrap().to_string()),
+            Some(75) => assert_eq!(reply["status"], "busy"),
+            _ => panic!("{result:?}"),
+        }
+    }
+    assert_eq!(ids.len(), 1);
+    eventually(|| {
+        p.state()
+            .join(format!("jobs/{}.pgid", ids[0]))
+            .is_file()
+            .then_some(())
+    });
+    assert_eq!(p.ok(&["pick", "--lock", "db"])["host"], "w2");
+    assert_eq!(p.ok(&["run", "--lock", "db", "--", "true"])["host"], "w2");
+    p.ok(&["kill", "w1", &ids[0]]);
+}
+
+#[test]
+fn scheduled_comparison_waits_for_monitor_and_runs_once_at_the_original_boundary() {
+    let p = Pool::new();
+    let args = ["stats", "--compare", "--days", "7", "--schedule"];
+    p.get(&args, 1);
+    p.ok(&["daemon", "start"]);
+    let reply = p.ok(&args);
+    let pending = Path::new(reply["pending"].as_str().unwrap());
+    assert!(pending.is_file());
+    assert!(!Path::new(reply["output"].as_str().unwrap()).exists());
+    p.get(&args, 1);
+    p.ok(&["daemon", "stop"]);
+    let due = reply["due"].as_i64().unwrap() - 7 * 86400 - 60;
+    // Simulate sleep across the due time. A later launch must not shift the window.
+    fs::write(pending, json!({"days":7,"due":due}).to_string()).unwrap();
+    p.ok(&["run", "--host", "w1", "--", "true"]);
+    let output = pending.with_extension(format!("{due}.txt"));
+    p.ok(&["daemon", "start"]);
+    eventually(|| (!pending.exists()).then_some(()));
+    let report = fs::read_to_string(&output).unwrap();
+    let attempts = report
+        .lines()
+        .find(|line| line.starts_with("Launch attempts"))
+        .unwrap();
+    assert_eq!(
+        attempts.split_whitespace().collect::<Vec<_>>(),
+        ["Launch", "attempts", "0", "0"]
+    );
+    p.ok(&["daemon", "stop"]);
+    p.ok(&["daemon", "start"]);
+    assert_eq!(fs::read_to_string(output).unwrap(), report);
+}
+
+#[test]
+fn stats_compare_wait_reasons_and_count_a_retried_launch_once() {
+    let p = Pool::new();
+    let first = p.ok(&[
+        "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 2",
+    ]);
+    let next = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--wait-lock",
+        "15",
+        "--lock",
+        "db",
+        "--",
+        "true",
+    ]);
+    p.ok(&["wait", "w1", first["job_id"].as_str().unwrap()]);
+    let job = p.ok(&["stats", "w1", "--job", next["job_id"].as_str().unwrap()]);
+    assert_eq!(job["pressure"], "resource");
+    assert!(job["wait_ms"].as_u64().unwrap() >= 900);
+    let a = p.launch("sleep 30");
+    let b = p.launch("sleep 30");
+    p.get(&["run", "--host", "w1", "--", "true"], 75);
+    for id in [&a, &b] {
+        p.ok(&["kill", "w1", id]);
+    }
+    let stats = p.ok(&["stats", "--compare", "--days", "7"]);
+    assert_eq!(stats["previous"]["analytics"]["attempts"], 0);
+    let current = &stats["current"]["analytics"];
+    assert_eq!(current["attempts"], 5);
+    assert_eq!(current["waited"], 1);
+    assert_eq!(current["pressures"]["slots_full"], 1);
+    assert_eq!(current["pressure_wait_ms"]["resource"], job["wait_ms"]);
+    assert_eq!(current["reservations"][0]["jobs"], 2);
+    let report = p.raw(&["stats", "--days", "1", "--compare"], 0);
+    assert!(String::from_utf8_lossy(&report.stdout).contains("PREVIOUS"));
+    p.get(&["stats", "--days", "30", "--compare"], 1);
+}
+
+#[test]
 fn exclusive_job_blocks_admission_and_auto_uses_second_worker() {
     let p = Pool::new();
     p.catalog(json!([{"name":"w1","ssh":"w1","primary":true},{"name":"w2","ssh":"w2","min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000}]));

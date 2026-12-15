@@ -62,6 +62,7 @@ impl MainWindowView {
         let form = &self.run_form;
         for (input, value) in [
             (&form.sync_dir_input, "~/Projects/catalog"),
+            (&form.locks_input, "test-db"),
             (&form.label_input, "integration tests"),
             (&form.cwd_input, "~/fleet-work/catalog"),
             (&form.cmd_input, "cargo test --release --test integration"),

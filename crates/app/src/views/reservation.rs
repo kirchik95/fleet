@@ -1,13 +1,12 @@
 //! An exclusive reservation prevents new jobs even when CPU and slots are idle.
 use super::duration;
-use fleet_core::{FleetJob, HostState, HostStatus, L10n, Language};
+use crate::theme::FleetTheme;
+use fleet_core::{FleetJob, HostStatus, L10n, Language};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 
 pub(super) fn exclusive(host: &HostStatus) -> bool {
-    host.state == HostState::Exclusive
-        || host.exclusive_lock.is_some()
-        || host.jobs.iter().any(|job| job.exclusive)
+    host.reserved()
 }
 
 pub(super) fn label(lang: Language) -> &'static str {
@@ -86,9 +85,35 @@ pub(super) fn with_hint(el: Stateful<Div>, host: &HostStatus, lang: Language) ->
     }
 }
 
+/// Named resources belong to the job. Other slots remain available.
+pub(super) fn resources(
+    id: impl Into<ElementId>,
+    job: &FleetJob,
+    lang: Language,
+    theme: &FleetTheme,
+) -> Option<Stateful<Div>> {
+    if job.locks.is_empty() {
+        return None;
+    }
+    let title = L10n::pick(lang, "Занятые ресурсы", "Reserved resources");
+    let list = format!("{title}\n{}", job.locks.join("\n"));
+    Some(
+        div()
+            .id(id)
+            .truncate()
+            .text_size(px(11.))
+            .text_color(theme.blue.fg)
+            .child(format!("{title}  ·  {}", job.locks.join(", ")))
+            .tooltip(move |window, cx| {
+                Tooltip::new(list.clone()).max_w(px(480.)).build(window, cx)
+            }),
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FleetJob, HostState, HostStatus, Language, hint, owns_lock};
+    use super::{FleetJob, HostStatus, Language, hint, owns_lock};
+    use fleet_core::HostState;
     use serde_json::json;
 
     #[test]
@@ -115,6 +140,9 @@ mod tests {
         let en = hint(&h, Language::En).unwrap();
         assert!(en.contains("1 of 5") && en.contains("4 min 46 s"));
         h.jobs[0].exclusive = false;
+        h.jobs[0].locks = vec!["search-index".into(), "cache".into()];
+        assert!(hint(&h, Language::Ru).is_none());
+        assert!(!owns_lock(&h, &h.jobs[0]));
         h.state = HostState::Busy;
         h.cpu_pct = Some(100.);
         assert!(hint(&h, Language::Ru).is_none());

@@ -51,7 +51,7 @@ fn state(host: &HostStatus, worker: &Machine) -> HostState {
         .get("busy_cpu_pct")
         .and_then(Value::as_f64)
         .unwrap_or(cores * 40.0);
-    if host.exclusive_lock.is_some() || host.jobs.iter().any(|j| j.exclusive) {
+    if host.reserved() {
         HostState::Exclusive
     } else if host.occupied_slots() >= host.max_jobs as usize
         || host.sum_proc_cpu() >= busy_cpu

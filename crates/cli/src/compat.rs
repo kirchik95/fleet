@@ -28,6 +28,11 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(
             Command::new("stats")
                 .about("Show local worker statistics without contacting workers")
+                .arg(Arg::new("compare").long("compare").action(clap::ArgAction::SetTrue)
+                    .conflicts_with("job").help("Compare two consecutive 1- or 7-day periods"))
+                .arg(Arg::new("schedule").long("schedule").action(clap::ArgAction::SetTrue)
+                    .requires("compare").conflicts_with("hosts")
+                    .help("Ask the local monitor to save one comparison after the next period"))
                 .arg(Arg::new("job").long("job").value_name("ID")
                     .help("Show recorded phases of one job. Supply its worker name"))
                 .arg(Arg::new("local-seconds").long("local-seconds").value_name("SECONDS")

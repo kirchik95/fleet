@@ -174,7 +174,8 @@ impl MainWindowView {
                                     .text_color(theme.text_secondary)
                                     .truncate()
                                     .child(details),
-                            ),
+                            )
+                            .children(reservation::resources("active-resources", job, lang, theme)),
                     )
                     .child(
                         div()
