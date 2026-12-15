@@ -241,7 +241,48 @@ function updateInstaller() {
         'Connect over SSH. Install rsync on both machines to transfer files.');
 }
 
+function setupInstructions() {
+  const release = root + '/releases/tag/v' + version;
+  const guide = root + '/blob/v' + version + '/README' + t('.ru.md', '.md');
+  return t(
+    `Настрой Fleet на этом компьютере и запусти первую задачу на моей второй машине.
+Скачай Fleet из ${release}
+Следуй инструкции ${guide}
+
+1. Проверь, установлен ли Fleet. Сохрани настройки и не понижай версию. Для новой установки определи ОС и архитектуру. Скачай подходящий архив и SHA256SUMS. Сверь SHA-256 до распаковки. При несовпадении остановись. В распакованной папке выполни ./install.sh --from-dist --skill. На Mac добавь --app. Проверь fleet --version.
+
+2. Спроси у меня SSH-псевдоним или user@host рабочей машины, если я его не указал. Проверь вход по SSH без запроса пароля. Если нужна моя помощь, объясни следующий шаг. Не проси присылать пароли или закрытые ключи. Проверь наличие rsync на обеих машинах. Добавь только выбранную машину в ~/.config/fleet/hosts.json без дубликатов. В новом файле замени примеры. Сохрани существующие машины.
+
+3. Подставь имя машины из Fleet вместо NAME. Выполни команды по очереди без передачи файлов проекта.
+fleet status --direct NAME
+fleet run --host NAME --no-profile -- uname -s
+
+Покажи имя машины, вывод и код завершения. Если запуск не удался, укажи причину и предложи решение.`,
+    `Set up Fleet on this computer and run the first job on my other machine.
+Use the release at ${release}
+Follow the guide at ${guide}
+
+1. Check whether Fleet is installed. Preserve existing settings and never downgrade. For a new installation, detect the OS and architecture. Download the matching archive and SHA256SUMS from the release above. Verify SHA-256 before extracting. Stop on a mismatch. Run ./install.sh --from-dist --skill in the extracted folder. Add --app on macOS. Check fleet --version.
+
+2. Ask me for the worker's SSH alias or user@host if I haven't supplied it. Check that SSH works without an interactive password prompt. If you need my help, explain the next step. Never ask me to send passwords or private keys. Check for rsync on both machines. Add only the chosen worker to ~/.config/fleet/hosts.json without duplicates. Replace example entries on a fresh install and preserve existing workers.
+
+3. Replace NAME with the Fleet worker name. Run these commands in order without transferring project files.
+fleet status --direct NAME
+fleet run --host NAME --no-profile -- uname -s
+
+Show the worker name, output and exit code. If the job fails, explain why and suggest a fix.`
+  );
+}
+
+function showInstructions(show) {
+  $('prompt-preview').hidden = !show;
+  $('preview-toggle').setAttribute('aria-expanded', String(show));
+}
+
+$('preview-toggle').onclick = () => showInstructions($('prompt-preview').hidden);
+
 function updateLanguage() {
+  clearFeedback();
   const lang = t('ru','en');
   document.documentElement.lang = lang;
   document.title = t('Fleet — сборки и тесты на ваших машинах','Fleet — builds and tests on your own machines');
@@ -251,7 +292,10 @@ function updateLanguage() {
   for (const [el, ru] of defaults) el.textContent = t(ru, el.dataset.en);
   for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
   for (const el of $$('[data-doc]')) el.href = root + '/blob/v' + version + '/' + el.dataset.doc + t('.ru.md','.md');
-  for (const button of $$('[data-copy]')) button.setAttribute('aria-label', t('Скопировать команду','Copy command'));
+  $('agent-prompt').textContent = setupInstructions();
+  for (const button of $$('[data-copy]:not([data-copy="agent-prompt"])')) {
+    button.setAttribute('aria-label', t('Скопировать команду','Copy command'));
+  }
   $('menu').setAttribute('aria-label', t('Меню','Menu'));
   $('language').value = lang;
   $('language').setAttribute('aria-label', t('Язык', 'Language'));
@@ -264,14 +308,22 @@ function updateLanguage() {
 }
 
 let resetFeedback;
-async function copyCommand(button) {
+function clearFeedback() {
+  clearTimeout(resetFeedback);
+  $('prompt-feedback').textContent = '';
+  $('feedback').textContent = '';
+}
+
+async function copyText(button) {
   const el = $(button.dataset.copy);
+  const prompt = el.id === 'agent-prompt';
   const text = el.textContent;
   let copied = false;
   try {
     await navigator.clipboard.writeText(text);
     copied = true;
   } catch {
+    if (prompt) showInstructions(true);
     const range = document.createRange();
     range.selectNodeContents(el);
     const selection = window.getSelection();
@@ -280,10 +332,14 @@ async function copyCommand(button) {
     try { copied = document.execCommand('copy'); } catch { /* Leave the selection for manual copying. */ }
     if (copied) selection.removeAllRanges();
   }
-  $('feedback').textContent = copied ? t('Команда скопирована', 'Command copied')
-    : t('Команда выделена. Нажмите ⌘C или Ctrl+C.', 'Command selected. Press ⌘C or Ctrl+C.');
-  clearTimeout(resetFeedback);
-  resetFeedback = setTimeout(() => { $('feedback').textContent = ''; }, 2500);
+  clearFeedback();
+  if (copied && prompt) {
+    $('prompt-feedback').textContent = t('Задание скопировано', 'Instructions copied');
+  } else {
+    $('feedback').textContent = copied ? t('Команда скопирована', 'Command copied')
+      : t('Текст выделен. Скопируйте его вручную.', 'Text selected. Copy it manually.');
+  }
+  resetFeedback = setTimeout(clearFeedback, 2500);
 }
 
 $('language').onchange = () => {
@@ -308,7 +364,7 @@ for (const el of $$('[data-task]')) el.onclick = () => {
   updateExample();
 };
 for (const el of $$('[data-os]')) el.onclick = () => { platform = el.dataset.os; updateInstaller(); };
-for (const el of $$('[data-copy]')) el.onclick = () => copyCommand(el);
+for (const el of $$('[data-copy]')) el.onclick = () => copyText(el);
 $('appearance').onclick = () => { light = !light; updateGallery(); };
 $('fullscreen').onclick = () => {
   $('zoom-image').src = $('screen').src;
@@ -335,4 +391,5 @@ document.addEventListener('keydown', event => {
     $('menu').focus();
   }
 });
+$('quick-start').hidden = false;
 updateLanguage();

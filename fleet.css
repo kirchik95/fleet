@@ -124,7 +124,10 @@ h1 em { font-style: normal; color: #c66100 }
 }
 .actions { flex-wrap: wrap; gap: 22px; margin-top: 38px }
 .actions .primary { min-height: 57px; padding: 0 25px; gap: 13px; font-size: 1.125rem }
-.actions .desktop { font-weight: 430; color: #5b6470 }
+.jump { align-items: center; gap: .45rem; font-weight: 550; min-height: 44px }
+.jump svg { width: 1rem }
+.jump:hover, #preview-toggle:hover { color: var(--accent) }
+@media (min-width: 806px) { .jump { display: inline-flex } }
 .network { position: relative; min-width: 0 }
 .network img { display: block; width: 100%; height: auto }
 .network figcaption > span {
@@ -145,7 +148,47 @@ h1 em { font-style: normal; color: #c66100 }
 .network .mini { top: 89% }
 .network .job::before { content: ""; height: 8px; width: 8px; border-radius: 50%; background: #ed8f00; box-shadow: 0 0 9px #ffb43c4d }
 
-/* Copyable examples above the interactive demo */
+/* Agent setup and terminal examples */
+.quick:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1.25rem 3vw;
+  margin-block: 8px 26px;
+  padding: clamp(20px, 2.2vw, 32px);
+  border: 1px solid #efdbb9;
+  border-radius: 12px;
+  background: #fff8eb;
+  scroll-margin-top: 24px;
+}
+.quick h2 { font-size: clamp(1.34rem, 2vw, 1.75rem); font-weight: 600; letter-spacing: -.035em }
+.quick p { max-width: 48em; margin-top: .55rem; line-height: 1.5; color: var(--quiet); text-wrap: pretty }
+.quick-actions { display: grid; justify-items: center; gap: .3rem }
+.quick-actions .button { position: relative; background: var(--ink); color: white; min-height: 48px; width: 100% }
+.quick-actions .button:has(#prompt-feedback:not(:empty)) { color: transparent }
+#prompt-feedback:not(:empty) { position: absolute; inset: 0; display: grid; place-items: center; color: white }
+.quick-actions .button:hover { background: #353b45 }
+.quick-actions .button svg { width: 18px }
+#preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: 40px;
+  font-size: .94rem;
+  font-weight: 510;
+}
+#preview-toggle svg { width: 16px }
+#preview-toggle[aria-expanded="true"] svg { transform: rotate(180deg) }
+#prompt-preview { grid-column: 1 / -1; border-top: 1px solid #efdbb9; padding-top: 1.2rem }
+#agent-prompt {
+  max-width: 77ch;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  user-select: text;
+}
+.quick .line { margin-block: 1rem .25rem; font-size: .94rem }
+.quick .line:hover { color: var(--accent) }
 .examples { padding: 8px 0 clamp(58px, 4.86vw, 78px) }
 .sample-heading { border-top: 1px solid var(--muted); justify-content: space-between }
 #sample-title { font: 500 .875rem var(--mono); gap: 12px; text-transform: uppercase; color: #505966; letter-spacing: 0 }
@@ -379,6 +422,10 @@ footer .brand { margin-right: auto; font-size: 1.35rem }
   .network figcaption > span { font-size: clamp(.8125rem, 3.3vw, 1rem); font-weight: 500; gap: .48em }
   .network .laptop { left: 19.5%; top: 76.8% }
   .network .job::before { display: none }
+  .quick:not([hidden]) { grid-template-columns: 100%; gap: 1rem; padding: 18px 16px 10px; margin-bottom: 12px }
+  .quick p { font-size: .96rem }
+  .quick-actions { gap: .12rem }
+  #prompt-preview { padding-bottom: .7rem }
   .examples { padding-block: 8px 31px }
   .snippet { padding: 10px 5px 10px 16px; gap: 0; min-height: 81px }
   .snippet .copy { padding: 0; width: 40px }
