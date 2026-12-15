@@ -75,6 +75,7 @@ pub struct Query {
     pub history: usize,
     pub affinity_dir: String,
     pub include_rex: bool,
+    pub skip_docker: bool,
     pub deferred: Vec<(String, String)>,
     pub timeout: Duration,
 }
@@ -86,6 +87,7 @@ impl Default for Query {
             history: 0,
             affinity_dir: String::new(),
             include_rex: false,
+            skip_docker: false,
             deferred: Vec::new(),
             timeout: Duration::from_secs(6),
         }

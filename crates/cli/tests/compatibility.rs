@@ -2467,6 +2467,154 @@ fn desktop_updater_requires_a_live_client_and_an_explicit_handoff() {
 }
 
 #[test]
+fn regression_auto_preview_rejects_an_ambiguous_worker_name() {
+    let p = Pool::new();
+    let mut hosts = [
+        json!({"name":"w1", "aliases":["W2"], "capabilities":["macos"], "min_free_disk_gb":0.001}),
+        json!({"name":"w2", "capabilities":["linux"], "min_free_disk_gb":0.001}),
+    ];
+    for _ in 0..2 {
+        p.catalog(json!(hosts));
+        let preview = p.get(
+            &[
+                "run",
+                "--dry-run",
+                "--host",
+                "auto",
+                "--need",
+                "linux",
+                "--",
+                "true",
+            ],
+            1,
+        );
+        assert!(
+            preview["error"]
+                .as_str()
+                .unwrap()
+                .contains("Ambiguous host: w2"),
+            "{preview}"
+        );
+        hosts.reverse();
+    }
+}
+
+#[test]
+fn regression_auto_never_retries_a_busy_worker_through_an_alias() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","aliases":["w2"],"primary":true,"min_free_disk_gb":0.001},
+        {"name":"w2","ssh":"w2","overflow_priority":10000,"min_free_disk_gb":0.001}
+    ]));
+    // Refuse the first submission. Fail hard on a second one to bound a broken retry loop.
+    let ssh = include_str!("fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"case "$*" in
+  *"exec sh -s"*)
+    cat >/dev/null
+    echo "$host" >> "$FLEET_FAKE_ROOT/attempts"
+    [ "$(wc -l < "$FLEET_FAKE_ROOT/attempts")" -eq 1 ] || exit 1
+    echo "slots full" >&2
+    exit 75
+    ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let result = p
+        .cmd(CLI)
+        .args([
+            "--json", "run", "--host", "auto", "--bg", "--no-rex", "--", "true",
+        ])
+        .output()
+        .unwrap();
+    let attempts = fs::read_to_string(p.root().join("workers/attempts")).unwrap();
+    assert_eq!(attempts, "w1\n", "{result:?}");
+    assert_eq!(result.status.code(), Some(75), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Ambiguous host: w2"));
+}
+
+#[test]
+fn regression_filtered_log_tracks_partial_lines_between_ssh_windows() {
+    let p = Pool::new();
+    executable(
+        &p.root().join("ssh"),
+        r#"#!/bin/sh
+case "$*" in
+  *"W_OFF=0"*)
+    [ ! -e "$HOME/window" ] || exit 99
+    touch "$HOME/window"
+    printf 'ER'
+    echo '__FLEET__ OFF 2' >&2
+    echo '__FLEET__ RUNNING now=12 started_at=10' >&2
+    ;;
+  *"W_OFF=2"*)
+    printf 'ROR first\nignore\nERROR last'
+    echo '__FLEET__ DONE {"id":"sample","exit_code":0}' >&2
+    ;;
+  *) exit 99 ;;
+esac
+"#,
+    );
+    let output = p.raw(&["logs", "w1", "sample", "-f", "--grep", "^ERROR"], 0);
+    assert_eq!(output.stdout, b"ERROR first\nERROR last");
+}
+
+#[test]
+fn auto_selection_skips_statically_ineligible_hosts_without_ssh() {
+    let p = Pool::new();
+    let log = p.root().join("ssh-targets.log");
+    let logged_ssh = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    w1|w2|w3) echo \"$a\" >> '{}' ;;\n  esac\ndone\nexec '{}' \"$@\"\n",
+        log.display(),
+        p.root().join("ssh").display()
+    );
+    let wrapper = p.root().join("logged-ssh");
+    executable(&wrapper, &logged_ssh);
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","max_jobs":2,"primary":true,"capabilities":["linux"]},
+        {"name":"w2","ssh":"w2","max_jobs":2,"primary":true,"capabilities":["macos"]},
+        {"name":"w3","ssh":"w3","max_jobs":2,"primary":true,"capabilities":["linux"],"fleet_policy":{"mode":"drain"}}
+    ]));
+
+    // Only w1 matches `--need linux` and is active; w2 and w3 must never be probed over SSH.
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &wrapper)
+        .args([
+            "--json", "run", "--host", "auto", "--need", "linux", "--", "true",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let probed = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        probed.lines().any(|l| l == "w1"),
+        "expected w1 probe: {probed}"
+    );
+    assert!(
+        !probed.lines().any(|l| matches!(l, "w2" | "w3")),
+        "ineligible workers must not be probed: {probed}"
+    );
+
+    // When no worker satisfies static requirements, zero SSH calls should occur.
+    let _ = fs::remove_file(&log);
+    let miss = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &wrapper)
+        .args([
+            "--json", "run", "--host", "auto", "--need", "gpu", "--", "true",
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(miss.status.code(), Some(0));
+    assert!(
+        !log.exists(),
+        "expected zero SSH calls when no worker matches statically"
+    );
+}
+
+#[test]
 fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
     let p = Pool::new();
     executable(

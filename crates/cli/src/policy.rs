@@ -153,6 +153,7 @@ pub async fn check_admission(
             .monitor
             .snapshot(Query {
                 names: vec![h.name.clone()],
+                skip_docker: true,
                 ..Default::default()
             })
             .await?;

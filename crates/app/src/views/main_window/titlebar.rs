@@ -74,8 +74,7 @@ impl MainWindowView {
                             }))
                             .child(label)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dashboard = mode;
-                                cx.notify();
+                                this.set_dashboard(mode, cx);
                             }))
                     }),
             )

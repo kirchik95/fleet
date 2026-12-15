@@ -466,3 +466,27 @@ async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
     }
     assert!(text.contains("[simulation] stopped"), "{text}");
 }
+
+#[tokio::test]
+async fn failed_json_pick_preserves_container_diagnostics() {
+    let fleet = FakeFleet::new();
+    let out = fleet
+        .client
+        .fleet_cmd()
+        .args(["pick", "--json", "--need", "macos"])
+        .output()
+        .await
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let failure: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(failure["ok"], false);
+    for worker in WORKERS {
+        let host = &failure["hosts"][host_index(&failure, worker)];
+        for field in ["containers", "stale_containers"] {
+            assert_eq!(
+                host[field][0]["name"], "fleet-contract-old",
+                "{worker} {field}"
+            );
+        }
+    }
+}

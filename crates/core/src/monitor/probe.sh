@@ -2,9 +2,14 @@ export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 echo "===META==="
 OS="$(uname -s)"
 echo "OS=$OS"
-echo "HOSTNAME=$(hostname -s)"
-echo "NOW=$(date +%s)"
-echo "CPU_SUM=$(LC_ALL=C ps -Ao pcpu= 2>/dev/null | awk '{s+=$1} END {printf "%.1f", s+0}')"
+NOW="$(date +%s)"
+echo "NOW=$NOW"
+PROCS_RAW="$(LC_ALL=C ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null || true)"
+if [ -n "$PROCS_RAW" ]; then
+  echo "CPU_SUM=$(printf '%s\n' "$PROCS_RAW" | awk '{s+=$2} END {printf "%.1f", s+0}')"
+else
+  echo "CPU_SUM=0.0"
+fi
 if [ "$OS" = "Linux" ]; then
   echo "CORES=$(nproc)"
   echo "LOAD=$(cut -d' ' -f1-3 /proc/loadavg)"
@@ -29,7 +34,7 @@ fi
 echo "===JOBS==="
 JDIR="$HOME/.local/state/fleet/jobs"
 LDIR="$HOME/.local/state/fleet/exclusive.lock"
-PROBE_NOW="$(date +%s)"
+PROBE_NOW="${NOW:-$(date +%s)}"
 if [ -d "$LDIR" ]; then
   LPID="$(cat "$LDIR/pid" 2>/dev/null || true)"
   LPTS="$(cat "$LDIR/pending_ts" 2>/dev/null || true)"
@@ -68,9 +73,11 @@ if [ "${HIST_N:-0}" -gt 0 ]; then
 fi
 
 echo "===DOCKER==="
-if command -v docker >/dev/null 2>&1; then
+if [ "${SKIP_DOCKER:-0}" != "1" ] && command -v docker >/dev/null 2>&1; then
   docker ps --format '{{.Names}}|{{.Status}}|{{.RunningFor}}|{{.Image}}|{{.ID}}' --no-trunc 2>/dev/null || true
 fi
 
 echo "===PROCS==="
-ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null | sort -k2 -nr | head -n 35
+if [ -n "$PROCS_RAW" ]; then
+  printf '%s\n' "$PROCS_RAW" | sort -k2 -nr | head -n 35
+fi

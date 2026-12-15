@@ -67,7 +67,7 @@ fleet run --sync -- <command>
 |---|---|
 | `fleet run --sync --tail 40 -- <cmd>` | You need only the result: prints the last 40 log lines and a result line. Saves context on long output. |
 | `fleet run --sync --json -- <cmd>` | You parse the result: one JSON object with `exit_code`, `duration_s`, `artifacts_count`, `tail`. |
-| `fleet run --sync --pull -- <cmd>` | The command writes reports into `$FLEET_OUT`: downloads them to `./fleet-out/<host>/<job_id>/`. |
+| `fleet run --sync --pull -- <cmd>` | The command finishes well within the tool timeout and writes reports into `$FLEET_OUT`: runs, waits, and downloads verified artifacts in one call instead of `run --bg` + `wait` + `pull`. |
 | `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. `fleet` removes it after a successful job and keeps it after a failed one. `--keep` always keeps it. |
 | `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. |
 | `fleet run --sync --dry-run -- <cmd>` | You want to see the plan first: the chosen worker, the files to copy, the commit, and the final command. Copies nothing and starts nothing. |
@@ -101,6 +101,7 @@ fleet wait <host> <job_id> --timeout 600 --json
 ```
 
 - If `fleet wait` exits with `124` and `"status": "timeout"`, the job is still running. Repeat the same wait command. If `"timed_out": true`, the job itself reached its time limit and stopped.
+- For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker.
 - Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
 - To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
 

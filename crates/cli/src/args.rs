@@ -192,6 +192,7 @@ pub fn query(args: &ArgMatches) -> Result<Query, &'static str> {
             0
         },
         include_rex: !args.get_flag("no-rex") && (!json || args.get_flag("rex")),
+        skip_docker: false,
         timeout: Duration::from_secs(u64::from(*args.get_one::<u32>("timeout").unwrap())),
         names,
         deferred: pairs

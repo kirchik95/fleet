@@ -14,7 +14,10 @@ impl LiveLog {
     pub(super) fn new(controller: Entity<FleetController>, cx: &mut Context<Self>) -> Self {
         // Stream updates only invalidate this view, not the dashboard or popover.
         let subscription = cx.subscribe(&controller, |_, source, event: &AppEvent, cx| {
-            if matches!(event, AppEvent::LogUpdated) && source.read(cx).dock_tab == DockTab::LiveLog
+            let ctrl = source.read(cx);
+            if matches!(event, AppEvent::LogUpdated)
+                && ctrl.dock_shown()
+                && ctrl.dock_tab == DockTab::LiveLog
             {
                 cx.notify();
             }
