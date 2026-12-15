@@ -304,11 +304,12 @@ async fn choose(
     req: &Requirements,
     skip: &HashSet<String>,
     dir: &str,
+    check_pinned_busy: bool,
 ) -> Result<(HostConfig, String)> {
     let target = value(c.a, "host");
     if target != "auto" {
         let host = c.host(target)?;
-        crate::policy::check(c, &host).await?;
+        crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req)).await?;
         return Ok((host, "explicit".into()));
     }
     let rows = c
@@ -338,6 +339,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         &args::requirements(c.a).map_err(anyhow::Error::msg)?,
         &HashSet::new(),
         "",
+        false,
     )
     .await?;
     let script = format!(
@@ -383,10 +385,19 @@ async fn run_tracked(
     let limit = Duration::from_secs(number(a, "wait-lock", 0));
     let mut skip = HashSet::new();
     let mut copies = HashMap::new();
+    let check_pinned_busy =
+        !auto && plan.copy.is_some() && !a.get_flag("dry-run") && !a.get_flag("force");
     loop {
         c.stage = "select";
         let start = Instant::now();
-        let choice = choose(c, &plan.req, &skip, warm).await;
+        let choice = choose(
+            c,
+            &plan.req,
+            &skip,
+            warm,
+            check_pinned_busy && copies.is_empty(),
+        )
+        .await;
         obs.timing.select += start.elapsed();
         if let Err(error) = &choice {
             if skip.is_empty() {
@@ -404,7 +415,7 @@ async fn run_tracked(
                 continue;
             }
             Err(e) => {
-                if !skip.is_empty() || obs.resource_blocked() {
+                if !skip.is_empty() || obs.resource_blocked() || (!auto && obs.admission_busy()) {
                     c.code = 75;
                 }
                 return Err(e);
@@ -473,13 +484,28 @@ async fn run_tracked(
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
         if result.status.code() == Some(75) && home.is_none() {
             obs.blocked(&stderr);
+            let discard_isolated = |copies: &mut HashMap<String, Value>| {
+                if !a.get_flag("keep") && copies.get(&key).is_some_and(|v| v["isolated"] == true) {
+                    copies
+                        .remove(&key)
+                        .and_then(|v| v["remote"].as_str().map(str::to_owned))
+                } else {
+                    None
+                }
+            };
             if auto {
+                if let Some(remote) = discard_isolated(&mut copies) {
+                    let _ = transfer::cleanup_isolated(c, &h, &remote).await;
+                }
                 skip.insert(h.name);
                 continue;
             }
             if waited.elapsed() < limit {
                 obs.pause().await;
                 continue;
+            }
+            if let Some(remote) = discard_isolated(&mut copies) {
+                let _ = transfer::cleanup_isolated(c, &h, &remote).await;
             }
             c.code = 75;
             bail!("{stderr}")

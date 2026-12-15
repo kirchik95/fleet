@@ -14,6 +14,13 @@ impl Observation {
         matches!(self.timing.pressure, Some(Pressure::Resource))
     }
 
+    pub fn admission_busy(&self) -> bool {
+        matches!(
+            self.timing.pressure,
+            Some(Pressure::Resource | Pressure::Exclusive | Pressure::Slots)
+        )
+    }
+
     pub async fn pause(&mut self) {
         let start = Instant::now();
         sleep(Duration::from_secs(1)).await;

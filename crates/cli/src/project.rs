@@ -170,24 +170,30 @@ impl Project {
             .context("Missing repository name")?
             .to_string_lossy()
             .to_string();
-        let mut project = base.clone();
-        let mut worktree = String::new();
-        if root.join(".git").is_file() {
-            let common = git(
-                dir,
-                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            )
-            .await?;
+        let (project, worktree, branch) = if root.join(".git").is_file() {
+            let (common, branch) = tokio::join!(
+                git(
+                    dir,
+                    &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                ),
+                git(dir, &["branch", "--show-current"]),
+            );
+            let common = common?;
             let parent = Path::new(&common)
                 .parent()
                 .and_then(Path::file_name)
                 .context("Invalid git common directory")?;
-            project = parent.to_string_lossy().into_owned();
-            worktree = base;
-        }
-        let branch = git(dir, &["branch", "--show-current"])
-            .await
-            .unwrap_or_default();
+            (
+                parent.to_string_lossy().into_owned(),
+                base,
+                branch.unwrap_or_default(),
+            )
+        } else {
+            let branch = git(dir, &["branch", "--show-current"])
+                .await
+                .unwrap_or_default();
+            (base, String::new(), branch)
+        };
         Ok(Self {
             root: Some(root),
             project,

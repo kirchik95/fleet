@@ -142,6 +142,10 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                         "RESULT" => "results",
                         "OUT" => "out_dirs",
                         "WORK" => "work_dirs",
+                        "BASE" => {
+                            total = total.saturating_add(n);
+                            continue;
+                        }
                         _ => continue,
                     };
                     total = total.saturating_add(n);

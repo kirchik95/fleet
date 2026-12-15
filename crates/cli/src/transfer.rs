@@ -3,7 +3,7 @@ mod artifacts;
 use crate::{
     args,
     client::*,
-    project::{self, git, git_output},
+    project::{self, git_output},
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use artifacts::pull;
@@ -11,12 +11,67 @@ use fleet_core::{HostConfig, HostState, hosts_config::validate_ssh_target, monit
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::process::Command;
 
 pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
-    bytes.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = bytes.as_ref();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+const BASE_MIN_FILES: usize = 256;
+const BASE_MAX_SEED_DIRTY: usize = 256;
+const BASE_REFRESH_DELTA: usize = 32;
+const GNU_SKIP_COMPRESS: &str =
+    "gz/tgz/bz2/xz/zst/zip/png/jpg/jpeg/webp/mp4/woff2/icns/dylib/so/jar/whl/parquet/pdf";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RsyncFlavor {
+    OpenRsync,
+    Gnu,
+    Unknown,
+}
+
+fn parse_rsync_flavor(version_output: &str) -> RsyncFlavor {
+    let lower = version_output.to_ascii_lowercase();
+    if lower.contains("openrsync") {
+        RsyncFlavor::OpenRsync
+    } else if lower.contains("rsync") && lower.contains("protocol version") {
+        RsyncFlavor::Gnu
+    } else {
+        RsyncFlavor::Unknown
+    }
+}
+
+async fn rsync_flavor(bin: &Path) -> RsyncFlavor {
+    static CACHE: LazyLock<Mutex<HashMap<PathBuf, RsyncFlavor>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    if let Ok(cache) = CACHE.lock()
+        && let Some(&flavor) = cache.get(bin)
+    {
+        return flavor;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    let flavor = match capture(cmd, None, 5).await {
+        Ok(out) if out.status.success() => {
+            parse_rsync_flavor(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => RsyncFlavor::Unknown,
+    };
+    if let Ok(mut cache) = CACHE.lock() {
+        cache.insert(bin.to_path_buf(), flavor);
+    }
+    flavor
 }
 
 const DEFAULTS: &[&str] = &[
@@ -57,7 +112,7 @@ fn destination(s: &str) -> Result<()> {
     );
     Ok(())
 }
-fn rsync(c: &Client<'_>, h: &HostConfig) -> Result<Command> {
+async fn rsync(c: &Client<'_>, h: &HostConfig) -> Result<Command> {
     validate_ssh_target(&h.ssh)?;
     ensure!(!h.ssh.contains(['/', ':', '\'', '"']), "Invalid rsync host");
     let ssh = c
@@ -69,12 +124,22 @@ fn rsync(c: &Client<'_>, h: &HostConfig) -> Result<Command> {
     } else {
         ssh.into()
     };
-    let mut cmd = Command::new(c.rsync());
-    cmd.args([
-        "-az",
-        "-e",
-        &format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5"),
-    ]);
+    let bin = c.rsync();
+    let flavor = rsync_flavor(bin).await;
+    let mut cmd = Command::new(bin);
+    match flavor {
+        // Apple openrsync's single-threaded protocol-29 zlib slows down LAN transfers.
+        RsyncFlavor::OpenRsync => {
+            cmd.arg("-a");
+        }
+        RsyncFlavor::Gnu => {
+            cmd.args(["-az", &format!("--skip-compress={GNU_SKIP_COMPRESS}")]);
+        }
+        RsyncFlavor::Unknown => {
+            cmd.arg("-az");
+        }
+    }
+    cmd.args(["-e", &format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5")]);
     Ok(cmd)
 }
 pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
@@ -148,24 +213,96 @@ impl PathIndex {
     }
 }
 
+struct RemoteBase {
+    generation: String,
+    commit: String,
+    omits: Vec<String>,
+}
+
 struct Prepared {
     absolute: String,
     exists: bool,
     index_sha: Option<String>,
+    base: Option<RemoteBase>,
 }
 
-async fn files(dir: &Path, exclude: &GlobSet) -> Result<(Vec<String>, bool)> {
-    let raw = git_output(
-        dir,
-        &[
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ],
-    )
-    .await?;
+struct GitSnapshot {
+    files: Vec<String>,
+    dirty: bool,
+    dirty_tracked: Vec<String>,
+    untracked: Vec<String>,
+    commit: String,
+    common_dir: Option<PathBuf>,
+}
+
+fn valid_commit(s: &str) -> bool {
+    [40, 64].contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn valid_gen(s: &str) -> bool {
+    s.starts_with("g-")
+        && s.len() > 2
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn valid_shell_rel(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains(['\0', '\n', '\r', '\t'])
+        && Path::new(s)
+            .components()
+            .all(|p| matches!(p, std::path::Component::Normal(_)))
+}
+
+fn base_key(scope: &Path, excludes: &[String]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"base-v1\0");
+    hasher.update(scope.as_os_str().as_encoded_bytes());
+    for ex in excludes {
+        hasher.update(b"\0");
+        hasher.update(ex.as_bytes());
+    }
+    format!("base-{}", &hex(hasher.finalize())[..20])
+}
+
+async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
+    let (raw, status, rev) = tokio::join!(
+        git_output(
+            dir,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+        ),
+        git_output(
+            dir,
+            &[
+                "status",
+                "-z",
+                "--porcelain",
+                "--untracked-files=all",
+                "--no-renames",
+                "--",
+                ".",
+            ],
+        ),
+        git_output(
+            dir,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+                "HEAD",
+            ],
+        ),
+    );
+    let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
     let mut files = vec![];
     for s in std::str::from_utf8(&raw.stdout)?
@@ -187,25 +324,200 @@ async fn files(dir: &Path, exclude: &GlobSet) -> Result<(Vec<String>, bool)> {
             files.push(s.into())
         }
     }
-    let status = git_output(
-        dir,
-        &[
-            "status",
-            "-z",
-            "--porcelain",
-            "--untracked-files=all",
-            "--no-renames",
-            "--",
-            ".",
-        ],
-    )
-    .await?;
+    let status = status?;
     ensure!(status.status.success(), "Cannot read repository status");
-    let dirty = std::str::from_utf8(&status.stdout)?
+    let mut dirty = false;
+    let mut dirty_tracked = Vec::new();
+    let mut untracked = Vec::new();
+    for entry in std::str::from_utf8(&status.stdout)?
         .split('\0')
-        .filter_map(|line| line.get(3..))
-        .any(|p| !excluded(Path::new(p), exclude));
-    Ok((files, dirty))
+        .filter(|s| !s.is_empty())
+    {
+        let Some(p) = entry.get(3..) else {
+            continue;
+        };
+        if excluded(Path::new(p), exclude) {
+            continue;
+        }
+        dirty = true;
+        if entry.starts_with("?? ") {
+            untracked.push(p.to_owned());
+        } else {
+            dirty_tracked.push(p.to_owned());
+        }
+    }
+    let (common_dir, commit) = match rev {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut lines = text.lines();
+            let common = lines.next().map(str::trim).filter(|s| !s.is_empty());
+            let sha = lines.next().map(str::trim).unwrap_or_default();
+            if valid_commit(sha) {
+                (common.map(PathBuf::from), sha.to_owned())
+            } else {
+                (None, String::new())
+            }
+        }
+        _ => (None, String::new()),
+    };
+    Ok(GitSnapshot {
+        files,
+        dirty,
+        dirty_tracked,
+        untracked,
+        commit,
+        common_dir,
+    })
+}
+
+fn parse_diff_delta(
+    stdout: &[u8],
+    base_omits: &[String],
+    paths: &[String],
+    dirty_tracked: &[String],
+    untracked: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    let path_set: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut transfer = BTreeSet::new();
+    let mut delete = BTreeSet::new();
+    let mut tokens = text.split('\0');
+    while let Some(status) = tokens.next() {
+        if status.is_empty() {
+            break;
+        }
+        if status.starts_with(['R', 'C']) {
+            return None;
+        }
+        let path = tokens.next()?;
+        if !valid_shell_rel(path) {
+            return None;
+        }
+        if status.starts_with('D') {
+            if path_set.contains(path) {
+                transfer.insert(path.to_owned());
+            } else {
+                delete.insert(path.to_owned());
+            }
+        } else if status.starts_with('T') {
+            delete.insert(path.to_owned());
+            if path_set.contains(path) {
+                transfer.insert(path.to_owned());
+            }
+        } else if path_set.contains(path) {
+            transfer.insert(path.to_owned());
+        }
+    }
+    for omit in base_omits {
+        if path_set.contains(omit.as_str()) {
+            transfer.insert(omit.clone());
+        }
+    }
+    for p in dirty_tracked {
+        if path_set.contains(p.as_str()) {
+            transfer.insert(p.clone());
+        } else if valid_shell_rel(p) {
+            delete.insert(p.clone());
+        } else {
+            return None;
+        }
+    }
+    for p in untracked {
+        if path_set.contains(p.as_str()) {
+            transfer.insert(p.clone());
+        }
+    }
+    if transfer.len() * 2 > paths.len() || delete.len() * 2 > paths.len() {
+        return None;
+    }
+    Some((transfer.into_iter().collect(), delete.into_iter().collect()))
+}
+
+async fn compute_delta(
+    dir: &Path,
+    base: &RemoteBase,
+    paths: &[String],
+    dirty_tracked: &[String],
+    untracked: &[String],
+) -> Option<(Vec<String>, Vec<String>)> {
+    let out = git_output(
+        dir,
+        &["diff", "--name-status", "--no-renames", "-z", &base.commit],
+    )
+    .await
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_diff_delta(&out.stdout, &base.omits, paths, dirty_tracked, untracked)
+}
+
+async fn base_apply(
+    c: &Client<'_>,
+    h: &HostConfig,
+    remote: &str,
+    bkey: &str,
+    bgen: &str,
+    delete: &[String],
+) -> Result<()> {
+    let script = format!(
+        "RDIR={}\nBKEY={}\nBGEN={}\n{}",
+        quote(remote),
+        quote(bkey),
+        quote(bgen),
+        include_str!("worker/base_apply.sh")
+    );
+    let mut input = String::new();
+    for path in delete {
+        input.push_str(path);
+        input.push('\n');
+    }
+    checked(capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await?)?;
+    Ok(())
+}
+
+async fn base_seed(
+    c: &Client<'_>,
+    h: &HostConfig,
+    remote: &str,
+    bkey: &str,
+    commit: &str,
+    dirty_tracked: &[String],
+    untracked: &[String],
+) -> Result<()> {
+    let bgen = format!("g-{}-{}", &commit[..12], nonce(2)?);
+    let script = format!(
+        "RDIR={}\nBKEY={}\nBGEN={}\nBCOMMIT={}\n{}",
+        quote(remote),
+        quote(bkey),
+        quote(&bgen),
+        quote(commit),
+        include_str!("worker/base_seed.sh")
+    );
+    let mut input = String::new();
+    for path in dirty_tracked {
+        input.push_str("O\t");
+        input.push_str(path);
+        input.push('\n');
+    }
+    for path in untracked {
+        input.push_str("S\t");
+        input.push_str(path);
+        input.push('\n');
+    }
+    checked(capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await?)?;
+    Ok(())
+}
+
+pub async fn cleanup_isolated(c: &Client<'_>, h: &HostConfig, remote: &str) -> Result<()> {
+    destination(remote)?;
+    let script = format!(
+        "RDIR={}\n{}",
+        quote(remote),
+        include_str!("worker/cleanup_isolated.sh")
+    );
+    checked(c.remote(h, &script, 15).await?)?;
+    Ok(())
 }
 
 impl CopyPlan {
@@ -233,6 +545,7 @@ impl CopyPlan {
         remote: &str,
         dry: bool,
         index: Option<&PathIndex>,
+        bkey: Option<&str>,
     ) -> Result<Prepared> {
         destination(remote)?;
         let tracked = self.tracked;
@@ -251,12 +564,13 @@ impl CopyPlan {
             );
         }
         let script = format!(
-            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\n{}",
+            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\nBKEY={}\n{}",
             quote(remote),
             u8::from(self.isolated),
             u8::from(dry),
             u8::from(self.cache),
             index.map_or("", |i| i.key.as_str()),
+            bkey.unwrap_or(""),
             include_str!("worker/directory.sh")
         );
         let response = checked(c.remote(h, &script, 10).await?)?;
@@ -273,10 +587,37 @@ impl CopyPlan {
             .lines()
             .find_map(|s| s.strip_prefix("FLEET_INDEX="))
             .map(str::to_owned);
+        let base_dir = response
+            .lines()
+            .find_map(|s| s.strip_prefix("FLEET_BASE_DIR="))
+            .filter(|s| valid_gen(s));
+        let base_commit = response
+            .lines()
+            .find_map(|s| s.strip_prefix("FLEET_BASE_COMMIT="))
+            .filter(|s| valid_commit(s));
+        let base = match (base_dir, base_commit) {
+            (Some(generation), Some(commit)) => {
+                let omits: Vec<String> = response
+                    .lines()
+                    .filter_map(|s| s.strip_prefix("FLEET_BASE_OMIT="))
+                    .map(str::to_owned)
+                    .collect();
+                omits
+                    .iter()
+                    .all(|p| valid_shell_rel(p))
+                    .then(|| RemoteBase {
+                        generation: generation.into(),
+                        commit: commit.into(),
+                        omits,
+                    })
+            }
+            _ => None,
+        };
         Ok(Prepared {
             absolute: absolute.into(),
             exists,
             index_sha,
+            base,
         })
     }
     async fn prune(
@@ -314,49 +655,56 @@ impl CopyPlan {
             ));
         }
         let excludes = self.exclusions();
-        let staging = tempfile::tempdir()?;
+        let mut _staging = None;
         let mut commit = String::new();
         let mut dirty = false;
         let mut paths = Vec::new();
+        let mut dirty_tracked = Vec::new();
+        let mut untracked = Vec::new();
+        let mut common_dir = None;
         let (source, mode) = if !self.reference.is_empty() {
-            commit = project::archive(&self.local, &self.reference, staging.path()).await?;
-            (staging.path(), "ref")
+            let dir = tempfile::tempdir()?;
+            commit = project::archive(&self.local, &self.reference, dir.path()).await?;
+            let path = dir.path().to_path_buf();
+            _staging = Some(dir);
+            (path, "ref")
         } else if self.git {
-            (paths, dirty) = files(&self.local, &patterns(&excludes)?).await?;
-            commit = git(&self.local, &["rev-parse", "--verify", "HEAD"])
-                .await
-                .unwrap_or_default();
-            (self.local.as_path(), "git")
+            let snap = git_snapshot(&self.local, &patterns(&excludes)?).await?;
+            paths = snap.files;
+            dirty = snap.dirty;
+            dirty_tracked = snap.dirty_tracked;
+            untracked = snap.untracked;
+            commit = snap.commit;
+            common_dir = snap.common_dir;
+            (self.local.clone(), "git")
         } else {
-            (self.local.as_path(), "rsync")
+            (self.local.clone(), "rsync")
         };
-        let mut cmd = rsync(c, h)?;
-        cmd.arg("--stats");
-        let input = if self.git {
-            cmd.args(["--files-from=-", "--from0"]);
-            Some(nul_list(&paths))
-        } else {
-            for exclude in &excludes {
-                cmd.arg("--exclude").arg(exclude);
-            }
-            None
-        };
-        if self.delete {
-            cmd.arg("--delete");
-        }
-        if dry {
-            cmd.args(["--dry-run", "--out-format=%n"]);
-        }
         let index = (!dry && self.git && !self.isolated)
             .then(|| PathIndex::new(&self.local, &remote, &paths));
+        let bkey = (self.git
+            && self.isolated
+            && !dry
+            && !self.include_env
+            && self.reference.is_empty()
+            && !commit.is_empty()
+            && self.local.join(".git").exists()
+            && paths.len() >= BASE_MIN_FILES)
+            .then(|| base_key(common_dir.as_deref().unwrap_or(&self.local), &excludes));
         let Prepared {
             absolute,
             exists,
             index_sha,
-        } = self.prepare(c, h, &remote, dry, index.as_ref()).await?;
-        let empty = tempfile::tempdir()?;
+            base,
+        } = self
+            .prepare(c, h, &remote, dry, index.as_ref(), bkey.as_deref())
+            .await?;
+        let mut _empty = None;
         let dest = if dry && !exists {
-            format!("{}/", empty.path().display())
+            let dir = tempfile::tempdir()?;
+            let dest = format!("{}/", dir.path().display());
+            _empty = Some(dir);
+            dest
         } else {
             format!(
                 "{}:{}/",
@@ -364,11 +712,69 @@ impl CopyPlan {
                 remote.strip_prefix("~/").unwrap_or(&remote)
             )
         };
-        cmd.arg(format!("{}/", source.display())).arg(dest);
-        let r = capture(cmd, input.as_deref(), 3600).await?;
-        if !r.status.success() {
-            c.extra["rsync_exit"] = r.status.code().into();
-            bail!("rsync failed: {}", text(&r.stderr));
+        let mut used_base = false;
+        let mut delta_count = 0usize;
+        let mut base_commit_matched = false;
+        let mut stdout = String::new();
+        if let (Some(bkey), Some(base)) = (bkey.as_deref(), base.as_ref())
+            && let Some((delta_transfer, delta_delete)) =
+                compute_delta(&self.local, base, &paths, &dirty_tracked, &untracked).await
+            && base_apply(c, h, &absolute, bkey, &base.generation, &delta_delete)
+                .await
+                .is_ok()
+        {
+            used_base = true;
+            delta_count = delta_transfer.len() + delta_delete.len();
+            base_commit_matched = base.commit == commit;
+            if !delta_transfer.is_empty() {
+                let mut cmd = rsync(c, h).await?;
+                cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
+                    .arg(format!("{}/", source.display()))
+                    .arg(&dest);
+                let input = nul_list(&delta_transfer);
+                let r = capture(cmd, Some(&input), 3600).await?;
+                if !r.status.success() {
+                    c.extra["rsync_exit"] = r.status.code().into();
+                    bail!("rsync failed: {}", text(&r.stderr));
+                }
+                stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+            }
+        }
+        if !used_base {
+            let mut cmd = rsync(c, h).await?;
+            cmd.arg("--stats");
+            let input = if self.git {
+                cmd.args(["--files-from=-", "--from0"]);
+                Some(nul_list(&paths))
+            } else {
+                for exclude in &excludes {
+                    cmd.arg("--exclude").arg(exclude);
+                }
+                None
+            };
+            if self.delete {
+                cmd.arg("--delete");
+            }
+            if dry {
+                cmd.args(["--dry-run", "--out-format=%n"]);
+            }
+            cmd.arg(format!("{}/", source.display())).arg(&dest);
+            let r = capture(cmd, input.as_deref(), 3600).await?;
+            if !r.status.success() {
+                c.extra["rsync_exit"] = r.status.code().into();
+                bail!("rsync failed: {}", text(&r.stderr));
+            }
+            stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+        }
+        if let Some(bkey) = bkey.as_deref()
+            && (!used_base || (!base_commit_matched && delta_count >= BASE_REFRESH_DELTA))
+            && dirty_tracked.len() + untracked.len() <= BASE_MAX_SEED_DIRTY
+            && dirty_tracked
+                .iter()
+                .chain(&untracked)
+                .all(|p| valid_shell_rel(p))
+        {
+            let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }
         // A matching list skips the prune call. Rsync still runs its normal file checks.
         let pruned =
@@ -377,17 +783,23 @@ impl CopyPlan {
             } else {
                 0
             };
-        let stdout = String::from_utf8_lossy(&r.stdout);
-        let stats = stdout
-            .lines()
-            .filter(|s| {
-                s.contains("files transferred:") || s.contains("Total transferred file size:")
-            })
-            .collect::<Vec<_>>()
-            .join("; ");
+        let stats = if used_base && stdout.is_empty() {
+            "0 files transferred (warm base)".into()
+        } else {
+            stdout
+                .lines()
+                .filter(|s| {
+                    s.contains("files transferred:") || s.contains("Total transferred file size:")
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
         let mut data = json!({"ok":true,"host":h.name,"local":self.local,"remote":if dry && !exists {remote}else{absolute},
             "mode":mode,"isolated":self.isolated,"duration_s":start.elapsed().as_secs_f64(),"dry_run":dry,
             "stats":stats,"pruned":pruned});
+        if used_base {
+            data["base_hit"] = true.into();
+        }
         if !commit.is_empty() {
             data["commit"] = json!(commit);
             data["dirty"] = dirty.into();
@@ -462,4 +874,51 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
         show(out, &data)?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_and_rsync_flavor_detection_handle_openrsync_gnu_and_mocks() {
+        assert_eq!(hex([0x00, 0x0a, 0x7f, 0xff]), "000a7fff");
+        assert_eq!(
+            parse_rsync_flavor("openrsync: protocol version 29\nrsync version 2.6.9 compatible\n"),
+            RsyncFlavor::OpenRsync
+        );
+        assert_eq!(
+            parse_rsync_flavor("rsync  version 3.5.2  protocol version 32\n"),
+            RsyncFlavor::Gnu
+        );
+        assert_eq!(
+            parse_rsync_flavor("rsync version 2.0.0\n"),
+            RsyncFlavor::Unknown
+        );
+        assert_eq!(parse_rsync_flavor(""), RsyncFlavor::Unknown);
+    }
+
+    #[test]
+    fn parse_diff_delta_handles_omits_deletes_typechanges_and_thresholds() {
+        let paths: Vec<String> = (0..20).map(|i| format!("f{i}.txt")).collect();
+        let diff = b"M\0f1.txt\0D\0old.txt\0T\0f2.txt\0A\0ignored.pem\0";
+        let omits = vec!["f3.txt".into(), "gone.txt".into()];
+        let dirty = vec!["f4.txt".into(), "removed_dirty.txt".into()];
+        let untracked = vec!["f5.txt".into()];
+        let (transfer, delete) =
+            parse_diff_delta(diff, &omits, &paths, &dirty, &untracked).unwrap();
+        assert_eq!(
+            transfer,
+            vec!["f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt"]
+        );
+        assert_eq!(delete, vec!["f2.txt", "old.txt", "removed_dirty.txt"]);
+        // Reject rename/copy status defensively.
+        assert!(parse_diff_delta(b"R100\0a\0b\0", &[], &paths, &[], &[]).is_none());
+        // Reject paths with newlines/tabs or traversal.
+        assert!(parse_diff_delta(b"D\0../escape\0", &[], &paths, &[], &[]).is_none());
+        assert!(parse_diff_delta(b"D\0bad\nname\0", &[], &paths, &[], &[]).is_none());
+        // Reject when delta exceeds half of total files.
+        let huge_untracked: Vec<String> = (0..12).map(|i| format!("f{i}.txt")).collect();
+        assert!(parse_diff_delta(b"", &[], &paths, &[], &huge_untracked).is_none());
+    }
 }
