@@ -146,6 +146,50 @@ impl Drop for LogFollower {
     }
 }
 
+/// Parses `mutagen sync list` output into actionable sync issues.
+pub fn parse_mutagen_issues(text: &str) -> Vec<MutagenIssue> {
+    let mut issues = Vec::new();
+    let mut current: Option<MutagenIssue> = None;
+    for line in text.lines().chain(std::iter::once("Name:")) {
+        let Some((key, value)) = line.trim().split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "Name" => {
+                if let Some(item) = current.take()
+                    && (item.conflicts > 0 || !item.connected)
+                {
+                    issues.push(item);
+                }
+                current = Some(MutagenIssue {
+                    name: value.to_owned(),
+                    conflicts: 0,
+                    status: String::new(),
+                    connected: true,
+                });
+            }
+            "Conflicts" => {
+                if let Some(item) = &mut current {
+                    item.conflicts = value.parse::<u32>().unwrap_or(0);
+                }
+            }
+            "Status" => {
+                if let Some(item) = &mut current {
+                    item.status = value.to_owned();
+                }
+            }
+            "Connected" => {
+                if let Some(item) = &mut current {
+                    item.connected = value != "No";
+                }
+            }
+            _ => {}
+        }
+    }
+    issues
+}
+
 /// Arguments of the `fleet clean` audit. Contract tests run the same list.
 pub const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
 
@@ -319,13 +363,24 @@ impl FleetClient {
         self.audit(&CLEAN_AUDIT_ARGS).await
     }
 
+    pub fn has_mutagen(&self) -> bool {
+        !self.monitor.is_demo()
+            && crate::workers::executable(std::ffi::OsStr::new(&self.enriched_path), "mutagen")
+                .is_some()
+    }
+
     pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
         // The simulator has no Mutagen sessions. Avoid launching a process on a timer.
         if self.monitor.is_demo() {
             return Ok(Vec::new());
         }
-        let audit = self.audit(&["clean", "--json", "--mutagen-only"]).await?;
-        Ok(audit.mutagen_issues)
+        let Some(bin) =
+            crate::workers::executable(std::ffi::OsStr::new(&self.enriched_path), "mutagen")
+        else {
+            return Ok(Vec::new());
+        };
+        let text = self.read_tool(&bin, &["sync", "list"]).await?;
+        Ok(parse_mutagen_issues(&text))
     }
 
     async fn audit(&self, args: &[&str]) -> Result<CleanAuditResponse> {
@@ -519,6 +574,43 @@ mod tests {
         assert_eq!(ids, ["2", "3", "1"]);
         assert_eq!(hist[1].host, "b");
         assert_eq!(hist[1].session, "s1");
+    }
+
+    #[test]
+    fn parse_mutagen_issues_reports_conflicts_and_disconnected_sessions() {
+        let sample = "\
+Name: healthy
+Status: Watching for changes
+Connected: Yes
+Conflicts: 0
+
+Name: conflicted
+Status: Watching for changes
+Connected: Yes
+Conflicts: 3
+
+Name: offline-sync
+Status: Connecting to beta
+Connected: No
+";
+        let issues = parse_mutagen_issues(sample);
+        assert_eq!(
+            issues,
+            vec![
+                MutagenIssue {
+                    name: "conflicted".into(),
+                    conflicts: 3,
+                    status: "Watching for changes".into(),
+                    connected: true,
+                },
+                MutagenIssue {
+                    name: "offline-sync".into(),
+                    conflicts: 0,
+                    status: "Connecting to beta".into(),
+                    connected: false,
+                },
+            ]
+        );
     }
 }
 

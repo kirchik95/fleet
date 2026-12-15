@@ -1,5 +1,8 @@
 use super::{ActiveModal, DockTab, FleetController};
-use fleet_core::{HistoryJob, HostStatus, L10n, StatusSnapshot, format_menu_bar_summary};
+use fleet_core::{
+    HistoryJob, HostStatus, L10n, StatusSnapshot, format_menu_bar_summary,
+    monitor::daemon::Event as DaemonEvent,
+};
 use gpui_kit::Context;
 use std::{
     collections::{HashMap, HashSet},
@@ -52,12 +55,31 @@ impl Retries {
     }
 
     fn deferred(&self, now: Instant) -> Vec<(String, String)> {
+        self.deferred_except(now, &[])
+    }
+
+    fn deferred_except(&self, now: Instant, wake_hosts: &[String]) -> Vec<(String, String)> {
         self.0
             .iter()
-            .filter(|(_, probe)| now < probe.retry_at)
+            .filter(|(name, probe)| now < probe.retry_at && !wake_hosts.contains(name))
             .map(|(name, probe)| (name.clone(), probe.ssh.clone()))
             .collect()
     }
+}
+
+#[derive(Default)]
+enum QueuedPoll {
+    #[default]
+    None,
+    Event(Vec<String>),
+    Explicit,
+}
+
+fn event_refresh_target(event: &DaemonEvent) -> Option<Option<String>> {
+    if matches!(event.kind.as_str(), "metrics" | "heartbeat" | "ready") {
+        return None;
+    }
+    Some(event.host.clone())
 }
 
 #[derive(Default)]
@@ -66,7 +88,7 @@ pub(super) struct FleetMonitor {
     subscription: Option<AbortHandle>,
     generation: u64,
     task: Option<AbortHandle>,
-    queued: bool,
+    queued: QueuedPoll,
     pub(super) last_success: Option<Instant>,
     last_status: Option<Instant>,
     last_rex: Option<Instant>,
@@ -79,7 +101,7 @@ pub(super) struct FleetMonitor {
 impl FleetMonitor {
     fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        self.queued = false;
+        self.queued = QueuedPoll::None;
         if let Some(task) = self.task.take() {
             task.abort();
         }
@@ -123,7 +145,7 @@ impl PollOrder {
         index: usize,
         mut host: HostStatus,
         no_rex: bool,
-    ) {
+    ) -> bool {
         self.0.insert(host.name.clone(), index);
         if let Some(old) = hosts.iter_mut().find(|h| h.name == host.name) {
             if host.transport == "deferred" && !old.reachable && host.ssh == old.ssh {
@@ -133,6 +155,7 @@ impl PollOrder {
                 host.rex_blocks = std::mem::take(&mut old.rex_blocks);
             }
             *old = host;
+            false
         } else {
             // On the first poll, insert new cards in configuration order.
             let position = hosts
@@ -140,6 +163,7 @@ impl PollOrder {
                 .position(|other| self.0.get(&other.name).is_some_and(|&n| n > index))
                 .unwrap_or(hosts.len());
             hosts.insert(position, host);
+            true
         }
     }
 
@@ -156,27 +180,38 @@ impl FleetController {
         let Some(endpoint) = self.client.daemon().cloned() else {
             return;
         };
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<String>>(8);
         let task = self.runtime.spawn(async move {
             loop {
                 if let Ok(mut events) = endpoint.subscribe().await {
                     while let Ok(event) = events.next().await {
-                        if !matches!(event.kind.as_str(), "metrics" | "heartbeat") {
-                            let _ = tx.try_send(());
+                        if let Some(target) = event_refresh_target(&event) {
+                            let _ = tx.try_send(target);
                         }
                     }
-                    let _ = tx.try_send(());
+                    let _ = tx.try_send(None);
                 }
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
         self.monitor.subscription = Some(task.abort_handle());
         cx.spawn(async move |this, cx| {
-            while rx.recv().await.is_some() {
+            while let Some(first) = rx.recv().await {
+                let mut wake_hosts = Vec::new();
+                if let Some(host) = first {
+                    wake_hosts.push(host);
+                }
+                while let Ok(next) = rx.try_recv() {
+                    if let Some(host) = next
+                        && !wake_hosts.contains(&host)
+                    {
+                        wake_hosts.push(host);
+                    }
+                }
                 if this
                     .update(cx, |ctrl, cx| {
                         if ctrl.auto_refresh {
-                            ctrl.refresh_status(cx);
+                            ctrl.refresh_from_event(&wake_hosts, cx);
                         }
                     })
                     .is_err()
@@ -194,8 +229,8 @@ impl FleetController {
         }
         self.monitor.started = true;
         self.subscribe_to_jobs(cx);
-        self.refresh_status_opts(true, Vec::new(), cx);
-        self.refresh_clean_audit(cx);
+        self.refresh_status_opts(true, Vec::new(), false, cx);
+        self.refresh_mutagen_background(cx);
 
         let rt = self.runtime.clone();
         cx.spawn(async move |this, cx| {
@@ -232,7 +267,7 @@ impl FleetController {
             return;
         }
         if due(self.monitor.last_mutagen, MUTAGEN_SECONDS) {
-            self.refresh_clean_audit(cx);
+            self.refresh_mutagen_background(cx);
         }
         let active = self.active_modal != ActiveModal::None
             || self
@@ -242,20 +277,45 @@ impl FleetController {
         let interval = if active { ACTIVE_SECONDS } else { IDLE_SECONDS };
         if !self.is_polling && due(self.monitor.last_status, interval) {
             let include_rex = self.dock_tab == DockTab::RexTabs
-                && self.main_window_open()
+                && self.dock_shown()
                 && due(self.monitor.last_rex, REX_SECONDS);
             let deferred = self.monitor.retries.deferred(Instant::now());
-            self.refresh_status_opts(!include_rex, deferred, cx);
+            self.refresh_status_opts(!include_rex, deferred, false, cx);
+        }
+    }
+
+    fn refresh_from_event(&mut self, wake_hosts: &[String], cx: &mut Context<Self>) {
+        if self.is_polling {
+            match &mut self.monitor.queued {
+                QueuedPoll::Explicit => {}
+                QueuedPoll::Event(hosts) => {
+                    for host in wake_hosts {
+                        if !hosts.contains(host) {
+                            hosts.push(host.clone());
+                        }
+                    }
+                }
+                QueuedPoll::None => {
+                    self.monitor.queued = QueuedPoll::Event(wake_hosts.to_vec());
+                }
+            }
+        } else {
+            let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
+            let deferred = self
+                .monitor
+                .retries
+                .deferred_except(Instant::now(), wake_hosts);
+            self.refresh_status_opts(!rex_visible, deferred, false, cx);
         }
     }
 
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
         if self.is_polling {
             // Coalesce explicit requests. Timer ticks never add extra work.
-            self.monitor.queued = true;
+            self.monitor.queued = QueuedPoll::Explicit;
         } else {
-            let rex_visible = self.main_window_open() && self.dock_tab == DockTab::RexTabs;
-            self.refresh_status_opts(!rex_visible, Vec::new(), cx);
+            let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
+            self.refresh_status_opts(!rex_visible, Vec::new(), true, cx);
         }
     }
 
@@ -275,6 +335,7 @@ impl FleetController {
         &mut self,
         no_rex: bool,
         deferred: Vec<(String, String)>,
+        explicit: bool,
         cx: &mut Context<Self>,
     ) {
         self.is_polling = true;
@@ -284,13 +345,16 @@ impl FleetController {
             self.monitor.last_rex = self.monitor.last_status;
         }
         let generation = self.monitor.generation;
+        let cold_load = self.hosts.is_empty();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let client = self.client.clone();
         let task = self
             .runtime
             .spawn(async move { client.stream_status(no_rex, &deferred, tx).await });
         self.monitor.task = Some(task.abort_handle());
-        cx.notify();
+        if explicit || cold_load || self.active_modal != ActiveModal::None {
+            cx.notify();
+        }
 
         cx.spawn(async move |this, cx| {
             let mut order = PollOrder::default();
@@ -300,8 +364,10 @@ impl FleetController {
                         if ctrl.monitor.generation != generation {
                             return false;
                         }
-                        order.apply(&mut ctrl.hosts, index, host, no_rex);
-                        cx.notify();
+                        let inserted = order.apply(&mut ctrl.hosts, index, host, no_rex);
+                        if cold_load || inserted {
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -329,8 +395,10 @@ impl FleetController {
                         ctrl.cleanup.selected.clear();
                     }
                 }
-                if std::mem::take(&mut ctrl.monitor.queued) {
-                    ctrl.refresh_status(cx);
+                match std::mem::take(&mut ctrl.monitor.queued) {
+                    QueuedPoll::Explicit => ctrl.refresh_status(cx),
+                    QueuedPoll::Event(hosts) => ctrl.refresh_from_event(&hosts, cx),
+                    QueuedPoll::None => {}
                 }
                 cx.notify();
             });
@@ -487,5 +555,48 @@ mod tests {
         job.id = "short".into();
         job.duration_s = 1;
         assert!(!monitor.should_notify(&job));
+    }
+
+    #[test]
+    fn daemon_events_ignore_ready_and_preserve_unrelated_offline_backoff() {
+        for kind in ["ready", "metrics", "heartbeat"] {
+            assert!(
+                event_refresh_target(&DaemonEvent {
+                    kind: kind.into(),
+                    host: None,
+                })
+                .is_none()
+            );
+        }
+        assert_eq!(
+            event_refresh_target(&DaemonEvent {
+                kind: "connected".into(),
+                host: Some("mac1".into()),
+            }),
+            Some(Some("mac1".into()))
+        );
+        let mut retries = Retries::default();
+        let now = Instant::now();
+        let mut a = host("a");
+        a.reachable = false;
+        a.ssh = "a".into();
+        a.transport = "ssh".into();
+        let mut b = host("b");
+        b.reachable = false;
+        b.ssh = "b".into();
+        b.transport = "ssh".into();
+        retries.record(&[a, b], now);
+        let deferred = retries.deferred_except(now + Duration::from_secs(1), &["a".into()]);
+        assert_eq!(deferred, vec![("b".into(), "b".into())]);
+    }
+
+    #[test]
+    fn poll_order_distinguishes_initial_insertions_from_in_place_updates() {
+        let mut hosts = vec![];
+        let mut order = PollOrder::default();
+        assert!(order.apply(&mut hosts, 0, host("a"), true));
+        let mut next = PollOrder::default();
+        assert!(!next.apply(&mut hosts, 0, host("a"), true));
+        assert!(next.apply(&mut hosts, 1, host("b"), true));
     }
 }

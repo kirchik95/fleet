@@ -33,20 +33,24 @@ pub fn open_ssh_in_terminal(ssh_host: &str) {
 }
 
 pub fn open_rex_for_host(rex_host: Option<&str>, ssh_host: &str) {
-    // Try activating Rex.app first; if not installed, fall back to SSH in Terminal.
-    let status = Command::new("open").args(["-a", "Rex"]).status();
-    if status.is_ok_and(|s| s.success()) {
-        return;
-    }
+    // Run off the UI thread so slow LaunchServices lookups never freeze GPUI.
     let _ = rex_host;
-    open_ssh_in_terminal(ssh_host);
+    let ssh_host = ssh_host.to_owned();
+    std::thread::spawn(move || {
+        let status = Command::new("open").args(["-a", "Rex"]).status();
+        if !status.is_ok_and(|s| s.success()) {
+            open_ssh_in_terminal(&ssh_host);
+        }
+    });
 }
 
 /// Opens a text/config file (such as `hosts.json`) in the user's default editor.
 pub fn open_file_in_editor(path: &Path) {
-    let status = Command::new("open").arg("-t").arg(path).status();
-    if status.is_ok_and(|s| s.success()) {
-        return;
-    }
-    let _ = Command::new("open").arg(path).spawn();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let status = Command::new("open").arg("-t").arg(&path).status();
+        if !status.is_ok_and(|s| s.success()) {
+            let _ = Command::new("open").arg(&path).spawn();
+        }
+    });
 }

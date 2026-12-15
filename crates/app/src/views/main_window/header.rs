@@ -108,15 +108,7 @@ impl MainWindowView {
                         .overflow_hidden()
                         .bg(theme.track_bg)
                         .when(host.reachable, |el| {
-                            el.child(
-                                div().h_full().bg(color).with_spring(
-                                    label,
-                                    SpringAnimation::new(SpringConfig::new(480., 44., 1.))
-                                        .to(ratio)
-                                        .with_epsilon(0.002),
-                                    |el, position| el.w(relative(position.clamp(0., 1.))),
-                                ),
-                            )
+                            el.child(div().h_full().bg(color).w(relative(ratio.clamp(0., 1.))))
                         }),
                 )
         };

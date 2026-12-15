@@ -29,6 +29,8 @@ pub fn run(client: fleet_core::FleetClient) {
 
     let runtime = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .max_blocking_threads(4)
             .enable_all()
             .build()
             .expect("create tokio runtime"),
