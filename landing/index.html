@@ -9,8 +9,8 @@
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="fleet.css?v=0.11.0">
-  <script defer src="fleet.js?v=0.11.0"></script>
+  <link rel="stylesheet" href="fleet.css?v=0.11.0-quickstart">
+  <script defer src="fleet.js?v=0.11.0-quickstart"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -30,6 +30,7 @@
     <div class="wrap navigation">
       <a class="brand" href="#top"><img src="fleet.svg" alt="" width="30" height="30">Fleet</a>
       <nav id="links">
+        <a class="mobile" href="#quick-start" data-en="Quick start">Быстрый старт</a>
         <a href="#how" data-en="How it works">Как это работает</a>
         <a class="mobile" href="#demo" data-en="Demo">Демо</a>
         <a href="#app" data-en="App">Приложение</a>
@@ -59,7 +60,7 @@
         <p class="mobile" data-en="Fleet sends your project to a free machine over SSH. Your build keeps running even when your laptop sleeps.">Fleet отправит проект на свободную машину по SSH. Сборка продолжится, даже если ноутбук уснёт.</p>
         <div class="actions">
           <a class="button primary" href="#demo" id="start-demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-en="Run demo">Запустить демо</span></a>
-          <span class="desktop" data-en="No install needed">Без установки</span>
+          <a class="desktop jump" href="#quick-start"><span data-en="Quick start">Быстрый старт</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
           <a class="button secondary mobile" href="#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download">Скачать</span></a>
         </div>
       </div>
@@ -72,6 +73,26 @@
         </figcaption>
       </figure>
     </div>
+    <section class="wrap quick" id="quick-start" aria-labelledby="quick-title" hidden>
+      <div class="quick-text">
+        <h2 id="quick-title" data-en="Quick start with an AI agent">Быстрый старт с ИИ-агентом</h2>
+        <p data-en="Paste the instructions into Codex, Claude Code or another agent with terminal access. Give it your worker’s SSH address. The agent will install Fleet and run a test job.">Вставьте задание в чат Codex, Claude Code или другого агента с доступом к терминалу. Укажите SSH-адрес второй машины. Агент установит Fleet и запустит пробную задачу.</p>
+      </div>
+      <div class="quick-actions">
+        <button type="button" class="button" data-copy="agent-prompt">
+          <svg aria-hidden="true"><use href="#copy"/></svg><span data-en="Copy instructions">Скопировать задание</span>
+          <span id="prompt-feedback" role="status"></span>
+        </button>
+        <button type="button" id="preview-toggle" aria-controls="prompt-preview" aria-expanded="false">
+          <span data-en="View instructions">Текст задания</span>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+      </div>
+      <div id="prompt-preview" hidden>
+        <div id="agent-prompt" dir="ltr"></div>
+        <a class="line" href="#install" data-en="Install manually">Установить вручную</a>
+      </div>
+    </section>
     <section class="wrap examples" aria-labelledby="sample-title">
       <div class="sample-heading">
         <h2 id="sample-title"><svg aria-hidden="true"><use href="#prompt"/></svg><span data-en="Terminal command">Команда для терминала</span></h2>
@@ -192,6 +213,7 @@
         <h2 data-en="Get Fleet">Скачать Fleet</h2>
         <p data-en="Download the archive, check its SHA-256 checksum, then unpack it. Run the installer from the extracted directory.">Проверьте контрольную сумму SHA-256 скачанного архива. Распакуйте архив. Запустите установщик из распакованной папки.</p>
         <div class="resources">
+          <a class="line" href="#quick-start" data-en="Set up with an AI agent">Настроить с ИИ-агентом</a>
           <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.11.0/SHA256SUMS">SHA256SUMS</a>
           <a class="line" href="https://github.com/kirchik95/fleet/blob/v0.11.0/README.ru.md" data-doc="README" data-en="Connect a worker">Подключить машину</a>
         </div>
