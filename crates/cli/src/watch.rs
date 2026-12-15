@@ -48,18 +48,29 @@ pub async fn logs(c: &Client<'_>, h: &HostConfig, id: &str, out: Writer<'_>) -> 
     Ok(0)
 }
 
+const MAX_PENDING_LINE: usize = 64 * 1024;
+
 fn emit(out: Writer<'_>, data: &[u8], filter: Option<&Regex>) -> Result<()> {
+    let mut wrote = false;
     match filter {
-        None => out.write_all(data)?,
+        None => {
+            if !data.is_empty() {
+                out.write_all(data)?;
+                wrote = true;
+            }
+        }
         Some(re) => {
             for line in data.split_inclusive(|&b| b == b'\n') {
                 if re.is_match(String::from_utf8_lossy(line).trim_end_matches('\n')) {
                     out.write_all(line)?;
+                    wrote = true;
                 }
             }
         }
     }
-    out.flush()?;
+    if wrote {
+        out.flush()?;
+    }
     Ok(())
 }
 
@@ -96,9 +107,60 @@ struct Watcher {
     tail: u64,
     limit: u64,
     filter: Option<Regex>,
+    pending_line: Vec<u8>,
     verbose: bool,
 }
 impl Watcher {
+    fn emit_chunk(&mut self, out: Writer<'_>, bytes: &[u8], eof: bool) -> Result<()> {
+        if self.filter.is_none() {
+            return emit(out, bytes, None);
+        }
+        if let Some(last_nl) = memchr::memrchr(b'\n', bytes) {
+            let complete = &bytes[..=last_nl];
+            let trailing = &bytes[last_nl + 1..];
+            if !self.pending_line.is_empty() {
+                let first_nl = memchr::memchr(b'\n', complete).unwrap_or(last_nl);
+                self.pending_line.extend_from_slice(&complete[..=first_nl]);
+                emit(out, &self.pending_line, self.filter.as_ref())?;
+                self.pending_line.clear();
+                if first_nl + 1 < complete.len() {
+                    emit(out, &complete[first_nl + 1..], self.filter.as_ref())?;
+                }
+            } else {
+                emit(out, complete, self.filter.as_ref())?;
+            }
+            if !trailing.is_empty() {
+                if eof || trailing.len() >= MAX_PENDING_LINE {
+                    emit(out, trailing, self.filter.as_ref())?;
+                } else {
+                    self.pending_line.extend_from_slice(trailing);
+                }
+            }
+        } else {
+            if !bytes.is_empty() {
+                if self.pending_line.len().saturating_add(bytes.len()) >= MAX_PENDING_LINE {
+                    self.pending_line.extend_from_slice(bytes);
+                    emit(out, &self.pending_line, self.filter.as_ref())?;
+                    self.pending_line.clear();
+                } else {
+                    self.pending_line.extend_from_slice(bytes);
+                }
+            }
+            if eof && !self.pending_line.is_empty() {
+                emit(out, &self.pending_line, self.filter.as_ref())?;
+                self.pending_line.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn rollback_pending(&mut self) {
+        if !self.pending_line.is_empty() {
+            self.offset = self.offset.saturating_sub(self.pending_line.len() as u64);
+            self.pending_line.clear();
+        }
+    }
+
     /// Resume direct observation at the last delivered byte on disconnect. An RPC
     /// timeout is never a reason to run the job again.
     async fn observe_agent(
@@ -149,17 +211,7 @@ impl Watcher {
                 if self.start_tail == 0 && begin != self.offset {
                     return Ok(None);
                 }
-                // A grep match can straddle two frames. Resume the line reader at its start.
-                if self.filter.is_some()
-                    && !bytes.is_empty()
-                    && !bytes.ends_with(b"\n")
-                    && job.is_none()
-                {
-                    self.start_tail = 0;
-                    self.offset = begin;
-                    return Ok(None);
-                }
-                emit(out, &bytes, self.filter.as_ref())?;
+                self.emit_chunk(out, &bytes, job.is_some())?;
                 self.offset = offset;
                 self.start_tail = 0;
             } else {
@@ -189,6 +241,7 @@ impl Watcher {
         if let Some(result) = self.observe_agent(c, h, id, out, start).await? {
             return Ok(result);
         }
+        self.rollback_pending();
         let mut retries = 0;
         loop {
             let remaining = if self.limit == 0 {
@@ -304,5 +357,47 @@ impl Watcher {
                 sleep(Duration::from_secs(retries)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filtered_chunks_preserve_split_lines_utf8_eof_and_fallback_offset() {
+        let mut w = Watcher {
+            stream: true,
+            filter: Some(Regex::new("Ошибка|ERROR").unwrap()),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        // Split ASCII match and split multi-byte UTF-8 line across chunks.
+        let utf8_line = "Ошиб".as_bytes();
+        let utf8_rest = "ка: сбой\nok line\nERR".as_bytes();
+        w.emit_chunk(&mut out, b"info\n", false).unwrap();
+        assert!(out.is_empty());
+        w.emit_chunk(&mut out, utf8_line, false).unwrap();
+        assert!(out.is_empty());
+        assert_eq!(w.pending_line, utf8_line);
+        w.emit_chunk(&mut out, utf8_rest, false).unwrap();
+        assert_eq!(String::from_utf8(out.clone()).unwrap(), "Ошибка: сбой\n");
+        assert_eq!(w.pending_line, b"ERR");
+
+        // Final unterminated line flushes on EOF.
+        w.emit_chunk(&mut out, b"OR: tail", true).unwrap();
+        assert_eq!(
+            String::from_utf8(out.clone()).unwrap(),
+            "Ошибка: сбой\nERROR: tail"
+        );
+        assert!(w.pending_line.is_empty());
+
+        // Fallback rolls offset back to the start of the buffered partial line.
+        w.offset = 100;
+        w.emit_chunk(&mut out, b"partial", false).unwrap();
+        w.offset = 107;
+        w.rollback_pending();
+        assert_eq!(w.offset, 100);
+        assert!(w.pending_line.is_empty());
     }
 }

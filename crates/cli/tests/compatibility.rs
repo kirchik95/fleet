@@ -2465,3 +2465,57 @@ fn desktop_updater_requires_a_live_client_and_an_explicit_handoff() {
         });
     }
 }
+
+#[test]
+fn auto_selection_skips_statically_ineligible_hosts_without_ssh() {
+    let p = Pool::new();
+    let log = p.root().join("ssh-targets.log");
+    let logged_ssh = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  case \"$a\" in\n    w1|w2|w3) echo \"$a\" >> '{}' ;;\n  esac\ndone\nexec '{}' \"$@\"\n",
+        log.display(),
+        p.root().join("ssh").display()
+    );
+    let wrapper = p.root().join("logged-ssh");
+    executable(&wrapper, &logged_ssh);
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","max_jobs":2,"primary":true,"capabilities":["linux"]},
+        {"name":"w2","ssh":"w2","max_jobs":2,"primary":true,"capabilities":["macos"]},
+        {"name":"w3","ssh":"w3","max_jobs":2,"primary":true,"capabilities":["linux"],"fleet_policy":{"mode":"drain"}}
+    ]));
+
+    // Only w1 matches `--need linux` and is active; w2 and w3 must never be probed over SSH.
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &wrapper)
+        .args([
+            "--json", "run", "--host", "auto", "--need", "linux", "--", "true",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let probed = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        probed.lines().any(|l| l == "w1"),
+        "expected w1 probe: {probed}"
+    );
+    assert!(
+        !probed.lines().any(|l| matches!(l, "w2" | "w3")),
+        "ineligible workers must not be probed: {probed}"
+    );
+
+    // When no worker satisfies static requirements, zero SSH calls should occur.
+    let _ = fs::remove_file(&log);
+    let miss = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &wrapper)
+        .args([
+            "--json", "run", "--host", "auto", "--need", "gpu", "--", "true",
+        ])
+        .output()
+        .unwrap();
+    assert_ne!(miss.status.code(), Some(0));
+    assert!(
+        !log.exists(),
+        "expected zero SSH calls when no worker matches statically"
+    );
+}

@@ -23,8 +23,13 @@ impl Ssh {
         validate_ssh_target(&host.ssh)?;
         let timeout = query.timeout.as_secs().min(5);
         // Only a parsed, unsigned history count can be inserted into the read-only script.
+        let skip_docker = if query.skip_docker {
+            "SKIP_DOCKER=1\n"
+        } else {
+            ""
+        };
         let script = format!(
-            "HIST_N={}\nAFF_DIR='{}'\n{PROBE}",
+            "{skip_docker}HIST_N={}\nAFF_DIR='{}'\n{PROBE}",
             query.history,
             query.affinity_dir.replace('\'', "'\"'\"'")
         );
@@ -195,5 +200,64 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].label, "Сборка приложения");
         assert_eq!(rows[0].id, "2");
+    }
+
+    #[test]
+    fn skip_docker_avoids_docker_cli_and_single_ps_sums_all_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = tmp.path().join("docker-called");
+        let ps_count = tmp.path().join("ps-count");
+        let docker_script = format!(
+            "#!/bin/sh\n: > '{}'\necho 'c|Up 1h|1h|img|id'\n",
+            marker.display()
+        );
+        let ps_script = format!(
+            "#!/bin/sh\necho x >> '{}'\ni=1\nwhile [ \"$i\" -le 40 ]; do\n  echo \"$i 2.0 0.1 00:01 worker worker-$i\"\n  i=$((i + 1))\ndone\n",
+            ps_count.display()
+        );
+        for (name, body) in [("docker", docker_script), ("ps", ps_script)] {
+            let path = bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        let path_env = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", PROBE])
+            .env("HOME", tmp.path())
+            .env("SKIP_DOCKER", "1")
+            .env("PATH", &path_env)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(!marker.exists(), "SKIP_DOCKER=1 must not invoke docker");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(stdout.contains("===DOCKER===\n===PROCS===\n"));
+        // 40 rows x 2.0% = 80.0% summed across all rows before head -n 35.
+        assert!(
+            stdout.contains("CPU_SUM=80.0\n"),
+            "unexpected stdout: {stdout}"
+        );
+        let procs = stdout
+            .split_once("===PROCS===\n")
+            .unwrap()
+            .1
+            .lines()
+            .count();
+        assert_eq!(procs, 35);
+        assert_eq!(
+            std::fs::read_to_string(&ps_count).unwrap().lines().count(),
+            1,
+            "probe must invoke ps once"
+        );
     }
 }

@@ -196,7 +196,12 @@ async fn pick(
     as_json: bool,
     needs: Requirements,
 ) -> Result<u8> {
-    let rows = monitor.snapshot(Query::default()).await?;
+    let rows = monitor
+        .snapshot(Query {
+            skip_docker: true,
+            ..Default::default()
+        })
+        .await?;
     match needs.pick(rows.iter().map(|r| &r.host)) {
         Ok(winner) => {
             let reason = selection_reason(winner);

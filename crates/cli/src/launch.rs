@@ -20,11 +20,21 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::{
     signal::unix::{SignalKind, signal},
     time::sleep,
 };
+
+static LABEL_PREFIXES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+    [
+        Regex::new(r#"^(?:sh|bash|zsh)\s+-[a-z]*c\s+['"]?"#).unwrap(),
+        Regex::new(r"^cd\s+[^;&|]+&&\s*").unwrap(),
+        Regex::new(r"^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+").unwrap(),
+    ]
+});
+static LABEL_TOKENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9_.-]+").unwrap());
 
 pub fn label(a: &ArgMatches, cmd: &str) -> String {
     let named = value(a, "label").trim();
@@ -32,22 +42,17 @@ pub fn label(a: &ArgMatches, cmd: &str) -> String {
         return named.into();
     }
     let mut cleaned = cmd.trim().to_owned();
-    for prefix in [
-        r#"^(?:sh|bash|zsh)\s+-[a-z]*c\s+['"]?"#,
-        r"^cd\s+[^;&|]+&&\s*",
-        r"^(?:[A-Z_][A-Z0-9_]*=\S+\s+)+",
-    ] {
-        cleaned = Regex::new(prefix)
-            .unwrap()
-            .replace(&cleaned, "")
-            .into_owned();
+    for prefix in &*LABEL_PREFIXES {
+        cleaned = prefix.replace(&cleaned, "").into_owned();
     }
     let ignore = [
         "bundle", "exec", "uv", "run", "npx", "yarn", "pnpm", "npm", "python3", "python", "env",
         "bash", "sh",
     ];
-    let tokens = Regex::new(r"[A-Za-z0-9_.-]+").unwrap();
-    let words: Vec<_> = tokens.find_iter(&cleaned).map(|s| s.as_str()).collect();
+    let words: Vec<_> = LABEL_TOKENS
+        .find_iter(&cleaned)
+        .map(|s| s.as_str())
+        .collect();
     let mut picked = words
         .iter()
         .copied()
@@ -311,21 +316,51 @@ async fn choose(
         crate::policy::check(c, &host).await?;
         return Ok((host, "explicit".into()));
     }
+    let catalog = c.monitor.hosts()?;
+    let mut candidates = Vec::new();
+    let mut static_rejected = Vec::new();
+    for machine in &catalog {
+        if skip.contains(&machine.config.name) {
+            continue;
+        }
+        if let Some(why) = req.static_rejection(&machine.config) {
+            static_rejected.push(format!("{}: {why}", machine.config.name));
+        } else {
+            candidates.push(machine.config.name.clone());
+        }
+    }
+    if candidates.is_empty() {
+        let reason = if static_rejected.is_empty() {
+            "no available hosts".into()
+        } else {
+            static_rejected.join("; ")
+        };
+        return Err(anyhow::Error::msg(reason));
+    }
     let rows = c
         .monitor
         .snapshot(Query {
+            names: candidates,
             affinity_dir: dir.into(),
+            skip_docker: true,
             ..Default::default()
         })
         .await?;
-    let h = req
-        .pick(
-            rows.iter()
-                .map(|r| &r.host)
-                .filter(|h| !skip.contains(&h.name)),
-        )
-        .map_err(anyhow::Error::msg)?;
-    Ok((c.host(&h.name)?, selection_reason(h)))
+    let h = req.pick(rows.iter().map(|r| &r.host)).map_err(|why| {
+        if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
+            anyhow::Error::msg(why)
+        } else {
+            let mut combined = static_rejected;
+            combined.push(why);
+            anyhow::Error::msg(combined.join("; "))
+        }
+    })?;
+    let host = catalog
+        .into_iter()
+        .find(|m| m.config.name == h.name)
+        .map(|m| m.config)
+        .context("Missing worker")?;
+    Ok((host, selection_reason(h)))
 }
 
 async fn exec(c: &Client<'_>) -> Result<u8> {
@@ -381,6 +416,7 @@ async fn run_tracked(
         .map_or("", |p| &p.remote);
     let waited = Instant::now();
     let limit = Duration::from_secs(number(a, "wait-lock", 0));
+    let mut waiter = metrics::Waiter::default();
     let mut skip = HashSet::new();
     let mut copies = HashMap::new();
     loop {
@@ -400,7 +436,12 @@ async fn run_tracked(
             Ok(result) => result,
             Err(_) if waited.elapsed() < limit => {
                 skip.clear();
-                obs.pause().await;
+                let remaining = limit.saturating_sub(waited.elapsed());
+                let pinned = (!auto)
+                    .then(|| obs.host.as_ref().map(|h| h.name.clone()))
+                    .flatten();
+                obs.pause_with(&mut waiter, c, remaining, pinned.as_deref())
+                    .await;
                 continue;
             }
             Err(e) => {
@@ -478,7 +519,9 @@ async fn run_tracked(
                 continue;
             }
             if waited.elapsed() < limit {
-                obs.pause().await;
+                let remaining = limit.saturating_sub(waited.elapsed());
+                obs.pause_with(&mut waiter, c, remaining, Some(&h.name))
+                    .await;
                 continue;
             }
             c.code = 75;
