@@ -3032,3 +3032,58 @@ fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
         "a preexisting unfiltered base cannot be reused"
     );
 }
+
+#[test]
+fn isolated_sync_preserves_crlf_despite_a_clean_text_diff() {
+    let r = SyncRepo::new();
+    r.git(&["config", "core.autocrlf", "false"]);
+    fs::write(r.repo.join(".gitattributes"), "one/active text\n").unwrap();
+    let path = r.repo.join("one/active");
+    fs::write(&path, "a\nb\n").unwrap();
+    r.git(&["add", ".gitattributes", "one/active"]);
+    r.git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "use text normalization",
+    ]);
+    let index = r.git(&["write-tree"]);
+    assert!(!r.sync(&["one", "two"]));
+    fs::write(&path, "a\r\nb\r\n").unwrap();
+    r.git(&["add", "one/active"]);
+    assert_eq!(r.git(&["write-tree"]), index);
+    assert!(r.git(&["diff", "HEAD"]).is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\r\n");
+    assert!(!r.sync(&["one", "two"]));
+}
+
+#[test]
+fn isolated_sync_checks_local_conversions_before_reusing_a_base() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    r.git(&["config", "core.autocrlf", "false"]);
+    assert!(!r.sync(all));
+    assert!(r.sync(all));
+    for mode in ["true", "input"] {
+        r.git(&["config", "core.autocrlf", mode]);
+        assert!(!r.sync(all), "core.autocrlf={mode}");
+    }
+    r.git(&["config", "core.autocrlf", "false"]);
+    let attrs = r.repo.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap()).unwrap();
+    for attr in [
+        "text=auto",
+        "eol=lf",
+        "crlf",
+        "ident",
+        "working-tree-encoding=UTF-8",
+    ] {
+        fs::write(&attrs, format!("one/active {attr}\n")).unwrap();
+        assert!(!r.sync(all), "{attr}");
+    }
+    fs::write(attrs, "one/active -text\n").unwrap();
+    assert!(r.sync(all), "an unconverted file still permits a cache hit");
+}

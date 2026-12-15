@@ -259,8 +259,8 @@ fn valid_shell_rel(s: &str) -> bool {
 
 fn base_key(scope: &Path, excludes: &[String]) -> String {
     let mut hasher = Sha256::new();
-    // Older generations may contain partial checkouts or filtered worktree bytes.
-    hasher.update(b"base-v3\0");
+    // Older generations could contain files with different worktree encodings or EOLs.
+    hasher.update(b"base-v4\0");
     hasher.update(scope.as_os_str().as_encoded_bytes());
     for ex in excludes {
         hasher.update(b"\0");
@@ -269,13 +269,33 @@ fn base_key(scope: &Path, excludes: &[String]) -> String {
     format!("base-{}", &hex(hasher.finalize())[..20])
 }
 
-// A clean filter (including Git LFS) can map different worktree bytes to the
-// same blob. Ask Git once for all included paths, including local overrides.
-async fn unfiltered_paths(dir: &Path, paths: &[String]) -> bool {
+// A Git diff cannot distinguish worktree files that normalize to the same blob.
+// Check the effective settings, including overrides in .git/info/attributes.
+async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
+    const ATTRS: [&str; 6] = [
+        "filter",
+        "text",
+        "eol",
+        "crlf",
+        "ident",
+        "working-tree-encoding",
+    ];
+    let Ok(config) = git_output(
+        dir,
+        &["config", "--default", "false", "--get", "core.autocrlf"],
+    )
+    .await
+    else {
+        return false;
+    };
+    if !config.status.success() || !config.stdout.trim_ascii().eq_ignore_ascii_case(b"false") {
+        return false;
+    }
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
-        .args(["check-attr", "--stdin", "-z", "filter"]);
+        .args(["check-attr", "--stdin", "-z"])
+        .args(ATTRS);
     let Ok(out) = capture(cmd, Some(&nul_list(paths)), 60).await else {
         return false;
     };
@@ -287,9 +307,11 @@ async fn unfiltered_paths(dir: &Path, paths: &[String]) -> bool {
         && out.stderr.is_empty()
         && raw.ends_with('\0')
         && paths.iter().all(|path| {
-            fields.next() == Some(path.as_str())
-                && fields.next() == Some("filter")
-                && matches!(fields.next(), Some("unspecified" | "unset"))
+            ATTRS.iter().all(|&attr| {
+                fields.next() == Some(path.as_str())
+                    && fields.next() == Some(attr)
+                    && matches!(fields.next(), Some("unspecified" | "unset"))
+            })
         })
         && fields.next().is_none()
 }
@@ -723,7 +745,7 @@ impl CopyPlan {
             && self.local.join(".git").exists()
             && paths.len() >= BASE_MIN_FILES
             && let Some(scope) = base_scope.as_deref()
-            && unfiltered_paths(&self.local, &paths).await
+            && cacheable_paths(&self.local, &paths).await
         {
             Some(base_key(scope, &excludes))
         } else {
@@ -819,7 +841,7 @@ impl CopyPlan {
             && after.files == paths
             && after.dirty_tracked == dirty_tracked
             && after.untracked == untracked
-            && unfiltered_paths(&self.local, &paths).await
+            && cacheable_paths(&self.local, &paths).await
         {
             let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }
