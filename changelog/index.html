@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.11.0">
-  <link rel="stylesheet" href="changelog.css?v=0.11.0">
-  <script defer src="changelog.js?v=0.11.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.12.0">
+  <link rel="stylesheet" href="changelog.css?v=0.12.0">
+  <script defer src="changelog.js?v=0.12.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.11.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.12.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.11.0">v0.11.0</option>
 <option value="v0.10.2">v0.10.2</option>
 <option value="v0.10.1">v0.10.1</option>
 <option value="v0.10.0">v0.10.0</option>
@@ -78,10 +79,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.11.0">
+    <div id="entries" data-latest="0.12.0">
+<article id="v0.12.0" class="release" aria-labelledby="title-v0.12.0">
+<div class="stamp"><a href="#v0.12.0">v0.12.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-15">2026-12-15</time></div>
+<div class="notes"><h2 id="title-v0.12.0"><span lang="ru">Резервирование ресурсов и причины ожидания</span><span lang="en">Reserve a shared resource and see why jobs waited</span></h2><ul>
+<li><span lang="ru">Если одна задача заняла всю машину, Fleet показывает статус «Зарезервирована» даже при низкой загрузке процессора.</span><span lang="en">Fleet shows Reserved when one job has the entire worker, even if CPU usage is low.</span></li>
+<li><span lang="ru">Для всех задач с общей базой на одной машине укажите <code>--lock test-db</code>. Задачи с другими ресурсами смогут работать параллельно.</span><span lang="en">Use <code>--lock test-db</code> for every job that shares a database on one worker. Jobs that use other resources can run alongside it.</span></li>
+<li><span lang="ru">Если каждой задаче нужна отдельная база или кэш, перечислите переменные проекта в поле <code>resource_env</code> файла <code>.fleet.json</code>. Fleet назначит каждой задаче отдельное имя ресурса.</span><span lang="en">If each job can use its own database or cache, list the variables your project reads under <code>resource_env</code> in <code>.fleet.json</code>. Fleet assigns a unique name per job.</span></li>
+<li><span lang="ru">В разделе «Статистика → Аналитика» видно, кто и на сколько времени резервировал машину или ресурс. Fleet отдельно показывает ожидание ресурса, всей машины и свободного слота.</span><span lang="en">Statistics → Analytics shows who reserved a worker or resource and for how long. It separates waits for a resource, an entire worker or a free slot.</span></li>
+<li><span lang="ru">Команда <code>fleet stats --days 7 --compare</code> сравнивает две недели. Добавьте <code>--schedule</code>, чтобы локальный монитор через неделю сохранил один отчёт.</span><span lang="en">Run <code>fleet stats --days 7 --compare</code> to compare two weeks. Add <code>--schedule</code> to have the local monitor save a single report in a week.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.12.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.11.0...v0.12.0"><span lang="ru">Сравнить с v0.11.0</span><span lang="en">Compare with v0.11.0</span></a>
+</div></div>
+</article>
 <article id="v0.11.0" class="release" aria-labelledby="title-v0.11.0">
 <div class="stamp"><a href="#v0.11.0">v0.11.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-14">2026-12-14</time></div>
 <div class="notes"><h2 id="title-v0.11.0"><span lang="ru">Аналитика задач и ИИ-агентов</span><span lang="en">Job and agent analytics</span></h2><ul>
 <li><span lang="ru">В настройках статистики появилась вкладка «Аналитика». Она показывает время по этапам, пиковое число параллельных задач и результаты по ИИ-агентам.</span><span lang="en">Open Statistics → Analytics for phase timings, peak concurrency and outcomes by agent.</span></li>
@@ -125,7 +139,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.11.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.12.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
