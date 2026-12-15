@@ -1,4 +1,4 @@
-use crate::{HostState, HostStatus};
+use crate::{HostConfig, HostState, HostStatus};
 
 /// Names must remain unambiguous in the worker's space-delimited reservation file.
 pub fn valid_locks(names: &[String]) -> bool {
@@ -31,10 +31,7 @@ impl Requirements {
             .map(String::as_str)
     }
 
-    pub fn pick<'a>(
-        &self,
-        hosts: impl IntoIterator<Item = &'a HostStatus>,
-    ) -> Result<&'a HostStatus, String> {
+    fn normalized_needs(&self) -> Vec<String> {
         let mut needs: Vec<_> = self
             .needs
             .iter()
@@ -43,6 +40,36 @@ impl Requirements {
             .collect();
         needs.sort();
         needs.dedup();
+        needs
+    }
+
+    /// Reject workers that cannot satisfy static catalog constraints without probing over SSH.
+    pub fn static_rejection(&self, config: &HostConfig) -> Option<String> {
+        if let Some(reason) = config.fleet_policy.blocked() {
+            return Some(format!("policy: {reason}"));
+        }
+        let needs = self.normalized_needs();
+        let missing: Vec<_> = needs
+            .iter()
+            .filter(|n| {
+                !config
+                    .capabilities
+                    .iter()
+                    .any(|c| c.eq_ignore_ascii_case(n))
+            })
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Some(format!("missing {}", missing.join(",")));
+        }
+        None
+    }
+
+    pub fn pick<'a>(
+        &self,
+        hosts: impl IntoIterator<Item = &'a HostStatus>,
+    ) -> Result<&'a HostStatus, String> {
+        let needs = self.normalized_needs();
         let mut best: Option<(f64, &HostStatus)> = None;
         let mut rejected = Vec::new();
         let mut all_blocked = true;

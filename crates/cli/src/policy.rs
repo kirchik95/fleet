@@ -142,6 +142,7 @@ pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
             .monitor
             .snapshot(Query {
                 names: vec![h.name.clone()],
+                skip_docker: true,
                 ..Default::default()
             })
             .await?;

@@ -1,5 +1,103 @@
 use super::*;
-use fleet_core::monitor::daemon::statistics::{Launch, Outcome, Pressure};
+use fleet_core::monitor::daemon::{
+    Event, Events,
+    statistics::{Launch, Outcome, Pressure},
+};
+
+const BACKOFF_MS: [u64; 3] = [1_000, 2_000, 4_000];
+const MAX_JITTER_MS: u64 = 250;
+
+/// Bounded wait helper shared by auto-selection and pinned retries.
+/// Subscribes to the local daemon lazily so uncontended launches open no extra sockets.
+#[derive(Default)]
+pub(super) struct Waiter {
+    step: usize,
+    events: Option<Events>,
+    subscribed: bool,
+    seed: u64,
+}
+
+impl Waiter {
+    fn next_delay(&mut self, remaining: Duration) -> Duration {
+        let base_ms = BACKOFF_MS[self.step.min(BACKOFF_MS.len() - 1)];
+        self.step = (self.step + 1).min(BACKOFF_MS.len() - 1);
+        if self.seed == 0 {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(1, |d| d.subsec_nanos() as u64);
+            self.seed = nanos ^ (u64::from(std::process::id()) << 16) ^ 0x9e37_79b9_7f4a_7c15;
+        }
+        // Simple xorshift64* jitter in [0, MAX_JITTER_MS] to prevent synchronized retries.
+        let mut x = self.seed;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.seed = x;
+        let jitter_ms = x.wrapping_mul(0x2545_f491_4f6c_dd1d) % (MAX_JITTER_MS + 1);
+        Duration::from_millis(base_ms + jitter_ms).min(remaining)
+    }
+
+    fn relevant_event(event: &Event, target_host: Option<&str>) -> bool {
+        match event.kind.as_str() {
+            "catalog" | "resync" => true,
+            "jobs" | "connected" => match (target_host, event.host.as_deref()) {
+                (Some(wanted), Some(actual)) => wanted == actual,
+                _ => true,
+            },
+            _ => false,
+        }
+    }
+
+    pub async fn pause(
+        &mut self,
+        c: &Client<'_>,
+        remaining: Duration,
+        target_host: Option<&str>,
+    ) -> Duration {
+        if remaining.is_zero() {
+            return Duration::ZERO;
+        }
+        let start = Instant::now();
+        if !self.subscribed {
+            self.subscribed = true;
+            if let Some(ep) = c.endpoint() {
+                self.events = ep.subscribe().await.ok();
+            }
+        }
+        let delay = self.next_delay(remaining);
+        let deadline = tokio::time::Instant::now() + delay;
+        if let Some(events) = self.events.as_mut() {
+            loop {
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                match tokio::time::timeout(left, events.next()).await {
+                    Ok(Ok(event)) => {
+                        if Self::relevant_event(&event, target_host) {
+                            // Reset backoff when a worker actually changes state.
+                            self.step = 0;
+                            break;
+                        }
+                    }
+                    Ok(Err(_)) => {
+                        // Daemon disconnected; fall back to bounded sleep for the remainder.
+                        self.events = None;
+                        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if !left.is_zero() {
+                            sleep(left).await;
+                        }
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        } else {
+            sleep(delay).await;
+        }
+        start.elapsed()
+    }
+}
 
 /// One observation per actual run. Keep refusals and selection retries on that run.
 #[derive(Default)]
@@ -14,10 +112,14 @@ impl Observation {
         matches!(self.timing.pressure, Some(Pressure::Resource))
     }
 
-    pub async fn pause(&mut self) {
-        let start = Instant::now();
-        sleep(Duration::from_secs(1)).await;
-        self.timing.wait += start.elapsed();
+    pub async fn pause_with(
+        &mut self,
+        waiter: &mut Waiter,
+        c: &Client<'_>,
+        remaining: Duration,
+        target_host: Option<&str>,
+    ) {
+        self.timing.wait += waiter.pause(c, remaining, target_host).await;
     }
 
     pub fn blocked(&mut self, message: &str) {
@@ -84,5 +186,50 @@ impl Observation {
         {
             eprintln!("Fleet statistics: {err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waiter_backoff_caps_at_four_seconds_and_clamps_to_remaining() {
+        let mut waiter = Waiter {
+            seed: 42,
+            ..Default::default()
+        };
+        let d1 = waiter.next_delay(Duration::from_secs(60));
+        let d2 = waiter.next_delay(Duration::from_secs(60));
+        let d3 = waiter.next_delay(Duration::from_secs(60));
+        let d4 = waiter.next_delay(Duration::from_secs(60));
+        assert!((Duration::from_secs(1)..=Duration::from_millis(1250)).contains(&d1));
+        assert!((Duration::from_secs(2)..=Duration::from_millis(2250)).contains(&d2));
+        assert!((Duration::from_secs(4)..=Duration::from_millis(4250)).contains(&d3));
+        assert!((Duration::from_secs(4)..=Duration::from_millis(4250)).contains(&d4));
+        assert_eq!(
+            waiter.next_delay(Duration::from_millis(300)),
+            Duration::from_millis(300)
+        );
+    }
+
+    #[test]
+    fn waiter_filters_daemon_events_by_kind_and_pinned_host() {
+        let ev = |kind: &str, host: Option<&str>| Event {
+            kind: kind.into(),
+            host: host.map(str::to_owned),
+        };
+        assert!(!Waiter::relevant_event(&ev("ready", None), None));
+        assert!(!Waiter::relevant_event(&ev("heartbeat", None), None));
+        assert!(!Waiter::relevant_event(&ev("metrics", Some("w1")), None));
+        assert!(Waiter::relevant_event(&ev("jobs", Some("w1")), None));
+        assert!(Waiter::relevant_event(&ev("jobs", Some("w1")), Some("w1")));
+        assert!(!Waiter::relevant_event(&ev("jobs", Some("w2")), Some("w1")));
+        assert!(Waiter::relevant_event(
+            &ev("connected", Some("w1")),
+            Some("w1")
+        ));
+        assert!(Waiter::relevant_event(&ev("catalog", None), Some("w1")));
+        assert!(Waiter::relevant_event(&ev("resync", None), Some("w1")));
     }
 }
