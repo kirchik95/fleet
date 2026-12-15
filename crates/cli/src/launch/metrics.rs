@@ -112,6 +112,13 @@ impl Observation {
         matches!(self.timing.pressure, Some(Pressure::Resource))
     }
 
+    pub fn admission_busy(&self) -> bool {
+        matches!(
+            self.timing.pressure,
+            Some(Pressure::Resource | Pressure::Exclusive | Pressure::Slots)
+        )
+    }
+
     pub async fn pause_with(
         &mut self,
         waiter: &mut Waiter,

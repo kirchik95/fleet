@@ -1,6 +1,6 @@
 STATE="$HOME/.local/state/fleet"
 WORK="$HOME/fleet-work"
-for path in "$STATE" "$WORK" "$STATE/jobs" "$STATE/logs" "$STATE/out" "$STATE/results" "$STATE/history.jsonl"; do
+for path in "$STATE" "$WORK" "$STATE/jobs" "$STATE/logs" "$STATE/out" "$STATE/results" "$STATE/history.jsonl" "$STATE/sync" "$STATE/sync/bases"; do
   [ ! -L "$path" ] || { echo "Refusing a linked directory or history" >&2; exit 2; }
 done
 AGE=""
@@ -84,6 +84,33 @@ if [ -d "$WORK" ] && [ "$STARTING" = 0 ]; then
     case "${p##*/}" in *-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;; *) continue ;; esac
     is_active_dir "$p" && continue
     gc_item WORK "$p"
+  done
+fi
+if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
+  for bdir in "$STATE/sync/bases"/base-*; do
+    [ -d "$bdir" ] && [ ! -L "$bdir" ] || continue
+    case "${bdir##*/}" in base-*[!0-9a-f]*) continue ;; base-?*) ;; *) continue ;; esac
+    bmeta="$bdir.meta"
+    target="$bdir"
+    if [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
+      target="$bmeta"
+    fi
+    if [ -n "$(find "$target" -maxdepth 0 $AGE 2>/dev/null)" ]; then
+      KB="$(du -sk "$bdir" 2>/dev/null | awk '{print $1}')"
+      printf 'BASE\t%s\t%s\n' "${KB:-0}" "$bdir"
+      if [ "$GC_APPLY" = "1" ]; then
+        # Invalidate readers before removing any files in the current generation.
+        [ ! -L "$bmeta" ] && rm -f -- "$bmeta" 2>/dev/null || continue
+        rm -rf -- "$bdir" 2>/dev/null || true
+      fi
+    elif [ "$GC_APPLY" = "1" ] && [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
+      cur="$(sed -n 's/^DIR=//p' "$bmeta" | head -n 1)"
+      find "$bdir" -mindepth 1 -maxdepth 1 -type d -name 'g-*' -mmin +10 2>/dev/null | while IFS= read -r old; do
+        [ "${old##*/}" != "$cur" ] || continue
+        [ ! -L "$old" ] || continue
+        rm -rf -- "$old" 2>/dev/null || true
+      done
+    fi
   done
 fi
 if [ -f "$STATE/history.jsonl" ]; then

@@ -75,7 +75,13 @@ async fn local(c: &Client<'_>) -> Value {
         .collect::<Vec<_>>()
         .join(" ");
     let result = local_check(c).await;
-    json!({"binary":c.rsync(),"version":version,"ok":result.is_ok(),"error":result.err().map(|e|e.to_string())})
+    let advisory = (result.is_ok() && raw.to_ascii_lowercase().contains("openrsync"))
+        .then_some("Apple openrsync is slow on large --files-from syncs; install GNU rsync (brew install rsync)");
+    let mut info = json!({"binary":c.rsync(),"version":version,"ok":result.is_ok(),"error":result.err().map(|e|e.to_string())});
+    if let Some(tip) = advisory {
+        info["advisory"] = tip.into();
+    }
+    info
 }
 pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
@@ -155,6 +161,9 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         )?;
         if let Some(error) = rsync["error"].as_str() {
             writeln!(out, "{error}")?;
+        }
+        if let Some(advisory) = rsync["advisory"].as_str() {
+            writeln!(out, "  tip: {advisory}")?;
         }
         for row in rows {
             writeln!(

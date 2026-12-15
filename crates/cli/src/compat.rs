@@ -13,7 +13,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     let WorkerPaths { catalog, state } = WorkerPaths::from_home(&home);
     let tools = user_path(&home, "FLEET_TOOLCHAIN", ".config/fleet/mise.toml");
     let ssh = setting("FLEET_SSH").unwrap_or_else(|| "ssh".to_owned());
-    let rsync = setting("FLEET_RSYNC").unwrap_or_else(|| "rsync".to_owned());
+    let rsync = setting("FLEET_RSYNC").unwrap_or_else(|| default_rsync(&path));
     let caller = caller();
     cli = cli
         .name("fleet")
@@ -152,7 +152,26 @@ fn caller() -> String {
     "user".into()
 }
 
+fn default_rsync(path: &std::ffi::OsStr) -> String {
+    if let Some(found) = executable(path, "rsync")
+        && found != std::path::Path::new("/usr/bin/rsync")
+    {
+        return found.to_string_lossy().into_owned();
+    }
+    for candidate in ["/opt/homebrew/bin/rsync", "/usr/local/bin/rsync"] {
+        let bin = PathBuf::from(candidate);
+        if bin.metadata().is_ok_and(|m| {
+            m.is_file() && std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0
+        }) {
+            return candidate.into();
+        }
+    }
+    "rsync".into()
+}
+
 fn session() -> Option<String> {
+    static INVALID: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("[^A-Za-z0-9._:-]+").unwrap());
     [
         "FLEET_SESSION",
         "CLAUDE_CODE_SESSION_ID",
@@ -169,7 +188,6 @@ fn session() -> Option<String> {
         if key != "FLEET_SESSION" && raw.chars().count() < 6 {
             return None;
         }
-        let invalid = regex::Regex::new("[^A-Za-z0-9._:-]+").unwrap();
-        Some(invalid.replace_all(&raw, "-").chars().take(64).collect())
+        Some(INVALID.replace_all(&raw, "-").chars().take(64).collect())
     })
 }

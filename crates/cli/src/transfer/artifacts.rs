@@ -139,7 +139,7 @@ pub async fn pull(
         let staging = tempfile::tempdir_in(&parent)?;
         let dir = staging.path();
         if !items.is_empty() {
-            let mut cmd = rsync(c, h)?;
+            let mut cmd = rsync(c, h).await?;
             cmd.args([
                 "--files-from=-",
                 "--from0",

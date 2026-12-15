@@ -1,0 +1,55 @@
+set -eu
+case "$RDIR" in
+  "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;;
+  /*) ;;
+  *) RDIR="$HOME/$RDIR" ;;
+esac
+case "$BKEY" in
+  base-*[!0-9a-f]*) exit 2 ;;
+  base-?*) ;;
+  *) exit 2 ;;
+esac
+case "$BGEN" in
+  g-*[!A-Za-z0-9._-]*) exit 2 ;;
+  g-?*) ;;
+  *) exit 2 ;;
+esac
+BASES="$HOME/.local/state/fleet/sync/bases"
+SRC="$BASES/$BKEY/$BGEN"
+for p in "$HOME/.local/state/fleet" "$HOME/.local/state/fleet/sync" "$BASES" "$BASES/$BKEY" "$SRC" "$RDIR"; do
+  [ ! -L "$p" ] || exit 2
+done
+[ -d "$SRC" ] && [ -d "$RDIR" ] || exit 2
+TMP="$RDIR.base.$$"
+cleanup() { rm -rf -- "$TMP" 2>/dev/null || true; }
+trap cleanup EXIT
+mkdir "$TMP"
+case "$(uname -s)" in
+  Darwin) cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/" ;;
+  *) cp -a --reflink=auto "$SRC/." "$TMP/" 2>/dev/null || cp -a "$SRC/." "$TMP/" ;;
+esac
+# Cleanup can retire this generation while cp is walking it.
+[ -d "$SRC" ] || exit 2
+IFS= read -r current < "$BASES/$BKEY.meta" || exit 2
+[ "$current" = "DIR=$BGEN" ] || exit 2
+while IFS= read -r rel; do
+  [ -n "$rel" ] || continue
+  case "$rel" in
+    /*|.|./*|*/.|*/./*|..|../*|*/..|*/../*) exit 2 ;;
+  esac
+  parent="$TMP/$rel"
+  while [ "$parent" != "$TMP" ]; do
+    parent="${parent%/*}"
+    [ ! -L "$parent" ] || exit 2
+  done
+  rm -rf -- "$TMP/$rel"
+  dir="${TMP}/${rel}"
+  dir="${dir%/*}"
+  while [ "$dir" != "$TMP" ] && [ -n "$dir" ]; do
+    rmdir "$dir" 2>/dev/null || break
+    dir="${dir%/*}"
+  done
+done
+rmdir "$RDIR"
+mv "$TMP" "$RDIR"
+touch "$BASES/$BKEY.meta" 2>/dev/null || true

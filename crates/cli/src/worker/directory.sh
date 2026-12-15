@@ -37,3 +37,43 @@ if [ -n "$MKEY" ]; then
     fi
   fi
 fi
+if [ -n "${BKEY:-}" ]; then
+  case "$BKEY" in
+    base-*[!0-9a-f]*) BKEY="" ;;
+    base-?*) ;;
+    *) BKEY="" ;;
+  esac
+fi
+if [ -n "${BKEY:-}" ]; then
+  bases="$HOME/.local/state/fleet/sync/bases"
+  bmeta="$bases/$BKEY.meta"
+  broot="$bases/$BKEY"
+  if [ ! -L "$HOME/.local/state/fleet" ] \
+     && [ ! -L "$HOME/.local/state/fleet/sync" ] \
+     && [ ! -L "$bases" ] \
+     && [ -f "$bmeta" ] && [ ! -L "$bmeta" ] \
+     && [ -d "$broot" ] && [ ! -L "$broot" ]; then
+    bdir=""
+    bcommit=""
+    bomits=""
+    while IFS= read -r line; do
+      case "$line" in
+        DIR=*) bdir="${line#DIR=}" ;;
+        COMMIT=*) bcommit="${line#COMMIT=}" ;;
+        OMIT=*) bomits="${bomits}FLEET_BASE_OMIT=${line#OMIT=}
+" ;;
+      esac
+    done < "$bmeta"
+    case "$bdir" in
+      g-*[!A-Za-z0-9._-]*) bdir="" ;;
+      g-?*) ;;
+      *) bdir="" ;;
+    esac
+    if [ -n "$bdir" ] && [ -n "$bcommit" ] && [ -d "$broot/$bdir" ] && [ ! -L "$broot/$bdir" ]; then
+      printf 'FLEET_BASE_DIR=%s\nFLEET_BASE_COMMIT=%s\n' "$bdir" "$bcommit"
+      if [ -n "$bomits" ]; then
+        printf '%s' "$bomits"
+      fi
+    fi
+  fi
+fi

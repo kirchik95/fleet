@@ -2613,3 +2613,625 @@ fn auto_selection_skips_statically_ineligible_hosts_without_ssh() {
         "expected zero SSH calls when no worker matches statically"
     );
 }
+
+#[test]
+fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
+    let p = Pool::new();
+    executable(
+        &p.root().join("ssh"),
+        "#!/bin/sh\necho 'rsync=rsync version 3.2.7'\n",
+    );
+    let real_rsync = [
+        "opt/homebrew/bin/rsync",
+        "usr/local/bin/rsync",
+        "usr/bin/rsync",
+    ]
+    .into_iter()
+    .map(|s| format!("/{s}"))
+    .find(|s| Path::new(s).is_file())
+    .unwrap_or_else(|| "rsync".into());
+    let fake_open = p.root().join("fake-openrsync");
+    executable(
+        &fake_open,
+        &format!(
+            "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf 'openrsync: protocol version 29\\nrsync version 2.6.9 compatible\\n'\n  exit 0\nfi\nexec {real_rsync} \"$@\"\n"
+        ),
+    );
+    let report = p.ok(&["--rsync-bin", fake_open.to_str().unwrap(), "doctor"]);
+    let local = &report["client"]["rsync"];
+    assert_eq!(local["ok"], true);
+    assert!(
+        local["advisory"]
+            .as_str()
+            .is_some_and(|s| s.contains("brew install rsync")),
+        "{local}"
+    );
+}
+
+#[test]
+fn pinned_host_checks_admission_before_syncing_and_cleans_orphan_on_race() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","primary":true,"max_jobs":2,"min_free_disk_gb":0.001,"overflow_priority":1},
+        {"name":"w2","ssh":"w2","max_jobs":2,"min_free_disk_gb":0.001,"overflow_priority":2}
+    ]));
+    let src = p.root().join("project");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file.txt"), "hello\n").unwrap();
+
+    // Part A: Pinned --host checks busy locks before invoking rsync.
+    let holder = p.ok(&[
+        "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 40",
+    ]);
+    let holder_id = holder["job_id"].as_str().unwrap();
+    eventually(|| {
+        p.state()
+            .join(format!("jobs/{holder_id}.pgid"))
+            .is_file()
+            .then_some(())
+    });
+    let spy_log = p.root().join("rsync-called.log");
+    let spy_rsync = p.root().join("spy-rsync");
+    executable(
+        &spy_rsync,
+        &format!(
+            "#!/bin/sh\necho called >> '{}'\nexit 99\n",
+            spy_log.display()
+        ),
+    );
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", &spy_rsync)
+        .args([
+            "--json",
+            "run",
+            "--host",
+            "w1",
+            "--lock",
+            "db",
+            "--sync",
+            src.to_str().unwrap(),
+            "--isolated",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["status"], "busy");
+    assert!(
+        !spy_log.exists(),
+        "rsync must not run when pinned host is busy"
+    );
+    assert!(
+        !p.worker().join("fleet-work").exists(),
+        "no work dir should be created on pre-sync refusal"
+    );
+    p.ok(&["kill", "w1", holder_id]);
+
+    // Part B: Race exit-75 on auto cleans up the unused isolated copy on w1 before failing over to w2.
+    let real_ssh = p.root().join("real-ssh");
+    executable(&real_ssh, include_str!("fixtures/ssh.sh"));
+    executable(
+        &p.root().join("ssh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    *'exec sh -s'*)
+      case "$*" in
+        *' w1 '*)
+          echo "FLEET_LOCKED: slots full (2/2)" >&2
+          exit 75
+          ;;
+      esac
+      ;;
+  esac
+done
+exec '{}' "$@"
+"#,
+            real_ssh.display()
+        ),
+    );
+    let failover = p.ok(&[
+        "run",
+        "--sync",
+        src.to_str().unwrap(),
+        "--isolated",
+        "--",
+        "cat file.txt",
+    ]);
+    assert_eq!(failover["host"], "w2");
+    assert_eq!(failover["tail"], "hello");
+    let w1_work = p.worker().join("fleet-work");
+    let leftovers: Vec<_> = fs::read_dir(&w1_work)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "expected orphaned isolated copy on w1 to be cleaned up, found: {leftovers:?}"
+    );
+    executable(&p.root().join("ssh"), include_str!("fixtures/ssh.sh"));
+}
+
+#[test]
+fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
+    let p = Pool::new();
+    let repo = p.root().join("bigrepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let result = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(result.status.success(), "{args:?}: {result:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("base-{i}\n")).unwrap();
+    }
+    fs::write(repo.join("same_mtime.txt"), "AAAA\n").unwrap();
+    fs::write(repo.join("to_delete.txt"), "gone\n").unwrap();
+    fs::write(repo.join("to_symlink.txt"), "regular\n").unwrap();
+    fs::write(repo.join("dirty_at_seed.txt"), "committed-v1\n").unwrap();
+    fs::create_dir(repo.join("sub")).unwrap();
+    fs::write(repo.join("sub/nested.txt"), "nested\n").unwrap();
+    git(&["add", "."]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "initial",
+    ]);
+    fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+    // Dirty one tracked file before the cold seed so it is omitted from the base mirror.
+    fs::write(repo.join("dirty_at_seed.txt"), "dirty-seed\n").unwrap();
+
+    let real_rsync = [
+        "/opt/homebrew/bin/rsync",
+        "/usr/local/bin/rsync",
+        "/usr/bin/rsync",
+    ]
+    .into_iter()
+    .find(|s| Path::new(s).is_file())
+    .unwrap_or("rsync");
+    let count_log = p.root().join("rsync-files.log");
+    let spy_rsync = p.root().join("spy-rsync");
+    executable(
+        &spy_rsync,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "${{1:-}}" = "--version" ]; then
+  exec {real_rsync} --version
+fi
+for arg in "$@"; do
+  if [ "$arg" = "--files-from=-" ]; then
+    tmp=$(mktemp)
+    cat > "$tmp"
+    cnt=$(tr -cd '\0' < "$tmp" | wc -c | tr -d ' ')
+    echo "$cnt" >> '{}'
+    {real_rsync} "$@" < "$tmp"
+    rc=$?
+    rm -f "$tmp"
+    exit $rc
+  fi
+done
+exec {real_rsync} "$@"
+"#,
+            count_log.display()
+        ),
+    );
+    let sync = || {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &spy_rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/bigrepo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+
+    // 1. Cold seed sync transfers all 265 files and seeds the base mirror.
+    let cold = sync();
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+    let cold_dir = PathBuf::from(cold["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(cold_dir.join("dirty_at_seed.txt")).unwrap(),
+        "dirty-seed\n"
+    );
+    assert!(!cold_dir.join(".env").exists());
+    let bases_dir = p.state().join("sync/bases");
+    assert!(bases_dir.is_dir(), "expected base mirror to be seeded");
+
+    // 2. Apply tricky edits: revert omitted file, same-size+same-mtime edit, delete + empty dir,
+    // regular->symlink typechange, and new untracked file.
+    git(&["checkout", "--", "dirty_at_seed.txt"]);
+    let same_path = repo.join("same_mtime.txt");
+    let orig_mtime = fs::metadata(&same_path).unwrap().modified().unwrap();
+    fs::write(&same_path, "ZZZZ\n").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&same_path)
+        .unwrap()
+        .set_modified(orig_mtime)
+        .unwrap();
+    fs::remove_file(repo.join("to_delete.txt")).unwrap();
+    fs::remove_file(repo.join("sub/nested.txt")).unwrap();
+    fs::remove_file(repo.join("to_symlink.txt")).unwrap();
+    symlink("f000.txt", repo.join("to_symlink.txt")).unwrap();
+    fs::write(repo.join("brand_new.txt"), "untracked\n").unwrap();
+
+    let warm = sync();
+    assert_eq!(warm["base_hit"], true, "{warm}");
+    let warm_dir = PathBuf::from(warm["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("dirty_at_seed.txt")).unwrap(),
+        "committed-v1\n"
+    );
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("same_mtime.txt")).unwrap(),
+        "ZZZZ\n"
+    );
+    assert!(!warm_dir.join("to_delete.txt").exists());
+    assert!(!warm_dir.join("sub/nested.txt").exists());
+    assert!(!warm_dir.join("sub").exists());
+    assert!(
+        warm_dir
+            .join("to_symlink.txt")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_link(warm_dir.join("to_symlink.txt")).unwrap(),
+        PathBuf::from("f000.txt")
+    );
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("brand_new.txt")).unwrap(),
+        "untracked\n"
+    );
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("f123.txt")).unwrap(),
+        "base-123\n"
+    );
+    assert!(!warm_dir.join(".env").exists());
+
+    let counts: Vec<usize> = fs::read_to_string(&count_log)
+        .unwrap()
+        .lines()
+        .map(|s| s.trim().parse().unwrap())
+        .collect();
+    assert_eq!(counts.len(), 2, "{counts:?}");
+    assert!(
+        counts[0] >= 265,
+        "cold sync should transfer all files: {counts:?}"
+    );
+    assert!(
+        counts[1] <= 6,
+        "warm delta sync should transfer only changed files: {counts:?}"
+    );
+
+    // 3. Clean repo at same commit with clean base should skip rsync completely (0 files).
+    git(&["checkout", "--", "."]);
+    fs::remove_file(repo.join("brand_new.txt")).unwrap();
+    // Re-seed clean base by clearing dirty state and making a fresh commit + cold/clean check.
+    fs::remove_dir_all(&bases_dir).unwrap();
+    let _reseed = sync();
+    let before_zero = fs::read_to_string(&count_log).unwrap().lines().count();
+    let zero = sync();
+    assert_eq!(zero["base_hit"], true, "{zero}");
+    assert!(
+        zero["stats"]
+            .as_str()
+            .unwrap()
+            .contains("0 files transferred"),
+        "{zero}"
+    );
+    let after_zero = fs::read_to_string(&count_log).unwrap().lines().count();
+    assert_eq!(before_zero, after_zero, "0-delta warm hit must skip rsync");
+    let zero_dir = PathBuf::from(zero["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(zero_dir.join("f042.txt")).unwrap(),
+        "base-42\n"
+    );
+
+    // 4. `fleet gc --older-than 0 --apply` reclaims the base mirror.
+    let gc = p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert!(gc["hosts"][0]["freed_mb"].as_f64().unwrap() > 0.0, "{gc}");
+    let remaining_bases: Vec<_> = fs::read_dir(&bases_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert!(
+        remaining_bases.is_empty(),
+        "gc must reclaim stale bases: {remaining_bases:?}"
+    );
+}
+
+struct SyncRepo {
+    pool: Pool,
+    repo: PathBuf,
+    rsync: PathBuf,
+}
+
+impl SyncRepo {
+    fn new() -> Self {
+        let pool = Pool::new();
+        let repo = pool.root().join("repo");
+        let rsync = pool.root().join("rsync");
+        executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+        let fixture = Self { pool, repo, rsync };
+        fs::create_dir(&fixture.repo).unwrap();
+        fixture.git(&["init", "-q"]);
+        // Stay eligible for a mirror even with just one selected directory.
+        for i in 0..256 {
+            fs::write(fixture.repo.join(format!("root{i}")), "root").unwrap();
+        }
+        for dir in ["one", "two"] {
+            fs::create_dir(fixture.repo.join(dir)).unwrap();
+            fs::write(fixture.repo.join(dir).join("active"), dir).unwrap();
+        }
+        fixture.git(&["add", "."]);
+        fixture.git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "initial",
+        ]);
+        fixture
+    }
+
+    fn git(&self, args: &[&str]) -> Vec<u8> {
+        let out = self
+            .pool
+            .cmd("git")
+            .current_dir(&self.repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        out.stdout
+    }
+
+    fn sync(&self, expected: &[&str]) -> bool {
+        assert!(self.git(&["status", "--porcelain"]).is_empty());
+        let out = self
+            .pool
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &self.rsync)
+            .args([
+                "--json",
+                "sync",
+                self.repo.to_str().unwrap(),
+                "w1:~/fleet-work/repo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let remote = Path::new(result["remote"].as_str().unwrap());
+        for dir in ["one", "two"] {
+            let path = Path::new(dir).join("active");
+            assert_eq!(self.repo.join(&path).is_file(), expected.contains(&dir));
+            assert_eq!(
+                fs::read(remote.join(&path)).ok(),
+                fs::read(self.repo.join(&path)).ok(),
+                "{dir}: {result}"
+            );
+        }
+        assert!(remote.join("root255").is_file());
+        result["base_hit"] == true
+    }
+}
+
+#[test]
+fn isolated_sync_matches_sparse_and_full_checkouts_at_the_same_commit() {
+    let r = SyncRepo::new();
+    r.git(&["sparse-checkout", "init", "--cone"]);
+    r.git(&["sparse-checkout", "set", "one"]);
+    r.sync(&["one"]);
+    r.git(&["sparse-checkout", "set", "two"]);
+    r.sync(&["two"]);
+    r.git(&["sparse-checkout", "disable"]);
+    r.sync(&["one", "two"]);
+    assert!(
+        r.sync(&["one", "two"]),
+        "full checkout should reuse the base"
+    );
+    r.git(&["sparse-checkout", "init", "--cone"]);
+    r.git(&["sparse-checkout", "set", "one"]);
+    r.sync(&["one"]);
+    r.git(&["sparse-checkout", "disable"]);
+    assert!(
+        r.sync(&["one", "two"]),
+        "sparse sync must preserve the full base"
+    );
+}
+
+#[test]
+fn isolated_sync_does_not_cache_edits_made_during_transfer() {
+    let r = SyncRepo::new();
+    executable(
+        &r.rsync,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" != "--version" ] && [ ! -e "$HOME/edited" ]; then
+    echo temporary > "$HOME/repo/one/active"
+    touch "$HOME/edited"
+fi
+exec rsync "$@"
+"#,
+    );
+    let all = &["one", "two"];
+    assert!(!r.sync(all));
+    assert_eq!(
+        fs::read_to_string(r.repo.join("one/active")).unwrap(),
+        "temporary\n"
+    );
+    r.git(&["restore", "one/active"]);
+    assert!(!r.sync(all), "a racing edit must prevent seeding");
+    assert!(r.sync(all), "stable sync should still seed the cache");
+}
+
+#[test]
+fn isolated_sync_copies_assume_unchanged_files_from_disk() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    assert!(!r.sync(all));
+    r.git(&["update-index", "--assume-unchanged", "one/active"]);
+    fs::write(r.repo.join("one/active"), "local edit").unwrap();
+    assert!(!r.sync(all));
+}
+
+#[test]
+fn base_apply_rejects_a_generation_removed_after_the_initial_check() {
+    let p = Pool::new();
+    let source = p.state().join("sync/bases/base-a/g-1");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("tracked"), "important").unwrap();
+    fs::write(p.state().join("sync/bases/base-a.meta"), "DIR=g-1\n").unwrap();
+    let dest = p.worker().join("dest");
+    fs::create_dir(&dest).unwrap();
+    // Simulate GC after the directory check, before copying any file.
+    let script = format!(
+        "mkdir() {{ command mkdir \"$@\" && mv \"$SRC\" \"$HOME/expired\"; }}\n{}",
+        include_str!("../src/worker/base_apply.sh")
+    );
+    let out = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest)
+        .env("BKEY", "base-a")
+        .env("BGEN", "g-1")
+        .args(["-c", &script])
+        .output()
+        .unwrap();
+    assert!(p.worker().join("expired/tracked").is_file(), "{out:?}");
+    assert!(!out.status.success(), "{out:?}");
+    assert!(dest.is_dir(), "full rsync needs the prepared directory");
+}
+
+#[test]
+fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    r.git(&["config", "filter.dropdigits.clean", "tr -d 0-9"]);
+    fs::write(
+        r.repo.join(".gitattributes"),
+        "one/active filter=dropdigits\n",
+    )
+    .unwrap();
+    r.git(&["add", ".gitattributes"]);
+    r.git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "filter generated digits",
+    ]);
+
+    let index = r.git(&["write-tree"]);
+    for content in ["one1", "one22"] {
+        fs::write(r.repo.join("one/active"), content).unwrap();
+        // Refresh the index stat data while the clean filter preserves the Git blob.
+        r.git(&["add", "one/active"]);
+        assert!(r.git(&["diff", "HEAD"]).is_empty());
+        assert_eq!(r.git(&["write-tree"]), index);
+        assert!(!r.sync(all), "filtered paths require a full sync");
+    }
+    assert!(!r.pool.state().join("sync/bases").exists());
+
+    // An override can enable and disable the filter without changing HEAD.
+    let attrs = r.repo.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap()).unwrap();
+    fs::write(&attrs, "one/active -filter\n").unwrap();
+    fs::write(r.repo.join("one/active"), "one").unwrap();
+    r.git(&["add", "one/active"]);
+    assert!(!r.sync(all));
+    assert!(r.sync(all));
+    fs::remove_file(attrs).unwrap();
+    fs::write(r.repo.join("one/active"), "one333").unwrap();
+    r.git(&["add", "one/active"]);
+    assert_eq!(r.git(&["write-tree"]), index);
+    assert!(
+        !r.sync(all),
+        "a preexisting unfiltered base cannot be reused"
+    );
+}
+
+#[test]
+fn isolated_sync_preserves_crlf_despite_a_clean_text_diff() {
+    let r = SyncRepo::new();
+    r.git(&["config", "core.autocrlf", "false"]);
+    fs::write(r.repo.join(".gitattributes"), "one/active text\n").unwrap();
+    let path = r.repo.join("one/active");
+    fs::write(&path, "a\nb\n").unwrap();
+    r.git(&["add", ".gitattributes", "one/active"]);
+    r.git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "use text normalization",
+    ]);
+    let index = r.git(&["write-tree"]);
+    assert!(!r.sync(&["one", "two"]));
+    fs::write(&path, "a\r\nb\r\n").unwrap();
+    r.git(&["add", "one/active"]);
+    assert_eq!(r.git(&["write-tree"]), index);
+    assert!(r.git(&["diff", "HEAD"]).is_empty());
+    assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\r\n");
+    assert!(!r.sync(&["one", "two"]));
+}
+
+#[test]
+fn isolated_sync_checks_local_conversions_before_reusing_a_base() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    r.git(&["config", "core.autocrlf", "false"]);
+    assert!(!r.sync(all));
+    assert!(r.sync(all));
+    for mode in ["true", "input"] {
+        r.git(&["config", "core.autocrlf", mode]);
+        assert!(!r.sync(all), "core.autocrlf={mode}");
+    }
+    r.git(&["config", "core.autocrlf", "false"]);
+    let attrs = r.repo.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap()).unwrap();
+    for attr in [
+        "text=auto",
+        "eol=lf",
+        "crlf",
+        "ident",
+        "working-tree-encoding=UTF-8",
+    ] {
+        fs::write(&attrs, format!("one/active {attr}\n")).unwrap();
+        assert!(!r.sync(all), "{attr}");
+    }
+    fs::write(attrs, "one/active -text\n").unwrap();
+    assert!(r.sync(all), "an unconverted file still permits a cache hit");
+}

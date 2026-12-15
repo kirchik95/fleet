@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Arg, Command, value_parser};
 use fleet_core::{
     HostConfig,
-    monitor::{Query, timestamp},
+    monitor::{Query, Requirements, timestamp},
     policy::{Mode, Settings},
 };
 use serde_json::json;
@@ -133,11 +133,22 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
 
 /// A pinned name may bypass scoring, never a maintenance window.
 pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
+    check_admission(c, h, None).await
+}
+
+/// Checks worker policy and, when requested before syncing, current slot/lock availability
+/// in a single fresh snapshot.
+pub async fn check_admission(
+    c: &Client<'_>,
+    h: &HostConfig,
+    pre_sync: Option<&Requirements>,
+) -> Result<()> {
     let p = &h.fleet_policy;
     if let Some(reason) = p.blocked() {
         anyhow::bail!("{}: policy: {reason}", h.name)
     }
-    if p.enforce_limits || p.cpu_limit.is_some() {
+    let check_limits = p.enforce_limits || p.cpu_limit.is_some();
+    if check_limits || pre_sync.is_some() {
         let mut rows = c
             .monitor
             .snapshot(Query {
@@ -151,8 +162,27 @@ pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
             row.reachable && row.ssh == h.ssh,
             "Worker unavailable or changed"
         );
-        if let Some(reason) = h.admission(&row) {
+        if check_limits && let Some(reason) = h.admission(&row) {
             anyhow::bail!("{}: policy: {reason}", h.name)
+        }
+        if let Some(req) = pre_sync {
+            if row.reserved() {
+                anyhow::bail!("{}: exclusive lock active", h.name);
+            }
+            let max = row.effective_max_jobs() as usize;
+            let active = row.occupied_slots();
+            if req.exclusive && active > 0 {
+                anyhow::bail!(
+                    "{}: {active} active job(s), cannot take --exclusive",
+                    h.name
+                );
+            }
+            if let Some(name) = req.conflicting_lock(&row) {
+                anyhow::bail!("{}: resource lock active ({name})", h.name);
+            }
+            if active >= max {
+                anyhow::bail!("{}: slots full ({active}/{max})", h.name);
+            }
         }
     }
     Ok(())
