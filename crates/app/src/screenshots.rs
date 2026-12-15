@@ -162,6 +162,8 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                     ("stop-confirm-dark", ThemePreference::Dark,ActiveModal::None),
                     ("main-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-light", ThemePreference::Light, ActiveModal::None),
+                    ("reserved-light", ThemePreference::Light, ActiveModal::None),
+                    ("reserved-dark", ThemePreference::Dark, ActiveModal::None),
                     ("map-light", ThemePreference::Light, ActiveModal::None),
                     ("map-dark", ThemePreference::Dark, ActiveModal::None),
                     ("icons", ThemePreference::Light, ActiveModal::ManageHosts),
@@ -263,6 +265,14 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
+                        if file.starts_with("reserved-") {
+                            let host = &mut ctrl.hosts[1];
+                            host.cpu_pct = Some(6.1);
+                            host.load = vec![0.61, 0.53, 0.5];
+                            ctrl.selected_host = host.name.clone();
+                            ctrl.log.key = Some((host.name.clone(), host.jobs[0].id.clone()));
+                            ctrl.log.text = "Running index benchmark…".into();
+                        }
                         if file.starts_with("menu-bar-popover") {
                             ctrl.hosts[2].disk_free_gb = 12.;
                             ctrl.hosts[2].min_free_disk_gb = 15.;

@@ -10,7 +10,12 @@ Fleet Next Live 0.11.0 gives you two views of the same workers. Switch between t
 | --- | --- |
 | [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
 
-**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**. A slot is room for one job. An exclusive job reserves the entire worker.
+**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+
+A slot is room for one job. The menu shows used slots and the machine list shows free slots.
+**Reserved** means a job with `--exclusive` blocks other launches on this worker. For example, one job can occupy one of five slots and reserve the whole worker. CPU and memory still show actual usage. Hover over the status for the caller, project and elapsed time when available.
+
+[Reservation example](screenshots/reserved-light.png) · [Dark appearance](screenshots/reserved-dark.png)
 
 ### Choose a machine icon
 
@@ -32,7 +37,7 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 
 ### Inspect or stop a job
 
-On **Map**, click **Open log** beside a running job. You can also [open the menu bar panel](screenshots/menu-bar-popover-light.png) to check free slots, read a job log or start a new task. Shift-click the refresh icon there to pause or resume automatic refresh.
+On **Map**, click **Open log** beside a running job. You can also [open the menu bar panel](screenshots/menu-bar-popover-light.png) to check slot usage, read a job log or start a new task. Shift-click the refresh icon there to pause or resume automatic refresh.
 
 To stop a job, click **Stop**. In the [confirmation dialog](screenshots/stop-confirm.png), check the worker and job ID before choosing **Stop job**. Fleet checks that the same job is still listed on that worker. **Cancel** leaves it running.
 

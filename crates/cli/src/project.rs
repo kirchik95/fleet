@@ -2,7 +2,7 @@
 use crate::client::{capture, checked};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
@@ -17,6 +17,7 @@ pub struct SyncProfile {
 #[serde(default)]
 pub struct Profile {
     pub env: BTreeMap<String, String>,
+    pub resource_env: Vec<String>,
     pub setup: String,
     pub need: Vec<String>,
     pub cache: bool,
@@ -50,10 +51,74 @@ impl Profile {
                     crate::stage::validate_env(key, v.as_str().unwrap())?;
                 }
             }
-            return serde_json::from_value(raw)
-                .with_context(|| format!("Invalid profile {}", file.display()));
+            let mut profile: Self = serde_json::from_value(raw)
+                .with_context(|| format!("Invalid profile {}", file.display()))?;
+            if !profile.resource_env.is_empty() {
+                profile.validate_resource_env()?;
+                profile.resource_env.push("FLEET_RESOURCE_ID".into());
+            }
+            return Ok(profile);
         }
         Ok(Self::default())
+    }
+
+    fn validate_resource_env(&self) -> Result<()> {
+        // Stage.env is exported in the runner shell, including on older workers.
+        // Keep job identity, supervision and cleanup independent of resource names.
+        const RESERVED: &[&str] = &[
+            "HOME",
+            "PATH",
+            "IFS",
+            "PWD",
+            "TMPDIR",
+            "STATE",
+            "JDIR",
+            "LDIR",
+            "RES_DIR",
+            "EXCL",
+            "HIST",
+            "JOB_ID",
+            "OUT_DIR",
+            "LOG_FILE",
+            "RES_FILE",
+            "JOB_FILE",
+            "PGID_FILE",
+            "START_MARKER",
+            "CLAIM",
+            "RC_FILE",
+            "RUNNER_FILE",
+            "SETUP_MARK",
+            "SETUP_DONE",
+            "EXCL_REQ",
+            "FORCE",
+            "TARGET_CWD",
+            "BASE_META",
+            "LOCK_OWNED",
+            "TIMEOUT_S",
+            "WORK_DIR",
+            "RM_WORK",
+            "START_TS",
+            "PREFIX",
+            "CLEANED",
+        ];
+        ensure!(
+            !self.env.contains_key("FLEET_RESOURCE_ID"),
+            "env.FLEET_RESOURCE_ID conflicts with resource_env"
+        );
+        let mut names = HashSet::new();
+        for key in &self.resource_env {
+            crate::stage::validate_env(key, "").context("Invalid resource_env name")?;
+            ensure!(
+                !key.starts_with("FLEET_") && !RESERVED.contains(&key.as_str()),
+                "Reserved resource_env name: {key}"
+            );
+            ensure!(names.insert(key), "Duplicate resource_env name: {key}");
+            ensure!(
+                !self.env.contains_key(key),
+                "resource_env conflicts with env.{key}"
+            );
+        }
+        Ok(())
     }
 }
 

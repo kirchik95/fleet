@@ -71,6 +71,25 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 - `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
 
+## Per-job resource names
+
+`--sync --isolated` gives each job a separate copy of the files. Services outside that copy can still share data. To pass a unique name to the variables your project reads, add a nonempty `resource_env` list to `.fleet.json`.
+
+```json
+{
+  "sync": {"isolated": true},
+  "resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]
+}
+```
+
+Each tracked run gets a new identifier such as `fleet_7fe1024b75aa4f139b317c62`. Fleet sets `FLEET_RESOURCE_ID` and **all** listed variables to that same value for both setup and the command. This also works without sync, in which case Fleet skips setup. The identifier starts with `fleet_` followed by 24 lowercase hexadecimal digits. If two resources share one naming scheme, add distinct prefixes in your project script.
+
+Use distinct environment names that do not overlap with `env`. Fleet reserves `FLEET_*` and worker script variables. Existing `env` values remain literal. Omitting `resource_env`, setting it to `[]` or passing `--no-profile` disables the feature.
+
+1. Preview the command with `--dry-run --json`. Check that `env` lists the configured names and `FLEET_RESOURCE_ID`. The preview contains names only. Older clients may ignore the setting.
+2. Require the ID before setup or tests access shared state. For a shell script, use `test -n "$FLEET_RESOURCE_ID" || exit 2`. Have the project provision resources under that name and clean up only its own resources. Fleet does not create databases, select free ports or remove external services.
+3. Compare one reference run with three concurrent runs on disposable resources. Use identical inputs and check that each run reads only its own data. Keep `--exclusive` for benchmarks or a resource that still requires one job at a time. The reservation applies only to Fleet jobs on the same worker.
+
 ## Follow a background job
 
 ```text

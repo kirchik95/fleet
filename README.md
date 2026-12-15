@@ -66,6 +66,12 @@ On Fleet 0.8.0 through 0.10.2, open **Settings → Updates**. For 0.7.0 or earli
    fleet run --host auto --sync --isolated --dry-run -- cargo test
    ```
 
+## Parallel jobs
+
+Use `fleet run --sync --isolated -- cargo test` for independent tests. Each run has its own working copy. A project can set `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]` in `.fleet.json` to [name resources per job](docs/operations.md#per-job-resource-names). The project manages those resources.
+
+Reserve a worker with `--exclusive` for benchmarks or resources that must be used by one job at a time. **Reserved** means Fleet blocks other launches on this worker even when CPU usage is low. Hover over the status to see the job and slot usage.
+
 ## The remote-hosts skill
 
 Fleet ships a shared guide in `~/.agents/skills/remote-hosts/SKILL.md`. Put your machine preferences and project restrictions in `LOCAL.md` in the same directory. The guide tells agents to read this file before selecting a worker. [Worker controls and the macOS menu](docs/infrastructure.md)

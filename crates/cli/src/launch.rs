@@ -201,6 +201,7 @@ impl Plan {
             .profile
             .env
             .keys()
+            .chain(&self.profile.resource_env)
             .map(String::as_str)
             .collect::<Vec<_>>();
         let extra = json!({"ok":true,"dry_run":true,"host":h.name,"pick_reason":reason,
@@ -226,7 +227,7 @@ impl Plan {
         }
         Ok(0)
     }
-    fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Stage {
+    fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Result<Stage> {
         let a = c.a;
         let cmd = if self.profile.setup.is_empty() {
             self.command.clone()
@@ -236,7 +237,15 @@ impl Plan {
                 self.profile.setup, self.command
             )
         };
-        Stage {
+        let mut env = self.profile.env.clone();
+        if !self.profile.resource_env.is_empty() {
+            // Generate once per submission. Both setup and the command inherit the same ID.
+            let id = format!("fleet_{}", nonce(12)?);
+            for name in &self.profile.resource_env {
+                env.insert(name.clone(), id.clone());
+            }
+        }
+        Ok(Stage {
             meta: meta.clone(),
             command: cmd,
             force: a.get_flag("force"),
@@ -246,8 +255,8 @@ impl Plan {
             remove: copy["isolated"] == true && !a.get_flag("keep"),
             cache: self.profile.cache,
             timeout: self.profile.timeout,
-            env: self.profile.env.clone(),
-        }
+            env,
+        })
     }
 }
 
@@ -434,7 +443,7 @@ async fn run_tracked(
         let submission = submit(
             c,
             &h,
-            plan.stage(&meta, &h, copy, c),
+            plan.stage(&meta, &h, copy, c)?,
             !plan.profile.setup.is_empty(),
         )
         .await;

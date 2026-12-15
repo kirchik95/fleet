@@ -1,7 +1,8 @@
 use super::MainWindowView;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT};
-use fleet_core::{HostState, HostStatus, L10n, Language};
+use crate::views::reservation::{self, exclusive};
+use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -23,12 +24,6 @@ pub(super) fn decimal(lang: Language, value: f64) -> String {
     }
 }
 
-pub(super) fn exclusive(host: &HostStatus) -> bool {
-    host.state == HostState::Exclusive
-        || host.exclusive_lock.is_some()
-        || host.jobs.iter().any(|job| job.exclusive)
-}
-
 pub(super) fn free_slots(host: &HostStatus) -> usize {
     if !host.reachable || host.admission_blocked.is_some() || exclusive(host) {
         0
@@ -45,7 +40,7 @@ pub(super) fn capacity(host: &HostStatus, lang: Language, detail: bool) -> Strin
         return L10n::pick(lang, "Нет связи", "Offline").into();
     }
     if exclusive(host) {
-        return L10n::pick(lang, "Занята целиком", "Exclusive").into();
+        return reservation::label(lang).into();
     }
     let free = free_slots(host);
     let total = host.effective_max_jobs();
@@ -243,6 +238,7 @@ impl MainWindowView {
             .join(" · ");
         let mut card = div()
             .id(("host-card", idx))
+            .map(|el| reservation::with_hint(el, h, lang))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -367,7 +363,26 @@ impl MainWindowView {
 
 #[cfg(test)]
 mod tests {
-    use super::{HostStatus, slots};
+    use super::{HostStatus, Language, capacity, free_slots, slots};
+
+    #[test]
+    fn reservation_closes_admission_without_inflating_occupancy() {
+        let mut hosts: Vec<HostStatus> =
+            serde_json::from_str(include_str!("../../screenshots/workers.json")).unwrap();
+        let host = &mut hosts[0];
+        let before = host.occupied_slots();
+        host.exclusive_lock = Some(serde_json::json!({"pending":true}));
+        assert_eq!(host.occupied_slots(), before);
+        assert_eq!(free_slots(host), 0);
+        assert_eq!(capacity(host, Language::Ru, true), "Зарезервирована");
+        assert_eq!(capacity(host, Language::En, false), "Reserved");
+        host.admission_blocked = Some("maintenance".into());
+        assert_eq!(capacity(host, Language::En, true), "Maintenance");
+        host.admission_blocked = None;
+        host.exclusive_lock = None;
+        assert_eq!(free_slots(host), 3);
+    }
+
     #[test]
     fn totals_count_starting_jobs_and_skip_offline_capacity() {
         let mut hosts: Vec<HostStatus> =

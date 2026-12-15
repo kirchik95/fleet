@@ -7,6 +7,7 @@ use crate::assets::icons;
 use crate::controller::HostsTab;
 use crate::controller::{AppEvent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
+use crate::views::reservation;
 use fleet_core::{FleetJob, HostStatus};
 use fleet_core::{L10n, Language, format_duration_compact};
 use gpui_kit::component::tooltip::Tooltip;
@@ -320,7 +321,7 @@ impl Render for MenuBarPopoverView {
                     .child(heading(t, L10n::pick(l, "Машины", "Workers")))
                     .child(label(
                         t,
-                        L10n::pick(l, "CPU    /    Задачи", "CPU    /    Slots"),
+                        L10n::pick(l, "CPU    /    Занято слотов", "CPU    /    Slots used"),
                     )),
             )
             .children(
@@ -475,6 +476,14 @@ impl MenuBarPopoverView {
         let pct = h.display_cpu_pct();
         let blocked = L10n::admission_hint(l, h)
             .or_else(|| (!h.reachable).then(|| L10n::pick(l, "Нет связи", "Offline")));
+        let reserved = blocked.is_none() && reservation::exclusive(h);
+        let unit = L10n::pick(l, "ГБ", "GB");
+        let free = L10n::pick(l, "Своб.", "Free disk");
+        let slots = if h.reachable {
+            format!("{}/{}", h.occupied_slots(), h.effective_max_jobs())
+        } else {
+            "—".into()
+        };
         let meter = if let Some(mode) = blocked {
             label(t, mode).flex_1()
         } else {
@@ -509,6 +518,7 @@ impl MenuBarPopoverView {
         };
         div()
             .id(("pop-host-row", i))
+            .map(|el| reservation::with_hint(el, h, l))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -529,7 +539,7 @@ impl MenuBarPopoverView {
                     )
                     .child(meter)
                     .child(
-                        label(t, h.slots_label())
+                        label(t, slots)
                             .w(px(43.))
                             .font_family(MONO_FONT)
                             .flex()
@@ -538,18 +548,27 @@ impl MenuBarPopoverView {
             )
             .when(h.reachable, |r| {
                 r.child(
-                    label(
-                        t,
-                        format!(
-                            "RAM {:.1}/{:.0} GB   ·   {} {:.1} GB",
-                            h.ram_used_gb,
-                            h.ram_total_gb,
-                            L10n::pick(l, "Свободно", "Free disk"),
-                            h.disk_free_gb
+                    lane()
+                        .pl(px(31.))
+                        .when(reserved, |row| {
+                            row.child(
+                                label(t, reservation::label(l))
+                                    .text_color(t.amber.fg)
+                                    .flex_shrink_0(),
+                            )
+                        })
+                        .child(
+                            label(
+                                t,
+                                format!(
+                                    "RAM {:.1}/{:.0} {unit} · {free} {} {unit}",
+                                    h.ram_used_gb,
+                                    h.ram_total_gb,
+                                    format!("{:.1}", h.disk_free_gb).trim_end_matches(".0")
+                                ),
+                            )
+                            .text_size(px(11.)),
                         ),
-                    )
-                    .pl(px(31.))
-                    .text_size(px(11.)),
                 )
             })
             .on_click(move |_, w, cx| {
@@ -604,7 +623,11 @@ impl MenuBarPopoverView {
                         format!(
                             "{detail}  ·  {}{}",
                             host.name,
-                            if job.exclusive { "  ·  LOCK" } else { "" }
+                            if reservation::owns_lock(host, job) {
+                                L10n::pick(l, "  ·  Резерв", "  ·  Reserved")
+                            } else {
+                                ""
+                            }
                         ),
                     )),
             )

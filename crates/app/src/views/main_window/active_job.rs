@@ -3,21 +3,11 @@ use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
+use crate::views::{duration, reservation};
 use fleet_core::{HostStatus, L10n, Language, compact_cmd};
 use fleet_macos::copy_to_clipboard;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-
-pub(super) fn duration(lang: Language, seconds: u64) -> String {
-    let sec = L10n::pick(lang, "с", "s");
-    let min = L10n::pick(lang, "мин", "min");
-    let hour = L10n::pick(lang, "ч", "h");
-    match seconds {
-        0..60 => format!("{seconds} {sec}"),
-        60..3600 => format!("{} {min} {:02} {sec}", seconds / 60, seconds % 60),
-        _ => format!("{} {hour} {:02} {min}", seconds / 3600, seconds / 60 % 60),
-    }
-}
 
 impl MainWindowView {
     pub(super) fn render_active_job_section(
@@ -41,8 +31,8 @@ impl MainWindowView {
                 reason
             } else if ctrl.last_error.is_some() || !host.reachable {
                 L10n::pick(lang, "Машина недоступна", "Machine unavailable")
-            } else if super::sidebar::exclusive(host) {
-                L10n::pick(lang, "Занята целиком", "Exclusive")
+            } else if reservation::exclusive(host) {
+                reservation::label(lang)
             } else if host.starting_jobs > 0 {
                 L10n::pick(lang, "Задача запускается…", "A job is starting…")
             } else if !ctrl.client.is_demo() {
@@ -112,7 +102,7 @@ impl MainWindowView {
                 );
         };
 
-        let is_excl = super::sidebar::exclusive(host);
+        let is_excl = reservation::owns_lock(host, job);
         let caller = if job.caller.is_empty() {
             "user"
         } else {
@@ -136,7 +126,7 @@ impl MainWindowView {
 
         let mut details = format!("{caller}{}  ·  {}", job.session_tag(), job.id);
         if is_excl {
-            details.insert_str(0, L10n::pick(lang, "Занята целиком  ·  ", "Exclusive  ·  "));
+            details.push_str("  ·  --exclusive");
         }
         if !job.branch.is_empty() {
             details.push_str(&format!("  ·  {}", job.branch));

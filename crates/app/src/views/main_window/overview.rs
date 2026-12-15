@@ -1,11 +1,14 @@
-use super::active_job::duration;
-use super::sidebar::{capacity, exclusive, free_slots, summary};
+use super::sidebar::{capacity, free_slots, summary};
 use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
 use crate::controller::{DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
+use crate::views::{
+    duration,
+    reservation::{self, exclusive},
+};
 use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -252,7 +255,7 @@ impl MainWindowView {
             } else if !h.reachable {
                 L10n::pick(lang, "Нет связи", "Offline")
             } else if exclusive(h) {
-                L10n::pick(lang, "Занята целиком", "Exclusive")
+                reservation::label(lang)
             } else if h.starting_jobs > 0 && h.jobs.is_empty() {
                 L10n::pick(lang, "Запуск", "Starting")
             } else if !h.jobs.is_empty() {
@@ -314,6 +317,7 @@ impl MainWindowView {
             let image = self.art.machine(ctrl, h, active, side * scale);
             let node = place(at, 206., side)
                 .id(("map-node", i))
+                .map(|el| reservation::with_hint(el, h, lang))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))
                 .rounded(px(12.))

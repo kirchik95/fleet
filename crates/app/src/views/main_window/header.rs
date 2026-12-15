@@ -3,6 +3,7 @@ use crate::assets::icons;
 use crate::controller::DockTab;
 use crate::theme::FleetTheme;
 use crate::views::design::{self, Action};
+use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -34,7 +35,11 @@ impl MainWindowView {
             host.disk_used_pct.min(100)
         };
         let unit = L10n::pick(lang, "ГБ", "GB");
-        let status = if host.reachable {
+        let reserved =
+            host.reachable && reservation::exclusive(host) && host.admission_blocked.is_none();
+        let status = if reserved {
+            theme.amber
+        } else if host.reachable {
             theme.green
         } else {
             theme.neutral
@@ -115,7 +120,15 @@ impl MainWindowView {
                         }),
                 )
         };
-        let details = if host.reachable {
+        let details = if reserved {
+            let used = host.occupied_slots();
+            let max = host.effective_max_jobs();
+            let meta = host.metadata_line();
+            match lang {
+                Language::Ru => format!("Занято слотов {used} из {max}  ·  {meta}"),
+                Language::En => format!("{used} of {max} slots in use  ·  {meta}"),
+            }
+        } else if host.reachable {
             host.metadata_line()
         } else {
             host.error.clone().unwrap_or_else(|| host.os.clone())
@@ -168,6 +181,8 @@ impl MainWindowView {
                                     )
                                     .child(
                                         div()
+                                            .id("worker-status")
+                                            .map(|el| reservation::with_hint(el, host, lang))
                                             .flex_shrink_0()
                                             .px(px(8.))
                                             .py(px(3.))
@@ -176,7 +191,9 @@ impl MainWindowView {
                                             .text_color(status.fg)
                                             .text_size(px(12.))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .child(if host.reachable {
+                                            .child(if reserved {
+                                                reservation::label(lang)
+                                            } else if host.reachable {
                                                 L10n::pick(lang, "В сети", "Online")
                                             } else {
                                                 L10n::pick(lang, "Нет связи", "Offline")

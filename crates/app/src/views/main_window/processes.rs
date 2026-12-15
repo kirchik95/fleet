@@ -1,6 +1,7 @@
-use super::{MainWindowView, active_job::duration, sidebar::decimal};
+use super::{MainWindowView, sidebar::decimal};
 use crate::assets::icons;
 use crate::theme::{FleetTheme, MONO_FONT};
+use crate::views::duration;
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;

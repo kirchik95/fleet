@@ -66,6 +66,16 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
    fleet run --host auto --sync --isolated --dry-run -- cargo test
    ```
 
+## Параллельные задачи
+
+Для независимых тестов используйте `fleet run --sync --isolated -- cargo test`. Каждая задача получит отдельную копию проекта.
+В файле `.fleet.json` можно задать [имена ресурсов для каждой задачи](docs/operations.md#per-job-resource-names) через `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]`.
+Сценарий проекта создаёт и удаляет эти ресурсы.
+
+Для замеров производительности и неделимых ресурсов зарезервируйте машину через `--exclusive`.
+Статус **«Зарезервирована»** означает, что Fleet блокирует другие запуски на машине даже при низкой загрузке процессора.
+Наведите указатель на статус, чтобы увидеть задачу и число занятых слотов.
+
 ## Навык remote-hosts
 
 Fleet хранит общие инструкции в `~/.agents/skills/remote-hosts/SKILL.md`. В этом же каталоге сохраните свои правила в `LOCAL.md`.

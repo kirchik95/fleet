@@ -6,6 +6,7 @@ use super::{
 use crate::assets::icons;
 use crate::controller::{ActiveModal, FleetController};
 use crate::theme::FleetTheme;
+use crate::views::reservation;
 use fleet_core::{
     HostState, HostStatus, L10n, Language, RunTaskRequest, pick_auto_host_preview_for,
 };
@@ -94,7 +95,7 @@ impl RunTaskFormState {
             if self.exclusive && host.occupied_slots() > 0 {
                 return Some(L10n::pick(
                     lang,
-                    "На машине есть задачи. Выберите «Авто» или отключите «Занять всю машину».",
+                    "На машине есть задачи. Выберите «Авто» или отключите «Зарезервировать машину».",
                     "The worker has jobs. Choose Auto or turn off Reserve entire worker.",
                 ));
             }
@@ -379,11 +380,11 @@ fn unavailable(host: &HostStatus, lang: Language) -> Option<&'static str> {
             "Нет связи с машиной. Выберите «Авто».",
             "Worker offline. Choose Auto.",
         ))
-    } else if host.state == HostState::Exclusive {
+    } else if reservation::exclusive(host) {
         Some(L10n::pick(
             lang,
-            "Машина занята целиком. Выберите «Авто».",
-            "Worker reserved exclusively. Choose Auto.",
+            "Машина зарезервирована. Выберите «Авто».",
+            "Worker reserved. Choose Auto.",
         ))
     } else if host.occupied_slots() >= host.effective_max_jobs() as usize {
         Some(L10n::pick(
@@ -483,11 +484,8 @@ fn host_selector<V: 'static>(
                             L10n::pick(lang, "Нет связи", "Offline").into(),
                             theme.text_secondary,
                         )
-                    } else if h.state == HostState::Exclusive {
-                        (
-                            L10n::pick(lang, "Занята целиком", "Exclusive use").into(),
-                            theme.amber.fg,
-                        )
+                    } else if reservation::exclusive(h) {
+                        (reservation::label(lang).into(), theme.amber.fg)
                     } else {
                         let text = match lang {
                             Language::Ru => format!("Свободно {free} из {max}"),
@@ -506,13 +504,14 @@ fn host_selector<V: 'static>(
                     };
                     div()
                         .id(("run-host-chip", i))
+                        .map(|el| reservation::with_hint(el, h, lang))
                         .h(px(60.))
                         .flex_1()
                         .min_w(px(148.))
                         .flex()
                         .items_center()
-                        .gap(px(7.))
-                        .px(px(8.))
+                        .gap(px(5.))
+                        .px(px(6.))
                         .rounded(px(design::RADIUS))
                         .border_1()
                         .border_color(if selected {
@@ -527,7 +526,7 @@ fn host_selector<V: 'static>(
                         } else {
                             theme.surface
                         })
-                        .child(art.machine(ctrl, h, selected, 32.))
+                        .child(art.machine(ctrl, h, selected, 28.))
                         .child(
                             div()
                                 .min_w_0()
@@ -539,6 +538,7 @@ fn host_selector<V: 'static>(
                                 .child(
                                     design::hint(status, theme)
                                         .text_size(px(11.))
+                                        .truncate()
                                         .text_color(color),
                                 ),
                         )
@@ -583,7 +583,7 @@ fn run_options<V: 'static>(
         ),
         (
             "toggle-exclusive",
-            L10n::pick(lang, "Занять всю машину", "Reserve entire worker"),
+            L10n::pick(lang, "Зарезервировать машину", "Reserve entire worker"),
             L10n::pick(
                 lang,
                 "До завершения задачи Fleet не запустит здесь другие задачи.",

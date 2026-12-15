@@ -999,6 +999,155 @@ fn profile_validation_setup_and_isolation() {
 }
 
 #[test]
+fn resource_env_is_opt_in_and_previews_only_names() {
+    let p = Pool::new();
+    let file = p.root().join(".fleet.json");
+    let preview = ["run", "--dry-run", "--host", "w1", "--", "true"];
+    for bad in [
+        json!({"resource_env":"TEST_DB"}),
+        json!({"resource_env":[42]}),
+        json!({"resource_env":[""]}),
+        json!({"resource_env":["2DB"]}),
+        json!({"resource_env":["invalid-name"]}),
+        json!({"resource_env":["FLEET_OUT"]}),
+        json!({"resource_env":["JOB_ID"]}),
+        json!({"resource_env":["TEST_DB","TEST_DB"]}),
+        json!({"resource_env":["TEST_DB"],"env":{"TEST_DB":"fixture-private-value"}}),
+        json!({"resource_env":["TEST_DB"],"env":{"FLEET_RESOURCE_ID":"fixture-private-value"}}),
+    ] {
+        fs::write(&file, bad.to_string()).unwrap();
+        let error = p.get(&preview, 1);
+        assert_eq!(error["stage"], "validate", "{bad}");
+        assert!(!error.to_string().contains("fixture-private-value"));
+    }
+
+    fs::write(
+        &file,
+        r#"{"env":{"STATIC":"fixture-private-value"},"resource_env":["TEST_DB"]}"#,
+    )
+    .unwrap();
+    let plan = p.ok(&preview);
+    assert_eq!(
+        plan["env"],
+        json!(["STATIC", "TEST_DB", "FLEET_RESOURCE_ID"])
+    );
+    assert!(!plan.to_string().contains("fixture-private-value"));
+    assert!(!plan.to_string().contains("fleet_"));
+    assert_eq!(
+        p.ok(&[
+            "run",
+            "--no-profile",
+            "--dry-run",
+            "--host",
+            "w1",
+            "--",
+            "true"
+        ])["env"],
+        json!([])
+    );
+    fs::write(
+        &file,
+        r#"{"env":{"FLEET_RESOURCE_ID":"legacy"},"resource_env":[]}"#,
+    )
+    .unwrap();
+    let old = p.ok(&["run", "--host", "w1", "--", r#"echo "$FLEET_RESOURCE_ID""#]);
+    assert_eq!(old["tail"], "legacy");
+}
+
+#[test]
+fn parallel_resource_env_is_stable_from_setup_to_command_and_unique_per_job() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","max_jobs":3}]));
+    let source = p.root().join("project");
+    fs::create_dir(&source).unwrap();
+    fs::write(
+        source.join(".fleet.json"),
+        json!({
+            "resource_env": ["TEST_DB", "CACHE_PREFIX"],
+            "env": {"STATIC": "$FLEET_RESOURCE_ID"},
+            "setup": "echo \"$TEST_DB\" > ready && mkdir \"$HOME/$FLEET_RESOURCE_ID\""
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rsync = p.root().join("rsync");
+    executable(
+        &rsync,
+        r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 2 ]; do shift; done
+case "$2" in
+    w1:fleet-work/*) cp -R "$1." "$FLEET_FAKE_ROOT/w1/${2#w1:}" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    // Keep each job alive until all three have allocated their resources.
+    let mut jobs = Vec::new();
+    for _ in 0..3 {
+        let output = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "run",
+                "--json",
+                "--host",
+                "w1",
+                "--no-rex",
+                "--bg",
+                "--sync",
+                "project",
+                "--isolated",
+                "--timeout",
+                "30",
+                "--",
+                r#"set -eu
+test "$(cat ready)" = "$FLEET_RESOURCE_ID"
+test "$TEST_DB" = "$CACHE_PREFIX"
+test "$STATIC" = '$FLEET_RESOURCE_ID'
+echo "$FLEET_WORK_DIR" > "$HOME/$CACHE_PREFIX/work"
+while [ ! -f "$HOME/release" ]; do sleep 0.1; done
+echo "$FLEET_RESOURCE_ID""#,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let job: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(job["exclusive"], false);
+        jobs.push(job);
+    }
+    eventually(|| {
+        jobs.iter()
+            .all(|job| {
+                let cwd = Path::new(job["cwd"].as_str().unwrap());
+                let Ok(id) = fs::read_to_string(cwd.join("ready")) else {
+                    return false;
+                };
+                p.worker().join(id.trim()).join("work").is_file()
+            })
+            .then_some(())
+    });
+    fs::write(p.worker().join("release"), "").unwrap();
+    let mut resources = std::collections::HashSet::new();
+    let mut copies = std::collections::HashSet::new();
+    for job in &jobs {
+        let id = job["job_id"].as_str().unwrap();
+        let result = p.ok(&["wait", "w1", id, "--timeout", "15"]);
+        let resource = result["tail"].as_str().unwrap();
+        let hex = resource.strip_prefix("fleet_").unwrap();
+        assert_eq!(hex.len(), 24);
+        assert!(
+            hex.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert!(resources.insert(resource.to_owned()));
+        let work = fs::read_to_string(p.worker().join(resource).join("work")).unwrap();
+        assert_eq!(work.trim(), job["cwd"]);
+        assert!(copies.insert(work));
+    }
+}
+
+#[test]
 fn refuses_linked_sockets_and_preserves_unrelated_paths() {
     let p = Pool::new();
     p.install();
@@ -1757,10 +1906,10 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     p.online();
     fs::write(
         p.root().join(".fleet.json"),
-        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME"},"cache":true}"#,
+        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME"},"cache":true,"resource_env":["TEST_DB"]}"#,
     )
     .unwrap();
-    let result = p.get(&["run", "--host", "w1", "--", "echo \"$CHECK\"; exit 7"], 7);
+    let result = p.get(&["run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
     assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
     assert_eq!(result["stage"], "run");
     let id = p.launch("sleep 8");

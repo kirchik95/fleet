@@ -31,7 +31,9 @@ Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at al
 ## Check the launch plan
 
 - Repeat `--need` for every required capability on the run itself. Linux with Docker requires `--need linux --need docker`, even after a successful `fleet pick`.
-- Use `--sync --isolated` when agents work in parallel. `--exclusive` alone reserves the worker and leaves the working directory shared. When both restrictions apply, pass `--sync --isolated --exclusive`.
+- Use one normal slot for builds, linters and independent tests. Use `--sync --isolated` for parallel copies. It separates files. Check external resources separately, including databases, cache keys, service names, volumes and host ports.
+- Use `--exclusive` for benchmarks, a shared resource that cannot safely run in parallel, or an explicit operator or project requirement. Name the reason in your report. Docker, a test framework or a project name alone does not require exclusive access. An exclusive reservation prevents other Fleet jobs on this worker even at low CPU usage. It leaves the working directory shared. When both restrictions apply, pass `--sync --isolated --exclusive`.
+- Check how the project provisions and cleans up per-job resources before dropping an existing reservation. Compare one reference run with two or three parallel copies using the same inputs. Keep the reservation if isolation is unverified. A worker reservation only covers other Fleet launches on that worker.
 - For a requested report, write to `"$FLEET_OUT/<filename>"` on the worker. A file in the working directory is lost when Fleet removes the isolated copy. Quote the command so the worker expands the variable, e.g. `-- 'cargo test > "$FLEET_OUT/tests.log" 2>&1'`.
 - For a preview, add only `--dry-run` to the complete launch command. Keep `--bg --json` for background work. If asked for one preview, make exactly one call.
 - Allow time beyond the estimated duration when setting a job timeout, unless the operator set an exact limit.
@@ -112,7 +114,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 1. Leave the host on `auto` unless the task needs a specific machine.
 2. Add one `--need <cap>` for each hard constraint (for example `docker`, `heavy-ram`, `linux`, `macos`, `vpn`, `k8s`, `playwright`). Run `fleet hosts` to see every worker, its capabilities, and its protected services.
 3. Add `--fast-single` for quick single-threaded checks (linters, `tsc`, unit tests).
-4. Pass `--exclusive` for performance benchmarks and for tests that share one database. Pass `--wait-lock 300` to wait for a busy or locked host instead of failing.
+4. Follow the reservation rules above. Pass `--wait-lock 300` to wait for capacity instead of failing. Never use `--force` to bypass a reservation.
 5. Keep short commands (under 15–20 s), editing, and `git` on the laptop.
 6. Never pass macOS `/Users/...` paths to a Linux worker. Use `~`, `$HOME`, or `$FLEET_WORK_DIR`. `fleet run` rejects such a command with exit code `2`; `--allow-mac-paths` runs it unchanged.
 7. Never run heavy work over raw `ssh` or `rex`: slot accounting and locks will drift. For a quick look at a worker use `fleet exec`.
@@ -197,6 +199,12 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
+
+### Per-job resource names
+
+A project can opt in with `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]`. Choose variables the project actually reads. Fleet assigns a fresh identifier to `FLEET_RESOURCE_ID` and every listed variable for each job. The setup command and main command receive the same value. The project creates, configures and cleans up its own resources. Separate fixed ports and shared volumes independently.
+
+Older clients may ignore this setting. Check that `fleet run --sync --isolated --dry-run --json -- <command>` lists `FLEET_RESOURCE_ID` and the configured names in `env`. Preserve the other launch flags. Require the ID in the project script before it touches shared state, for example `test -n "$FLEET_RESOURCE_ID" || exit 2`. When the check fails, keep the existing isolation rules.
 
 ## 6. Artifacts and sensitive files
 
