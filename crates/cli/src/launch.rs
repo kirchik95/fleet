@@ -323,10 +323,18 @@ async fn choose(
         if skip.contains(&machine.config.name) {
             continue;
         }
+        let name = &machine.config.name;
         if let Some(why) = req.static_rejection(&machine.config) {
-            static_rejected.push(format!("{}: {why}", machine.config.name));
+            static_rejected.push(format!("{name}: {why}"));
+        } else if catalog
+            .iter()
+            .any(|other| other.config.name != *name && other.matches(name))
+        {
+            // Snapshot resolves names as aliases. Never let a skipped worker re-enter
+            // selection through another worker's name, including in dry-run mode.
+            static_rejected.push(format!("Ambiguous host: {name}"));
         } else {
-            candidates.push(machine.config.name.clone());
+            candidates.push(name.clone());
         }
     }
     if candidates.is_empty() {
@@ -346,7 +354,12 @@ async fn choose(
             ..Default::default()
         })
         .await?;
-    let h = req.pick(rows.iter().map(|r| &r.host)).map_err(|why| {
+    // The catalog can change between filtering and the fresh snapshot.
+    let available = rows
+        .iter()
+        .map(|r| &r.host)
+        .filter(|h| !skip.contains(&h.name));
+    let h = req.pick(available).map_err(|why| {
         if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
             anyhow::Error::msg(why)
         } else {

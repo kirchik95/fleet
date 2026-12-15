@@ -198,7 +198,8 @@ async fn pick(
 ) -> Result<u8> {
     let rows = monitor
         .snapshot(Query {
-            skip_docker: true,
+            // A failed JSON pick includes the full status of every candidate.
+            skip_docker: !as_json,
             ..Default::default()
         })
         .await?;
