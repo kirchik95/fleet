@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.12.0">
-  <link rel="stylesheet" href="changelog.css?v=0.12.0">
-  <script defer src="changelog.js?v=0.12.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.13.0">
+  <link rel="stylesheet" href="changelog.css?v=0.13.0">
+  <script defer src="changelog.js?v=0.13.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.12.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.13.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.12.0">v0.12.0</option>
 <option value="v0.11.0">v0.11.0</option>
 <option value="v0.10.2">v0.10.2</option>
 <option value="v0.10.1">v0.10.1</option>
@@ -79,10 +80,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.12.0">
+    <div id="entries" data-latest="0.13.0">
+<article id="v0.13.0" class="release" aria-labelledby="title-v0.13.0">
+<div class="stamp"><a href="#v0.13.0">v0.13.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-16">2026-12-16</time></div>
+<div class="notes"><h2 id="title-v0.13.0"><span lang="ru">Меньше передач файлов и фоновых запросов</span><span lang="en">Faster repeat runs and fewer background requests</span></h2><ul>
+<li><span lang="ru">Команда <code>fleet run --host auto</code> исключает машины без нужных возможностей до подключения по SSH. Если вы указали машину, Fleet проверяет слоты и резервы перед передачей файлов.</span><span lang="en"><code>fleet run --host auto</code> skips workers that lack required capabilities before opening SSH connections. If you name a worker, Fleet checks slots and reservations before uploading files.</span></li>
+<li><span lang="ru">С параметром <code>--wait-lock</code> Fleet реже опрашивает занятые машины. Если локальный демон сообщает об изменении списка задач, Fleet может повторить проверку раньше.</span><span lang="en">With <code>--wait-lock</code>, Fleet polls busy workers less often. A job change reported by the local daemon can trigger an earlier check.</span></li>
+<li><span lang="ru">При повторном запуске с <code>--sync --isolated</code> Fleet может взять неизменённые файлы проекта из кэша на машине. Каждая задача получает отдельный каталог.</span><span lang="en">On repeat runs with <code>--sync --isolated</code>, Fleet can reuse unchanged Git files cached on the worker. Each job gets a separate directory.</span></li>
+<li><span lang="ru">Команда <code>fleet logs HOST JOB_ID -f --grep REGEX</code> находит совпадения в длинных строках, даже если Fleet получил строку по частям.</span><span lang="en"><code>fleet logs HOST JOB_ID -f --grep REGEX</code> finds matches in long lines even when Fleet receives a line in several chunks.</span></li>
+<li><span lang="ru">На вкладке «Схема» Fleet Next Live приостанавливает чтение журнала и опрос вкладок Rex. После восстановления связи с демоном приложение обновляет данные всех машин, если включено автообновление.</span><span lang="en">Fleet Next Live pauses log streaming and Rex tab checks in Map view. With auto-refresh enabled, it refreshes all workers after reconnecting to the daemon.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.13.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.12.0...v0.13.0"><span lang="ru">Сравнить с v0.12.0</span><span lang="en">Compare with v0.12.0</span></a>
+</div></div>
+</article>
 <article id="v0.12.0" class="release" aria-labelledby="title-v0.12.0">
 <div class="stamp"><a href="#v0.12.0">v0.12.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-15">2026-12-15</time></div>
 <div class="notes"><h2 id="title-v0.12.0"><span lang="ru">Резервирование ресурсов и причины ожидания</span><span lang="en">Reserve a shared resource and see why jobs waited</span></h2><ul>
 <li><span lang="ru">Если одна задача заняла всю машину, Fleet показывает статус «Зарезервирована» даже при низкой загрузке процессора.</span><span lang="en">Fleet shows Reserved when one job has the entire worker, even if CPU usage is low.</span></li>
@@ -139,7 +153,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.12.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.13.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
