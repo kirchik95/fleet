@@ -8,7 +8,10 @@ use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
-use tokio::task::AbortHandle;
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
 
 const NOTIFY_MIN_DURATION_S: u64 = 20;
 const ACTIVE_SECONDS: u64 = 3;
@@ -72,20 +75,60 @@ enum QueuedPoll {
     #[default]
     None,
     Event(Vec<String>),
+    Full,
     Explicit,
 }
 
-fn event_refresh_target(event: &DaemonEvent) -> Option<Option<String>> {
-    if matches!(event.kind.as_str(), "metrics" | "heartbeat" | "ready") {
-        return None;
+impl QueuedPoll {
+    fn include(&mut self, host: Option<String>) {
+        match (self, host) {
+            (Self::Explicit | Self::Full, _) => {}
+            (poll, None) => *poll = Self::Full,
+            (poll @ Self::None, Some(name)) => *poll = Self::Event(vec![name]),
+            (Self::Event(hosts), Some(name)) if !hosts.contains(&name) => hosts.push(name),
+            (Self::Event(_), Some(_)) => {}
+        }
     }
-    Some(event.host.clone())
+
+    fn take(&mut self, auto_refresh: bool) -> Self {
+        let poll = std::mem::take(self);
+        if auto_refresh || matches!(poll, Self::Explicit) {
+            poll
+        } else {
+            Self::None
+        }
+    }
+}
+
+fn event_refresh_target(event: &DaemonEvent) -> Option<Option<String>> {
+    match event.kind.as_str() {
+        "metrics" | "heartbeat" => None,
+        "ready" | "resync" => Some(None),
+        _ => Some(event.host.clone()),
+    }
+}
+
+async fn forward_event(
+    tx: &mpsc::Sender<Option<String>>,
+    startup: &mut Option<oneshot::Sender<()>>,
+    event: &DaemonEvent,
+) -> bool {
+    // Only skip ready when the initial snapshot is still waiting for this subscription.
+    if event.kind == "ready" && startup.take().is_some_and(|gate| gate.send(()).is_ok()) {
+        return true;
+    }
+    let Some(target) = event_refresh_target(event) else {
+        return true;
+    };
+    // Backpressure keeps a full UI queue from dropping the only recovery signal.
+    tx.send(target).await.is_ok()
 }
 
 #[derive(Default)]
 pub(super) struct FleetMonitor {
     started: bool,
     subscription: Option<AbortHandle>,
+    initial_ready: Option<oneshot::Receiver<()>>,
     generation: u64,
     task: Option<AbortHandle>,
     queued: QueuedPoll,
@@ -180,38 +223,38 @@ impl FleetController {
         let Some(endpoint) = self.client.daemon().cloned() else {
             return;
         };
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<Option<String>>(8);
+        let (tx, mut rx) = mpsc::channel(8);
+        let (gate, ready) = oneshot::channel();
+        self.monitor.initial_ready = Some(ready);
         let task = self.runtime.spawn(async move {
+            let mut startup = Some(gate);
             loop {
                 if let Ok(mut events) = endpoint.subscribe().await {
                     while let Ok(event) = events.next().await {
-                        if let Some(target) = event_refresh_target(&event) {
-                            let _ = tx.try_send(target);
+                        if !forward_event(&tx, &mut startup, &event).await {
+                            return;
                         }
                     }
-                    let _ = tx.try_send(None);
+                    if tx.send(None).await.is_err() {
+                        return;
+                    }
                 }
+                // Failed first connection: release the direct poll before retrying.
+                startup = None;
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         });
         self.monitor.subscription = Some(task.abort_handle());
         cx.spawn(async move |this, cx| {
             while let Some(first) = rx.recv().await {
-                let mut wake_hosts = Vec::new();
-                if let Some(host) = first {
-                    wake_hosts.push(host);
-                }
-                while let Ok(next) = rx.try_recv() {
-                    if let Some(host) = next
-                        && !wake_hosts.contains(&host)
-                    {
-                        wake_hosts.push(host);
-                    }
-                }
                 if this
                     .update(cx, |ctrl, cx| {
                         if ctrl.auto_refresh {
-                            ctrl.refresh_from_event(&wake_hosts, cx);
+                            ctrl.monitor.queued.include(first);
+                            while let Ok(next) = rx.try_recv() {
+                                ctrl.monitor.queued.include(next);
+                            }
+                            ctrl.poll_queued(cx);
                         }
                     })
                     .is_err()
@@ -284,29 +327,20 @@ impl FleetController {
         }
     }
 
-    fn refresh_from_event(&mut self, wake_hosts: &[String], cx: &mut Context<Self>) {
+    fn poll_queued(&mut self, cx: &mut Context<Self>) {
         if self.is_polling {
-            match &mut self.monitor.queued {
-                QueuedPoll::Explicit => {}
-                QueuedPoll::Event(hosts) => {
-                    for host in wake_hosts {
-                        if !hosts.contains(host) {
-                            hosts.push(host.clone());
-                        }
-                    }
-                }
-                QueuedPoll::None => {
-                    self.monitor.queued = QueuedPoll::Event(wake_hosts.to_vec());
-                }
-            }
-        } else {
-            let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
-            let deferred = self
-                .monitor
-                .retries
-                .deferred_except(Instant::now(), wake_hosts);
-            self.refresh_status_opts(!rex_visible, deferred, false, cx);
+            return;
         }
+        let deferred = match self.monitor.queued.take(self.auto_refresh) {
+            QueuedPoll::None => return,
+            QueuedPoll::Explicit => return self.refresh_status(cx),
+            QueuedPoll::Full => Vec::new(),
+            QueuedPoll::Event(hosts) => {
+                self.monitor.retries.deferred_except(Instant::now(), &hosts)
+            }
+        };
+        let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
+        self.refresh_status_opts(!rex_visible, deferred, false, cx);
     }
 
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -348,9 +382,14 @@ impl FleetController {
         let cold_load = self.hosts.is_empty();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         let client = self.client.clone();
-        let task = self
-            .runtime
-            .spawn(async move { client.stream_status(no_rex, &deferred, tx).await });
+        let initial_ready = self.monitor.initial_ready.take();
+        let task = self.runtime.spawn(async move {
+            if let Some(ready) = initial_ready {
+                // A slow daemon must not hold up the initial SSH fallback.
+                let _ = tokio::time::timeout(Duration::from_millis(50), ready).await;
+            }
+            client.stream_status(no_rex, &deferred, tx).await
+        });
         self.monitor.task = Some(task.abort_handle());
         if explicit || cold_load || self.active_modal != ActiveModal::None {
             cx.notify();
@@ -395,11 +434,7 @@ impl FleetController {
                         ctrl.cleanup.selected.clear();
                     }
                 }
-                match std::mem::take(&mut ctrl.monitor.queued) {
-                    QueuedPoll::Explicit => ctrl.refresh_status(cx),
-                    QueuedPoll::Event(hosts) => ctrl.refresh_from_event(&hosts, cx),
-                    QueuedPoll::None => {}
-                }
+                ctrl.poll_queued(cx);
                 cx.notify();
             });
         })
@@ -558,8 +593,82 @@ mod tests {
     }
 
     #[test]
-    fn daemon_events_ignore_ready_and_preserve_unrelated_offline_backoff() {
-        for kind in ["ready", "metrics", "heartbeat"] {
+    fn daemon_events_refresh_all_after_resubscription_or_a_gap() {
+        for kind in ["ready", "resync"] {
+            assert_eq!(
+                event_refresh_target(&DaemonEvent {
+                    kind: kind.into(),
+                    host: None,
+                }),
+                Some(None),
+                "{kind} must request a fresh snapshot",
+            );
+        }
+    }
+
+    #[test]
+    fn daemon_events_merge_across_batches_and_respect_pause() {
+        let mut queued = QueuedPoll::None;
+        for host in ["a", "a", "b"] {
+            queued.include(Some(host.into()));
+        }
+        assert!(matches!(&queued, QueuedPoll::Event(hosts) if hosts == &["a", "b"]));
+        queued.include(None);
+        queued.include(Some("c".into()));
+        assert!(matches!(queued.take(true), QueuedPoll::Full));
+        assert!(matches!(queued, QueuedPoll::None));
+        queued.include(None);
+        assert!(matches!(queued.take(false), QueuedPoll::None));
+        queued = QueuedPoll::Explicit;
+        queued.include(None);
+        assert!(matches!(queued.take(false), QueuedPoll::Explicit));
+    }
+
+    #[tokio::test]
+    async fn daemon_events_only_coalesce_ready_with_a_pending_startup_poll() {
+        let ready = DaemonEvent {
+            kind: "ready".into(),
+            host: None,
+        };
+        let (tx, mut rx) = mpsc::channel(1);
+        let (gate, mut initial) = oneshot::channel();
+        let mut startup = Some(gate);
+        assert!(forward_event(&tx, &mut startup, &ready).await);
+        initial.try_recv().unwrap();
+        assert!(rx.try_recv().is_err());
+        assert!(forward_event(&tx, &mut startup, &ready).await);
+        assert_eq!(rx.try_recv().unwrap(), None);
+
+        // A first subscription that arrived after direct fallback must also refresh.
+        let (gate, initial) = oneshot::channel();
+        drop(initial);
+        let mut startup = Some(gate);
+        assert!(forward_event(&tx, &mut startup, &ready).await);
+        assert_eq!(rx.try_recv().unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn daemon_events_keep_resync_when_queue_is_full() {
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(Some("a".into())).unwrap();
+        let mut startup = None;
+        let gap = DaemonEvent {
+            kind: "resync".into(),
+            host: None,
+        };
+        let (sent, first) = tokio::join!(
+            biased;
+            forward_event(&tx, &mut startup, &gap),
+            rx.recv()
+        );
+        assert!(sent);
+        assert_eq!(first, Some(Some("a".into())));
+        assert_eq!(rx.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn daemon_events_ignore_metrics_and_preserve_unrelated_offline_backoff() {
+        for kind in ["metrics", "heartbeat"] {
             assert!(
                 event_refresh_target(&DaemonEvent {
                     kind: kind.into(),
