@@ -259,14 +259,39 @@ fn valid_shell_rel(s: &str) -> bool {
 
 fn base_key(scope: &Path, excludes: &[String]) -> String {
     let mut hasher = Sha256::new();
-    // A v1 generation may have been seeded from a partial checkout.
-    hasher.update(b"base-v2\0");
+    // Older generations may contain partial checkouts or filtered worktree bytes.
+    hasher.update(b"base-v3\0");
     hasher.update(scope.as_os_str().as_encoded_bytes());
     for ex in excludes {
         hasher.update(b"\0");
         hasher.update(ex.as_bytes());
     }
     format!("base-{}", &hex(hasher.finalize())[..20])
+}
+
+// A clean filter (including Git LFS) can map different worktree bytes to the
+// same blob. Ask Git once for all included paths, including local overrides.
+async fn unfiltered_paths(dir: &Path, paths: &[String]) -> bool {
+    let mut cmd = Command::new("git");
+    cmd.arg("-C")
+        .arg(dir)
+        .args(["check-attr", "--stdin", "-z", "filter"]);
+    let Ok(out) = capture(cmd, Some(&nul_list(paths)), 60).await else {
+        return false;
+    };
+    let Ok(raw) = std::str::from_utf8(&out.stdout) else {
+        return false;
+    };
+    let mut fields = raw.split_terminator('\0');
+    out.status.success()
+        && out.stderr.is_empty()
+        && raw.ends_with('\0')
+        && paths.iter().all(|path| {
+            fields.next() == Some(path.as_str())
+                && fields.next() == Some("filter")
+                && matches!(fields.next(), Some("unspecified" | "unset"))
+        })
+        && fields.next().is_none()
 }
 
 async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
@@ -697,8 +722,10 @@ impl CopyPlan {
             && !commit.is_empty()
             && self.local.join(".git").exists()
             && paths.len() >= BASE_MIN_FILES
+            && let Some(scope) = base_scope.as_deref()
+            && unfiltered_paths(&self.local, &paths).await
         {
-            base_scope.as_deref().map(|dir| base_key(dir, &excludes))
+            Some(base_key(scope, &excludes))
         } else {
             None
         };
@@ -792,6 +819,7 @@ impl CopyPlan {
             && after.files == paths
             && after.dirty_tracked == dirty_tracked
             && after.untracked == untracked
+            && unfiltered_paths(&self.local, &paths).await
         {
             let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }

@@ -2982,3 +2982,53 @@ fn base_apply_rejects_a_generation_removed_after_the_initial_check() {
     assert!(!out.status.success(), "{out:?}");
     assert!(dest.is_dir(), "full rsync needs the prepared directory");
 }
+
+#[test]
+fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
+    let r = SyncRepo::new();
+    let all = &["one", "two"];
+    r.git(&["config", "filter.dropdigits.clean", "tr -d 0-9"]);
+    fs::write(
+        r.repo.join(".gitattributes"),
+        "one/active filter=dropdigits\n",
+    )
+    .unwrap();
+    r.git(&["add", ".gitattributes"]);
+    r.git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "filter generated digits",
+    ]);
+
+    let index = r.git(&["write-tree"]);
+    for content in ["one1", "one22"] {
+        fs::write(r.repo.join("one/active"), content).unwrap();
+        // Refresh the index stat data while the clean filter preserves the Git blob.
+        r.git(&["add", "one/active"]);
+        assert!(r.git(&["diff", "HEAD"]).is_empty());
+        assert_eq!(r.git(&["write-tree"]), index);
+        assert!(!r.sync(all), "filtered paths require a full sync");
+    }
+    assert!(!r.pool.state().join("sync/bases").exists());
+
+    // An override can enable and disable the filter without changing HEAD.
+    let attrs = r.repo.join(".git/info/attributes");
+    fs::create_dir_all(attrs.parent().unwrap()).unwrap();
+    fs::write(&attrs, "one/active -filter\n").unwrap();
+    fs::write(r.repo.join("one/active"), "one").unwrap();
+    r.git(&["add", "one/active"]);
+    assert!(!r.sync(all));
+    assert!(r.sync(all));
+    fs::remove_file(attrs).unwrap();
+    fs::write(r.repo.join("one/active"), "one333").unwrap();
+    r.git(&["add", "one/active"]);
+    assert_eq!(r.git(&["write-tree"]), index);
+    assert!(
+        !r.sync(all),
+        "a preexisting unfiltered base cannot be reused"
+    );
+}
