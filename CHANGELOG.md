@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.13.0](https://github.com/kirchik95/fleet/releases/tag/v0.13.0) · 2026-12-16
+
+### Faster repeat runs and fewer background requests
+
+- `fleet run --host auto` skips workers that lack required capabilities before opening SSH connections. If you name a worker, Fleet checks slots and reservations before uploading files.
+- With `--wait-lock`, Fleet polls busy workers less often. A job change reported by the local daemon can trigger an earlier check.
+- On repeat runs with `--sync --isolated`, Fleet can reuse unchanged Git files cached on the worker. Each job gets a separate directory.
+- `fleet logs HOST JOB_ID -f --grep REGEX` finds matches in long lines even when Fleet receives a line in several chunks.
+- Fleet Next Live pauses log streaming and Rex tab checks in Map view. With auto-refresh enabled, it refreshes all workers after reconnecting to the daemon.
+
+[Compare with v0.12.0](https://github.com/kirchik95/fleet/compare/v0.12.0...v0.13.0) · [#4](https://github.com/kirchik95/fleet/pull/4) · [#5](https://github.com/kirchik95/fleet/pull/5) · [#6](https://github.com/kirchik95/fleet/pull/6)
+
 ## [v0.12.0](https://github.com/kirchik95/fleet/releases/tag/v0.12.0) · 2026-12-15
 
 ### Reserve a shared resource and see why jobs waited

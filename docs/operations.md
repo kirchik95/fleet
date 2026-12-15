@@ -16,6 +16,8 @@ fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run -
 
 `pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity.
 
+With `fleet run --host auto`, Fleet checks the catalog for required capabilities and worker policies before opening SSH connections. With a named worker and `--sync`, Fleet checks slots and reservations before uploading. The worker checks capacity again at launch. While `--wait-lock` is active, Fleet spaces out retries. A job change reported by the local daemon can trigger an earlier check.
+
 The [optional daemon](monitoring.md) shares readings for display. Worker selection and slot checks use direct probes. For a short diagnostic, `fleet exec --host builder -- df -h` bypasses scheduling and job history. Use `run` for builds and tests.
 
 ### Optional SSH connection reuse
@@ -45,6 +47,12 @@ Git projects include tracked and non-ignored untracked files for a working-tree 
 In Fleet 0.6.0, a repeated sync to a shared Git copy compares the SHA-256 digest of the worker's previous path list during directory preparation. An identical list avoids uploading it again and skips one SSH invocation. Rsync still runs for edited files. A missing digest or a changed list retains the normal prune pass after a successful transfer. Isolated copies, previews and revision archives bypass this check.
 
 Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust keeps these filters even with `sync --no-default-excludes`. Only enable `sync.include_env` on a trusted worker when the job requires it. This option takes a JSON boolean. The standalone `fleet sync` command accepts `--include-env`. Both options permit `.env` and `.env.*`. Files such as `.envrc`, `.env-dev` and private keys remain excluded. Inspect the other files in your project before copying them.
+
+### Isolated Git copies
+
+From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
+
+Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
 
 ## Project defaults
 

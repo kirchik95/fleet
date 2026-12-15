@@ -78,8 +78,9 @@ How it behaves:
 
 - `--host auto` is the default. `fleet` weighs slots, CPU, RAM, disk, and capabilities. It prefers a worker that already holds a copy of this project, so build caches stay warm.
 - In a Git repository, `--sync` copies tracked and untracked non-ignored files to `~/fleet-work/<name>`. Repeated runs transfer changes and prune files removed from the previous copy. Outside Git, `fleet` uses rsync filters.
+- Fleet 0.13.0+ can reuse unchanged files on the worker for `--sync --isolated` from a Git repository root with at least 256 selected files. Each job still gets its own directory. The sync result reports `"base_hit": true` when Fleet uses a base copy. Package caches use the separate `--cache` flag.
 - By default, `fleet` excludes `.git`, `.env*`, `*.pem`, `*.key`, and `*.p12`. Check the project's `sync.include_env` setting before copying files. See [Artifacts and sensitive files](#6-artifacts-and-sensitive-files).
-- If the chosen worker fills up at the last moment, `fleet` moves to the next free worker by itself.
+- With `--host auto`, Fleet can try another worker if the first fills up. With a named host and `--sync`, Fleet 0.13.0+ checks slots and reservations before uploading. The worker checks again at launch.
 - The exit code of `fleet run` is the exit code of the remote command.
 - The job starts inside the copy. `$FLEET_WORK_DIR` holds the absolute path of the copy on the worker.
 - `Ctrl-C` stops the remote job. If the client exits because of a tool timeout or a closed terminal, check the job with `fleet wait <host> <job_id>` before restarting it.
@@ -150,7 +151,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
-| `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
+| `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. Fleet 0.13.0+ includes old Git base copies in the space estimate. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. Missing samples and jobs are possible. Use fresh probes for scheduling. |
 | `fleet stats [HOST...] --days 7 --compare --json` | Fleet 0.12.0+. Compare `previous` and `current` over adjacent 1- or 7-day periods. Check sample counts. The last constraint receives the full wait for each launch attempt. |

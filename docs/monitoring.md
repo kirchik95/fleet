@@ -16,7 +16,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Add a worker and install the agent
 
-Fleet Next Live 0.12.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
+Fleet Next Live 0.13.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
 1. Open **Settings → Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
@@ -97,7 +97,7 @@ The command prints one JSON object per line. A new subscription starts with `{"k
 | `heartbeat` | The local stream had no event for ten seconds. |
 | `resync` | A slow subscriber missed updates. Request a full status again. |
 
-After a daemon restart, CLI subscribers must reconnect. The app reconnects automatically. Pausing auto-refresh only pauses the app's display. macOS banners also require the app to be running with notifications enabled.
+After a daemon restart, CLI subscribers must reconnect. The app reconnects automatically. With auto-refresh enabled, it requests a full snapshot on `ready` and `resync`, including workers waiting for a retry. Pausing auto-refresh only pauses the app's display. macOS banners also require the app to be running with notifications enabled.
 
 ## Diagnose a problem
 

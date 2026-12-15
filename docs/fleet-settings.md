@@ -4,13 +4,15 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.12.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.13.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
 | [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
 
 **Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+
+In **Map**, Fleet pauses log streaming and Rex tab checks. Return to **Machines** to resume the selected panel. Jobs continue running in either view.
 
 A slot is room for one job. The menu shows used slots and the machine list shows free slots.
 **Reserved** means a job with `--exclusive` blocks other launches on this worker. For example, one job can occupy one of five slots and reserve the whole worker. CPU and memory still show actual usage. Hover over the status for the caller, project and elapsed time when available.
@@ -53,7 +55,7 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.11.0, use [Updates](#update-fleet) to install 0.12.0. From 0.7.0 or earlier, install the [0.12.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.12.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.12.0, use [Updates](#update-fleet) to install 0.13.0. From 0.7.0 or earlier, install the [0.13.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.13.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
