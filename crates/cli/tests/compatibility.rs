@@ -1524,6 +1524,27 @@ fn named_locks_cover_setup_and_release_on_timeout() {
 #[test]
 fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
     let p = Pool::new();
+    check_simultaneous_lock_requests(&p);
+}
+
+#[test]
+fn simultaneous_lock_requests_verify_ownership_even_if_the_directory_is_shared() {
+    let p = Pool::new();
+    // Simulate overlapping admissions even if mkdir reports success to two clients.
+    // The exclusive timestamp link still has a single owner.
+    executable(
+        &p.root().join("bin/mkdir"),
+        r#"#!/bin/sh
+case "$1" in
+    */admit.lock) exec /bin/mkdir -p "$1" ;;
+    *) exec /bin/mkdir "$@" ;;
+esac
+"#,
+    );
+    check_simultaneous_lock_requests(&p);
+}
+
+fn check_simultaneous_lock_requests(p: &Pool) {
     p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":4,"min_free_disk_gb":0.001},{"name":"w2","ssh":"w2","min_free_disk_gb":0.001}]));
     let contenders: Vec<_> = (0..4)
         .map(|_| {
@@ -1547,7 +1568,13 @@ fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
             _ => panic!("{result:?}"),
         }
     }
-    assert_eq!(ids.len(), 1);
+    if ids.len() != 1 {
+        let jobs = p.ok(&["jobs", "w1"]);
+        for id in &ids {
+            let _ = p.cmd(CLI).args(["kill", "w1", id]).output();
+        }
+        panic!("Expected one admission, got {ids:?} with jobs {jobs}");
+    }
     eventually(|| {
         p.state()
             .join(format!("jobs/{}.pgid", ids[0]))
@@ -1557,6 +1584,25 @@ fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
     assert_eq!(p.ok(&["pick", "--lock", "db"])["host"], "w2");
     assert_eq!(p.ok(&["run", "--lock", "db", "--", "true"])["host"], "w2");
     p.ok(&["kill", "w1", &ids[0]]);
+}
+
+#[test]
+fn interrupted_admission_recovers_before_and_after_publishing_its_timestamp() {
+    let p = Pool::new();
+    let lock = p.state().join("admit.lock");
+    for published in [false, true] {
+        fs::create_dir_all(&lock).unwrap();
+        if published {
+            fs::write(lock.join("ts"), "1").unwrap();
+        } else {
+            fs::File::open(&lock)
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1))
+                .unwrap();
+        }
+        p.ok(&["run", "--host", "w1", "--lock", "db", "--", "true"]);
+        assert!(!lock.exists());
+    }
 }
 
 #[test]

@@ -14,11 +14,26 @@ chmod 700 "$STATE" "$JDIR" "$LDIR" "$RES_DIR" 2>/dev/null || true
 
 ADMIT_TRY=0
 ADMIT_GOT=0
+# Share the directory with older agents. Only the process that publishes
+# the timestamp by an exclusive link may admit a job or release the guard.
+TICKET="$(mktemp "$STATE/.admit.XXXXXXXX")"
+release_admit() {
+  if [ "$TICKET" -ef "$ADMIT/ts" ]; then
+    rm -f "$ADMIT/ts" 2>/dev/null || true
+    rmdir "$ADMIT" 2>/dev/null || true
+  fi
+  rm -f "$TICKET" 2>/dev/null || true
+}
+trap release_admit EXIT
+trap 'exit 1' HUP INT TERM
 while [ "$ADMIT_TRY" -lt 50 ]; do
   if mkdir "$ADMIT" 2>/dev/null; then
-    printf '%s' "$(date +%s)" > "$ADMIT/ts"
-    ADMIT_GOT=1
-    break
+    printf '%s' "$(date +%s)" > "$TICKET"
+    if ln "$TICKET" "$ADMIT/ts" 2>/dev/null && [ "$TICKET" -ef "$ADMIT/ts" ]; then
+      ADMIT_GOT=1
+      break
+    fi
+    rmdir "$ADMIT" 2>/dev/null || true
   fi
   # A cleanup can take longer than a normal admission. Recover its lock only
   # after the storage helper exited without running its destructor.
@@ -32,8 +47,17 @@ while [ "$ADMIT_TRY" -lt 50 ]; do
   esac
   ATS="$(cat "$ADMIT/ts" 2>/dev/null || true)"
   NOW_A="$(date +%s)"
-  if [ -n "$ATS" ] && [ $((NOW_A - ATS)) -ge 15 ]; then
-    rm -rf "$ADMIT" 2>/dev/null || true
+  if [ -z "$ATS" ] && [ -z "$CLEAN_PID" ] && [ -d "$ADMIT" ]; then
+    # A launcher may have stopped between mkdir and publishing its timestamp.
+    MTIME="$(stat -c %Y "$ADMIT" 2>/dev/null || stat -f %m "$ADMIT" 2>/dev/null || true)"
+    case "$MTIME" in
+      ""|*[!0-9]*) ;;
+      *) if [ $((NOW_A - MTIME)) -ge 15 ]; then rmdir "$ADMIT" 2>/dev/null || true; fi ;;
+    esac
+  elif [ -n "$ATS" ] && [ $((NOW_A - ATS)) -ge 15 ] &&
+     [ "$(cat "$ADMIT/ts" 2>/dev/null || true)" = "$ATS" ]; then
+    rm -f "$ADMIT/ts" 2>/dev/null || true
+    rmdir "$ADMIT" 2>/dev/null || true
   fi
   sleep 0.1
   ADMIT_TRY=$((ADMIT_TRY + 1))
@@ -42,8 +66,6 @@ if [ "$ADMIT_GOT" != "1" ]; then
   echo "FLEET_BUSY: admission lock timeout" >&2
   exit 75
 fi
-release_admit() { rm -rf "$ADMIT" 2>/dev/null || true; }
-trap release_admit EXIT INT TERM
 
 NOW_S="$(date +%s)"
 ACTIVE_JOBS=0
@@ -53,6 +75,10 @@ PENDING=" "
 for sf in "$JDIR"/*.starting; do
   [ -f "$sf" ] || continue
   STS="$(cat "$sf" 2>/dev/null || true)"
+  if [ -z "$STS" ] && [ -f "${sf%.starting}.locks" ] && [ -f "$sf" ]; then
+    echo "FLEET_BUSY: cannot verify starting reservation" >&2
+    exit 75
+  fi
   if [ -n "$STS" ] && [ $((NOW_S - STS)) -lt 30 ]; then
     ACTIVE_JOBS=$((ACTIVE_JOBS + 1))
     name="${sf##*/}"
@@ -64,6 +90,10 @@ done
 for f in "$JDIR"/*.json; do
   [ -f "$f" ] || continue
   JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
+  if [ -z "$JPID" ] && [ -f "${f%.json}.locks" ] && [ -f "$f" ]; then
+    echo "FLEET_BUSY: cannot verify resource owner" >&2
+    exit 75
+  fi
   if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
     name="${f##*/}"
     case "$PENDING" in
@@ -133,6 +163,10 @@ if [ "@@force_flag@@" != "1" ]; then
 fi
 
 # Reserve only a fresh ID. Do not truncate a job left by a different client.
+if [ ! "$TICKET" -ef "$ADMIT/ts" ]; then
+  echo "FLEET_BUSY: admission ownership changed" >&2
+  exit 75
+fi
 for path in @@remote_runner@@ @@remote_starting@@ @@remote_out@@ "$RES_DIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.json "$JDIR/"@@q_job_id@@.locks; do
   if [ -e "$path" ] || [ -L "$path" ]; then echo "Job ID already exists" >&2; exit 2; fi
 done
@@ -154,5 +188,5 @@ if [ -n "$LOCK_NAMES" ]; then
 fi
 printf '%s' "$NOW_S" > @@remote_starting@@
 release_admit
-trap - EXIT INT TERM
+trap - EXIT HUP INT TERM
 printf '__FLEET__ STAGED %s\n' "$HOME" >&2
