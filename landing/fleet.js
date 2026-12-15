@@ -5,7 +5,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const defaults = new Map($$('[data-en]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
-const version = '0.11.0';
+const version = '0.12.0';
 let english = url.searchParams.get('lang') === 'en';
 let view = 'main';
 let light = true;
@@ -36,8 +36,8 @@ function updateGallery() {
            'See connected machines and where tasks are running.'),
     main: t('Загрузка машин и журнал тестов. На снимке показаны демонстрационные данные.',
             'Worker load and test logs. This screenshot uses demo data.'),
-    'run-task': t('Запуск задачи. Выберите машину или поручите выбор Fleet.',
-                  'Run a job. Choose the worker yourself or let Fleet pick one.'),
+    'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',
+                  'Name a shared resource, such as test-db. Only one job at a time can reserve that name on each worker.'),
     monitoring: t('Проверьте трафик и состояние агента. Здесь же можно запустить, остановить или перезапустить агент.',
                   'Check traffic and agent status. Start, stop or restart the agent from this panel.'),
   }[view];

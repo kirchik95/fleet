@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.12.0](https://github.com/kirchik95/fleet/releases/tag/v0.12.0) · 2026-12-15
+
+### Reserve a shared resource and see why jobs waited
+
+- Fleet shows Reserved when one job has the entire worker, even if CPU usage is low.
+- Use `--lock test-db` for every job that shares a database on one worker. Jobs that use other resources can run alongside it.
+- If each job can use its own database or cache, list the variables your project reads under `resource_env` in `.fleet.json`. Fleet assigns a unique name per job.
+- Statistics → Analytics shows who reserved a worker or resource and for how long. It separates waits for a resource, an entire worker or a free slot.
+- Run `fleet stats --days 7 --compare` to compare two weeks. Add `--schedule` to have the local monitor save a single report in a week.
+
+[Compare with v0.11.0](https://github.com/kirchik95/fleet/compare/v0.11.0...v0.12.0)
+
 ## [v0.11.0](https://github.com/kirchik95/fleet/releases/tag/v0.11.0) · 2026-12-14
 
 ### Job and agent analytics

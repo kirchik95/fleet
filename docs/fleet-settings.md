@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.11.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.12.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -33,6 +33,10 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
+### Resource reservations
+
+In **New task**, enter resource names separated by commas, such as `test-db, port-8080`. All jobs using the same service on that worker must request the same name. Other jobs can use the remaining slots. Use **Reserve entire worker** when a job needs the machine to itself.
+
 [Run form](screenshots/run-task-light.png) · [Dark](screenshots/run-task.png) · [Job history](screenshots/history.png)
 
 ### Inspect or stop a job
@@ -49,7 +53,7 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.10.2, use [Updates](#update-fleet) to install 0.11.0. From 0.7.0 or earlier, install the [0.11.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.11.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.11.0, use [Updates](#update-fleet) to install 0.12.0. From 0.7.0 or earlier, install the [0.12.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.12.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -145,7 +149,9 @@ The report includes only jobs this client observed. A reading includes up to 12 
 
 The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.
 
-### Job analytics in 0.11.0
+<a id="job-analytics-in-0110"></a>
+
+### Job analytics
 
 Open **Settings → Statistics → Analytics**, pick a period and click **Refresh** to reread the local report.
 
