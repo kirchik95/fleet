@@ -36,7 +36,7 @@ nav [aria-current] { color: var(--accent) }
 .notes ul { list-style: none; margin: 1.45rem 0 1.9rem; padding: 0; line-height: 1.57; font-size: 1.055rem; color: #39414b }
 .notes li { position: relative; margin-bottom: 13px; padding-left: 21px }
 .notes li::before { content: ''; background: var(--signal); width: 7px; height: 7px; border-radius: 2px; position: absolute; top: .61em; left: 0 }
-.notes code { font: 500 .9em var(--mono); padding: 1px 5px; background: var(--paper); border-radius: 4px; color: var(--ink); overflow-wrap: anywhere }
+.notes code { display: inline-block; max-width: 100%; font: 500 .9em var(--mono); padding: 1px 5px; background: var(--paper); border-radius: 4px; color: var(--ink); overflow-wrap: anywhere }
 .more { column-gap: 24px; row-gap: 10px }
 .menu-preview { align-self: start; text-align: center }
 .menu-preview img { width: 100%; max-width: 316px; height: auto; display: block; border-radius: 3%; box-shadow: 0 10px 24px #17243514, 0 2px 6px #17243510 }
