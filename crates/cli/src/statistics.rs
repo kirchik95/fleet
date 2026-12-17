@@ -3,6 +3,7 @@ use anyhow::{Context, Result, ensure};
 use fleet_core::monitor::daemon::statistics::{Analytics, JobTiming};
 use std::fmt::Write;
 mod compare;
+mod exits;
 mod scheduled;
 pub(crate) use scheduled::monitor_reports;
 
@@ -49,7 +50,7 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         format!("{days} days")
     };
     let mut summary = format!(
-        "Last {period} · observed Fleet jobs\nWORKER   JOBS   FAILED   AVG   CPU   RAM   DISK   IDLE   STREAM (bytes)"
+        "Last {period} · observed Fleet jobs\nWORKER   JOBS   NONZERO   AVG   CPU   RAM   DISK   IDLE   STREAM (bytes)"
     );
     let pct = |x: Option<f64>| x.map(|p| format!("{p:.1}%")).unwrap_or_else(|| "-".into());
     for w in &stats.workers {
@@ -74,7 +75,7 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         }
     }
     if !stats.projects.is_empty() {
-        summary.push_str("\n\nPROJECT   JOBS   FAILED   AVG");
+        summary.push_str("\n\nPROJECT   JOBS   NONZERO   AVG");
         for project in &stats.projects {
             write!(
                 summary,
@@ -86,15 +87,23 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             )?;
         }
     }
+    let exits = exits::Exits::from_workers(&stats.workers);
     if !stats.workers.is_empty() || stats.analytics.attempts > 0 || stats.analytics.pull.count > 0 {
-        describe(&mut summary, &stats.analytics)?;
+        describe(&mut summary, &stats.analytics, &exits)?;
     } else {
         summary.push_str("\nNo observations. Open Fleet Next Live or enable monitoring.")
     }
     let mut json = serde_json::to_value(stats)?;
+    exits.attach(&mut json["analytics"])?;
     json["ok"] = true.into();
     c.emit(out, &json, summary)?;
     Ok(0)
+}
+
+fn choice_totals(a: &Analytics) -> (u64, u64) {
+    a.host_choices
+        .iter()
+        .fold((0, 0), |(auto, named), h| (auto + h.auto, named + h.named))
 }
 
 fn pressure_label(reason: &str) -> &str {
@@ -115,14 +124,16 @@ fn reservation_label(scope: &str) -> &str {
     }
 }
 
-fn describe(text: &mut String, a: &Analytics) -> Result<()> {
+fn describe(text: &mut String, a: &Analytics, exits: &exits::Exits) -> Result<()> {
     write!(
         text,
-        "\n\n{} completed · {} nonzero · {} setup failures · {} timeouts\nCompute {} · occupied {} · peak {} parallel",
-        a.completed,
-        a.failed,
-        a.setup_failures,
-        a.timeouts,
+        "\n\n{} completed · {} nonzero · {} setup failures · {} timeouts",
+        a.completed, a.failed, a.setup_failures, a.timeouts
+    )?;
+    exits.describe(text)?;
+    write!(
+        text,
+        "\nCompute {} · occupied {} · peak {} parallel",
         fleet_core::format_duration(a.compute_seconds),
         fleet_core::format_duration(a.busy_seconds),
         a.peak_parallel
@@ -145,6 +156,22 @@ fn describe(text: &mut String, a: &Analytics) -> Result<()> {
     }
     for (name, n) in &a.outcomes {
         write!(text, "\n  {name} × {n}")?;
+    }
+    if !a.host_choices.is_empty() {
+        let (auto, named) = choice_totals(a);
+        write!(
+            text,
+            "\nWorker choice recorded for {} of {} accepted launches: {auto} automatic · {named} named",
+            auto + named,
+            a.accepted
+        )?;
+        for host in &a.host_choices {
+            write!(
+                text,
+                "\n  {}   automatic × {} · named × {}",
+                host.name, host.auto, host.named
+            )?;
+        }
     }
     if !a.pressures.is_empty() {
         text.push_str("\n\nLAST CONSTRAINT   ATTEMPTS   TOTAL WAIT (ms)");
@@ -280,8 +307,8 @@ pub(crate) fn observe_result(
 
 #[cfg(test)]
 mod tests {
-    use super::{Analytics, describe};
-    use fleet_core::monitor::daemon::statistics::Reservation;
+    use super::{Analytics, describe, exits::Exits};
+    use fleet_core::monitor::daemon::statistics::{HostChoice, Reservation, Worker};
 
     #[test]
     fn text_report_distinguishes_legacy_constraints_and_missing_reservations() {
@@ -313,7 +340,8 @@ mod tests {
             ..Default::default()
         };
         let mut text = String::new();
-        describe(&mut text, &report).unwrap();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(text.contains("3 completed · 0 nonzero · 0 setup failures · 0 timeouts\nCompute"));
         assert!(text.contains("6000 ms total wait"));
         assert!(text.contains("slots or reservation (legacy)   1   0"));
         assert!(text.contains("all slots in use   1   1000"));
@@ -321,5 +349,54 @@ mod tests {
         assert!(text.contains("whole worker reservation   1   3000"));
         assert!(text.contains("Reservation data for 2 of 3 completed jobs"));
         assert!(text.contains("codex   named resources   1   1m 02s"));
+    }
+
+    #[test]
+    fn text_report_shows_who_picked_each_worker_only_when_recorded() {
+        let mut report = Analytics {
+            accepted: 9,
+            ..Default::default()
+        };
+        let mut text = String::new();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(!text.contains("Worker choice"));
+        report.host_choices = vec![
+            HostChoice {
+                name: "linux".into(),
+                auto: 2,
+                named: 4,
+            },
+            HostChoice {
+                name: "mac".into(),
+                auto: 1,
+                named: 0,
+            },
+        ];
+        text.clear();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(text.contains(
+            "Worker choice recorded for 7 of 9 accepted launches: 3 automatic · 4 named\n  \
+             linux   automatic × 2 · named × 4\n  mac   automatic × 1 · named × 0"
+        ));
+    }
+
+    #[test]
+    fn text_report_splits_nonzero_exits_below_the_totals() {
+        let report = Analytics {
+            completed: 5,
+            failed: 3,
+            ..Default::default()
+        };
+        let exits = Exits::from_workers(&[Worker {
+            failures: vec![(1, 2), (143, 1)],
+            ..Default::default()
+        }]);
+        let mut text = String::new();
+        describe(&mut text, &report, &exits).unwrap();
+        assert!(text.contains(
+            "5 completed · 3 nonzero · 0 setup failures · 0 timeouts\n\
+             By exit code: 1-125 command result × 2 · 129-192 signal × 1\n\
+             Exit codes: 1 × 2 · 143 × 1\nCompute"
+        ));
     }
 }

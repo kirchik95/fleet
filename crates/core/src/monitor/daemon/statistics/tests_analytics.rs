@@ -448,3 +448,51 @@ fn phase_percentiles_include_zero_and_ignore_absent_observations() {
         (None, None, 0)
     );
 }
+
+#[test]
+fn host_choice_counts_accepted_launches_and_leaves_old_rows_unknown() {
+    let (_dir, ep, h) = fixture();
+    let other = HostConfig {
+        name: "two".into(),
+        ssh: "private@other".into(),
+        ..Default::default()
+    };
+    let launch = |choice| Launch {
+        choice,
+        ..Default::default()
+    };
+    let record = |host: &HostConfig, outcome, choice| {
+        ep.record_launch(Some(host), None, "codex", outcome, &launch(choice))
+            .unwrap();
+    };
+    record(&h, Outcome::Accepted, Some(Choice::Named));
+    record(&h, Outcome::Accepted, Some(Choice::Named));
+    record(&h, Outcome::Accepted, Some(Choice::Auto));
+    record(&h, Outcome::Rejected, Some(Choice::Named));
+    record(&h, Outcome::Accepted, None);
+    record(&other, Outcome::Accepted, Some(Choice::Auto));
+    let hosts = [h.clone(), other];
+    let a = ep.statistics(&hosts, 1).unwrap().analytics;
+    assert_eq!(a.accepted, 5);
+    assert_eq!(
+        a.host_choices,
+        [
+            HostChoice {
+                name: "one".into(),
+                auto: 1,
+                named: 2,
+            },
+            HostChoice {
+                name: "two".into(),
+                auto: 1,
+                named: 0,
+            },
+        ]
+    );
+    // A reader must accept a database that only an older client wrote.
+    let db = ep.stats_db(true).unwrap().unwrap();
+    db.execute_batch("DROP TABLE launch_choices").unwrap();
+    drop(db);
+    let old = ep.statistics(&hosts[..1], 1).unwrap().analytics;
+    assert_eq!((old.accepted, old.host_choices.len()), (4, 0));
+}

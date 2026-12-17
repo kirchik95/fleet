@@ -51,7 +51,7 @@ Stop after a preview-only request. For an authorized launch remove only `--dry-r
 
 ## Identify your work
 
-Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Only supply `--project` when you need to override detection. Never put prompts, secrets, or a full command in these labels.
+Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Fleet detects the project from the Git repository or from the `--sync` directory. Outside Git and without `--sync`, the project stays empty, so supply `--project`. Otherwise supply it only to override detection. Never put prompts, secrets, or a full command in these labels.
 
 Fleet 0.10.0 and later also accept `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
 
@@ -153,7 +153,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
 | `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. Fleet 0.13.0+ includes old Git base copies in the space estimate. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
-| `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. Missing samples and jobs are possible. Use fresh probes for scheduling. |
+| `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. After 0.13.0, `analytics.exit_codes` and `analytics.exit_groups` split nonzero exits into `command` (1–125), `not_runnable` (126–127), `signal` (129–192) and `other`. A code does not prove the cause. `analytics.host_choices` counts accepted launches per worker as `auto` or `named`. Older launches have no record. Missing samples and jobs are possible. Use fresh probes for scheduling. |
 | `fleet stats [HOST...] --days 7 --compare --json` | Fleet 0.12.0+. Compare `previous` and `current` over adjacent 1- or 7-day periods. Check sample counts. The last constraint receives the full wait for each launch attempt. |
 | `fleet stats --days 7 --compare --schedule --json` | Fleet 0.12.0+. When requested, have the running local monitor save one fleet-wide text report after 1 or 7 days. The response gives the due time, pending file and output path. |
 | `fleet stats HOST --job ID --days 1 --json` | Fleet 0.11.0+. Read recorded phases for an exact job. Setup is included in remote duration. Missing phases are unknown. Supply `--local-seconds N` only with a measured local runtime of equivalent work. Do not equate compute time with time saved. |
@@ -228,7 +228,7 @@ If a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutage
 
 ## 7. Hygiene & Diagnostics
 
-- Tag temporary Docker containers with `--label fleet.job=$FLEET_JOB_ID` so `fleet kill` removes them.
+- Tag temporary Docker containers with `--label fleet.job=$FLEET_JOB_ID` so `fleet kill` removes them. This Docker flag does not name the job. Name the job with `--label` or `--task` before `--`.
 - Never stop or remove the protected services that `fleet hosts` lists for a worker.
 - Report `fleet clean` and `fleet gc` findings to the user. Do not run `fleet gc --apply` or delete unknown containers and directories without confirmation.
 - Run `fleet doctor` when a build fails on a worker and passes locally: toolchain versions may differ. `fleet toolchain status` shows which workers differ from the pinned versions.

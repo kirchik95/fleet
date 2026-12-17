@@ -144,8 +144,21 @@ The app and CLI read local SQLite data without contacting workers. The daemon sa
 | CPU, RAM, disk | Mean utilization over available samples. An empty bar represents missing data. |
 | Idle | Share of samples without running or starting Fleet jobs. Other processes may still be busy. |
 | Daemon stream | Observed monitoring bytes in both directions. Excludes rsync project and artifact traffic. |
-| Failed | Completed jobs with nonzero exit codes. |
+| Failed | Completed jobs with nonzero exit codes. The CLI labels this column `NONZERO`. |
 | Average duration | Mean duration of observed completions, including failures. |
+
+The CLI report splits nonzero exits by code. `analytics.exit_codes` lists each code with its count. `analytics.exit_groups` sums them by shell convention.
+
+| Group | Codes | Usual meaning |
+| --- | --- | --- |
+| `command` | 1–125 | The command reported its own result, such as failed tests. |
+| `not_runnable` | 126–127 | The shell could not execute or find the command. |
+| `signal` | 129–192 | A signal stopped the command. For example, 143 is SIGTERM. |
+| `other` | all other nonzero codes | No convention applies. This group includes 128. |
+
+A code does not prove the cause, because a command can return any of these codes itself. The groups add up to `analytics.failed`. Setup failures and timeouts stay in their own counters.
+
+`analytics.host_choices` counts accepted launches per worker by who picked the worker. `auto` means Fleet picked it. `named` means the request named it with `--host`. Launches from older clients have no record, so compare the sum with `analytics.accepted`.
 
 The report includes only jobs this client observed. A reading includes up to 12 recent results. Longer gaps can leave jobs out. Fleet deduplicates results by worker, job ID and completion time.
 
