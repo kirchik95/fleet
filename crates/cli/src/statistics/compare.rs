@@ -77,6 +77,23 @@ pub(super) fn write_summary(out: Writer<'_>, previous: &Report, current: &Report
         a.completed.to_string(),
         b.completed.to_string(),
     )?;
+    let choice = |v: &Analytics, pick: fn((u64, u64)) -> u64| {
+        if v.host_choices.is_empty() {
+            "-".to_owned()
+        } else {
+            pick(choice_totals(v)).to_string()
+        }
+    };
+    row(
+        "Accepted · automatic choice",
+        choice(a, |t| t.0),
+        choice(b, |t| t.0),
+    )?;
+    row(
+        "Accepted · named worker",
+        choice(a, |t| t.1),
+        choice(b, |t| t.1),
+    )?;
     row("Nonzero exits", a.failed.to_string(), b.failed.to_string())?;
     let exits = [previous, current].map(|r| exits::Exits::from_workers(&r.workers));
     for ((name, before), (_, after)) in exits[0]

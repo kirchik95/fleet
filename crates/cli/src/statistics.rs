@@ -100,6 +100,12 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     Ok(0)
 }
 
+fn choice_totals(a: &Analytics) -> (u64, u64) {
+    a.host_choices
+        .iter()
+        .fold((0, 0), |(auto, named), h| (auto + h.auto, named + h.named))
+}
+
 fn pressure_label(reason: &str) -> &str {
     match reason {
         "slots" => "slots or reservation (legacy)",
@@ -150,6 +156,22 @@ fn describe(text: &mut String, a: &Analytics, exits: &exits::Exits) -> Result<()
     }
     for (name, n) in &a.outcomes {
         write!(text, "\n  {name} × {n}")?;
+    }
+    if !a.host_choices.is_empty() {
+        let (auto, named) = choice_totals(a);
+        write!(
+            text,
+            "\nWorker choice recorded for {} of {} accepted launches: {auto} automatic · {named} named",
+            auto + named,
+            a.accepted
+        )?;
+        for host in &a.host_choices {
+            write!(
+                text,
+                "\n  {}   automatic × {} · named × {}",
+                host.name, host.auto, host.named
+            )?;
+        }
     }
     if !a.pressures.is_empty() {
         text.push_str("\n\nLAST CONSTRAINT   ATTEMPTS   TOTAL WAIT (ms)");
@@ -286,7 +308,7 @@ pub(crate) fn observe_result(
 #[cfg(test)]
 mod tests {
     use super::{Analytics, describe, exits::Exits};
-    use fleet_core::monitor::daemon::statistics::{Reservation, Worker};
+    use fleet_core::monitor::daemon::statistics::{HostChoice, Reservation, Worker};
 
     #[test]
     fn text_report_distinguishes_legacy_constraints_and_missing_reservations() {
@@ -327,6 +349,35 @@ mod tests {
         assert!(text.contains("whole worker reservation   1   3000"));
         assert!(text.contains("Reservation data for 2 of 3 completed jobs"));
         assert!(text.contains("codex   named resources   1   1m 02s"));
+    }
+
+    #[test]
+    fn text_report_shows_who_picked_each_worker_only_when_recorded() {
+        let mut report = Analytics {
+            accepted: 9,
+            ..Default::default()
+        };
+        let mut text = String::new();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(!text.contains("Worker choice"));
+        report.host_choices = vec![
+            HostChoice {
+                name: "linux".into(),
+                auto: 2,
+                named: 4,
+            },
+            HostChoice {
+                name: "mac".into(),
+                auto: 1,
+                named: 0,
+            },
+        ];
+        text.clear();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(text.contains(
+            "Worker choice recorded for 7 of 9 accepted launches: 3 automatic · 4 named\n  \
+             linux   automatic × 2 · named × 4\n  mac   automatic × 1 · named × 0"
+        ));
     }
 
     #[test]

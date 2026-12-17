@@ -158,6 +158,8 @@ The CLI report splits nonzero exits by code. `analytics.exit_codes` lists each c
 
 A code does not prove the cause, because a command can return any of these codes itself. The groups add up to `analytics.failed`. Setup failures and timeouts stay in their own counters.
 
+`analytics.host_choices` counts accepted launches per worker by who picked the worker. `auto` means Fleet picked it. `named` means the request named it with `--host`. Launches from older clients have no record, so compare the sum with `analytics.accepted`.
+
 The report includes only jobs this client observed. A reading includes up to 12 recent results. Longer gaps can leave jobs out. Fleet deduplicates results by worker, job ID and completion time.
 
 The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.

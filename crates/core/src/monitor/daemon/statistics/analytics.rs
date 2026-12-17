@@ -55,6 +55,14 @@ impl Times {
     }
 }
 
+/// Accepted launches on one worker, split by who picked the worker.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HostChoice {
+    pub name: String,
+    pub auto: u64,
+    pub named: u64,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Analytics {
     pub agents: Vec<Agent>,
@@ -69,6 +77,8 @@ pub struct Analytics {
     pub accepted: u64,
     pub waited: u64,
     pub outcomes: BTreeMap<String, u64>,
+    /// Only launches from clients that record the choice. Compare with `accepted`.
+    pub host_choices: Vec<HostChoice>,
     pub pressures: BTreeMap<String, u64>,
     /// A launch can retry. Attribute its entire wait to its last recorded obstacle.
     pub pressure_wait_ms: BTreeMap<String, u64>,
@@ -90,6 +100,7 @@ pub struct Analytics {
 #[derive(Default)]
 pub(super) struct Accumulator {
     schema: Schema,
+    choices: bool,
     report: Analytics,
     agents: BTreeMap<String, Agent>,
     reservations: BTreeMap<(String, String), Reservation>,
@@ -155,6 +166,13 @@ impl Accumulator {
     pub(super) fn new(db: &Connection) -> Result<Self> {
         Ok(Self {
             schema: Schema::read(db)?,
+            // A database written only by older clients has no such table.
+            choices: db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                 WHERE type='table' AND name='launch_choices')",
+                [],
+                |r| r.get(0),
+            )?,
             ..Self::default()
         })
     }
@@ -164,6 +182,34 @@ impl Accumulator {
             name,
             ..Default::default()
         })
+    }
+
+    fn host_choice(
+        &mut self,
+        db: &Connection,
+        hash: &[u8],
+        from: i64,
+        now: i64,
+        name: &str,
+    ) -> Result<()> {
+        if !self.choices {
+            return Ok(());
+        }
+        let (auto, named): (u64, u64) = db
+            .prepare_cached(
+                "SELECT count(*) FILTER (WHERE choice='auto'),
+                        count(*) FILTER (WHERE choice='named')
+                 FROM launch_choices WHERE worker=? AND at>? AND at<=? AND accepted",
+            )?
+            .query_row(params![hash, from, now], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        if auto + named > 0 {
+            self.report.host_choices.push(HostChoice {
+                name: name.into(),
+                auto,
+                named,
+            });
+        }
+        Ok(())
     }
 
     fn launches(&mut self, db: &Connection, hash: &[u8], from: i64, now: i64) -> Result<()> {
@@ -287,6 +333,7 @@ impl Accumulator {
             return Ok(());
         }
         self.launches(db, hash, from, now)?;
+        self.host_choice(db, hash, from, now, &w.name)?;
         let mut stmt = db.prepare_cached(
             "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND at>? AND at<=?",
         )?;

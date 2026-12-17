@@ -26,6 +26,15 @@ CREATE TABLE IF NOT EXISTS launches (
 CREATE INDEX IF NOT EXISTS launch_time ON launches(at);
 CREATE INDEX IF NOT EXISTS launch_worker ON launches(worker,at);
 
+-- How the client chose the worker for a launch. A side table keeps the positional
+-- INSERT of older writers into launches valid. A launch without a row is unknown.
+CREATE TABLE IF NOT EXISTS launch_choices (
+    worker BLOB NOT NULL, at INTEGER NOT NULL,
+    choice TEXT NOT NULL CHECK (choice IN ('auto','named')),
+    accepted INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS choice_worker ON launch_choices(worker,at);
+
 CREATE TABLE IF NOT EXISTS downloads (
     worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
     elapsed_ms INTEGER NOT NULL, bytes INTEGER NOT NULL,

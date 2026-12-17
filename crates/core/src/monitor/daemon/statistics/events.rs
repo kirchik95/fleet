@@ -145,6 +145,22 @@ impl Pressure {
     }
 }
 
+/// Whether Fleet or the caller picked the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Auto,
+    Named,
+}
+
+impl Choice {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Named => "named",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Launch {
     pub select: Duration,
@@ -152,6 +168,8 @@ pub struct Launch {
     pub sync: Option<Duration>,
     pub submit: Option<Duration>,
     pub pressure: Option<Pressure>,
+    /// Unknown until the request names a worker or asks for automatic selection.
+    pub choice: Option<Choice>,
 }
 
 fn ms(elapsed: Duration) -> i64 {
@@ -185,6 +203,17 @@ impl Endpoint {
                     event.submit.map(ms)
                 ],
             )?;
+            if let Some(choice) = event.choice {
+                db.execute(
+                    "INSERT INTO launch_choices VALUES(?,?,?,?)",
+                    params![
+                        worker,
+                        now,
+                        choice.key(),
+                        matches!(outcome, Outcome::Accepted)
+                    ],
+                )?;
+            }
             Ok(())
         })
     }

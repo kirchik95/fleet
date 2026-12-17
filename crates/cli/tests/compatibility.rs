@@ -2362,6 +2362,10 @@ fn stats_distinguish_availability_from_command_failure() {
     assert_eq!(a["pressures"]["capability"], 1);
     assert_eq!(a["accepted"], 1);
     assert_eq!(a["failed"], 1);
+    assert_eq!(
+        a["host_choices"],
+        json!([{"name": "w1", "auto": 0, "named": 1}])
+    );
     assert_eq!(a["exit_codes"], json!([[5, 1]]));
     assert_eq!(
         a["exit_groups"],
@@ -2380,6 +2384,10 @@ fn stats_distinguish_availability_from_command_failure() {
     let text = p.raw(&["stats"], 0);
     let text = String::from_utf8_lossy(&text.stdout);
     assert!(text.contains("WORKER   JOBS   NONZERO   AVG"), "{text}");
+    assert!(
+        text.contains("Worker choice recorded for 1 of 1 accepted launches: 0 automatic · 1 named\n  w1   automatic × 0 · named × 1"),
+        "{text}"
+    );
     assert!(
         text.contains("1 nonzero · 0 setup failures · 0 timeouts\nBy exit code: 1-125 command result × 1\nExit codes: 5 × 1\nCompute"),
         "{text}"

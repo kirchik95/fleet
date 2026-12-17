@@ -424,6 +424,8 @@ async fn run_tracked(
     let a = c.a;
     let plan = Plan::new(c).await?;
     let auto = value(a, "host") == "auto";
+    use fleet_core::monitor::daemon::statistics::Choice;
+    obs.timing.choice = Some(if auto { Choice::Auto } else { Choice::Named });
     let warm = plan
         .copy
         .as_ref()
