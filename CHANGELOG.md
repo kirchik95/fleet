@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.15.0](https://github.com/kirchik95/fleet/releases/tag/v0.15.0) · 2026-12-17
+
+### Project Docker images built on the worker
+
+- A profile can list Docker images in `images`. The worker builds a missing image from the synced copy before setup and the command.
+- Fleet tags an image by a hash of the CPU architecture, the Dockerfile and the listed inputs. A changed input gives one new build on each worker.
+- The command reads the tag from `FLEET_IMAGE_<NAME>`. A profile with images adds the `docker` requirement, so a project capability is not needed.
+- Two jobs on one worker do not build the same image twice. Build time counts as setup in `fleet stats`.
+- `fleet gc` reports unused project images as `images` and removes them with `--apply` when no job runs on the worker.
+
+[Compare with v0.14.0](https://github.com/kirchik95/fleet/compare/v0.14.0...v0.15.0) · [#8](https://github.com/kirchik95/fleet/pull/8)
+
 ## [v0.14.0](https://github.com/kirchik95/fleet/releases/tag/v0.14.0) · 2026-12-17
 
 ### Exit code groups and worker choice in statistics
