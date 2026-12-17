@@ -1,6 +1,6 @@
 STATE="$HOME/.local/state/fleet"
 WORK="$HOME/fleet-work"
-for path in "$STATE" "$WORK" "$STATE/jobs" "$STATE/logs" "$STATE/out" "$STATE/results" "$STATE/history.jsonl" "$STATE/sync" "$STATE/sync/bases"; do
+for path in "$STATE" "$WORK" "$STATE/jobs" "$STATE/logs" "$STATE/out" "$STATE/results" "$STATE/history.jsonl" "$STATE/sync" "$STATE/sync/bases" "$STATE/images"; do
   [ ! -L "$path" ] || { echo "Refusing a linked directory or history" >&2; exit 2; }
 done
 AGE=""
@@ -111,6 +111,34 @@ if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
         rm -rf -- "$old" 2>/dev/null || true
       done
     fi
+  done
+fi
+# Profile images. The stamp's age is the last use. Keep them while any job runs or starts here,
+# because a job may be between its image check and `docker run`.
+IMAGES="$STATE/images"
+# The same search order as the job runner, so cleanup sees the Docker that jobs used.
+PATH="$HOME/.local/share/mise/shims:/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+if [ -d "$IMAGES" ] && [ "$STARTING" = 0 ] && [ "$ACTIVE_IDS" = " " ] && command -v docker >/dev/null 2>&1; then
+  if [ "$GC_APPLY" = "1" ]; then
+    find "$IMAGES" -mindepth 1 -maxdepth 1 -type d -name 'context.*' -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true
+  fi
+  find "$IMAGES" -mindepth 1 -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
+    [ ! -L "$p" ] || continue
+    tag="$(head -n 1 "$p" 2>/dev/null)"
+    case "$tag" in ""|*[!a-z0-9._:-]*|*:*:*) continue ;; ?*:fleet-?*) ;; *) continue ;; esac
+    BYTES="$(docker image inspect --format '{{.Size}}' "$tag" 2>/dev/null)"
+    case "$BYTES" in
+      ""|*[!0-9]*)
+        # The image is already gone. Drop its stamp.
+        [ "$GC_APPLY" != "1" ] || rm -f -- "$p"
+        continue ;;
+    esac
+    if [ "$GC_APPLY" = "1" ]; then
+      # Docker refuses while a container uses the image. Keep the stamp for the next run.
+      docker image rm "$tag" >/dev/null 2>&1 || continue
+      rm -f -- "$p"
+    fi
+    printf 'IMAGE\t%s\t%s\n' "$((BYTES / 1024))" "$tag"
   done
 fi
 if [ -f "$STATE/history.jsonl" ]; then

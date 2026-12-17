@@ -131,6 +131,10 @@ impl Plan {
         if !sync || a.get_flag("no-setup") {
             profile.setup.clear();
         }
+        // The worker builds an image from the synced copy. Without a copy there are no inputs.
+        if !sync {
+            profile.images.clear();
+        }
         profile.cache |= a.get_flag("cache");
         profile.timeout = number(a, "timeout", profile.timeout);
         let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
@@ -143,6 +147,9 @@ impl Plan {
         req.min_ram_gb = req.min_ram_gb.max(profile.min_ram_gb);
         req.fast_single |= profile.fast_single;
         req.needs.append(&mut profile.need);
+        if !profile.images.is_empty() {
+            req.needs.push("docker".into());
+        }
         let copy = if sync {
             let reference = value(a, "ref").to_owned();
             Some(CopyPlan {
@@ -185,6 +192,10 @@ impl Plan {
             command,
         })
     }
+    /// Setup and image builds run before the command and count as the setup stage.
+    fn prepares(&self) -> bool {
+        !self.profile.setup.is_empty() || !self.profile.images.is_empty()
+    }
     fn resolve(&self, copy: &Value) -> Value {
         let mut meta = self.meta.clone();
         let base = copy["remote"].as_str().unwrap_or("");
@@ -218,8 +229,14 @@ impl Plan {
             .chain(&self.profile.resource_env)
             .map(String::as_str)
             .collect::<Vec<_>>();
+        let images = self
+            .profile
+            .images
+            .iter()
+            .map(|i| json!({"name":i.name,"env":i.env(),"dockerfile":i.dockerfile,"inputs":i.inputs}))
+            .collect::<Vec<_>>();
         let extra = json!({"ok":true,"dry_run":true,"host":h.name,"pick_reason":reason,
-            "cmd":self.command,"setup":self.profile.setup,"env":env,"cache":self.profile.cache,"timeout_s":self.profile.timeout,"sync":copy});
+            "cmd":self.command,"setup":self.profile.setup,"images":images,"env":env,"cache":self.profile.cache,"timeout_s":self.profile.timeout,"sync":copy});
         data.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
@@ -232,6 +249,9 @@ impl Plan {
             }
             if self.copy.is_some() {
                 transfer::show(out, copy)?;
+            }
+            for image in &self.profile.images {
+                writeln!(out, "  image: {} -> ${}", image.name, image.env())?;
             }
             writeln!(
                 out,
@@ -246,14 +266,31 @@ impl Plan {
     }
     fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Result<Stage> {
         let a = c.a;
-        let cmd = if self.profile.setup.is_empty() {
-            self.command.clone()
-        } else {
-            format!(
-                "( {}\n) || {{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }}\n(date +%s > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupdone\") 2>/dev/null || :\n{}",
-                self.profile.setup, self.command
-            )
-        };
+        const FAILED: &str = "{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }";
+        let mut cmd = String::new();
+        if !self.profile.images.is_empty() {
+            cmd.push_str(include_str!("worker/image.sh"));
+            for image in &self.profile.images {
+                let words = [&image.name, &image.dockerfile]
+                    .into_iter()
+                    .chain(&image.inputs)
+                    .map(|w| stage::quote(w))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let env = image.env();
+                // Assign outside a subshell so that setup and the command both see the tag.
+                cmd.push_str(&format!(
+                    "{env}=$(__fleet_image {words}) || {FAILED}\nexport {env}\n"
+                ));
+            }
+        }
+        if !self.profile.setup.is_empty() {
+            cmd.push_str(&format!("( {}\n) || {FAILED}\n", self.profile.setup));
+        }
+        if self.prepares() {
+            cmd.push_str("(date +%s > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupdone\") 2>/dev/null || :\n");
+        }
+        cmd.push_str(&self.command);
         let mut env = self.profile.env.clone();
         if !self.profile.resource_env.is_empty() {
             // Generate once per submission. Both setup and the command inherit the same ID.
@@ -523,13 +560,7 @@ async fn run_tracked(
         meta["id"] = json!(id);
         // The script may include profile values. Never expose them in local process arguments.
         let started = Instant::now();
-        let submission = submit(
-            c,
-            &h,
-            plan.stage(&meta, &h, copy, c)?,
-            !plan.profile.setup.is_empty(),
-        )
-        .await;
+        let submission = submit(c, &h, plan.stage(&meta, &h, copy, c)?, plan.prepares()).await;
         *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
         let result = submission.with_context(|| {
             format!("Uncertain launch on {}. Check {id} before retrying", h.name)

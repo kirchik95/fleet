@@ -56,7 +56,7 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 
 ## Project defaults
 
-`fleet run` looks for `.fleet.json` in the sync directory or current directory, then at the repository root. Read the file before running a project for the first time. It can execute a setup command on the worker. Use `--no-profile` to ignore the whole file, including for a run with `--ref`.
+`fleet run` looks for `.fleet.json` in the sync directory or current directory, then at the repository root. Read the file before running a project for the first time. It can execute a setup command and build Docker images on the worker. Use `--no-profile` to ignore the whole file, including for a run with `--ref`.
 
 ```json
 {
@@ -78,6 +78,29 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 - `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
 - `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
+
+## Project images
+
+From Fleet 0.15.0, a profile can list Docker images that the project needs. The worker builds a missing image from the synced copy before setup and the command. You do not copy images between workers or add a capability for the project.
+
+```json
+{
+  "images": [
+    {"name": "backend", "dockerfile": "Dockerfile.dev", "inputs": ["Gemfile", "Gemfile.lock", "lib/scorm"]}
+  ]
+}
+```
+
+- `name` uses lowercase letters, digits, `.`, `_` and `-`. `dockerfile` defaults to `Dockerfile`. `inputs` lists the files and directories that the Dockerfile copies.
+- The build context contains only the Dockerfile and the inputs. A `COPY` of any other path fails, so list every path that the Dockerfile reads.
+- Fleet tags the image `NAME:fleet-HASH`. The hash covers the worker's CPU architecture, the Dockerfile and the inputs. A changed input gives a new tag and one new build on each worker.
+- Read the tag from `FLEET_IMAGE_<NAME>`, with the name in upper case and other characters replaced by `_`. For `backend`, run `docker run --rm "$FLEET_IMAGE_BACKEND" ...`.
+- A profile with images adds the `docker` requirement. The images apply to `--sync` runs only. `--no-setup` does not skip them. Use `--no-profile` to skip them.
+- Two jobs on one worker do not build the same tag twice. The second job waits for the first.
+- Build time counts as setup. A failed build reports `stage: "setup"`. The job `timeout` also covers the build, so allow for the first run on a new worker.
+- `fleet gc` lists images that no job has requested for `--older-than` days. It removes them with `--apply` when no job runs on the worker.
+
+Check the plan with `--dry-run --json`. The `images` field lists each image and its variable.
 
 ## Per-job resource names
 
@@ -163,6 +186,6 @@ A shared `FLEET_SESSION` lets related calls use `--last`. Another launch in that
 ## Maintain workers
 
 - `fleet clean` audits old containers, Mutagen conflicts and disk usage. Review `protected_containers` with `fleet hosts` before taking action. Age alone does not establish that a service is unused.
-- `fleet gc HOST --older-than 7 --json` previews eligible data. Retrieve any needed files first. Only append `--apply` after reviewing the targets. Check the per-worker `error` and `failed` fields afterwards.
+- `fleet gc HOST --older-than 7 --json` previews eligible data, including unused [project images](#project-images). Retrieve any needed files first. Only append `--apply` after reviewing the targets. Check the per-worker `error` and `failed` fields afterwards.
 - `fleet doctor` compares installed tools and checks local rsync support. `fleet toolchain status` compares workers with `~/.config/fleet/mise.toml` or `$FLEET_TOOLCHAIN`. A difference returns exit code `1`. See the [example pins](../toolchain/mise.toml).
 - `fleet toolchain apply HOST` requires mise on that worker. It writes `~/.config/mise/config.toml` and runs `mise install` as a job. An existing unmanaged config is preserved unless you use `--force`. Review it first. Changes affect other jobs through the worker's mise shims.
