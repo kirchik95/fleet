@@ -1673,8 +1673,21 @@ fn stats_compare_wait_reasons_and_count_a_retried_launch_once() {
     assert_eq!(current["pressures"]["slots_full"], 1);
     assert_eq!(current["pressure_wait_ms"]["resource"], job["wait_ms"]);
     assert_eq!(current["reservations"][0]["jobs"], 2);
+    for period in ["previous", "current"] {
+        let a = &stats[period]["analytics"];
+        let grouped: u64 = a["exit_groups"]
+            .as_object()
+            .unwrap()
+            .values()
+            .map(|n| n.as_u64().unwrap())
+            .sum();
+        assert_eq!(grouped, a["failed"].as_u64().unwrap(), "{period}");
+        assert!(a["exit_codes"].is_array(), "{period}");
+    }
     let report = p.raw(&["stats", "--days", "1", "--compare"], 0);
-    assert!(String::from_utf8_lossy(&report.stdout).contains("PREVIOUS"));
+    let report = String::from_utf8_lossy(&report.stdout);
+    assert!(report.contains("PREVIOUS"));
+    assert!(report.contains("Nonzero exits"), "{report}");
     p.get(&["stats", "--days", "30", "--compare"], 1);
 }
 
@@ -2349,6 +2362,28 @@ fn stats_distinguish_availability_from_command_failure() {
     assert_eq!(a["pressures"]["capability"], 1);
     assert_eq!(a["accepted"], 1);
     assert_eq!(a["failed"], 1);
+    assert_eq!(a["exit_codes"], json!([[5, 1]]));
+    assert_eq!(
+        a["exit_groups"],
+        json!({"command": 1, "not_runnable": 0, "signal": 0, "other": 0})
+    );
+    let w1 = report["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["name"] == "w1")
+        .unwrap();
+    assert_eq!(
+        (&w1["failed"], &w1["failures"]),
+        (&json!(1), &json!([[5, 1]]))
+    );
+    let text = p.raw(&["stats"], 0);
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("WORKER   JOBS   NONZERO   AVG"), "{text}");
+    assert!(
+        text.contains("1 nonzero · 0 setup failures · 0 timeouts\nBy exit code: 1-125 command result × 1\nExit codes: 5 × 1\nCompute"),
+        "{text}"
+    );
     assert_eq!(p.ok(&["stats", "w1"])["analytics"]["attempts"], 1);
 }
 

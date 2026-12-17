@@ -10,7 +10,11 @@ pub(super) fn show(
     current: Report,
 ) -> Result<u8> {
     if c.json {
-        let data = serde_json::json!({"ok":true, "previous":previous, "current":current});
+        let exits = [&previous, &current].map(|r| exits::Exits::from_workers(&r.workers));
+        let mut data = serde_json::json!({"ok":true, "previous":previous, "current":current});
+        for (period, exits) in ["previous", "current"].into_iter().zip(&exits) {
+            exits.attach(&mut data[period]["analytics"])?;
+        }
         writeln!(out, "{data}")?;
         return Ok(0);
     }
@@ -73,6 +77,22 @@ pub(super) fn write_summary(out: Writer<'_>, previous: &Report, current: &Report
         a.completed.to_string(),
         b.completed.to_string(),
     )?;
+    row("Nonzero exits", a.failed.to_string(), b.failed.to_string())?;
+    let exits = [previous, current].map(|r| exits::Exits::from_workers(&r.workers));
+    for ((name, before), (_, after)) in exits[0]
+        .groups
+        .rows()
+        .into_iter()
+        .zip(exits[1].groups.rows())
+    {
+        if before + after > 0 {
+            row(
+                &format!("Nonzero · {name}"),
+                before.to_string(),
+                after.to_string(),
+            )?;
+        }
+    }
     row(
         "Observed minutes",
         a.capacity_minutes.to_string(),
