@@ -2,6 +2,18 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.14.0](https://github.com/kirchik95/fleet/releases/tag/v0.14.0) · 2026-12-17
+
+### Группы кодов выхода и выбор машины в статистике
+
+- Команда `fleet stats` показывает ненулевые завершения по диапазонам кодов под итоговой строкой. Диапазон `1-125` означает результат команды, `126-127` — команду, которую не удалось запустить, `129-192` — сигнал.
+- В текстовом отчёте столбец ненулевых завершений называется `NONZERO`. Отчёт JSON сохраняет поле `failed` и получает поля `analytics.exit_codes` и `analytics.exit_groups`.
+- При каждом `fleet run` Fleet записывает, кто выбрал машину: Fleet или запрос. Команда `fleet stats` показывает принятые запуски по машинам и добавляет поле `analytics.host_choices`.
+- Команда `fleet stats --compare` показывает группы кодов выхода и выбор машины за оба периода.
+- Инструкция для ИИ-агентов объясняет, когда `fleet run` требует `--project`. Флаг Docker `--label fleet.job=...` не называет задачу.
+
+[Сравнить с v0.13.0](https://github.com/kirchik95/fleet/compare/v0.13.0...v0.14.0) · [#7](https://github.com/kirchik95/fleet/pull/7)
+
 ## [v0.13.0](https://github.com/kirchik95/fleet/releases/tag/v0.13.0) · 2026-12-16
 
 ### Меньше передач файлов и фоновых запросов

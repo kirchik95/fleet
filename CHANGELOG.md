@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.14.0](https://github.com/kirchik95/fleet/releases/tag/v0.14.0) · 2026-12-17
+
+### Exit code groups and worker choice in statistics
+
+- `fleet stats` lists nonzero exits by code range below the totals. The ranges are `1-125` for a command result, `126-127` for a command that could not run and `129-192` for a signal.
+- The text report names the column of nonzero exits `NONZERO`. The JSON report keeps `failed` and adds `analytics.exit_codes` and `analytics.exit_groups`.
+- Each `fleet run` records whether Fleet picked the worker or the request named it. `fleet stats` shows accepted launches per worker as automatic or named and adds `analytics.host_choices`.
+- `fleet stats --compare` shows exit code groups and worker choice for both periods.
+- The agent guide says when `fleet run` needs `--project` and that a Docker `--label fleet.job=...` does not name a job.
+
+[Compare with v0.13.0](https://github.com/kirchik95/fleet/compare/v0.13.0...v0.14.0) · [#7](https://github.com/kirchik95/fleet/pull/7)
+
 ## [v0.13.0](https://github.com/kirchik95/fleet/releases/tag/v0.13.0) · 2026-12-16
 
 ### Faster repeat runs and fewer background requests
