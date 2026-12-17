@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.14.0">
-  <link rel="stylesheet" href="changelog.css?v=0.14.0">
-  <script defer src="changelog.js?v=0.14.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.15.0">
+  <link rel="stylesheet" href="changelog.css?v=0.15.0">
+  <script defer src="changelog.js?v=0.15.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.14.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.15.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.14.0">v0.14.0</option>
 <option value="v0.13.0">v0.13.0</option>
 <option value="v0.12.0">v0.12.0</option>
 <option value="v0.11.0">v0.11.0</option>
@@ -81,10 +82,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.14.0">
+    <div id="entries" data-latest="0.15.0">
+<article id="v0.15.0" class="release" aria-labelledby="title-v0.15.0">
+<div class="stamp"><a href="#v0.15.0">v0.15.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-17">2026-12-17</time></div>
+<div class="notes"><h2 id="title-v0.15.0"><span lang="ru">Образы Docker проекта на любой машине</span><span lang="en">Project Docker images built on the worker</span></h2><ul>
+<li><span lang="ru">В профиле можно перечислить образы Docker в поле <code>images</code>. Машина собирает образ из копии проекта перед подготовкой и командой, если его на ней нет.</span><span lang="en">A profile can list Docker images in <code>images</code>. The worker builds a missing image from the synced copy before setup and the command.</span></li>
+<li><span lang="ru">Fleet помечает образ хешем архитектуры процессора, Dockerfile и перечисленных входных файлов. После изменения входного файла каждая машина собирает образ один раз.</span><span lang="en">Fleet tags an image by a hash of the CPU architecture, the Dockerfile and the listed inputs. A changed input gives one new build on each worker.</span></li>
+<li><span lang="ru">Команда читает тег из переменной <code>FLEET_IMAGE_&lt;NAME&gt;</code>. Профиль с образами добавляет требование <code>docker</code>, поэтому метка проекта в каталоге не нужна.</span><span lang="en">The command reads the tag from <code>FLEET_IMAGE_&lt;NAME&gt;</code>. A profile with images adds the <code>docker</code> requirement, so a project capability is not needed.</span></li>
+<li><span lang="ru">Две задачи на одной машине не собирают один образ дважды. Время сборки входит в подготовку в отчёте <code>fleet stats</code>.</span><span lang="en">Two jobs on one worker do not build the same image twice. Build time counts as setup in <code>fleet stats</code>.</span></li>
+<li><span lang="ru">Команда <code>fleet gc</code> показывает неиспользуемые образы проектов в поле <code>images</code>. С <code>--apply</code> она удаляет их, если на машине нет задач.</span><span lang="en"><code>fleet gc</code> reports unused project images as <code>images</code> and removes them with <code>--apply</code> when no job runs on the worker.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.15.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.14.0...v0.15.0"><span lang="ru">Сравнить с v0.14.0</span><span lang="en">Compare with v0.14.0</span></a>
+</div></div>
+</article>
 <article id="v0.14.0" class="release" aria-labelledby="title-v0.14.0">
 <div class="stamp"><a href="#v0.14.0">v0.14.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-17">2026-12-17</time></div>
 <div class="notes"><h2 id="title-v0.14.0"><span lang="ru">Группы кодов выхода и выбор машины в статистике</span><span lang="en">Exit code groups and worker choice in statistics</span></h2><ul>
 <li><span lang="ru">Команда <code>fleet stats</code> показывает ненулевые завершения по диапазонам кодов под итоговой строкой. Диапазон <code>1-125</code> означает результат команды, <code>126-127</code> — команду, которую не удалось запустить, <code>129-192</code> — сигнал.</span><span lang="en"><code>fleet stats</code> lists nonzero exits by code range below the totals. The ranges are <code>1-125</code> for a command result, <code>126-127</code> for a command that could not run and <code>129-192</code> for a signal.</span></li>
@@ -167,7 +181,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.14.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.15.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
