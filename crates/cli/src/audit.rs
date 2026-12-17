@@ -115,7 +115,7 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut rows = vec![];
     for (host, r) in batch(c, &names, &script, 120).await? {
         let mut row = json!({"host":host,"reachable":r.is_ok(),"error":null,"logs":0,"results":0,
-            "out_dirs":0,"work_dirs":[],"history_lines":0,"freed_mb":0.0,"failed":[]});
+            "out_dirs":0,"work_dirs":[],"images":0,"history_lines":0,"freed_mb":0.0,"failed":[]});
         let mut total = 0u64;
         match r {
             Err(e) => row["error"] = e.to_string().into(),
@@ -142,6 +142,7 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                         "RESULT" => "results",
                         "OUT" => "out_dirs",
                         "WORK" => "work_dirs",
+                        "IMAGE" => "images",
                         "BASE" => {
                             total = total.saturating_add(n);
                             continue;
@@ -167,13 +168,14 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             } else {
                 writeln!(
                     out,
-                    "{host} {} {} MB, {} logs, {} results, {} output directories, {} work directories",
+                    "{host} {} {} MB, {} logs, {} results, {} output directories, {} work directories, {} images",
                     if apply { "removed" } else { "would remove" },
                     row["freed_mb"],
                     row["logs"],
                     row["results"],
                     row["out_dirs"],
-                    row["work_dirs"].as_array().unwrap().len()
+                    row["work_dirs"].as_array().unwrap().len(),
+                    row["images"]
                 )?;
             }
         }

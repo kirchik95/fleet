@@ -68,7 +68,7 @@ On Fleet 0.8.0 through 0.13.0, open **Settings → Updates**. For 0.7.0 or earli
 
 ## Parallel jobs
 
-Use `fleet run --sync --isolated -- cargo test` for independent tests. Each run has its own working copy. A project can set `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]` in `.fleet.json` to [name resources per job](docs/operations.md#per-job-resource-names). The project manages those resources.
+Use `fleet run --sync --isolated -- cargo test` for independent tests. Each run has its own working copy. A project can set `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]` in `.fleet.json` to [name resources per job](docs/operations.md#per-job-resource-names). The project manages those resources. List a project's Docker images under [`images`](docs/operations.md#project-images), and each worker builds a missing image from the synced copy.
 
 When jobs share a database on a worker, pass `--lock test-db` to every job using it. In **New task**, separate resource names with commas. [Named locks](docs/operations.md#reserve-resources-on-one-worker) coordinate jobs on one worker that request the same name. Other jobs can use the remaining slots.
 

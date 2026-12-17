@@ -966,6 +966,175 @@ fn demo_does_not_execute_commands_or_create_a_worker() {
 }
 
 #[test]
+fn profile_images_build_once_per_input_set_and_gc_removes_them() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","max_jobs":2,"capabilities":["linux"]},
+        {"name":"w2","ssh":"w2","max_jobs":2,"capabilities":["linux","docker"]}
+    ]));
+    // Stands in for Docker on both workers. A file per tag is the image store.
+    // The runner searches this directory first, ahead of a real Docker on the test machine.
+    for worker in ["w1", "w2"] {
+        let bin = p
+            .root()
+            .join("workers")
+            .join(worker)
+            .join(".local/share/mise/shims");
+        fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("docker"),
+            r#"#!/bin/sh
+store="$HOME/docker-images"
+mkdir -p "$store"
+case "$1 $2" in
+  "image inspect")
+    for last; do :; done
+    test -f "$store/$last" || exit 1
+    case "$*" in *Size*) echo 2048000 ;; esac ;;
+  "image rm") rm "$store/$3" ;;
+  "build -f")
+    test -f "$3" || exit 9
+    for last; do :; done
+    test -f "$last/Gemfile" && test -f "$last/lib/a.rb" && test ! -e "$last/secret" || exit 8
+    echo build >> "$HOME/builds"
+    : > "$store/$5" ;;
+  *) exit 7 ;;
+esac
+"#,
+        );
+    }
+    let dir = p.root().join("project");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    for (file, text) in [
+        ("Dockerfile.dev", "FROM scratch"),
+        ("Gemfile", "one"),
+        ("lib/a.rb", "a"),
+        ("secret", "no"),
+    ] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    let profile = dir.join(".fleet.json");
+    let image = |extra: &str| {
+        format!(
+            r#"{{"images":[{{"name":"app.dev","dockerfile":"Dockerfile.dev","inputs":["Gemfile","lib"]{extra}}}]}}"#
+        )
+    };
+    let run = |host: &'static str, command: &'static str| {
+        vec![
+            "run",
+            "--host",
+            host,
+            "--sync",
+            dir.to_str().unwrap(),
+            "--isolated",
+            "--",
+            command,
+        ]
+    };
+    let show = "echo \"tag=$FLEET_IMAGE_APP_DEV\"";
+    for bad in [
+        r#"{"images":[{"name":"App"}]}"#,
+        r#"{"images":[{"name":"app","dockerfile":"../Dockerfile"}]}"#,
+        r#"{"images":[{"name":"app","inputs":["a b"]}]}"#,
+        r#"{"images":[{"name":"app","context":"."}]}"#,
+        r#"{"images":[{"name":"a-b"},{"name":"a.b"}]}"#,
+        r#"{"images":[{"name":"app"}],"env":{"FLEET_IMAGE_APP":"x"}}"#,
+    ] {
+        fs::write(&profile, bad).unwrap();
+        assert_eq!(p.get(&run("w1", show), 1)["stage"], "validate", "{bad}");
+    }
+    fs::write(&profile, image("")).unwrap();
+
+    // An image needs Docker, so automatic choice skips the worker without it.
+    let plan = p.ok(&[
+        "run",
+        "--host",
+        "auto",
+        "--sync",
+        dir.to_str().unwrap(),
+        "--dry-run",
+        "--",
+        show,
+    ]);
+    assert_eq!(plan["host"], "w2");
+    assert_eq!(
+        plan["images"],
+        json!([{"name":"app.dev","env":"FLEET_IMAGE_APP_DEV","dockerfile":"Dockerfile.dev","inputs":["Gemfile","lib"]}])
+    );
+    // A run without a synced copy has no inputs, so it ignores the images.
+    let plain = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--",
+        "echo \"plain=${FLEET_IMAGE_APP_DEV:-none}\"",
+    ]);
+    assert!(plain["tail"].as_str().unwrap().contains("plain=none"));
+
+    let tag = |j: &Value| {
+        let tail = j["tail"].as_str().unwrap();
+        let tag = tail.lines().find_map(|l| l.strip_prefix("tag=")).unwrap();
+        assert!(
+            tag.starts_with("app.dev:fleet-") && tag.len() == 30,
+            "{tail}"
+        );
+        tag.to_owned()
+    };
+    let builds = || fs::read_to_string(p.worker().join("builds")).map_or(0, |s| s.lines().count());
+    let first = p.ok(&run("w1", show));
+    assert!(
+        first["tail"]
+            .as_str()
+            .unwrap()
+            .contains("fleet: building image app.dev:fleet-")
+    );
+    let again = p.ok(&run("w1", show));
+    assert_eq!(tag(&first), tag(&again));
+    assert_eq!(builds(), 1);
+    assert_eq!(p.ok(&["stats", "w1"])["analytics"]["setup"]["count"], 2);
+
+    // A file outside the inputs keeps the tag. A changed input gives a new image.
+    fs::write(dir.join("secret"), "changed").unwrap();
+    assert_eq!(tag(&p.ok(&run("w1", show))), tag(&first));
+    fs::write(dir.join("lib/a.rb"), "b").unwrap();
+    let changed = p.ok(&run("w1", show));
+    assert_ne!(tag(&changed), tag(&first));
+    assert_eq!(builds(), 2);
+
+    // Setup runs after the images and reads the same variable.
+    fs::write(
+        &profile,
+        image("").replacen('{', r#"{"setup":"echo \"setup=$FLEET_IMAGE_APP_DEV\"","#, 1),
+    )
+    .unwrap();
+    let both = p.ok(&run("w1", show));
+    assert!(
+        both["tail"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("setup={0}\ntag={0}", tag(&changed)))
+    );
+
+    fs::write(&profile, image("").replace("\"lib\"", "\"missing\"")).unwrap();
+    let failed = p.get(&run("w1", "touch \"$HOME/must-not-run\""), 2);
+    assert_eq!(failed["stage"], "setup");
+    assert!(!p.worker().join("must-not-run").exists());
+    assert_eq!(builds(), 2);
+
+    let store = p.worker().join("docker-images");
+    let preview = p.ok(&["gc", "w1", "--older-than", "0"]);
+    assert_eq!(preview["hosts"][0]["images"], 2, "{preview}");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 2);
+    let applied = p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert_eq!(applied["hosts"][0]["images"], 2, "{applied}");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+    assert_eq!(
+        p.ok(&["gc", "w1", "--older-than", "0"])["hosts"][0]["images"],
+        0
+    );
+}
+
+#[test]
 fn profile_validation_setup_and_isolation() {
     let p = Pool::new();
     let dir = p.root().join("project");

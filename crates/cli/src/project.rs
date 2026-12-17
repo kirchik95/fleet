@@ -13,6 +13,30 @@ pub struct SyncProfile {
     pub isolated: bool,
     pub include_env: bool,
 }
+/// A Docker image that the worker builds from the synced project before the command.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    pub name: String,
+    #[serde(default = "default_dockerfile")]
+    pub dockerfile: String,
+    #[serde(default)]
+    pub inputs: Vec<String>,
+}
+fn default_dockerfile() -> String {
+    "Dockerfile".into()
+}
+impl Image {
+    /// The command reads the built tag from this variable.
+    pub fn env(&self) -> String {
+        let name = self.name.to_ascii_uppercase();
+        format!(
+            "FLEET_IMAGE_{}",
+            name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+        )
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -27,6 +51,7 @@ pub struct Profile {
     pub cwd: String,
     pub timeout: u64,
     pub sync: SyncProfile,
+    pub images: Vec<Image>,
 }
 impl Profile {
     pub fn load(dir: &Path, project: &Project) -> Result<Self> {
@@ -54,6 +79,7 @@ impl Profile {
             }
             let mut profile: Self = serde_json::from_value(raw)
                 .with_context(|| format!("Invalid profile {}", file.display()))?;
+            profile.validate_images()?;
             if !profile.resource_env.is_empty() {
                 profile.validate_resource_env()?;
                 profile.resource_env.push("FLEET_RESOURCE_ID".into());
@@ -61,6 +87,47 @@ impl Profile {
             return Ok(profile);
         }
         Ok(Self::default())
+    }
+
+    fn validate_images(&self) -> Result<()> {
+        // These values become shell words, a Docker tag and paths inside the synced copy.
+        let plain = |s: &str, extra: &str| {
+            s.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || extra.as_bytes().contains(&c))
+        };
+        let path = |p: &str| {
+            !p.is_empty()
+                && p.len() <= 255
+                && plain(p, "._-/")
+                && p.split('/')
+                    .all(|part| !part.is_empty() && part != ".." && !part.starts_with('-'))
+        };
+        ensure!(self.images.len() <= 8, "Use up to 8 images");
+        let mut names = HashSet::new();
+        for image in &self.images {
+            let name = &image.name;
+            ensure!(
+                (1..=63).contains(&name.len())
+                    && name.as_bytes()[0].is_ascii_alphanumeric()
+                    && !name.bytes().any(|c| c.is_ascii_uppercase())
+                    && plain(name, "._-"),
+                "Image name must match [a-z0-9][a-z0-9._-]{{0,62}}: {name}"
+            );
+            ensure!(names.insert(image.env()), "Duplicate image name: {name}");
+            ensure!(
+                !self.env.contains_key(&image.env()) && !self.resource_env.contains(&image.env()),
+                "{} is set by images",
+                image.env()
+            );
+            ensure!(image.inputs.len() <= 64, "Use up to 64 inputs for {name}");
+            for file in std::iter::once(&image.dockerfile).chain(&image.inputs) {
+                ensure!(
+                    path(file),
+                    "Image paths must be relative and use only letters, digits, '.', '_', '-' and '/': {file}"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn validate_resource_env(&self) -> Result<()> {

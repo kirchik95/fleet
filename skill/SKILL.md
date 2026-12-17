@@ -151,7 +151,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything |
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed |
-| `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. Fleet 0.13.0+ includes old Git base copies in the space estimate. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
+| `fleet gc [hosts] [--older-than 7] [--json]` | Preview old logs, results, artifacts, and one-off work directories. Fleet 0.13.0+ includes old Git base copies in the space estimate. Fleet 0.15.0+ also reports unused profile images as `images`. After an approved `--apply --json`, check each worker's `error` and `failed` fields for incomplete cleanup. |
 | `fleet diagnose HOST --json` | Fleet 0.8.0+. Check SSH, local daemon, worker agent, disk, Docker and rsync. Inspect `ssh_error` and service fields even when `ok` is true. Starting Docker with `--start-docker-at SSH_TARGET` requires an explicit request and the current exact target. |
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. Fleet 0.14.0+ adds `analytics.host_choices` and the exit fields. `analytics.exit_codes` and `analytics.exit_groups` split nonzero exits into `command` (1–125), `not_runnable` (126–127), `signal` (129–192) and `other`. A code does not prove the cause. `analytics.host_choices` counts accepted launches per worker as `auto` or `named`. Older launches have no record. Missing samples and jobs are possible. Use fresh probes for scheduling. |
 | `fleet stats [HOST...] --days 7 --compare --json` | Fleet 0.12.0+. Compare `previous` and `current` over adjacent 1- or 7-day periods. Check sample counts. The last constraint receives the full wait for each launch attempt. |
@@ -204,6 +204,19 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
+
+### Project images
+
+Fleet 0.15.0+. If the project needs its own Docker image, list it in the profile instead of asking for a project capability:
+
+```json
+{"images": [{"name": "backend", "dockerfile": "Dockerfile.dev", "inputs": ["Gemfile", "Gemfile.lock"]}]}
+```
+
+- The worker builds a missing image from the synced copy before `setup`. The build context holds only `dockerfile` and `inputs`, so list every path that the Dockerfile copies.
+- Use the tag from `FLEET_IMAGE_<NAME>`, for example `docker run --rm "$FLEET_IMAGE_BACKEND" ...`. Do not hard-code a tag. It changes when an input or the CPU architecture changes.
+- Images add `--need docker` and apply only with `--sync`. Check `images` in the `--dry-run --json` plan.
+- The first run on a worker, or after an input change, includes the build. It counts as setup time. A failed build returns `stage: "setup"`.
 
 ### Shared resources on one worker
 
