@@ -51,7 +51,7 @@ Stop after a preview-only request. For an authorized launch remove only `--dry-r
 
 ## Identify your work
 
-Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Only supply `--project` when you need to override detection. Never put prompts, secrets, or a full command in these labels.
+Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Fleet detects the project from the Git repository or from the `--sync` directory. Outside Git and without `--sync`, the project stays empty, so supply `--project`. Otherwise supply it only to override detection. Never put prompts, secrets, or a full command in these labels.
 
 Fleet 0.10.0 and later also accept `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
 
@@ -228,7 +228,7 @@ If a repository has `AGENTS.local.md` or `CLAUDE.local.md` with dedicated Mutage
 
 ## 7. Hygiene & Diagnostics
 
-- Tag temporary Docker containers with `--label fleet.job=$FLEET_JOB_ID` so `fleet kill` removes them.
+- Tag temporary Docker containers with `--label fleet.job=$FLEET_JOB_ID` so `fleet kill` removes them. This Docker flag does not name the job. Name the job with `--label` or `--task` before `--`.
 - Never stop or remove the protected services that `fleet hosts` lists for a worker.
 - Report `fleet clean` and `fleet gc` findings to the user. Do not run `fleet gc --apply` or delete unknown containers and directories without confirmation.
 - Run `fleet doctor` when a build fails on a worker and passes locally: toolchain versions may differ. `fleet toolchain status` shows which workers differ from the pinned versions.
