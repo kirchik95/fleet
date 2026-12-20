@@ -104,6 +104,8 @@ fleet wait <host> <job_id> --timeout 600 --json
 - If `fleet wait` exits with `124` and `"status": "timeout"`, the job is still running. Repeat the same wait command. If `"timed_out": true`, the job itself reached its time limit and stopped.
 - For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker.
 - Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
+- Wait for a line such as a server's ready message with `fleet logs <host> <job_id> --until 'Listening on' --timeout 120`. Do not poll with `sleep`. Exit code 0 means the line was found, 1 means the job ended first, and 124 means the time ran out.
+- If `run --json` fails with `"unconfirmed":true`, the job may be running. Check it with `fleet wait <host> <job_id>` from the same answer before you start it again.
 - To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
 
 **How job selection works**
@@ -135,7 +137,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
-| `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX]` | Read a log; `-f` follows until the job ends |
+| `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX] [--until REGEX [--timeout N]]` | Read a log; `-f` follows until the job ends; `--until` prints the first matching line and exits |
 | `fleet kill [<host>] <job_id> \| --last [--json]` | Stop the whole process group, remove `label=fleet.job=<id>` containers, release locks |
 | `fleet pull [<host>] <job_id> \| --last [dest \| --to DEST] [--max-mb 500] [--overwrite] [--json]` | Download `$FLEET_OUT` files with SHA-256 verification (skips symlinks) |
 | `fleet jobs [hosts] [--mine] [--history 5 \| --limit 5] [--id-only] [--json]` | Active and recently finished jobs |

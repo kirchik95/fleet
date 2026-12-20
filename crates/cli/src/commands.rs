@@ -149,7 +149,11 @@ pub fn extend(base: Command) -> Command {
         job("logs", "Read a job log")
             .arg(number("lines").short('n').alias("tail"))
             .arg(opt("follow").short('f').action(ArgAction::SetTrue))
-            .arg(opt("grep")),
+            .arg(opt("grep"))
+            .arg(opt("until").value_name("REGEX").conflicts_with_all(["grep", "follow"]).help(
+                "Print the first matching line and exit 0. Exit 1 if the job ends first, 124 on --timeout",
+            ))
+            .arg(number("timeout").requires("until").help("Seconds to wait for --until. Use 0 for no limit")),
     )
     .subcommand(
         flags(

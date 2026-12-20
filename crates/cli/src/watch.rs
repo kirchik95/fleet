@@ -17,8 +17,42 @@ use tokio::{
     time::{sleep, timeout},
 };
 
+/// `--until` found its line. The watcher stops without waiting for the job.
+#[derive(Debug)]
+struct Matched;
+
+impl std::fmt::Display for Matched {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("matched")
+    }
+}
+
+impl std::error::Error for Matched {}
+
 pub async fn logs(c: &Client<'_>, h: &HostConfig, id: &str, out: Writer<'_>) -> Result<u8> {
     let n = number(c.a, "lines", 80).max(1);
+    if let Some(pattern) = c.a.get_one::<String>("until") {
+        // Read from the first byte: the line may predate this call.
+        let mut watcher = Watcher {
+            stream: true,
+            limit: number(c.a, "timeout", 0),
+            filter: Some(Regex::new(pattern).map_err(|e| anyhow::anyhow!("Invalid --until: {e}"))?),
+            until: true,
+            ..Default::default()
+        };
+        return match watcher.observe(c, h, id, out).await {
+            Err(e) if e.is::<Matched>() => Ok(0),
+            Err(e) => Err(e),
+            Ok(result) if result["status"] == "timeout" => {
+                eprintln!("fleet: no matching line within the time limit");
+                Ok(124)
+            }
+            Ok(_) => {
+                eprintln!("fleet: the job ended without a matching line");
+                Ok(1)
+            }
+        };
+    }
     let regex = jobs::filter(c.a)?;
     if c.a.get_flag("follow") {
         let mut watcher = Watcher {
@@ -81,6 +115,10 @@ fn line_matches(re: &Regex, line: &[u8]) -> Result<bool> {
 }
 
 fn emit(out: Writer<'_>, data: &[u8], filter: Option<&Regex>) -> Result<()> {
+    emit_until(out, data, filter, false)
+}
+
+fn emit_until(out: Writer<'_>, data: &[u8], filter: Option<&Regex>, until: bool) -> Result<()> {
     let mut wrote = false;
     match filter {
         None => {
@@ -94,6 +132,13 @@ fn emit(out: Writer<'_>, data: &[u8], filter: Option<&Regex>) -> Result<()> {
                 if line_matches(re, line)? {
                     out.write_all(line)?;
                     wrote = true;
+                    if until {
+                        if !line.ends_with(b"\n") {
+                            out.write_all(b"\n")?;
+                        }
+                        out.flush()?;
+                        return Err(Matched.into());
+                    }
                 }
             }
         }
@@ -140,6 +185,7 @@ struct Watcher {
     pending_line: Vec<u8>,
     spilled: Option<(File, u64)>,
     verbose: bool,
+    until: bool,
 }
 impl Watcher {
     fn append_pending(&mut self, bytes: &[u8]) -> Result<()> {
@@ -173,18 +219,18 @@ impl Watcher {
             };
             self.append_pending(&bytes[..end])?;
             if let Some((file, _)) = self.spilled.take() {
-                emit(out, &map_line(file)?, self.filter.as_ref())?;
+                emit_until(out, &map_line(file)?, self.filter.as_ref(), self.until)?;
             } else {
-                emit(out, &self.pending_line, self.filter.as_ref())?;
+                emit_until(out, &self.pending_line, self.filter.as_ref(), self.until)?;
                 self.pending_line.clear();
             }
             bytes = &bytes[end..];
         }
         if eof {
-            return emit(out, bytes, self.filter.as_ref());
+            return emit_until(out, bytes, self.filter.as_ref(), self.until);
         }
         let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
-        emit(out, &bytes[..end], self.filter.as_ref())?;
+        emit_until(out, &bytes[..end], self.filter.as_ref(), self.until)?;
         self.append_pending(&bytes[end..])
     }
 
