@@ -341,6 +341,18 @@ async fn submit(
     capture(c.ssh(h, "exec sh -s")?, Some(script.as_bytes()), 20).await
 }
 
+/// No worker in the catalog has the requested capabilities, so `--wait-lock` cannot help.
+#[derive(Debug)]
+struct Unsatisfiable(String);
+
+impl std::fmt::Display for Unsatisfiable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsatisfiable {}
+
 async fn choose(
     c: &Client<'_>,
     req: &Requirements,
@@ -381,6 +393,14 @@ async fn choose(
         } else {
             static_rejected.join("; ")
         };
+        // Skipped workers count too: a rejection there was about load, not capabilities.
+        if !catalog.is_empty()
+            && catalog
+                .iter()
+                .all(|m| !req.missing_capabilities(&m.config).is_empty())
+        {
+            return Err(anyhow::Error::new(Unsatisfiable(reason)));
+        }
         return Err(anyhow::Error::msg(reason));
     }
     let rows = c
@@ -497,6 +517,14 @@ async fn run_tracked(
         }
         let (h, reason) = match choice {
             Ok(result) => result,
+            Err(e) if e.is::<Unsatisfiable>() => {
+                if !limit.is_zero() {
+                    eprintln!(
+                        "fleet: not waiting: no worker in the catalog has the requested capabilities"
+                    );
+                }
+                return Err(e);
+            }
             Err(_) if waited.elapsed() < limit => {
                 skip.clear();
                 let remaining = limit.saturating_sub(waited.elapsed());
@@ -562,9 +590,18 @@ async fn run_tracked(
         let started = Instant::now();
         let submission = submit(c, &h, plan.stage(&meta, &h, copy, c)?, plan.prepares()).await;
         *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
-        let result = submission.with_context(|| {
-            format!("Uncertain launch on {}. Check {id} before retrying", h.name)
-        })?;
+        // The pair lets a caller check the job with `wait`. It does not prove a start.
+        let unconfirmed = json!({"host":h.name,"job_id":id,"unconfirmed":true});
+        let result = match submission {
+            Ok(result) => result,
+            Err(e) => {
+                c.extra = unconfirmed;
+                return Err(e.context(format!(
+                    "Uncertain launch on {}. Check {id} before retrying",
+                    h.name
+                )));
+            }
+        };
         let stderr = text(&result.stderr);
         let home = stderr
             .lines()
@@ -599,12 +636,13 @@ async fn run_tracked(
             c.code = 75;
             bail!("{stderr}")
         }
-        let home = home.with_context(|| {
-            format!(
+        let Some(home) = home else {
+            c.extra = unconfirmed;
+            bail!(
                 "Launch unconfirmed on {}. Check {id} before retrying: {stderr}",
                 h.name
             )
-        })?;
+        };
         obs.started(c, &id);
         if let Err(e) = jobs::record(c, &h, &meta) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);

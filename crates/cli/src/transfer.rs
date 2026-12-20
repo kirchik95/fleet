@@ -29,7 +29,9 @@ pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
 }
 
 const BASE_MIN_FILES: usize = 256;
-const BASE_MAX_SEED_DIRTY: usize = 256;
+// The worker removes these paths from the base one by one. A tree with a few hundred
+// scratch files must still get a base, or every launch copies the whole project.
+const BASE_MAX_SEED_DIRTY: usize = 4096;
 const BASE_REFRESH_DELTA: usize = 32;
 const GNU_SKIP_COMPRESS: &str =
     "gz/tgz/bz2/xz/zst/zip/png/jpg/jpeg/webp/mp4/woff2/icns/dylib/so/jar/whl/parquet/pdf";
@@ -152,6 +154,9 @@ pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
 }
 #[derive(Default)]
 pub struct CopyPlan {
+    /// The commit that `reference` named at the first transfer. A retry on another
+    /// worker must test the same code even if the branch has moved since.
+    pub pinned: std::sync::OnceLock<String>,
     pub tracked: bool,
     pub local: PathBuf,
     pub remote: String,
@@ -718,7 +723,9 @@ impl CopyPlan {
         let mut base_scope = None;
         let (source, mode) = if !self.reference.is_empty() {
             let dir = tempfile::tempdir()?;
-            commit = project::archive(&self.local, &self.reference, dir.path()).await?;
+            let reference = self.pinned.get().unwrap_or(&self.reference);
+            commit = project::archive(&self.local, reference, dir.path()).await?;
+            let _ = self.pinned.set(commit.clone());
             let path = dir.path().to_path_buf();
             _staging = Some(dir);
             (path, "ref")
@@ -934,6 +941,7 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
         delete: a.get_flag("delete"),
         no_defaults: a.get_flag("no-default-excludes"),
         cache: a.get_flag("init-cache"),
+        ..Default::default()
     };
     c.stage = "sync";
     let data = plan.send(c, &h).await?;

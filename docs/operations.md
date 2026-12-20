@@ -16,7 +16,7 @@ fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run -
 
 `pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity.
 
-With `fleet run --host auto`, Fleet checks the catalog for required capabilities and worker policies before opening SSH connections. With a named worker and `--sync`, Fleet checks slots and reservations before uploading. The worker checks capacity again at launch. While `--wait-lock` is active, Fleet spaces out retries. A job change reported by the local daemon can trigger an earlier check.
+With `fleet run --host auto`, Fleet checks the catalog for required capabilities and worker policies before opening SSH connections. With a named worker and `--sync`, Fleet checks slots and reservations before uploading. The worker checks capacity again at launch. While `--wait-lock` is active, Fleet spaces out retries. A job change reported by the local daemon can trigger an earlier check. If no worker in the catalog has a required capability, Fleet fails at once and does not wait.
 
 The [optional daemon](monitoring.md) shares readings for display. Worker selection and slot checks use direct probes. For a short diagnostic, `fleet exec --host builder -- df -h` bypasses scheduling and job history. Use `run` for builds and tests.
 
@@ -52,7 +52,7 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 
 From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
 
-Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
+Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. Fleet creates a base while the working tree has up to 4096 modified and untracked files. A change set larger than half of the project bypasses the base. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
 
 ## Project defaults
 
@@ -168,7 +168,7 @@ local tree -> sync -> worker slot -> process group -> result manifest
 
 3. Once it finishes, run `fleet pull HOST JOB_ID`. Check `fleet-out/HOST/JOB_ID/tests.log` even on failure. Fleet checks SHA-256, skips symlinks and preserves conflicting local files unless you specify `--overwrite`.
 
-Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. The example redirects both streams to an artifact. `$FLEET_JOB_ID` identifies the job. `$FLEET_WORK_DIR` identifies the synced copy. The worker keeps artifacts separately from that copy.
+Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `fleet logs HOST JOB_ID --until REGEX --timeout N` to stop at the first matching line. The example redirects both streams to an artifact. `$FLEET_JOB_ID` identifies the job. `$FLEET_WORK_DIR` identifies the synced copy. The worker keeps artifacts separately from that copy.
 
 ### Recover from interruptions
 

@@ -1691,6 +1691,33 @@ fn named_locks_cover_setup_and_release_on_timeout() {
 }
 
 #[test]
+fn wait_lock_does_not_wait_for_a_capability_missing_from_the_catalog() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","capabilities":["linux"],"min_free_disk_gb":0.001}]));
+    let started = std::time::Instant::now();
+    let out = p
+        .cmd(CLI)
+        .args([
+            "run",
+            "--host",
+            "auto",
+            "--need",
+            "macos",
+            "--wait-lock",
+            "30",
+            "--",
+            "true",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("missing macos"), "{stderr}");
+    assert!(stderr.contains("not waiting"), "{stderr}");
+}
+
+#[test]
 fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
     let p = Pool::new();
     check_simultaneous_lock_requests(&p);
@@ -2406,6 +2433,11 @@ exec /bin/sh -c "$*""#,
         result["error"].as_str().unwrap().contains("unconfirmed"),
         "{result}"
     );
+    // The caller checks the job by this pair and never parses the message.
+    assert_eq!(result["host"], "w1", "{result}");
+    assert_eq!(result["unconfirmed"], true, "{result}");
+    let id = result["job_id"].as_str().unwrap();
+    assert!(result["error"].as_str().unwrap().contains(id), "{result}");
     eventually(|| p.state().join("history.jsonl").is_file().then_some(()));
     assert_eq!(
         fs::read_to_string(p.worker().join("submissions")).unwrap(),
@@ -3254,6 +3286,95 @@ impl SyncRepo {
         assert!(remote.join("root255").is_file());
         result["base_hit"] == true
     }
+}
+
+#[test]
+fn isolated_sync_builds_a_base_for_a_tree_with_many_untracked_files() {
+    let r = SyncRepo::new();
+    // A delta larger than half of the project never uses a base.
+    fs::create_dir(r.repo.join("more")).unwrap();
+    for i in 0..500 {
+        fs::write(r.repo.join("more").join(format!("t{i}")), "tracked").unwrap();
+    }
+    r.git(&["add", "."]);
+    r.git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-qm",
+        "more",
+    ]);
+    fs::create_dir(r.repo.join("scratch")).unwrap();
+    for i in 0..300 {
+        fs::write(r.repo.join("scratch").join(format!("f{i}")), "tmp").unwrap();
+    }
+    let sync = || {
+        let out = r
+            .pool
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &r.rsync)
+            .args([
+                "--json",
+                "sync",
+                r.repo.to_str().unwrap(),
+                "w1:~/fleet-work/repo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let remote = Path::new(result["remote"].as_str().unwrap()).to_owned();
+        assert!(remote.join("root255").is_file());
+        assert_eq!(fs::read(remote.join("scratch/f299")).unwrap(), b"tmp");
+        result["base_hit"] == true
+    };
+    assert!(!sync());
+    assert!(sync(), "the second copy must start from the base");
+}
+
+#[test]
+fn logs_until_stops_at_the_first_matching_line() {
+    let p = Pool::new();
+    let id = p.launch("echo booting; echo ready on 8080; sleep 30");
+    let started = std::time::Instant::now();
+    let found = p.raw(
+        &[
+            "logs",
+            "w1",
+            &id,
+            "--until",
+            "ready on [0-9]+",
+            "--timeout",
+            "20",
+        ],
+        0,
+    );
+    assert_eq!(found.stdout, b"ready on 8080\n");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    p.raw(
+        &[
+            "logs",
+            "w1",
+            &id,
+            "--until",
+            "never printed",
+            "--timeout",
+            "2",
+        ],
+        124,
+    );
+    p.ok(&["kill", "w1", &id]);
+    let done = p.launch("echo only this");
+    p.ok(&["wait", "w1", &done]);
+    p.raw(&["logs", "w1", &done, "--until", "never printed"], 1);
+    assert_eq!(
+        p.raw(&["logs", "w1", &done, "--until", "only"], 0).stdout,
+        b"only this\n"
+    );
 }
 
 #[test]

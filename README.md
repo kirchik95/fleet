@@ -101,6 +101,9 @@ fleet pull HOST JOB_ID
 ```
 
 Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HOST/JOB_ID/`. In this example the test output goes to the artifact. For live output, omit the redirection and use `fleet logs HOST JOB_ID -f`.
+To wait for one line, such as a server's ready message, use `fleet logs HOST JOB_ID --until 'Listening on' --timeout 120`. Exit code 0 means Fleet found the line, 1 means the job ended first, and 124 means the time ran out.
+
+If the SSH connection drops during launch, `fleet run --json` returns `"unconfirmed":true` with `host` and `job_id`. The job may be running. Check it with `fleet wait HOST JOB_ID` before you start it again.
 
 | Goal | Command |
 | --- | --- |

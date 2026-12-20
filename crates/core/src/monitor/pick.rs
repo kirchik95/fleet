@@ -48,21 +48,24 @@ impl Requirements {
         if let Some(reason) = config.fleet_policy.blocked() {
             return Some(format!("policy: {reason}"));
         }
-        let needs = self.normalized_needs();
-        let missing: Vec<_> = needs
-            .iter()
+        let missing = self.missing_capabilities(config);
+        if !missing.is_empty() {
+            return Some(format!("missing {}", missing.join(",")));
+        }
+        None
+    }
+
+    /// Capabilities come from the catalog only, so waiting for a slot or a lock never adds one.
+    pub fn missing_capabilities(&self, config: &HostConfig) -> Vec<String> {
+        self.normalized_needs()
+            .into_iter()
             .filter(|n| {
                 !config
                     .capabilities
                     .iter()
                     .any(|c| c.eq_ignore_ascii_case(n))
             })
-            .map(String::as_str)
-            .collect();
-        if !missing.is_empty() {
-            return Some(format!("missing {}", missing.join(",")));
-        }
-        None
+            .collect()
     }
 
     pub fn pick<'a>(
