@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.16.0](https://github.com/kirchik95/fleet/releases/tag/v0.16.0) · 2026-12-20
+
+### Fast sync for trees with scratch files and waiting for a log line
+
+- Fleet builds a base copy on the worker while the working tree has up to 4096 modified and untracked files. The old limit was 256. Above it, every launch copied the whole project.
+- `fleet logs --until REGEX` prints the first matching log line and exits. `--timeout N` limits the wait. Exit code 0 means a match, 1 means the job ended first, and 124 means the time ran out.
+- With `--wait-lock`, Fleet fails at once when no worker in the catalog has a required capability.
+- For an unconfirmed launch, `fleet run --json` returns `host`, `job_id` and `unconfirmed`. Check the job with `fleet wait` before you start it again.
+- With `--ref`, Fleet resolves the commit once. A retry on another worker tests the same code.
+
+[Compare with v0.15.0](https://github.com/kirchik95/fleet/compare/v0.15.0...v0.16.0) · [#9](https://github.com/kirchik95/fleet/pull/9)
+
 ## [v0.15.0](https://github.com/kirchik95/fleet/releases/tag/v0.15.0) · 2026-12-17
 
 ### Project Docker images built on the worker

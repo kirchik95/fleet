@@ -18,7 +18,7 @@ Fleet also supports [first installation in Fleet Next Live](monitoring.md#add-a-
 
 Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.
 
-**Use a release archive.** Both [Fleet 0.15.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.15.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
+**Use a release archive.** Both [Fleet 0.16.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.16.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
 
 ```sh
 (cd dist/agents && shasum -a 256 -c SHA256SUMS)
