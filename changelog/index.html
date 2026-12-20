@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.15.0">
-  <link rel="stylesheet" href="changelog.css?v=0.15.0">
-  <script defer src="changelog.js?v=0.15.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.16.0">
+  <link rel="stylesheet" href="changelog.css?v=0.16.0">
+  <script defer src="changelog.js?v=0.16.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.15.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.16.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.15.0">v0.15.0</option>
 <option value="v0.14.0">v0.14.0</option>
 <option value="v0.13.0">v0.13.0</option>
 <option value="v0.12.0">v0.12.0</option>
@@ -82,10 +83,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.15.0">
+    <div id="entries" data-latest="0.16.0">
+<article id="v0.16.0" class="release" aria-labelledby="title-v0.16.0">
+<div class="stamp"><a href="#v0.16.0">v0.16.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-20">2026-12-20</time></div>
+<div class="notes"><h2 id="title-v0.16.0"><span lang="ru">Быстрая синхронизация каталогов с временными файлами и ожидание строки в журнале</span><span lang="en">Fast sync for trees with scratch files and waiting for a log line</span></h2><ul>
+<li><span lang="ru">Fleet создаёт базовую копию на рабочей машине, если в рабочем каталоге до 4096 изменённых и неотслеживаемых файлов. Раньше предел был 256, и выше него каждый запуск копировал весь проект.</span><span lang="en">Fleet builds a base copy on the worker while the working tree has up to 4096 modified and untracked files. The old limit was 256. Above it, every launch copied the whole project.</span></li>
+<li><span lang="ru">Команда <code>fleet logs --until REGEX</code> печатает первую подходящую строку журнала и завершается. Параметр <code>--timeout N</code> ограничивает ожидание. Код 0 означает найденную строку, код 1 — завершение задачи, код 124 — истечение времени.</span><span lang="en"><code>fleet logs --until REGEX</code> prints the first matching log line and exits. <code>--timeout N</code> limits the wait. Exit code 0 means a match, 1 means the job ended first, and 124 means the time ran out.</span></li>
+<li><span lang="ru">С параметром <code>--wait-lock</code> Fleet сразу сообщает об ошибке, если нужной возможности нет ни на одной машине каталога.</span><span lang="en">With <code>--wait-lock</code>, Fleet fails at once when no worker in the catalog has a required capability.</span></li>
+<li><span lang="ru">Если запуск не подтверждён, ответ <code>fleet run --json</code> содержит поля <code>host</code>, <code>job_id</code> и <code>unconfirmed</code>. Проверьте задачу командой <code>fleet wait</code> перед повторным запуском.</span><span lang="en">For an unconfirmed launch, <code>fleet run --json</code> returns <code>host</code>, <code>job_id</code> and <code>unconfirmed</code>. Check the job with <code>fleet wait</code> before you start it again.</span></li>
+<li><span lang="ru">При запуске с <code>--ref</code> Fleet определяет коммит один раз. Повтор на другой машине проверяет тот же код.</span><span lang="en">With <code>--ref</code>, Fleet resolves the commit once. A retry on another worker tests the same code.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.16.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.15.0...v0.16.0"><span lang="ru">Сравнить с v0.15.0</span><span lang="en">Compare with v0.15.0</span></a>
+</div></div>
+</article>
 <article id="v0.15.0" class="release" aria-labelledby="title-v0.15.0">
 <div class="stamp"><a href="#v0.15.0">v0.15.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-17">2026-12-17</time></div>
 <div class="notes"><h2 id="title-v0.15.0"><span lang="ru">Образы Docker проекта на любой машине</span><span lang="en">Project Docker images built on the worker</span></h2><ul>
 <li><span lang="ru">В профиле можно перечислить образы Docker в поле <code>images</code>. Машина собирает образ из копии проекта перед подготовкой и командой, если его на ней нет.</span><span lang="en">A profile can list Docker images in <code>images</code>. The worker builds a missing image from the synced copy before setup and the command.</span></li>
@@ -181,7 +195,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.15.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.16.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
