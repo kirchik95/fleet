@@ -2,16 +2,16 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.17.0](https://github.com/kirchik95/fleet/releases/tag/v0.17.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.18.0](https://github.com/kirchik95/fleet/releases/tag/v0.18.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
 
-**New in 0.17.0** · [CPU hints, image-aware worker choice and shared runs with `--join`](docs/operations.md#cpu-cores-per-job) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+**New in 0.18.0** · [Cleanup on a low disk](docs/infrastructure.md#storage) and [private build directories for Cargo](docs/operations.md#compiled-cargo-dependencies) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
 </picture>
 
-**Fleet 0.17.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
+**Fleet 0.18.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
 
 Run this example from a Rust project directory. Fleet picks a worker, copies the project into a separate directory and runs the tests there.
 
@@ -24,9 +24,9 @@ The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agen
 
 ## Quick start
 
-**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.17.0/fleet-0.17.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.17.0/fleet-0.17.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.17.0/SHA256SUMS)
+**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.18.0/fleet-0.18.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.18.0/fleet-0.18.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.18.0/SHA256SUMS)
 
-On Fleet 0.8.0 through 0.16.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+On Fleet 0.8.0 through 0.17.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
 1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live.
 

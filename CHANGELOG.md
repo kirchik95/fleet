@@ -2,6 +2,19 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.18.0](https://github.com/kirchik95/fleet/releases/tag/v0.18.0) · 2026-12-22
+
+### Cleanup on a low disk and private build directories for Cargo
+
+- Automatic cleanup removes the oldest copies of failed jobs before the end of the period when a worker has less free space than twice its disk limit. With the default limit of 15 GiB this starts below 30 GiB. Every copy stays for at least an hour.
+- Cleanup no longer skips a copy because its job wrote files to `$FLEET_OUT`. The files themselves stay. The daemon checks workers every ten minutes. Before, it did so every six hours.
+- With `cache` or `--cache`, each `--sync --isolated` job of a Cargo project gets a private build directory with compiled dependencies. Before, all copies shared one directory, and a job could test the code of another copy.
+- A build of all Fleet tests on an M4 Mac mini took 8 s, down from 45 s. The worker needs Cargo 1.93 or newer. Binaries stay in `target` inside the copy.
+- Only `setup` and the command receive the variables from the profile `env`. Before, a name such as `WORK_DIR` or `PREFIX` could change what Fleet's own script did on the worker.
+- `fleet kill` right after a launch stops the job. Before, it could report success while the command still started.
+
+[Compare with v0.17.0](https://github.com/kirchik95/fleet/compare/v0.17.0...v0.18.0) · [#12](https://github.com/kirchik95/fleet/pull/12)
+
 ## [v0.17.0](https://github.com/kirchik95/fleet/releases/tag/v0.17.0) · 2026-12-21
 
 ### CPU cores per job, workers with ready images and shared runs
