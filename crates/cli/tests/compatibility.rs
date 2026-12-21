@@ -889,6 +889,11 @@ fn timeout_waiting_is_distinct_from_cancellation() {
     let p = Pool::new();
     p.start();
     let id = p.launch("echo active; sleep 30");
+    let log = p.state().join(format!("logs/{id}.log"));
+    eventually(|| {
+        let text = fs::read_to_string(&log).ok()?;
+        text.contains("active").then_some(())
+    });
     let d = p.get(&["wait", &id, "--timeout", "1"], 124);
     assert_eq!(d["status"], "timeout");
     assert!(d["tail"].as_str().unwrap().contains("active"));
@@ -2865,12 +2870,14 @@ echo "$HOME $WORK_DIR $PREFIX $STATE $RC_FILE $PGID_FILE $TIMEOUT_S $limit $pgid
         );
         assert_eq!(result["tail"], expected);
         assert_eq!(result["artifacts_count"], 1);
-        // Fleet removed the copy of this job and nothing else.
-        let left: Vec<_> = fs::read_dir(&work)
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(left, ["other"]);
+        // Fleet removes the copy of this job and nothing else. It releases the slot first.
+        eventually(|| {
+            let left: Vec<_> = fs::read_dir(&work)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            (left == ["other"]).then_some(())
+        });
         assert_eq!(run("exit 3", "true", 3)["stage"], "setup");
         let id = result["job_id"].as_str().unwrap();
         assert!(p.ok(&["stats", "w1", "--job", id])["setup_s"].is_number());
