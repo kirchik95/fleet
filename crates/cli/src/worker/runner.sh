@@ -98,7 +98,8 @@ fi
 
 # Never expose a partial PID record to concurrent admissions. A marker can
 # expire or be cancelled after the claim. Check it after publishing the PID
-# so another job cannot acquire the same resource during the handoff.
+# so another job cannot acquire the same resource during the handoff, and so
+# `fleet kill` right after a launch cannot miss the job.
 JOB_TMP="$(mktemp "$JDIR/$JOB_ID.XXXXXXXX")" || abort_start
 if ! printf '%s,"pid":%s,"started_at":%s,"log":"%s","out_dir":"%s"}\n' "$PREFIX" "$$" "$START_TS" "$LOG_FILE" "$OUT_DIR" > "$JOB_TMP" ||
    ! mv -f "$JOB_TMP" "$JOB_FILE"; then
@@ -112,6 +113,9 @@ if [ -n @@q_locks@@ ]; then
     rm -f "$JOB_FILE"
     abort_start
   fi
+elif [ ! -f "$START_MARKER" ]; then
+  rm -f "$JOB_FILE"
+  abort_start
 fi
 rm -f "$START_MARKER" "$CLAIM" 2>/dev/null || true
 

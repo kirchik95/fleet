@@ -905,6 +905,62 @@ fn timeout_waiting_is_distinct_from_cancellation() {
 }
 
 #[test]
+fn kill_during_a_launch_keeps_the_command_from_running() {
+    let p = Pool::new();
+    let home = p.worker();
+    let shims = home.join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    // Hold the runner after it claims its start marker and before it publishes its PID.
+    executable(
+        &shims.join("mktemp"),
+        concat!(
+            "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
+            "  while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
+            "exec /usr/bin/mktemp \"$@\"\n"
+        ),
+    );
+    let id = p.launch("touch \"$HOME/ran\"");
+    eventually(|| home.join("claimed").exists().then_some(()));
+    p.ok(&["kill", "w1", &id]);
+    fs::write(home.join("go"), "").unwrap();
+    let script = format!("{id}.run.sh");
+    eventually(|| {
+        let list = p
+            .cmd("ps")
+            .args(["-axww", "-o", "command="])
+            .output()
+            .unwrap();
+        (!String::from_utf8_lossy(&list.stdout).contains(&script)).then_some(())
+    });
+    assert!(!home.join("ran").exists());
+    assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
+    // A launch that waits for the job learns that it was stopped.
+    let result = p.get(&["wait", "w1", &id], 137);
+    assert_eq!(result["status"], "finished");
+    assert_eq!(result["job"]["cmd"], "touch \"$HOME/ran\"");
+    let again = p.raw(&["kill", "w1", &id], 1);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("not running"));
+}
+
+#[test]
+fn kill_accepts_a_runner_that_ends_during_the_check() {
+    let p = Pool::new();
+    let id = p.launch("sleep 60");
+    let group = p.state().join(format!("jobs/{id}.pgid"));
+    eventually(|| group.is_file().then_some(()));
+    let bin = p.worker().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // The runner is alive before this check and gone after it.
+    executable(
+        &bin.join("ps"),
+        "#!/bin/sh\nkill -KILL \"$2\"\nfor i in 1 2 3 4 5 6 7 8 9; do kill -0 \"$2\" || exit; sleep 0.2; done\n",
+    );
+    p.ok(&["kill", "w1", &id]);
+    assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
+    assert_eq!(p.get(&["wait", "w1", &id], 137)["exit_code"], 137);
+}
+
+#[test]
 fn catalog_init_never_clobbers_or_uses_simulator_and_sessions_are_scoped() {
     let p = Pool::new();
     let cfg = p.root().join("hosts.json");
