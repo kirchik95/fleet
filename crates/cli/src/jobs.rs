@@ -110,11 +110,46 @@ pub fn record(c: &Client<'_>, host: &HostConfig, meta: &Value) -> Result<()> {
         .open(path)?;
     file.lock()?;
     // Keep each append in a single write. Older clients also append here.
-    let row = json!({"id":meta["id"],"host":host.name,"ssh":host.ssh,
+    let mut row = json!({"id":meta["id"],"host":host.name,"ssh":host.ssh,
         "caller":c.caller(),"project":meta["project"],"label":meta["label"],"bg":meta["bg"],
         "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?});
+    // `join` names a job that an identical launch may attach to. `joined` marks such an attachment.
+    for key in ["join", "joined"] {
+        if let Some(v) = meta.get(key) {
+            row[key] = v.clone();
+        }
+    }
     file.write_all(format!("{row}\n").as_bytes())?;
     Ok(())
+}
+
+/// Where lock files for shared launches live, next to the job index.
+pub(crate) fn join_dir(c: &Client<'_>) -> Result<PathBuf> {
+    Ok(index(c)?.with_file_name("join"))
+}
+
+/// The newest job from this computer that an identical launch may attach to.
+pub(crate) fn joinable(
+    c: &Client<'_>,
+    key: &str,
+    max_age_s: i64,
+) -> Result<Option<(HostConfig, String)>> {
+    let oldest = timestamp() - max_age_s;
+    let Some(entry) = entries(c)?
+        .into_iter()
+        .rev()
+        .find(|j| j["join"] == key && j["ts"].as_i64().is_some_and(|ts| ts >= oldest))
+    else {
+        return Ok(None);
+    };
+    let (Some(host), Some(id)) = (entry["host"].as_str(), entry["id"].as_str()) else {
+        return Ok(None);
+    };
+    // A renamed or replaced worker no longer holds this job.
+    Ok(c.host(host)
+        .ok()
+        .filter(|h| entry["ssh"] == h.ssh && validate_id(id).is_ok())
+        .map(|h| (h, id.to_owned())))
 }
 
 fn entries(c: &Client<'_>) -> Result<Vec<Value>> {

@@ -103,6 +103,7 @@ impl Metadata {
                 }
                 "NOW" => self.now = value.parse().unwrap_or(self.now),
                 "AFFINITY" => host.affinity = true,
+                "IMAGES" => host.images_ready = true,
                 "CPU_SUM" => self.cpu = decimal(value).unwrap_or_default(),
                 "MEMTOTAL" if !value.is_empty() => {
                     self.total_bytes = value.parse().context("invalid MEMTOTAL")?

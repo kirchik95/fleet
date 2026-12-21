@@ -28,8 +28,25 @@ impl Ssh {
         } else {
             ""
         };
+        // Stamp names are file names made of [A-Za-z0-9._-]. Drop a set with any other name.
+        let image_sets = query
+            .image_sets
+            .iter()
+            .filter(|set| {
+                !set.is_empty()
+                    && set.iter().all(|name| {
+                        !name.is_empty()
+                            && !name.starts_with('.')
+                            && name
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                    })
+            })
+            .map(|set| set.join(" "))
+            .collect::<Vec<_>>()
+            .join("|");
         let script = format!(
-            "{skip_docker}HIST_N={}\nAFF_DIR='{}'\n{PROBE}",
+            "{skip_docker}HIST_N={}\nAFF_DIR='{}'\nIMG_SETS='{image_sets}'\n{PROBE}",
             query.history,
             query.affinity_dir.replace('\'', "'\"'\"'")
         );

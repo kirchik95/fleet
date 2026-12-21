@@ -186,6 +186,7 @@ pub fn query(args: &ArgMatches) -> Result<Query, &'static str> {
     names.extend(strings(args, "host"));
     Ok(Query {
         affinity_dir: String::new(),
+        image_sets: Vec::new(),
         history: if json {
             (*args.get_one::<i64>("history").unwrap()).max(0) as usize
         } else {

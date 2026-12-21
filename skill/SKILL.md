@@ -134,7 +134,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 | Command | Purpose |
 |---|---|
-| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
+| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--cpus N] [--join] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
 | `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX] [--until REGEX [--timeout N]]` | Read a log; `-f` follows until the job ends; `--until` prints the first matching line and exits |
@@ -206,6 +206,16 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, pip, and Cargo caches at `~/fleet-cache` on the worker.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
+- `"cpus": N` (or `--cpus N`) sets `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS`, `PYTEST_XDIST_AUTO_NUM_WORKERS` and similar variables. Use it when several jobs of the project share one worker. For other tools, read `$FLEET_CPUS` in the command. A value in the profile's `env` wins.
+
+### Shared runs
+
+Pass `--join` when another agent may run the same check of the same code now: `fleet run --sync --isolated --join -- cargo test`. If a running job from this computer has the same files, command, profile and `--host` value and was also started with `--join`, Fleet attaches to it and starts nothing.
+
+- The answer then contains `"joined":true` with the shared `host` and `job_id`. Read the result as usual.
+- You do not own a joined job. Do not stop it with `fleet kill`. Ctrl-C only detaches your launch.
+- If the owner stops the job, a foreground launch starts its own job. After a joined `--bg` launch, check the exit code with `fleet wait`.
+- Do not pass `--join` when you start one command on several workers on purpose.
 
 ### Project images
 
@@ -218,6 +228,7 @@ Fleet 0.15.0+. If the project needs its own Docker image, list it in the profile
 - The worker builds a missing image from the synced copy before `setup`. The build context holds only `dockerfile` and `inputs`, so list every path that the Dockerfile copies.
 - Use the tag from `FLEET_IMAGE_<NAME>`, for example `docker run --rm "$FLEET_IMAGE_BACKEND" ...`. Do not hard-code a tag. It changes when an input or the CPU architecture changes.
 - Images add `--need docker` and apply only with `--sync`. Check `images` in the `--dry-run --json` plan.
+- `--host auto` prefers a worker that already holds the images (`images=ready` in `pick_reason`). Do not pin a host only to avoid a rebuild.
 - The first run on a worker, or after an input change, includes the build. It counts as setup time. A failed build returns `stage: "setup"`.
 
 ### Shared resources on one worker

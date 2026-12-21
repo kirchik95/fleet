@@ -99,7 +99,13 @@ fn preview_and_picker_agree_on_ties_preferences_and_warm_copies() {
     check(&[first.clone(), second.clone()], false, "first");
     check(&[first.clone(), second.clone()], true, "second");
     first.affinity = true;
-    check(&[first, second], true, "first");
+    check(&[first.clone(), second.clone()], true, "first");
+    // Ready images move the job like a warm directory does.
+    first.affinity = false;
+    second.images_ready = true;
+    check(&[first.clone(), second.clone()], false, "second");
+    assert!(selection_reason(&second).ends_with(", images=ready"));
+    assert!(!selection_reason(&first).contains("images"));
 }
 
 #[test]

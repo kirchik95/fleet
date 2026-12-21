@@ -579,7 +579,65 @@ pub async fn cleanup_isolated(c: &Client<'_>, h: &HostConfig, remote: &str) -> R
     Ok(())
 }
 
+// Above this size a file is identified by its size and modification time.
+const FINGERPRINT_READ_MAX: u64 = 1024 * 1024;
+const FINGERPRINT_MAX_PATHS: usize = 4096;
+
 impl CopyPlan {
+    /// Identify the files this plan would send, without sending them.
+    /// `Err` holds the reason why two launches of this plan cannot be compared.
+    pub async fn fingerprint(&self) -> Result<std::result::Result<String, &'static str>> {
+        if self.include_env {
+            return Ok(Err("the copy includes .env files"));
+        }
+        if !self.reference.is_empty() {
+            let sha = project::resolve(&self.local, &self.reference).await?;
+            // The transfer must send the commit that the key names.
+            let _ = self.pinned.set(sha);
+            return Ok(Ok(format!("ref {}", self.pinned.get().unwrap())));
+        }
+        if !self.git {
+            return Ok(Err("the directory is not a Git working tree"));
+        }
+        let snap = git_snapshot(&self.local, &patterns(&self.exclusions())?).await?;
+        if snap.commit.is_empty() {
+            return Ok(Err("the repository has no commit"));
+        }
+        let mut changed: Vec<_> = snap.dirty_tracked.iter().chain(&snap.untracked).collect();
+        changed.sort_unstable();
+        changed.dedup();
+        if changed.len() > FINGERPRINT_MAX_PATHS {
+            return Ok(Err("the working tree has too many changed files"));
+        }
+        use std::os::unix::fs::MetadataExt;
+        let mut hash = Sha256::new();
+        hash.update(format!("git {}\0", snap.commit));
+        for path in changed {
+            let file = self.local.join(path);
+            let state = match file.symlink_metadata() {
+                Err(_) => "deleted".to_owned(),
+                Ok(meta) if meta.is_symlink() => {
+                    format!("link {}", std::fs::read_link(&file)?.display())
+                }
+                Ok(meta) if meta.len() > FINGERPRINT_READ_MAX => {
+                    format!(
+                        "large {} {} {}",
+                        meta.len(),
+                        meta.mtime(),
+                        meta.mtime_nsec()
+                    )
+                }
+                Ok(meta) => format!(
+                    "file {:o} {}",
+                    meta.mode() & 0o111,
+                    hex(Sha256::digest(std::fs::read(&file)?))
+                ),
+            };
+            hash.update(format!("{path}\0{state}\0"));
+        }
+        Ok(Ok(hex(hash.finalize())))
+    }
+
     fn exclusions(&self) -> Vec<String> {
         let mut list = vec![".git".into()];
         if !self.no_defaults && !self.git && self.reference.is_empty() {

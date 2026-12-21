@@ -27,6 +27,45 @@ fn default_dockerfile() -> String {
     "Dockerfile".into()
 }
 impl Image {
+    /// The file name the worker writes after it builds or reuses this image on `arch`.
+    /// Mirrors the hash in `worker/image.sh`. `None` means the inputs cannot be read here.
+    fn stamp(&self, dir: &Path, arch: &str) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::ffi::OsStrExt;
+        const MAX_FILES: usize = 4096;
+        let mut files = Vec::new();
+        let mut pending: Vec<PathBuf> = std::iter::once(&self.dockerfile)
+            .chain(&self.inputs)
+            .map(PathBuf::from)
+            .collect();
+        while let Some(path) = pending.pop() {
+            let kind = std::fs::symlink_metadata(dir.join(&path)).ok()?.file_type();
+            if kind.is_file() {
+                files.push(path);
+            } else if kind.is_dir() {
+                for entry in std::fs::read_dir(dir.join(&path)).ok()? {
+                    pending.push(path.join(entry.ok()?.file_name()));
+                }
+            }
+            if files.len() + pending.len() > MAX_FILES {
+                return None;
+            }
+        }
+        files.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
+        files.dedup();
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let mut all = Sha256::new();
+        all.update(format!("{arch}\n"));
+        for path in files {
+            all.update(path.as_os_str().as_bytes());
+            all.update(b"\n");
+            let body = std::fs::read(dir.join(&path)).ok()?;
+            all.update(format!("{}  -\n", hex(&Sha256::digest(&body))));
+        }
+        let hash = hex(&all.finalize());
+        Some(format!("{}_fleet-{}", self.name, &hash[..16]))
+    }
+
     /// The command reads the built tag from this variable.
     pub fn env(&self) -> String {
         let name = self.name.to_ascii_uppercase();
@@ -35,6 +74,28 @@ impl Image {
             name.replace(|c: char| !c.is_ascii_alphanumeric(), "_")
         )
     }
+}
+
+pub const MAX_CPUS: u64 = 1024;
+
+/// Variables that build and test tools read to choose their number of parallel workers.
+/// Tools without such a variable can read `FLEET_CPUS` in the command.
+pub fn cpu_env(cpus: u64) -> Vec<(String, String)> {
+    let n = cpus.to_string();
+    [
+        ("FLEET_CPUS", n.clone()),
+        ("CARGO_BUILD_JOBS", n.clone()),
+        ("RUST_TEST_THREADS", n.clone()),
+        ("NEXTEST_TEST_THREADS", n.clone()),
+        ("RAYON_NUM_THREADS", n.clone()),
+        ("MAKEFLAGS", format!("-j{n}")),
+        ("CMAKE_BUILD_PARALLEL_LEVEL", n.clone()),
+        ("GOMAXPROCS", n.clone()),
+        ("PYTEST_XDIST_AUTO_NUM_WORKERS", n),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value))
+    .collect()
 }
 
 #[derive(Default, Deserialize)]
@@ -50,6 +111,7 @@ pub struct Profile {
     pub fast_single: bool,
     pub cwd: String,
     pub timeout: u64,
+    pub cpus: u64,
     pub sync: SyncProfile,
     pub images: Vec<Image>,
 }
@@ -69,6 +131,12 @@ impl Profile {
             if let Some(limit) = raw.get("timeout") {
                 ensure!(limit.is_u64(), "timeout must be a nonnegative integer");
             }
+            if let Some(cpus) = raw.get("cpus") {
+                ensure!(
+                    cpus.as_u64().is_some_and(|n| (1..=MAX_CPUS).contains(&n)),
+                    "cpus must be an integer from 1 to {MAX_CPUS}"
+                );
+            }
             if let Some(env) = raw.get_mut("env").and_then(|v| v.as_object_mut()) {
                 for (key, v) in env {
                     if !v.is_string() {
@@ -87,6 +155,18 @@ impl Profile {
             return Ok(profile);
         }
         Ok(Self::default())
+    }
+
+    /// Stamp names of every image, one set per CPU architecture a worker can report.
+    /// Empty when the profile has no images or the inputs differ from a plain local copy.
+    pub fn image_sets(&self, dir: &Path) -> Vec<Vec<String>> {
+        if self.images.is_empty() {
+            return Vec::new();
+        }
+        ["x86_64", "arm64", "aarch64"]
+            .iter()
+            .filter_map(|arch| self.images.iter().map(|i| i.stamp(dir, arch)).collect())
+            .collect()
     }
 
     fn validate_images(&self) -> Result<()> {
@@ -282,7 +362,8 @@ impl Project {
         Ok(format!("~/fleet-work/{name}"))
     }
 }
-pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String> {
+/// The commit that a branch, tag or revision names now.
+pub async fn resolve(dir: &Path, reference: &str) -> Result<String> {
     let sha = git(
         dir,
         &[
@@ -297,6 +378,10 @@ pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String>
         [40, 64].contains(&sha.len()) && sha.bytes().all(|c| c.is_ascii_hexdigit()),
         "Invalid revision"
     );
+    Ok(sha)
+}
+pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String> {
+    let sha = resolve(dir, reference).await?;
     let file = tempfile::NamedTempFile::new()?;
     let mut cmd = Command::new("git");
     cmd.arg("-C")
@@ -311,4 +396,88 @@ pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String>
         bail!("Cannot unpack git archive: {e}")
     }
     Ok(sha)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command as Shell;
+
+    #[test]
+    fn image_stamp_matches_the_worker_script() {
+        let work = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(work.path().join("docker/deps/nested")).unwrap();
+        for (file, body) in [
+            ("docker/Dockerfile", "FROM scratch\n"),
+            ("docker/deps/b.lock", "b"),
+            ("docker/deps/a b.txt", ""),
+            ("docker/deps/nested/z", "z\n"),
+            ("package.json", "{}\n"),
+        ] {
+            std::fs::write(work.path().join(file), body).unwrap();
+        }
+        std::os::unix::fs::symlink("b.lock", work.path().join("docker/deps/link")).unwrap();
+        // The image already exists, so the script only prints its tag.
+        let docker = bin.path().join("docker");
+        std::fs::write(&docker, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let image = Image {
+            name: "app.test".into(),
+            dockerfile: "docker/Dockerfile".into(),
+            inputs: vec!["package.json".into(), "docker/deps".into(), "docker".into()],
+        };
+        let script = format!(
+            "{}\n__fleet_image app.test docker/Dockerfile package.json docker/deps docker",
+            include_str!("worker/image.sh")
+        );
+        let out = Shell::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("HOME", home.path())
+            .env("FLEET_WORK_DIR", work.path())
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", bin.path().to_string_lossy()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let tag = String::from_utf8(out.stdout).unwrap();
+        let arch = Shell::new("uname").arg("-m").output().unwrap().stdout;
+        let arch = String::from_utf8(arch).unwrap();
+        let stamp = image.stamp(work.path(), arch.trim()).unwrap();
+        assert_eq!(stamp, tag.trim().replace(':', "_"));
+        // The worker leaves exactly this file for the probe to find.
+        assert!(
+            home.path()
+                .join(".local/state/fleet/images")
+                .join(&stamp)
+                .is_file()
+        );
+        assert_ne!(stamp, image.stamp(work.path(), "other-arch").unwrap());
+        let missing = Image {
+            inputs: vec!["absent".into()],
+            ..image
+        };
+        assert!(missing.stamp(work.path(), arch.trim()).is_none());
+    }
+
+    #[test]
+    fn cpu_hints_cover_the_common_tools() {
+        let env = cpu_env(6);
+        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        assert_eq!(get("FLEET_CPUS"), Some("6"));
+        assert_eq!(get("CARGO_BUILD_JOBS"), Some("6"));
+        assert_eq!(get("MAKEFLAGS"), Some("-j6"));
+        for (key, value) in &env {
+            crate::stage::validate_env(key, value).unwrap();
+        }
+    }
 }
