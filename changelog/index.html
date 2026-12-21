@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.16.0">
-  <link rel="stylesheet" href="changelog.css?v=0.16.0">
-  <script defer src="changelog.js?v=0.16.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.17.0">
+  <link rel="stylesheet" href="changelog.css?v=0.17.0">
+  <script defer src="changelog.js?v=0.17.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.16.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.17.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.16.0">v0.16.0</option>
 <option value="v0.15.0">v0.15.0</option>
 <option value="v0.14.0">v0.14.0</option>
 <option value="v0.13.0">v0.13.0</option>
@@ -83,10 +84,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.16.0">
+    <div id="entries" data-latest="0.17.0">
+<article id="v0.17.0" class="release" aria-labelledby="title-v0.17.0">
+<div class="stamp"><a href="#v0.17.0">v0.17.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-21">2026-12-21</time></div>
+<div class="notes"><h2 id="title-v0.17.0"><span lang="ru">Число ядер на задачу, машины с готовыми образами и общий запуск</span><span lang="en">CPU cores per job, workers with ready images and shared runs</span></h2><ul>
+<li><span lang="ru">Укажите <code>"cpus": N</code> в профиле или передайте <code>fleet run --cpus N</code>. Fleet задаёт <code>FLEET_CPUS</code> и переменные числа потоков для cargo, make, cmake, Go, rayon, nextest и pytest-xdist. Значение из <code>env</code> профиля сохраняется.</span><span lang="en">Set <code>"cpus": N</code> in the profile or pass <code>fleet run --cpus N</code>. Fleet exports <code>FLEET_CPUS</code> and the job-count variables of cargo, make, cmake, Go, rayon, nextest and pytest-xdist. A value from the profile <code>env</code> wins.</span></li>
+<li><span lang="ru">На машине с 16 ядрами три параллельные сборки cargo с <code>--cpus 5</code> заняли 28,8 с вместо 31,0 с. Одна сборка шла на 5 % дольше. Параметр не ограничивает использование процессора.</span><span lang="en">On a 16-core worker, three parallel cargo builds with <code>--cpus 5</code> took 28.8 s, down from 31.0 s. A single build took 5 % longer. The hint does not limit CPU use.</span></li>
+<li><span lang="ru">При <code>--host auto --sync</code> Fleet предпочитает машину, на которой уже собраны образы профиля. Причина выбора содержит <code>images=ready</code>. С <code>--ref</code> предпочтения нет.</span><span lang="en">With <code>--host auto --sync</code>, Fleet prefers a worker that already holds the profile images. The selection reason shows <code>images=ready</code>. With <code>--ref</code> there is no preference.</span></li>
+<li><span lang="ru">Параметр <code>fleet run --join</code> подключает запуск к работающей задаче с тем же кодом, командой и профилем, если её начал другой запуск с <code>--join</code> на этом компьютере. Ответ JSON содержит <code>"joined": true</code>.</span><span lang="en"><code>fleet run --join</code> attaches to a running job with the same code, command and profile, if another <code>--join</code> launch started it from this computer. The JSON answer has <code>"joined": true</code>.</span></li>
+<li><span lang="ru">Ctrl-C отсоединяет подключённый запуск и сохраняет задачу. Если владелец остановил задачу, подключённый запуск без <code>--bg</code> начинает свою.</span><span lang="en">Ctrl-C on a joined launch detaches it and keeps the job. If the owner stops the job, a joined foreground launch starts its own.</span></li>
+<li><span lang="ru">Ранний Ctrl-C в <code>fleet run</code> теперь останавливает задачу. Раньше он мог завершить клиент и оставить задачу работать.</span><span lang="en">An early Ctrl-C in <code>fleet run</code> now stops the job. Before, it could end the client and leave the job running.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.17.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.16.0...v0.17.0"><span lang="ru">Сравнить с v0.16.0</span><span lang="en">Compare with v0.16.0</span></a>
+</div></div>
+</article>
 <article id="v0.16.0" class="release" aria-labelledby="title-v0.16.0">
 <div class="stamp"><a href="#v0.16.0">v0.16.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-20">2026-12-20</time></div>
 <div class="notes"><h2 id="title-v0.16.0"><span lang="ru">Быстрая синхронизация каталогов с временными файлами и ожидание строки в журнале</span><span lang="en">Fast sync for trees with scratch files and waiting for a log line</span></h2><ul>
 <li><span lang="ru">Fleet создаёт базовую копию на рабочей машине, если в рабочем каталоге до 4096 изменённых и неотслеживаемых файлов. Раньше предел был 256, и выше него каждый запуск копировал весь проект.</span><span lang="en">Fleet builds a base copy on the worker while the working tree has up to 4096 modified and untracked files. The old limit was 256. Above it, every launch copied the whole project.</span></li>
@@ -195,7 +210,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.16.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.17.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
