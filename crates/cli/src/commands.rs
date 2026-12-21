@@ -30,7 +30,7 @@ fn opt(key: &'static str) -> Arg {
             "CPU cores for build and test tools. Sets FLEET_CPUS and the tools' own variables"
         }
         "wait-lock" => "Wait for admission in seconds (600 if omitted)",
-        "cache" => "Enable shared package caches",
+        "cache" => "Enable shared package caches and reuse compiled Cargo dependencies",
         "no-profile" => "Ignore .fleet.json",
         "no-setup" => "Skip the setup command from .fleet.json",
         "join" => {

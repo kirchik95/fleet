@@ -333,6 +333,7 @@ fn sync_without_git_names_the_cache_and_recovers_an_interrupted_cleanup() {
     let p = Pool::new();
     p.install();
     fs::create_dir(p.root().join("catalog")).unwrap();
+    fs::write(p.root().join("catalog/Cargo.lock"), "").unwrap();
     let lock = p.state().join("admit.lock");
     fs::create_dir_all(&lock).unwrap();
     fs::write(lock.join("cleanup.pid"), "2147483647").unwrap();
@@ -346,7 +347,7 @@ fn sync_without_git_names_the_cache_and_recovers_an_interrupted_cleanup() {
         "--isolated",
         "--cache",
         "--",
-        r#"test "$CARGO_TARGET_DIR" = "$HOME/fleet-cache/cargo-target/catalog""#,
+        r#"test -d "$HOME/fleet-cache/cargo-target/catalog""#,
     ]);
     assert_eq!(result["exit_code"], 0);
     assert!(!lock.exists());
@@ -2843,6 +2844,101 @@ fn cleanup_removes_containers_from_the_docker_that_the_job_used() {
     assert_eq!(p.get(&args, 124)["timed_out"], true);
     let calls = fs::read_to_string(bin.join("calls")).unwrap();
     assert!(calls.contains("tcp://project rm -f box\n"), "{calls}");
+}
+
+#[test]
+fn cargo_copies_reuse_a_private_build_directory_with_older_files() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","max_jobs":3}]));
+    let repo = p.root().join("crates");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    for file in ["Cargo.lock", "src/lib.rs"] {
+        fs::write(repo.join(file), "").unwrap();
+    }
+    // The runner searches this directory first, ahead of a real Cargo on the test machine.
+    let shims = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    executable(
+        &shims.join("cargo"),
+        r#"#!/bin/sh
+[ ! -e "$HOME/old-cargo" ] && echo "$PWD $CARGO_TARGET_DIR $*" >> "$HOME/calls"
+"#,
+    );
+    let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 86400);
+    let age = |path: &Path, time| fs::File::open(path).unwrap().set_modified(time).unwrap();
+    let args = |flags: &[&'static str], command: &'static str| {
+        let head = ["run", "--host", "w1", "--no-rex", "--sync", "crates"];
+        [&head[..], &["--cache"], flags, &["--", command]].concat()
+    };
+    let run = |flags: &[&'static str], command| {
+        let result = p.ok(&args(flags, command));
+        PathBuf::from(result["tail"].as_str().unwrap())
+    };
+    let one_off = ["--isolated"];
+    const SHOW: &str = r#"echo "$CARGO_BUILD_BUILD_DIR""#;
+
+    let first = run(
+        &one_off,
+        r#"cd "$CARGO_BUILD_BUILD_DIR" && mkdir tmp && touch built tmp/report && pwd"#,
+    );
+    let cache = p.worker().join("fleet-cache/cargo-target/crates");
+    assert_eq!(first.parent().unwrap(), cache);
+    // Cargo removes the packages of the workspace. It rebuilds any other local package
+    // only if the sources are newer than the last build.
+    let next = r#"test -z "$(find . -type f ! -newer "$CARGO_BUILD_BUILD_DIR/built")" &&
+test -z "$(ls "$CARGO_BUILD_BUILD_DIR/tmp")" && grep -Fx \
+"$FLEET_WORK_DIR $CARGO_BUILD_BUILD_DIR clean --workspace --locked" "$HOME/calls" > found &&
+echo "$CARGO_BUILD_BUILD_DIR""#;
+    assert_eq!(run(&one_off, next), first);
+
+    // A running job keeps its directory. A killed job gives it back.
+    let holder = p.ok(&args(&["--isolated", "--bg"], "touch started; sleep 30"));
+    let copy = Path::new(holder["cwd"].as_str().unwrap()).to_owned();
+    eventually(|| copy.join("started").is_file().then_some(()));
+    let second = run(&one_off, SHOW);
+    assert_ne!(second, first);
+    p.ok(&["kill", "w1", holder["job_id"].as_str().unwrap()]);
+    fs::remove_dir_all(&second).unwrap();
+    assert_eq!(run(&one_off, SHOW), first);
+
+    // Files from the future would hide a change from Cargo, so the directory goes.
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    age(&first.join("built"), future);
+    let third = run(&one_off, SHOW);
+    assert!(third != first && !first.exists());
+
+    // An unused directory goes after a week.
+    let idle = cache.join("build-idle");
+    fs::create_dir(&idle).unwrap();
+    let lease = cache.join("build-idle.lease-2147483647");
+    fs::write(&lease, "").unwrap();
+    age(&lease, days(6));
+    assert_eq!(run(&one_off, SHOW), third);
+    assert!(idle.exists());
+    age(&lease, days(9));
+    assert_eq!(run(&one_off, SHOW), third);
+    assert!(!idle.exists() && !lease.exists());
+
+    // Everywhere else Cargo keeps its default directory.
+    let none = PathBuf::new();
+    assert_eq!(run(&[], SHOW), none);
+    assert_eq!(run(&["--isolated", "--keep"], SHOW), none);
+    // A second lock file or an old Cargo leaves a reason in the log.
+    let old_cargo = p.worker().join("old-cargo");
+    for file in [&repo.join("src/Cargo.lock"), &old_cargo] {
+        fs::write(file, "").unwrap();
+        let log = run(&one_off, SHOW);
+        let log = log.to_str().unwrap();
+        assert!(log.starts_with("fleet: no saved") && !log.contains("/build-"));
+        fs::remove_file(file).unwrap();
+    }
+    assert_eq!(run(&one_off, SHOW), third);
+    fs::write(
+        repo.join(".fleet.json"),
+        r#"{"env":{"CARGO_TARGET_DIR":"/own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(run(&one_off, SHOW), none);
 }
 
 #[test]

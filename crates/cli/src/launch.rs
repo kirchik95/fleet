@@ -353,7 +353,7 @@ async fn submit(
         && endpoint.supports_stage(h).await
         // Older agents lack the setup timer and mix the job's variables with their own.
         // Send the bundled runner for those jobs.
-        && (!(has_setup || !stage.env.is_empty()) || endpoint.status().await.ok().flatten().is_some_and(|s|
+        && (!(has_setup || stage.cache || !stage.env.is_empty()) || endpoint.status().await.ok().flatten().is_some_and(|s|
             s.workers.iter().any(|w| w.name == h.name && w.agent_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))))
     {
         let envelope = serde_json::to_vec(&stage)?;

@@ -77,9 +77,19 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 - Each `--need` adds a requirement to the profile. Automatic selection uses the larger of the two RAM limits.
 - `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
 - `env` sets variables for `setup` and the command. Fleet's own scripts on the worker ignore them. The exception is `DOCKER_*`, which Fleet also uses to remove the job's containers.
-- `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
+- `cache` points package caches for Bundler, npm, Yarn, uv and pip at `~/fleet-cache` on the worker. One-off copies of a Cargo project also [reuse compiled dependencies](#compiled-cargo-dependencies). A profile can also set `cwd` to a project subdirectory.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
 - `"cpus": 4` or `--cpus 4` tells build and test tools to use four cores. See [CPU cores per job](#cpu-cores-per-job).
+
+## Compiled Cargo dependencies
+
+With `cache` or `--cache`, a `--sync --isolated` or `--ref` job of a Cargo project gets a build directory that keeps the dependencies from earlier jobs. Cargo compiles only the local packages again. On an M4 Mac mini, a build of all Fleet tests took 8 s instead of 47 s.
+
+- A build directory belongs to one running job. Before the job starts, Fleet clears the workspace packages and the temporary files of integration tests from it. Cargo also rebuilds local packages outside the workspace.
+- Fleet passes the directory in `CARGO_BUILD_BUILD_DIR`. Binaries stay in `target` inside the copy, so commands such as `cp target/release/app "$FLEET_OUT/"` work as usual.
+- The worker needs Cargo 1.93 or newer, and the copy needs exactly one `Cargo.lock` that matches the manifests. Otherwise Cargo builds everything inside the copy.
+- Do not set `CARGO_TARGET_DIR` to a directory that several copies share. Cargo compares file times there and can test the code of another copy. If the profile sets this variable, Fleet does not add its own directory.
+- Fleet replaces a directory above 10 GB. It removes a spare one after a week without use. Both happen when the next job of the project starts. `fleet storage HOST` shows the total size for each project.
 
 ## CPU cores per job
 
