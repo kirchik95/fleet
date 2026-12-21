@@ -46,6 +46,8 @@ cargo build --locked --release -p fleet-next-rs --bins
 cargo test --locked --release -p fleet-next-rs --test compatibility --test contracts
 ```
 
+The project profile [.fleet.json](../.fleet.json) turns on `cache`, so isolated copies on a worker [reuse compiled dependencies](operations.md#compiled-cargo-dependencies). Pass `--no-profile` for a build from scratch.
+
 The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
 
 ### Test the settings workflow
