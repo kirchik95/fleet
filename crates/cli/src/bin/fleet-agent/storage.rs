@@ -6,7 +6,30 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
+
+const DAY: Duration = Duration::from_secs(86400);
+/// A low disk shortens the period, but there must be time to look into a new failure.
+const FRESH: Duration = Duration::from_secs(3600);
+
+fn period(days: &str) -> Result<Duration> {
+    let days = days.parse()?;
+    ensure!((1..=3650).contains(&days), "Expected 1..3650 days");
+    Ok(DAY * days)
+}
+
+/// Free bytes on the disk that holds `path`.
+fn free_space(path: &Path) -> Result<u64> {
+    let df = Command::new("df").arg("-kP").arg(path).output()?;
+    let text = String::from_utf8(df.stdout)?;
+    let row = text.lines().last().context("Missing disk row")?;
+    let kb = row
+        .split_whitespace()
+        .nth(3)
+        .context("Missing free space")?;
+    Ok(kb.parse::<u64>()? * 1024)
+}
 
 fn safe(s: &str) -> bool {
     !s.is_empty()
@@ -160,16 +183,31 @@ impl Store {
         Ok(true)
     }
 
-    fn candidate(&self, receipt: &Path, age: Duration) -> Result<(PathBuf, u64)> {
+    /// Receipts of failed copies with their age, the oldest first.
+    fn receipts(&self) -> Result<Vec<(Duration, PathBuf)>> {
+        let dir = self.state.join("failed-copies");
+        let mut list = vec![];
+        if dir.try_exists()? {
+            directory(&dir)?;
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let age = entry.metadata()?.modified()?.elapsed().unwrap_or_default();
+                list.push((age, entry.path()));
+            }
+        }
+        list.sort_unstable();
+        list.reverse();
+        Ok(list)
+    }
+
+    /// The job's results are outside the copy and do not depend on it.
+    fn candidate(&self, receipt: &Path) -> Result<(String, u64)> {
         let id = receipt
             .file_name()
             .and_then(|s| s.to_str())
             .context("Bad receipt")?;
         let md = receipt.symlink_metadata()?;
-        ensure!(
-            md.is_file() && md.len() < 1024 && md.modified()?.elapsed()? >= age,
-            "Receipt not eligible"
-        );
+        ensure!(md.is_file() && md.len() < 1024, "Receipt not eligible");
         self.failed(id)?;
         let item: Receipt = serde_json::from_slice(&fs::read(receipt)?)?;
         ensure!(isolated(&item.name), "Unexpected directory");
@@ -179,38 +217,39 @@ impl Store {
             (current.dev(), current.ino()) == (item.dev, item.ino),
             "Reused path"
         );
-        let out = self.state.join("out").join(id);
-        if out.try_exists()? {
-            directory(&out)?;
-            ensure!(fs::read_dir(out)?.next().is_none(), "Outputs retained");
-        }
         let bytes = measure(&work, Some(md.modified()?), None)?;
-        Ok((work, bytes))
+        Ok((item.name, bytes))
     }
 
-    fn copies(&self, days: u16, apply: bool) -> Result<(u64, u64)> {
-        ensure!((1..=3650).contains(&days), "Expected 1..3650 days");
-        let mut count = 0;
-        let mut bytes = 0;
-        let dir = self.state.join("failed-copies");
-        if dir.try_exists()? {
-            directory(&dir)?;
-            for entry in fs::read_dir(&dir)? {
-                let path = entry?.path();
-                let Ok((copy, size)) =
-                    self.candidate(&path, Duration::from_secs(u64::from(days) * 86400))
-                else {
-                    continue;
-                };
-                if apply {
-                    fs::remove_dir_all(&copy)?;
-                    fs::remove_file(path)?;
-                }
-                count += 1;
+    /// Remove copies older than `limit`, the oldest first. While the disk lacks `missing`
+    /// bytes, younger copies go too.
+    fn sweep(&self, limit: Duration, mut missing: u64) -> Result<Value> {
+        ensure!(self.idle()?, "Worker is busy");
+        let (mut copies, mut bytes) = (0, 0);
+        for (age, receipt) in self.receipts()? {
+            let keep = if missing > 0 { FRESH } else { limit };
+            if age < keep {
+                break;
+            }
+            let Ok((name, size)) = self.candidate(&receipt) else {
+                continue;
+            };
+            // A launch waits only five seconds for the lock, so do the slow removal without it.
+            // If it stops halfway, `fleet gc` finds the rest under the new name.
+            let old = self.work.join(format!("removed-{name}"));
+            if let Err(e) = self.change(|| Ok(fs::rename(self.work.join(name), &old)?)) {
+                ensure!(copies > 0, e);
+                break;
+            }
+            // A container can leave files of another user. rm removes all the others.
+            if Command::new("rm").arg("-rf").arg(old).status()?.success() {
+                fs::remove_file(receipt)?;
+                copies += 1;
                 bytes += size;
+                missing = missing.saturating_sub(size);
             }
         }
-        Ok((count, bytes))
+        Ok(json!({"removed":copies,"bytes":bytes}))
     }
 
     fn cache(&self, name: &str) -> Result<Value> {
@@ -228,8 +267,17 @@ impl Store {
             .collect();
         Ok(json!({"name":name,"bytes":bytes,"token":token}))
     }
-    fn report(&self, days: u16) -> Result<Value> {
-        let (copies, bytes) = self.copies(days, false)?;
+    fn report(&self, limit: Duration) -> Result<Value> {
+        let (mut copies, mut bytes) = (0, 0);
+        for (age, receipt) in self.receipts()? {
+            if age < limit {
+                break;
+            }
+            if let Ok((_, size)) = self.candidate(&receipt) {
+                copies += 1;
+                bytes += size;
+            }
+        }
         let mut caches = vec![];
         if self.caches.try_exists()? {
             directory(&self.caches)?;
@@ -242,11 +290,12 @@ impl Store {
             }
         }
         caches.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+        let days = limit.as_secs() / DAY.as_secs();
         Ok(json!({"idle":self.idle()?,"days":days,"copies":copies,"bytes":bytes,"caches":caches}))
     }
 
     /// The existing launcher also takes admit.lock while reserving a slot.
-    fn change(&self, action: impl FnOnce() -> Result<Value>) -> Result<Value> {
+    fn change<T>(&self, action: impl FnOnce() -> Result<T>) -> Result<T> {
         let lock = self.state.join("admit.lock");
         let owner = std::process::id().to_string();
         fs::create_dir(&lock).context("Another launch or cleanup is in progress")?;
@@ -278,11 +327,14 @@ pub fn command(action: &str, args: &[&str]) -> Result<()> {
     let store = Store::new(Path::new(&home))?;
     let reply = match (action, args) {
         ("record", [id, path]) => return store.record(id, Path::new(path)),
-        ("inspect", [days]) => store.report(days.parse()?)?,
-        ("sweep", [days]) => store.change(|| {
-            let (copies, bytes) = store.copies(days.parse()?, true)?;
-            Ok(json!({"removed":copies,"bytes":bytes}))
-        })?,
+        ("inspect", [days]) => store.report(period(days)?)?,
+        ("sweep", [days]) => store.sweep(period(days)?, 0)?,
+        ("sweep", [days, gib]) => {
+            let keep = (gib.parse::<f64>()? * f64::from(1 << 30)) as u64;
+            // An unknown amount of free space is no reason to hurry.
+            let free = free_space(&store.work).unwrap_or(u64::MAX);
+            store.sweep(period(days)?, keep.saturating_sub(free))?
+        }
         ("clear", [name, token]) => store.change(|| store.clear(name, token))?,
         _ => bail!("Unknown storage action"),
     };
@@ -293,38 +345,86 @@ pub fn command(action: &str, args: &[&str]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     fn setup() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join(".local/state/fleet/results")).unwrap();
         let store = Store::new(dir.path()).unwrap();
         (dir, store)
     }
-    #[test]
-    fn only_failed_owned_copies_are_eligible() {
-        let (_home, s) = setup();
-        let work = s.work.join("sample-031112-df98");
+    fn touch(path: &Path, age: Duration) {
+        let time = SystemTime::now() - age;
+        fs::File::open(path).unwrap().set_modified(time).unwrap();
+    }
+    /// The copy of a job that failed this long ago. It holds three bytes.
+    fn failed(s: &Store, id: &str, age: Duration) -> PathBuf {
+        let work = s.work.join(format!("{id}-031112-df98"));
         fs::create_dir_all(&work).unwrap();
         fs::write(work.join("a"), b"abc").unwrap();
         fs::write(
-            s.state.join("results/job.json"),
-            br#"{"id":"job","exit_code":1}"#,
+            s.state.join(format!("results/{id}.json")),
+            json!({"id":id,"exit_code":1}).to_string(),
         )
         .unwrap();
-        s.record("job", &work).unwrap();
+        s.record(id, &work).unwrap();
+        let receipt = s.state.join("failed-copies").join(id);
+        for path in [&work.join("a"), &work, &receipt] {
+            touch(path, age);
+        }
+        work
+    }
+    #[test]
+    fn only_failed_owned_copies_are_eligible() {
+        let (_home, s) = setup();
+        let work = failed(&s, "job", Duration::ZERO);
         let receipt = s.state.join("failed-copies/job");
-        assert_eq!(s.candidate(&receipt, Duration::ZERO).unwrap().1, 3);
-        assert_eq!(s.copies(1, true).unwrap().0, 0);
-        assert!(work.exists());
-        fs::create_dir_all(s.state.join("out/job")).unwrap();
-        fs::write(s.state.join("out/job/unpulled"), "result").unwrap();
-        assert!(s.candidate(&receipt, Duration::ZERO).is_err());
-        fs::remove_dir_all(s.state.join("out/job")).unwrap();
+        assert_eq!(s.candidate(&receipt).unwrap().1, 3);
         fs::rename(&work, s.work.join("previous")).unwrap();
         fs::create_dir(&work).unwrap();
-        assert!(s.candidate(&receipt, Duration::ZERO).is_err());
+        assert!(s.candidate(&receipt).is_err());
         assert!(!isolated("../escape-123456-abcd"));
         assert!(!isolated("shared-copy"));
+    }
+    #[test]
+    fn a_low_disk_takes_the_oldest_copies_and_spares_fresh_ones() {
+        let (home, s) = setup();
+        assert!(free_space(home.path()).unwrap() > 0);
+        let [next, old, fresh, edited, second, foreign] = [
+            ("next", FRESH * 3),
+            ("old", FRESH * 9),
+            ("fresh", FRESH / 2),
+            ("edited", FRESH * 8),
+            ("second", FRESH * 7),
+            ("foreign", FRESH * 10),
+        ]
+        .map(|(id, age)| failed(&s, id, age));
+        fs::write(edited.join("a"), "my fix").unwrap();
+        // This account cannot empty the directory, as with files from a container.
+        let mode = |dir, bits| fs::set_permissions(dir, fs::Permissions::from_mode(bits)).unwrap();
+        let cache = foreign.join("cache");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("b"), "abc").unwrap();
+        mode(&cache, 0o555);
+        for path in [&cache.join("b"), &cache, &foreign] {
+            touch(path, FRESH * 11);
+        }
+        // With enough space all of them stay until the end of the period.
+        assert_eq!(s.sweep(DAY, 0).unwrap()["removed"], 0);
+        // Two copies give the missing four bytes. The other two do not stop the cleanup.
+        let report = s.sweep(DAY, 4).unwrap();
+        assert_eq!(report, json!({"removed":2,"bytes":6}));
+        assert!(!old.exists() && !second.exists() && next.exists());
+        let rest = s.work.join("removed-foreign-031112-df98");
+        assert!(!rest.join("a").exists() && rest.join("cache/b").exists());
+        mode(&rest.join("cache"), 0o755);
+        fs::create_dir(s.state.join("jobs")).unwrap();
+        let job = s.state.join("jobs/active.json");
+        fs::write(&job, "1").unwrap();
+        assert!(s.sweep(DAY, u64::MAX).is_err() && next.exists());
+        fs::remove_file(job).unwrap();
+        assert_eq!(s.sweep(DAY, u64::MAX).unwrap()["removed"], 1);
+        assert!(!next.exists() && fresh.exists() && edited.exists());
+        assert!(!s.state.join("admit.lock").exists());
     }
     #[test]
     fn cache_confirmation_is_bound_to_directory_and_idle_state() {

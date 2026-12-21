@@ -333,6 +333,7 @@ fn sync_without_git_names_the_cache_and_recovers_an_interrupted_cleanup() {
     let p = Pool::new();
     p.install();
     fs::create_dir(p.root().join("catalog")).unwrap();
+    fs::write(p.root().join("catalog/Cargo.lock"), "").unwrap();
     let lock = p.state().join("admit.lock");
     fs::create_dir_all(&lock).unwrap();
     fs::write(lock.join("cleanup.pid"), "2147483647").unwrap();
@@ -346,7 +347,7 @@ fn sync_without_git_names_the_cache_and_recovers_an_interrupted_cleanup() {
         "--isolated",
         "--cache",
         "--",
-        r#"test "$CARGO_TARGET_DIR" = "$HOME/fleet-cache/cargo-target/catalog""#,
+        r#"test -d "$HOME/fleet-cache/cargo-target/catalog""#,
     ]);
     assert_eq!(result["exit_code"], 0);
     assert!(!lock.exists());
@@ -359,77 +360,73 @@ fn disposable_cleanup_is_opt_in_and_preserves_kept_work_and_outputs() {
     let p = Pool::new();
     p.install();
     fs::create_dir(p.root().join("repo")).unwrap();
-    let fail = |keep: bool| {
-        let mut flags = vec![
-            "run",
-            "--host",
-            "w1",
-            "--sync",
-            "repo",
-            "--isolated",
-            "--no-rex",
-        ];
-        if keep {
-            flags.push("--keep");
-        }
-        flags.extend(["--", "exit 17"]);
-        p.get(&flags, 17)
+    let work = p.worker().join("fleet-work");
+    let fail = |flags: &[&'static str]| {
+        let head = ["run", "--host", "w1", "--sync", "repo", "--isolated"];
+        let tail = ["--no-rex", "--", "exit 17"];
+        let result = p.get(&[&head[..], flags, &tail].concat(), 17);
+        result["job_id"].as_str().unwrap().to_owned()
     };
-    let failed = fail(false);
-    let id = failed["id"].as_str().or(failed["job_id"].as_str()).unwrap();
-    let receipt = p.state().join("failed-copies").join(id);
-    let saved: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-    let dir = p
-        .worker()
-        .join("fleet-work")
-        .join(saved["name"].as_str().unwrap());
-    assert!(dir.is_dir());
-    fail(true);
-    assert_eq!(fs::read_dir(receipt.parent().unwrap()).unwrap().count(), 1);
+    // Move the failure into the past. Return the copy and its receipt.
+    let aged = |id: &str, hours: u64| {
+        let receipt = p.state().join("failed-copies").join(id);
+        let saved: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        let dir = work.join(saved["name"].as_str().unwrap());
+        let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        let files = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        for path in files.chain([dir.clone(), receipt.clone()]) {
+            fs::File::open(path).unwrap().set_modified(time).unwrap();
+        }
+        (dir, receipt)
+    };
+    let sweep = || p.ok(&["storage", "w1", "--sweep", "--at", "w1"])["removed"].clone();
+    let clean_up = |dir: &Path| {
+        assert!(dir.exists());
+        p.ok(&["daemon", "start"]);
+        eventually(|| (!dir.exists()).then_some(()));
+        p.ok(&["daemon", "stop"]);
+    };
+
+    let id = fail(&[]);
+    fail(&["--keep"]);
+    let receipts = p.state().join("failed-copies");
+    assert_eq!(fs::read_dir(receipts).unwrap().count(), 1);
     assert_eq!(p.ok(&["storage", "w1"])["copies"], 0);
-    let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400);
-    fs::File::open(&dir).unwrap().set_modified(aged).unwrap();
-    for entry in fs::read_dir(&dir).unwrap() {
-        fs::File::open(entry.unwrap().path())
-            .unwrap()
-            .set_modified(aged)
-            .unwrap();
-    }
-    fs::File::open(&receipt)
-        .unwrap()
-        .set_modified(aged)
-        .unwrap();
+    let (dir, receipt) = aged(&id, 31 * 24);
     assert_eq!(p.ok(&["storage", "w1"])["copies"], 1);
     p.get(&["storage", "w1", "--sweep", "--at", "different-host"], 1);
     assert!(dir.exists());
-    let out = p.state().join("out").join(id).join("unpulled");
+    // Results are outside the copy. They stay and do not keep the copy.
+    let out = p.state().join("out").join(&id).join("unpulled");
     fs::write(&out, b"report").unwrap();
-    assert_eq!(
-        p.ok(&["storage", "w1", "--sweep", "--at", "w1"])["removed"],
-        0
+    assert_eq!(sweep(), 1);
+    assert!(!dir.exists() && !receipt.exists() && out.is_file());
+    let result = p.state().join("results").join(format!("{id}.json"));
+    assert!(result.is_file());
+
+    // With enough space a copy stays until the end of the period. A low disk does not wait.
+    let (dir, _) = aged(&fail(&[]), 2);
+    assert_eq!(sweep(), 0);
+    let low = ["--disk", "1000000", "--limits", "normal"];
+    p.ok(&[&["policy", "w1", "--cleanup-days", "14"], &low[..]].concat());
+    clean_up(&dir);
+
+    // An older agent rejects the disk limit and still cleans up by age.
+    let agent = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    let real = agent.with_file_name("real");
+    let (dir, _) = aged(&fail(&[]), 31 * 24);
+    fs::rename(&agent, &real).unwrap();
+    executable(
+        &agent,
+        "#!/bin/sh\n[ $# -lt 4 ] && exec \"$(dirname \"$0\")/real\" \"$@\"\n",
     );
-    assert!(dir.exists());
-    fs::remove_file(out).unwrap();
-    p.ok(&["policy", "w1", "--cleanup-days", "14"]);
-    assert!(dir.exists());
-    p.ok(&["daemon", "start"]);
-    eventually(|| (!dir.exists() && !receipt.exists()).then_some(()));
-    p.ok(&["daemon", "stop"]);
-    assert!(!dir.exists() && !receipt.exists());
-    assert!(
-        p.state()
-            .join("results")
-            .join(format!("{id}.json"))
-            .is_file()
-    );
-    assert_eq!(
-        fs::read_dir(p.worker().join("fleet-work"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().is_dir())
-            .count(),
-        1
-    );
+    clean_up(&dir);
+    fs::rename(&real, &agent).unwrap();
+    // Only the copy with --keep is left.
+    eventually(|| {
+        let left = fs::read_dir(&work).unwrap().map(|e| e.unwrap().path());
+        (left.filter(|path| path.is_dir()).count() == 1).then_some(())
+    });
 }
 
 #[test]
@@ -892,6 +889,11 @@ fn timeout_waiting_is_distinct_from_cancellation() {
     let p = Pool::new();
     p.start();
     let id = p.launch("echo active; sleep 30");
+    let log = p.state().join(format!("logs/{id}.log"));
+    eventually(|| {
+        let text = fs::read_to_string(&log).ok()?;
+        text.contains("active").then_some(())
+    });
     let d = p.get(&["wait", &id, "--timeout", "1"], 124);
     assert_eq!(d["status"], "timeout");
     assert!(d["tail"].as_str().unwrap().contains("active"));
@@ -905,6 +907,62 @@ fn timeout_waiting_is_distinct_from_cancellation() {
     assert_eq!(d["status"], "finished");
     assert_ne!(d["exit_code"], 0);
     assert_eq!(p.ok(&["agent", "status", "w1"])["running"], true);
+}
+
+#[test]
+fn kill_during_a_launch_keeps_the_command_from_running() {
+    let p = Pool::new();
+    let home = p.worker();
+    let shims = home.join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    // Hold the runner after it claims its start marker and before it publishes its PID.
+    executable(
+        &shims.join("mktemp"),
+        concat!(
+            "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
+            "  while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
+            "exec /usr/bin/mktemp \"$@\"\n"
+        ),
+    );
+    let id = p.launch("touch \"$HOME/ran\"");
+    eventually(|| home.join("claimed").exists().then_some(()));
+    p.ok(&["kill", "w1", &id]);
+    fs::write(home.join("go"), "").unwrap();
+    let script = format!("{id}.run.sh");
+    eventually(|| {
+        let list = p
+            .cmd("ps")
+            .args(["-axww", "-o", "command="])
+            .output()
+            .unwrap();
+        (!String::from_utf8_lossy(&list.stdout).contains(&script)).then_some(())
+    });
+    assert!(!home.join("ran").exists());
+    assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
+    // A launch that waits for the job learns that it was stopped.
+    let result = p.get(&["wait", "w1", &id], 137);
+    assert_eq!(result["status"], "finished");
+    assert_eq!(result["job"]["cmd"], "touch \"$HOME/ran\"");
+    let again = p.raw(&["kill", "w1", &id], 1);
+    assert!(String::from_utf8_lossy(&again.stderr).contains("not running"));
+}
+
+#[test]
+fn kill_accepts_a_runner_that_ends_during_the_check() {
+    let p = Pool::new();
+    let id = p.launch("sleep 60");
+    let group = p.state().join(format!("jobs/{id}.pgid"));
+    eventually(|| group.is_file().then_some(()));
+    let bin = p.worker().join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    // The runner is alive before this check and gone after it.
+    executable(
+        &bin.join("ps"),
+        "#!/bin/sh\nkill -KILL \"$2\"\nfor i in 1 2 3 4 5 6 7 8 9; do kill -0 \"$2\" || exit; sleep 0.2; done\n",
+    );
+    p.ok(&["kill", "w1", &id]);
+    assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
+    assert_eq!(p.get(&["wait", "w1", &id], 137)["exit_code"], 137);
 }
 
 #[test]
@@ -1466,7 +1524,7 @@ fn resource_env_is_opt_in_and_previews_only_names() {
         json!({"resource_env":["2DB"]}),
         json!({"resource_env":["invalid-name"]}),
         json!({"resource_env":["FLEET_OUT"]}),
-        json!({"resource_env":["JOB_ID"]}),
+        json!({"resource_env":["HOME"]}),
         json!({"resource_env":["TEST_DB","TEST_DB"]}),
         json!({"resource_env":["TEST_DB"],"env":{"TEST_DB":"fixture-private-value"}}),
         json!({"resource_env":["TEST_DB"],"env":{"FLEET_RESOURCE_ID":"fixture-private-value"}}),
@@ -2744,7 +2802,7 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     p.online();
     fs::write(
         p.root().join(".fleet.json"),
-        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME"},"cache":true,"resource_env":["TEST_DB"]}"#,
+        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME","PREFIX":"/usr/local"},"cache":true,"resource_env":["TEST_DB"]}"#,
     )
     .unwrap();
     let result = p.get(&["run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
@@ -2764,6 +2822,182 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     assert_eq!(blocked["status"], "busy");
     assert!(!p.worker().join("repeated").exists());
     p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
+fn project_variables_reach_the_job_and_never_change_the_runner() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.install();
+        }
+        let repo = p.root().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let work = p.worker().join("fleet-work");
+        fs::create_dir_all(work.join("other")).unwrap();
+        // The runner, its cleanup and the supervisor have variables with these names.
+        let mut env = json!({"HOME": p.root(), "WORK_DIR": work.join("other")});
+        for name in [
+            "PREFIX",
+            "STATE",
+            "RC_FILE",
+            "PGID_FILE",
+            "TIMEOUT_S",
+            "limit",
+            "pgid",
+            "timed_out",
+        ] {
+            env[name] = "mine".into();
+        }
+        let run = |setup: &str, command: &str, code| {
+            let profile = json!({"env": env, "resource_env": ["JOB_ID"], "setup": setup});
+            fs::write(repo.join(".fleet.json"), profile.to_string()).unwrap();
+            let head = ["run", "--host", "w1", "--no-rex", "--sync", "repo"];
+            let tail = ["--isolated", "--timeout", "20", "--", command];
+            p.get(&[&head[..], &tail].concat(), code)
+        };
+        let result = run(
+            "true",
+            r#"test "$JOB_ID" = "$FLEET_RESOURCE_ID" && touch "$FLEET_OUT/report" &&
+echo "$HOME $WORK_DIR $PREFIX $STATE $RC_FILE $PGID_FILE $TIMEOUT_S $limit $pgid $timed_out""#,
+            0,
+        );
+        let expected = format!(
+            "{} {}{}",
+            p.root().display(),
+            work.join("other").display(),
+            " mine".repeat(8)
+        );
+        assert_eq!(result["tail"], expected);
+        assert_eq!(result["artifacts_count"], 1);
+        // Fleet removes the copy of this job and nothing else. It releases the slot first.
+        eventually(|| {
+            let left: Vec<_> = fs::read_dir(&work)
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            (left == ["other"]).then_some(())
+        });
+        assert_eq!(run("exit 3", "true", 3)["stage"], "setup");
+        let id = result["job_id"].as_str().unwrap();
+        assert!(p.ok(&["stats", "w1", "--job", id])["setup_s"].is_number());
+    }
+}
+
+#[test]
+fn cleanup_removes_containers_from_the_docker_that_the_job_used() {
+    let p = Pool::new();
+    // The runner searches this directory first, ahead of a real Docker on the test machine.
+    let bin = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("docker"),
+        "#!/bin/sh\necho \"$DOCKER_HOST $*\" >> \"$(dirname \"$0\")/calls\"\n[ \"$1\" != ps ] || echo box\n",
+    );
+    fs::write(
+        p.root().join(".fleet.json"),
+        r#"{"env":{"DOCKER_HOST":"tcp://project"}}"#,
+    )
+    .unwrap();
+    let args = ["run", "--host", "w1", "--timeout", "1", "--", "sleep 9"];
+    assert_eq!(p.get(&args, 124)["timed_out"], true);
+    let calls = fs::read_to_string(bin.join("calls")).unwrap();
+    assert!(calls.contains("tcp://project rm -f box\n"), "{calls}");
+}
+
+#[test]
+fn cargo_copies_reuse_a_private_build_directory_with_older_files() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","max_jobs":3}]));
+    let repo = p.root().join("crates");
+    fs::create_dir_all(repo.join("src")).unwrap();
+    for file in ["Cargo.lock", "src/lib.rs"] {
+        fs::write(repo.join(file), "").unwrap();
+    }
+    // The runner searches this directory first, ahead of a real Cargo on the test machine.
+    let shims = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    executable(
+        &shims.join("cargo"),
+        r#"#!/bin/sh
+[ ! -e "$HOME/old-cargo" ] && echo "$PWD $CARGO_TARGET_DIR $*" >> "$HOME/calls"
+"#,
+    );
+    let days = |n: u64| std::time::SystemTime::now() - Duration::from_secs(n * 86400);
+    let age = |path: &Path, time| fs::File::open(path).unwrap().set_modified(time).unwrap();
+    let args = |flags: &[&'static str], command: &'static str| {
+        let head = ["run", "--host", "w1", "--no-rex", "--sync", "crates"];
+        [&head[..], &["--cache"], flags, &["--", command]].concat()
+    };
+    let run = |flags: &[&'static str], command| {
+        let result = p.ok(&args(flags, command));
+        PathBuf::from(result["tail"].as_str().unwrap())
+    };
+    let one_off = ["--isolated"];
+    const SHOW: &str = r#"echo "$CARGO_BUILD_BUILD_DIR""#;
+
+    let first = run(
+        &one_off,
+        r#"cd "$CARGO_BUILD_BUILD_DIR" && mkdir tmp && touch built tmp/report && pwd"#,
+    );
+    let cache = p.worker().join("fleet-cache/cargo-target/crates");
+    assert_eq!(first.parent().unwrap(), cache);
+    // Cargo removes the packages of the workspace. It rebuilds any other local package
+    // only if the sources are newer than the last build.
+    let next = r#"test -z "$(find . -type f ! -newer "$CARGO_BUILD_BUILD_DIR/built")" &&
+test -z "$(ls "$CARGO_BUILD_BUILD_DIR/tmp")" && grep -Fx \
+"$FLEET_WORK_DIR $CARGO_BUILD_BUILD_DIR clean --workspace --locked" "$HOME/calls" > found &&
+echo "$CARGO_BUILD_BUILD_DIR""#;
+    assert_eq!(run(&one_off, next), first);
+
+    // A running job keeps its directory. A killed job gives it back.
+    let holder = p.ok(&args(&["--isolated", "--bg"], "touch started; sleep 30"));
+    let copy = Path::new(holder["cwd"].as_str().unwrap()).to_owned();
+    eventually(|| copy.join("started").is_file().then_some(()));
+    let second = run(&one_off, SHOW);
+    assert_ne!(second, first);
+    p.ok(&["kill", "w1", holder["job_id"].as_str().unwrap()]);
+    fs::remove_dir_all(&second).unwrap();
+    assert_eq!(run(&one_off, SHOW), first);
+
+    // Files from the future would hide a change from Cargo, so the directory goes.
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    age(&first.join("built"), future);
+    let third = run(&one_off, SHOW);
+    assert!(third != first && !first.exists());
+
+    // An unused directory goes after a week.
+    let idle = cache.join("build-idle");
+    fs::create_dir(&idle).unwrap();
+    let lease = cache.join("build-idle.lease-2147483647");
+    fs::write(&lease, "").unwrap();
+    age(&lease, days(6));
+    assert_eq!(run(&one_off, SHOW), third);
+    assert!(idle.exists());
+    age(&lease, days(9));
+    assert_eq!(run(&one_off, SHOW), third);
+    assert!(!idle.exists() && !lease.exists());
+
+    // Everywhere else Cargo keeps its default directory.
+    let none = PathBuf::new();
+    assert_eq!(run(&[], SHOW), none);
+    assert_eq!(run(&["--isolated", "--keep"], SHOW), none);
+    // A second lock file or an old Cargo leaves a reason in the log.
+    let old_cargo = p.worker().join("old-cargo");
+    for file in [&repo.join("src/Cargo.lock"), &old_cargo] {
+        fs::write(file, "").unwrap();
+        let log = run(&one_off, SHOW);
+        let log = log.to_str().unwrap();
+        assert!(log.starts_with("fleet: no saved") && !log.contains("/build-"));
+        fs::remove_file(file).unwrap();
+    }
+    assert_eq!(run(&one_off, SHOW), third);
+    fs::write(
+        repo.join(".fleet.json"),
+        r#"{"env":{"CARGO_TARGET_DIR":"/own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(run(&one_off, SHOW), none);
 }
 
 #[test]

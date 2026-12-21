@@ -81,9 +81,11 @@ fleet storage HOST --days 14 --json
 
 ![Storage preview](screenshots/storage.png)
 
-Automatic cleanup is off by default. Choose 7, 14 or 30 days in the app or set a period with `fleet policy HOST --cleanup-days 14`. When you select a retention period, the local monitoring daemon checks at startup and every six hours. It skips busy workers and workers outside working hours. Review the settings again if the SSH destination changes.
+Automatic cleanup is off by default. Choose 7, 14 or 30 days in the app or set a period with `fleet policy HOST --cleanup-days 14`. The local monitoring daemon then checks the worker at startup and every ten minutes. It skips busy workers and workers outside working hours. Review the settings again if the SSH destination changes.
 
-Only recorded disposable copies of failed jobs become eligible after the retention period. Fleet preserves changed copies, `--keep` copies and copies with files in `$FLEET_OUT`. Shared workspaces and logs remain intact. For a manual cleanup, review the target and size before clicking **Clean up…** and confirming removal.
+Cleanup removes recorded disposable copies of failed jobs after this period. On a low disk it does not wait. If the worker has less free space than twice the **Free disk** limit, the oldest copies go first until there is enough space again. With the default limit of 15 GiB, this starts below 30 GiB. Every copy stays for at least an hour. An older worker agent uses only the period.
+
+Fleet preserves changed copies and `--keep` copies. Shared workspaces, logs and files in `$FLEET_OUT` remain intact. Files that a container created as another user can remain too. For a manual cleanup, review the target and size before clicking **Clean up…** and confirming removal.
 
 Review each project's Cargo cache separately. A changed cache requires a fresh preview. Automatic cleanup leaves Cargo caches, shared package caches and Docker data alone. To turn off automatic cleanup, run `fleet policy HOST --cleanup-days 0`.
 

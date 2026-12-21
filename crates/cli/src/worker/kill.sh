@@ -17,20 +17,25 @@ if [ -d "$EXCL" ] && [ "$(cat "$EXCL/job_id" 2>/dev/null || true)" = "$JOB_ID" ]
   FOUND=1
 fi
 if [ "$FOUND" != "1" ]; then
-  echo "NOT_FOUND"
+  echo "The job is not running" >&2
   exit 1
 fi
 
-# Invalidate the reservation before looking up the PID. A named-lock runner
-# publishes its PID, then checks the marker before running user code.
-if [ -f "$STATE/jobs/$JOB_ID.locks" ]; then
-  rm -f "$SF" || exit 2
-fi
+META="$(sed -n 's/^BASE_META=//p' "$RF" 2>/dev/null | head -n 1)"
+# Invalidate the reservation before looking up the PID. A runner publishes its
+# PID, then checks the marker before running user code. One of the two sees the other.
+rm -f "$SF" || exit 2
 JOB_SNAPSHOT=""
 JPID=""
 if [ -f "$JF" ]; then
   JOB_SNAPSHOT="$(tr -d '\n' < "$JF" 2>/dev/null || true)"
-  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" | head -n 1)"
+  JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" 2>/dev/null | head -n 1)"
+fi
+if [ -z "$JOB_SNAPSHOT" ] && [ -n "$META" ]; then
+  # Stopped before the runner published its PID. The quoted description in the runner
+  # is enough for a result, so a launch that waits for this job learns its end.
+  eval "JOB_SNAPSHOT=$META"
+  JOB_SNAPSHOT="${JOB_SNAPSHOT%?},\"started_at\":$(date +%s),\"log\":\"$STATE/logs/$JOB_ID.log\",\"out_dir\":\"$OUTD\"}"
 fi
 CPGID="$(cat "$PF" 2>/dev/null || true)"
 
@@ -40,7 +45,11 @@ for pid in "$JPID" "$CPGID"; do
 done
 if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
   runner="$(ps -p "$JPID" -o command= 2>/dev/null || true)"
-  case "$runner" in *"/logs/$JOB_ID.run.sh"*) ;; *) echo "Stale job PID" >&2; exit 2 ;; esac
+  case "$runner" in
+    *"/logs/$JOB_ID.run.sh"*) ;;
+    # A runner that has just ended leaves nothing to signal.
+    *) if kill -0 "$JPID" 2>/dev/null; then echo "Stale job PID" >&2; exit 2; fi ;;
+  esac
 fi
 DOCKER_REMOVED=0
 if command -v docker >/dev/null 2>&1; then

@@ -119,6 +119,12 @@ impl Policy {
     }
 }
 
+/// Free space, in GiB, below which automatic cleanup does not wait for the end of its period.
+/// It is twice the limit, because a worker below the limit gets no more jobs from `--host auto`.
+pub fn cleanup_below_gb(min_free_disk_gb: f64) -> f64 {
+    2.0 * min_free_disk_gb
+}
+
 impl HostConfig {
     pub fn admission(&self, reading: &HostStatus) -> Option<&'static str> {
         let policy = &self.fleet_policy;

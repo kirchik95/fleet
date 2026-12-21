@@ -26,25 +26,42 @@ pub(crate) struct Stage {
 
 impl Stage {
     fn environment(&self) -> Result<String> {
-        let mut lines = Vec::new();
+        let mut lines = String::new();
         if self.cache {
-            let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
             for (key, dir) in [
                 ("BUNDLE_PATH", "bundle"),
                 ("npm_config_cache", "npm"),
                 ("YARN_CACHE_FOLDER", "yarn"),
                 ("UV_CACHE_DIR", "uv"),
                 ("PIP_CACHE_DIR", "pip"),
-                ("CARGO_TARGET_DIR", &format!("cargo-target/{project}")),
             ] {
-                lines.push(format!("mkdir -p \"$HOME/fleet-cache/{dir}\"\nexport {key}=\"${{{key}:-$HOME/fleet-cache/{dir}}}\""));
+                lines.push_str(&format!("mkdir -p \"$HOME/fleet-cache/{dir}\"\nexport {key}=\"${{{key}:-$HOME/fleet-cache/{dir}}}\"\n"));
             }
         }
-        for (k, v) in &self.env {
+        Ok(lines + &self.exports("")?)
+    }
+
+    /// Export lines for the profile variables with this prefix.
+    fn exports(&self, prefix: &str) -> Result<String> {
+        let mut lines = String::new();
+        for (k, v) in self.env.iter().filter(|(k, _)| k.starts_with(prefix)) {
             validate_env(k, v)?;
-            lines.push(format!("export {k}={}", quote(v)));
+            lines.push_str(&format!("export {k}={}\n", quote(v)));
         }
-        Ok(lines.join("\n"))
+        Ok(lines)
+    }
+
+    /// The job's shell text. The lease is a part of it, so `fleet kill` and the time limit cover both.
+    fn job(&self) -> String {
+        if !(self.cache && self.remove) {
+            return self.command.clone();
+        }
+        let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
+        format!(
+            "{}__fleet_cargo {project}\n{}",
+            include_str!("worker/cargo.sh"),
+            self.command
+        )
     }
 
     pub fn render(&self) -> Result<String> {
@@ -81,7 +98,9 @@ impl Stage {
                 ("q_meta", quote(&meta.to_string())),
                 ("q_cwd", quote(meta["cwd"].as_str().unwrap_or(""))),
                 ("env_block", self.environment()?),
-                ("q_cmd", quote(&self.command)),
+                // Cleanup removes the job's containers, so it needs the same Docker.
+                ("docker_env", self.exports("DOCKER_")?),
+                ("q_cmd", quote(&self.job())),
                 ("helpers", supervise() + &artifacts()),
             ],
         )?;
@@ -193,10 +212,12 @@ pub(crate) fn slug(s: &str, limit: usize) -> String {
 
 /// A stopped monitor still provides local job helpers. There is no job RPC on its socket.
 fn helper(name: &str, fallback: &str) -> String {
+    // Find the agent before the project can change HOME.
     format!(
-        r#"fl_{name}() {{
-  if [ -x "$HOME/.local/share/fleet/agent/fleet-agent" ]; then
-    "$HOME/.local/share/fleet/agent/fleet-agent" {name} "$@"
+        r#"__fleet_agent="$HOME/.local/share/fleet/agent/fleet-agent"
+fl_{name}() {{
+  if [ -x "$__fleet_agent" ]; then
+    "$__fleet_agent" {name} "$@"
   else
     /bin/bash -c {} fleet-{name} "$@"
   fi

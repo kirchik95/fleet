@@ -211,44 +211,8 @@ impl Profile {
     }
 
     fn validate_resource_env(&self) -> Result<()> {
-        // Stage.env is exported in the runner shell, including on older workers.
-        // Keep job identity, supervision and cleanup independent of resource names.
-        const RESERVED: &[&str] = &[
-            "HOME",
-            "PATH",
-            "IFS",
-            "PWD",
-            "TMPDIR",
-            "STATE",
-            "JDIR",
-            "LDIR",
-            "RES_DIR",
-            "EXCL",
-            "HIST",
-            "JOB_ID",
-            "OUT_DIR",
-            "LOG_FILE",
-            "RES_FILE",
-            "JOB_FILE",
-            "PGID_FILE",
-            "START_MARKER",
-            "CLAIM",
-            "RC_FILE",
-            "RUNNER_FILE",
-            "SETUP_MARK",
-            "SETUP_DONE",
-            "EXCL_REQ",
-            "FORCE",
-            "TARGET_CWD",
-            "BASE_META",
-            "LOCK_OWNED",
-            "TIMEOUT_S",
-            "WORK_DIR",
-            "RM_WORK",
-            "START_TS",
-            "PREFIX",
-            "CLEANED",
-        ];
+        // The shell and most tools read these. A resource name would break them.
+        const RESERVED: &[&str] = &["HOME", "PATH", "IFS", "PWD", "TMPDIR"];
         ensure!(
             !self.env.contains_key("FLEET_RESOURCE_ID"),
             "env.FLEET_RESOURCE_ID conflicts with resource_env"
@@ -436,7 +400,7 @@ mod tests {
         let out = Shell::new("/bin/sh")
             .arg("-c")
             .arg(script)
-            .env("HOME", home.path())
+            .env("FLEET_OUT", home.path().join(".local/state/fleet/out/job"))
             .env("FLEET_WORK_DIR", work.path())
             .env(
                 "PATH",

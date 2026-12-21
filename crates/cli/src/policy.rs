@@ -4,7 +4,7 @@ use clap::{Arg, Command, value_parser};
 use fleet_core::{
     HostConfig,
     monitor::{Query, Requirements, timestamp},
-    policy::{Mode, Settings},
+    policy::{Mode, Settings, cleanup_below_gb},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -38,7 +38,7 @@ pub fn command() -> Command {
         .arg(
             opt("cleanup-days")
                 .value_parser(value_parser!(u16).range(0..=3650))
-                .help("Automatically remove failed disposable copies after N days, 0 to disable"),
+                .help("Remove copies of failed jobs after N days or on a low disk, 0 to disable"),
         )
         .arg(opt("revision").help("Reject a stale edit from another client"))
 }
@@ -119,9 +119,10 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         s.min_free_disk_gb,
         s.policy.cpu_limit.map_or("off".into(), |n| format!("{n}%")),
         s.policy.hours.as_deref().unwrap_or("all day"),
-        s.policy
-            .cleanup_days
-            .map_or("off".into(), |n| format!("{n}d"))
+        s.policy.cleanup_days.map_or("off".into(), |n| format!(
+            "{n}d or below {} GiB free",
+            cleanup_below_gb(s.min_free_disk_gb)
+        ))
     );
     c.emit(
         out,

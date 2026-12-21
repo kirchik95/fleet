@@ -98,7 +98,8 @@ fi
 
 # Never expose a partial PID record to concurrent admissions. A marker can
 # expire or be cancelled after the claim. Check it after publishing the PID
-# so another job cannot acquire the same resource during the handoff.
+# so another job cannot acquire the same resource during the handoff, and so
+# `fleet kill` right after a launch cannot miss the job.
 JOB_TMP="$(mktemp "$JDIR/$JOB_ID.XXXXXXXX")" || abort_start
 if ! printf '%s,"pid":%s,"started_at":%s,"log":"%s","out_dir":"%s"}\n' "$PREFIX" "$$" "$START_TS" "$LOG_FILE" "$OUT_DIR" > "$JOB_TMP" ||
    ! mv -f "$JOB_TMP" "$JOB_FILE"; then
@@ -112,6 +113,9 @@ if [ -n @@q_locks@@ ]; then
     rm -f "$JOB_FILE"
     abort_start
   fi
+elif [ ! -f "$START_MARKER" ]; then
+  rm -f "$JOB_FILE"
+  abort_start
 fi
 rm -f "$START_MARKER" "$CLAIM" 2>/dev/null || true
 
@@ -214,12 +218,16 @@ fi
 if [ -n "$WORK_DIR" ]; then
   export FLEET_WORK_DIR="$WORK_DIR"
 fi
-@@env_block@@
+@@docker_env@@
 
 rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
 (
-  fl_supervise "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@
-  printf '%s' "$?" > "$RC_FILE"
+  # The project's variables stay in this subshell. They can have the same names as the
+  # variables above, and cleanup deletes the paths that those hold.
+  set -- "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@ "$RC_FILE"
+@@env_block@@
+  fl_supervise "$1" "$2" "$3"
+  printf '%s' "$?" > "$4"
 ) 2>&1 | (umask 077; tee "$LOG_FILE")
 
 FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo 1)"

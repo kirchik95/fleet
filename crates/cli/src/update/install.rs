@@ -189,8 +189,15 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     fn executable(file: &Path, script: &str) {
-        fs::write(file, script).unwrap();
-        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+        // Let a child write the file. A test in another thread can fork while this process
+        // has the file open, and Linux refuses to run a file that is open for writing.
+        let status = Command::new("/bin/sh")
+            .args(["-c", "printf %s \"$2\" > \"$1\" && chmod 700 \"$1\"", "sh"])
+            .arg(file)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 
     #[test]

@@ -21,7 +21,7 @@ __fleet_image() (
   } | sum | cut -c1-16)
   [ "${#hash}" = 16 ] || { echo "fleet: image $name: cannot hash inputs" >&2; exit 2; }
   tag="$name:fleet-$hash"
-  dir="$HOME/.local/state/fleet/images"
+  dir="${FLEET_OUT%/out/*}/images"
   mkdir -p "$dir" && [ ! -L "$dir" ] || { echo "fleet: image $name: cannot use $dir" >&2; exit 2; }
   stamp="$dir/$(printf '%s' "$tag" | tr -c 'A-Za-z0-9._-' '_')"
   if ! docker image inspect "$tag" >/dev/null 2>&1; then

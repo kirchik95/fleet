@@ -2,7 +2,7 @@ use super::*;
 use fleet_core::{
     Language,
     cli::infrastructure::DiskAction,
-    policy::{Mode, Settings},
+    policy::{Mode, Settings, cleanup_below_gb},
 };
 
 fn change(
@@ -285,9 +285,29 @@ fn limits(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
 fn space(owner: &Owner, t: &FleetTheme, ctrl: &FleetController, s: &Settings) -> Div {
     let l = ctrl.language;
     let p = &ctrl.infra;
-    let mut area=card(t).child(heading(t,L10n::pick(l,"Хранилище","Storage")))
-        .child(note(t,L10n::pick(l,"Демон удаляет на свободной машине только неизменённые одноразовые копии неудачных задач без файлов результата. Кеши очищайте вручную.",
-            "The daemon only removes unchanged failed disposable copies without output files on an idle worker. Clearing caches is manual.")));
+    let mut area = card(t)
+        .child(heading(t, L10n::pick(l, "Хранилище", "Storage")))
+        .child(note(
+            t,
+            L10n::pick(
+                l,
+                "Автоочистка удаляет на свободной машине неизменённые копии неудачных задач. Журналы и результаты остаются. Кеши очищайте вручную.",
+                "Automatic cleanup removes unchanged copies of failed jobs from an idle worker. Logs and results stay. Clear caches manually.",
+            ),
+        ))
+        .child(note(
+            t,
+            format!(
+                "{} {} {}.",
+                L10n::pick(
+                    l,
+                    "Самые старые копии удаляются раньше срока, если на диске свободно меньше",
+                    "The oldest copies go before the end of the period if free disk space is below",
+                ),
+                cleanup_below_gb(s.min_free_disk_gb),
+                L10n::pick(l, "ГБ", "GB"),
+            ),
+        ));
     let mut options = row().child(L10n::pick(l, "Автоочистка", "Automatic cleanup"));
     for (id, n) in [("no-gc", 0), ("gc-7", 7), ("gc-14", 14), ("gc-30", 30)] {
         let label = if n == 0 {
