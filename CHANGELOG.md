@@ -2,6 +2,19 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.17.0](https://github.com/kirchik95/fleet/releases/tag/v0.17.0) · 2026-12-21
+
+### CPU cores per job, workers with ready images and shared runs
+
+- Set `"cpus": N` in the profile or pass `fleet run --cpus N`. Fleet exports `FLEET_CPUS` and the job-count variables of cargo, make, cmake, Go, rayon, nextest and pytest-xdist. A value from the profile `env` wins.
+- On a 16-core worker, three parallel cargo builds with `--cpus 5` took 28.8 s, down from 31.0 s. A single build took 5 % longer. The hint does not limit CPU use.
+- With `--host auto --sync`, Fleet prefers a worker that already holds the profile images. The selection reason shows `images=ready`. With `--ref` there is no preference.
+- `fleet run --join` attaches to a running job with the same code, command and profile, if another `--join` launch started it from this computer. The JSON answer has `"joined": true`.
+- Ctrl-C on a joined launch detaches it and keeps the job. If the owner stops the job, a joined foreground launch starts its own.
+- An early Ctrl-C in `fleet run` now stops the job. Before, it could end the client and leave the job running.
+
+[Compare with v0.16.0](https://github.com/kirchik95/fleet/compare/v0.16.0...v0.17.0) · [#10](https://github.com/kirchik95/fleet/pull/10)
+
 ## [v0.16.0](https://github.com/kirchik95/fleet/releases/tag/v0.16.0) · 2026-12-20
 
 ### Fast sync for trees with scratch files and waiting for a log line
