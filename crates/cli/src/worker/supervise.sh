@@ -1,9 +1,13 @@
 # Compatibility path for a worker without a Rust binary. Bash job control
 # creates a separate process group even for a non-interactive SSH command.
 set -m || exit 125
+# On macOS bash sometimes reports that the child could not set its process group. The group
+# is right because this shell has just set it. Keep the message out of the job's log.
+exec 3>&2 2>/dev/null
 # Start the job before any assignment. The project can export the same names.
-/bin/sh -c "$3" <&0 &
+/bin/sh -c "$3" <&0 2>&3 3>&- &
 pid=$!
+exec 2>&3 3>&-
 limit=$1
 pgid=$2
 timer=
