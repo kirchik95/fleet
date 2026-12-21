@@ -76,6 +76,7 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 
 - Each `--need` adds a requirement to the profile. Automatic selection uses the larger of the two RAM limits.
 - `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
+- `env` sets variables for `setup` and the command. Fleet's own scripts on the worker ignore them. The exception is `DOCKER_*`, which Fleet also uses to remove the job's containers.
 - `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
 - `"cpus": 4` or `--cpus 4` tells build and test tools to use four cores. See [CPU cores per job](#cpu-cores-per-job).
@@ -128,7 +129,7 @@ Check the plan with `--dry-run --json`. The `images` field lists each image and 
 
 Each tracked run gets a new identifier such as `fleet_7fe1024b75aa4f139b317c62`. Fleet sets `FLEET_RESOURCE_ID` and **all** listed variables to that same value for both setup and the command. This also works without sync, in which case Fleet skips setup. The identifier starts with `fleet_` followed by 24 lowercase hexadecimal digits. If two resources share one naming scheme, add distinct prefixes in your project script.
 
-Use distinct environment names that do not overlap with `env`. Fleet reserves `FLEET_*` and worker script variables. Existing `env` values remain literal. Omitting `resource_env`, setting it to `[]` or passing `--no-profile` disables the feature.
+Use distinct environment names that do not overlap with `env`. Fleet reserves `FLEET_*`, `HOME`, `PATH`, `IFS`, `PWD` and `TMPDIR`. Existing `env` values remain literal. Omitting `resource_env`, setting it to `[]` or passing `--no-profile` disables the feature.
 
 1. Preview the command with `--dry-run --json`. Check that `env` lists the configured names and `FLEET_RESOURCE_ID`. The preview contains names only. Older clients may ignore the setting.
 2. Require the ID before setup or tests access shared state. For a shell script, use `test -n "$FLEET_RESOURCE_ID" || exit 2`. Have the project provision resources under that name and clean up only its own resources. Fleet does not create databases, select free ports or remove external services.

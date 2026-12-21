@@ -290,7 +290,7 @@ impl Plan {
     }
     fn stage(&self, meta: &Value, h: &HostConfig, copy: &Value, c: &Client<'_>) -> Result<Stage> {
         let a = c.a;
-        const FAILED: &str = "{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }";
+        const FAILED: &str = "{ __fleet_rc=$?; : > \"${FLEET_OUT%/out/*}/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }";
         let mut cmd = String::new();
         if !self.profile.images.is_empty() {
             cmd.push_str(include_str!("worker/image.sh"));
@@ -312,7 +312,7 @@ impl Plan {
             cmd.push_str(&format!("( {}\n) || {FAILED}\n", self.profile.setup));
         }
         if self.prepares() {
-            cmd.push_str("(date +%s > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupdone\") 2>/dev/null || :\n");
+            cmd.push_str("(date +%s > \"${FLEET_OUT%/out/*}/jobs/$FLEET_JOB_ID.setupdone\") 2>/dev/null || :\n");
         }
         cmd.push_str(&self.command);
         let mut env = self.profile.env.clone();
@@ -351,8 +351,9 @@ async fn submit(
         && stage.meta["exclusive"] == false
         && let Some(endpoint) = c.endpoint()
         && endpoint.supports_stage(h).await
-        // Older agents lack the setup timer. Send the bundled runner for those jobs.
-        && (!has_setup || endpoint.status().await.ok().flatten().is_some_and(|s|
+        // Older agents lack the setup timer and mix the job's variables with their own.
+        // Send the bundled runner for those jobs.
+        && (!(has_setup || !stage.env.is_empty()) || endpoint.status().await.ok().flatten().is_some_and(|s|
             s.workers.iter().any(|w| w.name == h.name && w.agent_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))))
     {
         let envelope = serde_json::to_vec(&stage)?;

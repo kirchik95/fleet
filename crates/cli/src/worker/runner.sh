@@ -214,12 +214,16 @@ fi
 if [ -n "$WORK_DIR" ]; then
   export FLEET_WORK_DIR="$WORK_DIR"
 fi
-@@env_block@@
+@@docker_env@@
 
 rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
 (
-  fl_supervise "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@
-  printf '%s' "$?" > "$RC_FILE"
+  # The project's variables stay in this subshell. They can have the same names as the
+  # variables above, and cleanup deletes the paths that those hold.
+  set -- "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@ "$RC_FILE"
+@@env_block@@
+  fl_supervise "$1" "$2" "$3"
+  printf '%s' "$?" > "$4"
 ) 2>&1 | (umask 077; tee "$LOG_FILE")
 
 FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo 1)"

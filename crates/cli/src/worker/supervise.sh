@@ -1,14 +1,14 @@
 # Compatibility path for a worker without a Rust binary. Bash job control
 # creates a separate process group even for a non-interactive SSH command.
+set -m || exit 125
+# Start the job before any assignment. The project can export the same names.
+/bin/sh -c "$3" <&0 &
+pid=$!
 limit=$1
 pgid=$2
-command=$3
-set -m || exit 125
 timer=
 timed_out=0
 trap 'timed_out=1' USR1
-/bin/sh -c "$command" <&0 &
-pid=$!
 if [ -n "$pgid" ]; then
   printf '%s' "$pid" > "$pgid" || { kill -TERM -- "-$pid"; exit 125; }
 fi

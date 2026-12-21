@@ -1466,7 +1466,7 @@ fn resource_env_is_opt_in_and_previews_only_names() {
         json!({"resource_env":["2DB"]}),
         json!({"resource_env":["invalid-name"]}),
         json!({"resource_env":["FLEET_OUT"]}),
-        json!({"resource_env":["JOB_ID"]}),
+        json!({"resource_env":["HOME"]}),
         json!({"resource_env":["TEST_DB","TEST_DB"]}),
         json!({"resource_env":["TEST_DB"],"env":{"TEST_DB":"fixture-private-value"}}),
         json!({"resource_env":["TEST_DB"],"env":{"FLEET_RESOURCE_ID":"fixture-private-value"}}),
@@ -2744,7 +2744,7 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     p.online();
     fs::write(
         p.root().join(".fleet.json"),
-        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME"},"cache":true,"resource_env":["TEST_DB"]}"#,
+        r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME","PREFIX":"/usr/local"},"cache":true,"resource_env":["TEST_DB"]}"#,
     )
     .unwrap();
     let result = p.get(&["run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
@@ -2764,6 +2764,85 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     assert_eq!(blocked["status"], "busy");
     assert!(!p.worker().join("repeated").exists());
     p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
+fn project_variables_reach_the_job_and_never_change_the_runner() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.install();
+        }
+        let repo = p.root().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let work = p.worker().join("fleet-work");
+        fs::create_dir_all(work.join("other")).unwrap();
+        // The runner, its cleanup and the supervisor have variables with these names.
+        let mut env = json!({"HOME": p.root(), "WORK_DIR": work.join("other")});
+        for name in [
+            "PREFIX",
+            "STATE",
+            "RC_FILE",
+            "PGID_FILE",
+            "TIMEOUT_S",
+            "limit",
+            "pgid",
+            "timed_out",
+        ] {
+            env[name] = "mine".into();
+        }
+        let run = |setup: &str, command: &str, code| {
+            let profile = json!({"env": env, "resource_env": ["JOB_ID"], "setup": setup});
+            fs::write(repo.join(".fleet.json"), profile.to_string()).unwrap();
+            let head = ["run", "--host", "w1", "--no-rex", "--sync", "repo"];
+            let tail = ["--isolated", "--timeout", "20", "--", command];
+            p.get(&[&head[..], &tail].concat(), code)
+        };
+        let result = run(
+            "true",
+            r#"test "$JOB_ID" = "$FLEET_RESOURCE_ID" && touch "$FLEET_OUT/report" &&
+echo "$HOME $WORK_DIR $PREFIX $STATE $RC_FILE $PGID_FILE $TIMEOUT_S $limit $pgid $timed_out""#,
+            0,
+        );
+        let expected = format!(
+            "{} {}{}",
+            p.root().display(),
+            work.join("other").display(),
+            " mine".repeat(8)
+        );
+        assert_eq!(result["tail"], expected);
+        assert_eq!(result["artifacts_count"], 1);
+        // Fleet removed the copy of this job and nothing else.
+        let left: Vec<_> = fs::read_dir(&work)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["other"]);
+        assert_eq!(run("exit 3", "true", 3)["stage"], "setup");
+        let id = result["job_id"].as_str().unwrap();
+        assert!(p.ok(&["stats", "w1", "--job", id])["setup_s"].is_number());
+    }
+}
+
+#[test]
+fn cleanup_removes_containers_from_the_docker_that_the_job_used() {
+    let p = Pool::new();
+    // The runner searches this directory first, ahead of a real Docker on the test machine.
+    let bin = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("docker"),
+        "#!/bin/sh\necho \"$DOCKER_HOST $*\" >> \"$(dirname \"$0\")/calls\"\n[ \"$1\" != ps ] || echo box\n",
+    );
+    fs::write(
+        p.root().join(".fleet.json"),
+        r#"{"env":{"DOCKER_HOST":"tcp://project"}}"#,
+    )
+    .unwrap();
+    let args = ["run", "--host", "w1", "--timeout", "1", "--", "sleep 9"];
+    assert_eq!(p.get(&args, 124)["timed_out"], true);
+    let calls = fs::read_to_string(bin.join("calls")).unwrap();
+    assert!(calls.contains("tcp://project rm -f box\n"), "{calls}");
 }
 
 #[test]
