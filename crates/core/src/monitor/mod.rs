@@ -74,6 +74,8 @@ pub struct Query {
     pub names: Vec<String>,
     pub history: usize,
     pub affinity_dir: String,
+    /// Stamp names of the profile images, one set per CPU architecture.
+    pub image_sets: Vec<Vec<String>>,
     pub include_rex: bool,
     pub skip_docker: bool,
     pub deferred: Vec<(String, String)>,
@@ -86,6 +88,7 @@ impl Default for Query {
             names: Vec::new(),
             history: 0,
             affinity_dir: String::new(),
+            image_sets: Vec::new(),
             include_rex: false,
             skip_docker: false,
             deferred: Vec::new(),

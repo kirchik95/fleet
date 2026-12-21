@@ -26,10 +26,16 @@ fn opt(key: &'static str) -> Arg {
         "pull" => "Download verified artifacts after a foreground run",
         "tail" => "Return the last N lines instead of streaming output",
         "timeout" => "Timeout in seconds",
+        "cpus" => {
+            "CPU cores for build and test tools. Sets FLEET_CPUS and the tools' own variables"
+        }
         "wait-lock" => "Wait for admission in seconds (600 if omitted)",
         "cache" => "Enable shared package caches",
         "no-profile" => "Ignore .fleet.json",
         "no-setup" => "Skip the setup command from .fleet.json",
+        "join" => {
+            "Attach to a running job with the same code and command if another --join launch started it"
+        }
         "exclusive" => "Reserve the entire worker",
         "fast-single" => "Prefer high single-core performance",
         "mine" => "Only show this session's jobs",
@@ -204,6 +210,7 @@ pub fn extend(base: Command) -> Command {
                 "no-rex",
                 "no-profile",
                 "no-setup",
+                "join",
                 "force",
                 "dry-run",
                 "quiet",
@@ -216,6 +223,7 @@ pub fn extend(base: Command) -> Command {
         .arg(optional("pull", "fleet-out"))
         .arg(number("tail"))
         .arg(optional("wait-lock", "600").value_parser(value_parser!(u64)))
+        .arg(number("cpus").value_name("N"))
         .arg(opt("project"))
         .arg(opt("branch"))
         .arg(opt("caller")),

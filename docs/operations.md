@@ -78,6 +78,18 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 - `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
 - `cache` points package caches for Bundler, npm, Yarn, uv, pip and Cargo at `~/fleet-cache` on the worker. A profile can also set `cwd` to a project subdirectory.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
+- `"cpus": 4` or `--cpus 4` tells build and test tools to use four cores. See [CPU cores per job](#cpu-cores-per-job).
+
+## CPU cores per job
+
+Cargo, Make, Go and pytest start as many processes as the worker has cores. Several jobs on one worker then compete for the same cores and use more memory. Set `"cpus": N` in `.fleet.json`, or pass `--cpus N`, to give each job a share.
+
+Fleet exports `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `NEXTEST_TEST_THREADS`, `RAYON_NUM_THREADS`, `MAKEFLAGS=-jN`, `CMAKE_BUILD_PARALLEL_LEVEL`, `GOMAXPROCS` and `PYTEST_XDIST_AUTO_NUM_WORKERS`.
+
+- A variable that the profile sets in `env` keeps its value.
+- For a tool without such a variable, read `FLEET_CPUS` in the command. Example: `jest --maxWorkers="$FLEET_CPUS"`.
+- The value is a hint for the tools. Fleet does not limit the CPU time of the job.
+- A job that runs alone on a worker becomes slower with a low value. Use the setting for projects that often run several jobs on one worker.
 
 ## Project images
 
@@ -97,6 +109,7 @@ From Fleet 0.15.0, a profile can list Docker images that the project needs. The 
 - Read the tag from `FLEET_IMAGE_<NAME>`, with the name in upper case and other characters replaced by `_`. For `backend`, run `docker run --rm "$FLEET_IMAGE_BACKEND" ...`.
 - A profile with images adds the `docker` requirement. The images apply to `--sync` runs only. `--no-setup` does not skip them. Use `--no-profile` to skip them.
 - Two jobs on one worker do not build the same tag twice. The second job waits for the first.
+- With `--host auto`, Fleet prefers a worker that already holds every image of the profile. The choice then shows `images=ready` in `pick_reason`. A much busier worker still loses. With `--ref`, Fleet does not apply this preference.
 - Build time counts as setup. A failed build reports `stage: "setup"`. The job `timeout` also covers the build, so allow for the first run on a new worker.
 - `fleet gc` lists images that no job has requested for `--older-than` days. It removes them with `--apply` when no job runs on the worker.
 
@@ -144,6 +157,23 @@ Use up to 16 distinct names matching `[a-z0-9][a-z0-9._-]{0,63}`. A profile with
 Names appear in job metadata and worker history. Use public identifiers. A lock does not bind a port, provision a service or cover file transfers. Use isolated working copies when syncing. Other workers, untracked commands and jobs that omit the name can still access the service. Coordinate shared services across workers separately.
 
 The CLI sends its admission script over SSH for named locks, including on workers with older agents. The worker checks active and starting jobs under the existing admission lock. An abandoned start expires after 30 seconds. A late runner checks ownership again before it runs setup.
+
+## Share one run between identical launches
+
+Two agents can start the same check of the same code at the same time. Pass `--join` to both launches. The second launch then attaches to the job of the first one. It sends no files and takes no slot.
+
+```sh
+fleet run --sync --isolated --join -- cargo test
+```
+
+Fleet attaches only when all of these match: the commit, the uncommitted and untracked files, the command, the working directory, the profile settings, the requirements and the `--host` value. It looks only at running jobs that this computer started with `--join`.
+
+- The answer of an attached launch contains `"joined":true` and the `host` and `job_id` of the shared job. A foreground launch prints `[fleet] joined JOB_ID on HOST`.
+- The first launch owns the job. Ctrl-C in an attached launch detaches it and leaves the job running. `fleet kill --last` from another session is refused.
+- If the owner stops the job, an attached foreground launch starts its own job. An attached `--bg` launch does not. Check the result with `fleet wait`.
+- A finished job is never reused. The next launch runs again.
+- Fleet ignores `--join` and prints the reason when it cannot compare the files: no `--sync`, no Git repository, or `sync.include_env`.
+- Do not pass `--join` when you start the same command on several workers on purpose, for example to warm their caches.
 
 ## Follow a background job
 

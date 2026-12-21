@@ -1,11 +1,12 @@
 //! Build a plan once. Only retry a submission after an explicit worker refusal.
+mod join;
 mod metrics;
 mod rex;
 use crate::{
     args,
     client::*,
     jobs,
-    project::{Profile, Project, source},
+    project::{self, Profile, Project, source},
     stage::{self, Stage, slug},
     transfer::{self, CopyPlan},
     watch,
@@ -94,6 +95,7 @@ struct Plan {
     profile: Profile,
     meta: Value,
     cwd: String,
+    image_sets: Vec<Vec<String>>,
 }
 impl Plan {
     async fn new(c: &Client<'_>) -> Result<Self> {
@@ -137,6 +139,24 @@ impl Plan {
         }
         profile.cache |= a.get_flag("cache");
         profile.timeout = number(a, "timeout", profile.timeout);
+        let cpus = number(a, "cpus", profile.cpus);
+        ensure!(
+            a.get_one::<u64>("cpus").is_none() || (1..=project::MAX_CPUS).contains(&cpus),
+            "--cpus requires an integer from 1 to {}",
+            project::MAX_CPUS
+        );
+        // A value from the profile's own env wins over the hint.
+        if cpus > 0 {
+            for (key, value) in project::cpu_env(cpus) {
+                profile.env.entry(key).or_insert(value);
+            }
+        }
+        // With --ref the worker hashes the committed files, which can differ from this tree.
+        let image_sets = if value(a, "ref").is_empty() {
+            profile.image_sets(&local)
+        } else {
+            Vec::new()
+        };
         let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
         req.locks.append(&mut profile.locks);
         stage::validate_locks(&req.locks)?;
@@ -183,6 +203,9 @@ impl Plan {
         if profile.timeout > 0 {
             meta["timeout_s"] = profile.timeout.into();
         }
+        if cpus > 0 {
+            meta["cpus"] = cpus.into();
+        }
         Ok(Self {
             req,
             copy,
@@ -190,6 +213,7 @@ impl Plan {
             meta,
             cwd,
             command,
+            image_sets,
         })
     }
     /// Setup and image builds run before the command and count as the setup stage.
@@ -358,6 +382,7 @@ async fn choose(
     req: &Requirements,
     skip: &HashSet<String>,
     dir: &str,
+    image_sets: &[Vec<String>],
     check_pinned_busy: bool,
 ) -> Result<(HostConfig, String)> {
     let target = value(c.a, "host");
@@ -408,6 +433,7 @@ async fn choose(
         .snapshot(Query {
             names: candidates,
             affinity_dir: dir.into(),
+            image_sets: image_sets.to_vec(),
             skip_docker: true,
             ..Default::default()
         })
@@ -444,6 +470,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         &args::requirements(c.a).map_err(anyhow::Error::msg)?,
         &HashSet::new(),
         "",
+        &[],
         false,
     )
     .await?;
@@ -488,6 +515,21 @@ async fn run_tracked(
         .as_ref()
         .filter(|p| !p.isolated)
         .map_or("", |p| &p.remote);
+    let mut shared = join::prepare(c, &plan).await?;
+    if let Some(key) = shared.as_ref().map(|s| s.key.clone())
+        && let Some((h, id, home)) = join::running(c, &key).await
+    {
+        // The next identical launch finds the same job in the index.
+        if let Some(shared) = &mut shared {
+            shared.release();
+        }
+        match attach(c, &plan, &h, &id, &home, &key, out).await {
+            Err(e) if e.is::<join::Stopped>() => {
+                eprintln!("fleet: joined job {id} was stopped. Starting a new one");
+            }
+            done => return done,
+        }
+    }
     let waited = Instant::now();
     let limit = Duration::from_secs(number(a, "wait-lock", 0));
     let mut waiter = metrics::Waiter::default();
@@ -503,6 +545,7 @@ async fn run_tracked(
             &plan.req,
             &skip,
             warm,
+            &plan.image_sets,
             check_pinned_busy && copies.is_empty(),
         )
         .await;
@@ -586,6 +629,9 @@ async fn run_tracked(
             nonce(4)?
         );
         meta["id"] = json!(id);
+        if let Some(shared) = &shared {
+            meta["join"] = json!(shared.key);
+        }
         // The script may include profile values. Never expose them in local process arguments.
         let started = Instant::now();
         let submission = submit(c, &h, plan.stage(&meta, &h, copy, c)?, plan.prepares()).await;
@@ -647,17 +693,11 @@ async fn run_tracked(
         if let Err(e) = jobs::record(c, &h, &meta) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
         }
+        if let Some(shared) = &mut shared {
+            shared.release();
+        }
         if a.get_flag("bg") {
-            let state = format!("{home}/.local/state/fleet");
-            let mut answer = json!({"ok":true,"host":h.name,"job_id":id,"launched_via":"nohup",
-                "rex_session":null,"rex_block":null,"log":format!("{state}/logs/{id}.log"),
-                "out_dir":format!("{state}/out/{id}"),"result":format!("{state}/results/{id}.json")});
-            for k in ["label", "project", "caller", "session", "cwd", "exclusive"] {
-                answer[k] = meta[k].clone();
-            }
-            if let Some(locks) = meta.get("locks") {
-                answer["locks"] = locks.clone();
-            }
+            let mut answer = background_answer(&h, &id, home, &meta);
             if rex::requested(c, &h) {
                 rex::launch(c, &h, &id, &mut answer).await?;
             }
@@ -678,29 +718,85 @@ async fn run_tracked(
             &h,
             &id,
             copy["isolated"] == true && !a.get_flag("keep"),
+            false,
             out,
         )
         .await;
     }
+}
+
+/// The answer of a background launch. A joined launch reports the same fields.
+fn background_answer(h: &HostConfig, id: &str, home: &str, meta: &Value) -> Value {
+    let state = format!("{home}/.local/state/fleet");
+    let mut answer = json!({"ok":true,"host":h.name,"job_id":id,"launched_via":"nohup",
+        "rex_session":null,"rex_block":null,"log":format!("{state}/logs/{id}.log"),
+        "out_dir":format!("{state}/out/{id}"),"result":format!("{state}/results/{id}.json")});
+    for k in ["label", "project", "caller", "session", "cwd", "exclusive"] {
+        answer[k] = meta[k].clone();
+    }
+    if let Some(locks) = meta.get("locks") {
+        answer["locks"] = locks.clone();
+    }
+    answer
+}
+
+/// Use a job that an identical launch started. This launch sends no files and takes no slot.
+async fn attach(
+    c: &mut Client<'_>,
+    plan: &Plan,
+    h: &HostConfig,
+    id: &str,
+    home: &str,
+    key: &str,
+    out: Writer<'_>,
+) -> Result<u8> {
+    let mut meta = plan.meta.clone();
+    meta["id"] = json!(id);
+    meta["join"] = json!(key);
+    meta["joined"] = true.into();
+    if let Err(e) = jobs::record(c, h, &meta) {
+        eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
+    }
+    if c.a.get_flag("bg") {
+        let mut answer = background_answer(h, id, home, &meta);
+        answer["launched_via"] = "joined".into();
+        answer["joined"] = true.into();
+        // The owner chose the working directory of the job.
+        answer.as_object_mut().unwrap().remove("cwd");
+        c.emit(out, &answer, format!("Joined {id} on {}", h.name))?;
+        return Ok(0);
+    }
+    follow(c, h, id, false, true, out).await
 }
 async fn follow(
     c: &mut Client<'_>,
     h: &HostConfig,
     id: &str,
     removed: bool,
+    joined: bool,
     out: Writer<'_>,
 ) -> Result<u8> {
     c.stage = "wait";
     c.extra = json!({"host":h.name,"job_id":id});
     let quiet = c.json || c.a.get_flag("quiet");
-    if !quiet {
-        eprintln!("[fleet] {} {id}", h.name);
-    }
+    // Install the handlers before the first line. A caller may interrupt as soon as it reads it.
+    let mut int = signal(SignalKind::interrupt())?;
     let mut term = signal(SignalKind::terminate())?;
     let mut hup = signal(SignalKind::hangup())?;
+    if joined {
+        // Always say whose job this is: its result does not come from this launch.
+        eprintln!("[fleet] joined {id} on {}", h.name);
+    } else if !quiet {
+        eprintln!("[fleet] {} {id}", h.name);
+    }
     let mut result = tokio::select! {
         result=watch::wait(c,h,id,out,true)=>result?,
-        _=tokio::signal::ctrl_c()=>{
+        _=int.recv()=>{
+            // Only the launch that started the job may stop it.
+            if joined {
+                eprintln!("fleet: detached {id} on {}",h.name);
+                return Ok(130)
+            }
             jobs::stop(c,h,id).await?;
             eprintln!("fleet: killed {id} on {}",h.name);
             return Ok(130)
@@ -709,6 +805,12 @@ async fn follow(
         _=hup.recv()=>{eprintln!("fleet: detached {id} on {}",h.name);return Ok(129)}
     };
     let rc = result["exit_code"].as_u64().context("Missing exit code")? as u8;
+    if joined {
+        if join::stopped(rc) {
+            return Err(join::Stopped.into());
+        }
+        result["joined"] = true.into();
+    }
     if let Some(dest) = c.a.get_one::<String>("pull") {
         c.stage = "pull";
         let data = transfer::pull(c, h, id, dest, 500, false).await?;

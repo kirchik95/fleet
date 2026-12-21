@@ -28,6 +28,7 @@ async fn sample() -> Result<(Vec<u8>, bool)> {
         .args(["-c", PROBE])
         .env("HIST_N", "12")
         .env("AFF_DIR", "")
+        .env("IMG_SETS", "")
         .process_group(0)
         .kill_on_drop(true)
         .stdin(Stdio::null())

@@ -145,6 +145,9 @@ pub struct HostStatus {
     pub starting_jobs: u32,
     #[serde(default)]
     pub affinity: bool,
+    /// The worker already holds every profile image of the job being placed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images_ready: bool,
     /// Recently finished jobs; filled when status is requested with `--history N`.
     #[serde(default)]
     pub history: Vec<HistoryJob>,

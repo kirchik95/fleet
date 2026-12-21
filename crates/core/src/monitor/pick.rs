@@ -170,25 +170,33 @@ impl Requirements {
             0.0
         };
         let affinity = if h.affinity { -3.0 } else { 0.0 };
+        // A missing image costs a build, which usually takes longer than a short test.
+        let images = if h.images_ready { -3.0 } else { 0.0 };
         Ok(state
             + h.load1() / cores * 2.0
             + active as f64 / max as f64 * 4.0
             + h.sum_proc_cpu() / (cores * 25.0)
             + preference
             + affinity
+            + images
             + h.overflow_priority as f64 * 0.05)
     }
 }
 
 pub fn selection_reason(host: &HostStatus) -> String {
     format!(
-        "state={}, slots={}/{}, load={:.2}/{}c, avail_ram={:?}G, disk_free={:?}G",
+        "state={}, slots={}/{}, load={:.2}/{}c, avail_ram={:?}G, disk_free={:?}G{}",
         host.state.as_str(),
         host.occupied_slots(),
         host.effective_max_jobs(),
         host.load1(),
         host.cores,
         host.ram_avail_gb,
-        host.disk_free_gb
+        host.disk_free_gb,
+        if host.images_ready {
+            ", images=ready"
+        } else {
+            ""
+        }
     )
 }

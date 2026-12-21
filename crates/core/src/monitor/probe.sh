@@ -30,6 +30,20 @@ if [ -n "${AFF_DIR:-}" ]; then
   case "$AFF_DIR" in "~/"*) AFF_DIR="$HOME/${AFF_DIR#"~/"}" ;; esac
   if [ -d "$AFF_DIR" ]; then echo "AFFINITY=1"; fi
 fi
+# A set holds the image stamps for one CPU architecture. Report a set that is complete here.
+if [ -n "${IMG_SETS:-}" ]; then
+  IMG_DIR="$HOME/.local/state/fleet/images"
+  IMG_REST="$IMG_SETS|"
+  while [ -n "$IMG_REST" ]; do
+    IMG_SET="${IMG_REST%%|*}"
+    IMG_REST="${IMG_REST#*|}"
+    IMG_OK=1
+    for IMG_STAMP in $IMG_SET; do
+      [ -f "$IMG_DIR/$IMG_STAMP" ] || IMG_OK=0
+    done
+    if [ -n "$IMG_SET" ] && [ "$IMG_OK" = 1 ]; then echo "IMAGES=1"; break; fi
+  done
+fi
 
 echo "===JOBS==="
 JDIR="$HOME/.local/state/fleet/jobs"

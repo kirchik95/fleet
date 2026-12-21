@@ -242,6 +242,7 @@ impl Endpoint {
     pub(super) async fn cached(&self, worker: &Machine, query: &Query) -> Option<Reading> {
         if query.history > HISTORY
             || !query.affinity_dir.is_empty()
+            || !query.image_sets.is_empty()
             || query.timeout != Query::default().timeout
         {
             return None;

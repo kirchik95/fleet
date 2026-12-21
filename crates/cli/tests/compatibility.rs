@@ -1135,6 +1135,293 @@ esac
 }
 
 #[test]
+fn cpus_hint_reaches_the_job_and_yields_to_the_profile_env() {
+    let p = Pool::new();
+    let dir = p.root().join("project");
+    fs::create_dir(&dir).unwrap();
+    let profile = dir.join(".fleet.json");
+    let show = "echo \"c=$FLEET_CPUS cargo=$CARGO_BUILD_JOBS make=$MAKEFLAGS go=$GOMAXPROCS\"";
+    let run = |extra: &[&'static str]| {
+        let mut args = vec!["run", "--host", "w1", "--sync", dir.to_str().unwrap()];
+        args.extend(extra);
+        args.extend(["--isolated", "--", show]);
+        args
+    };
+    // Without a setting the job sees no hint.
+    let plain = p.ok(&run(&[]));
+    assert!(
+        plain["tail"]
+            .as_str()
+            .unwrap()
+            .contains("c= cargo= make= go=")
+    );
+    fs::write(&profile, r#"{"cpus":3,"env":{"MAKEFLAGS":"-j1"}}"#).unwrap();
+    let hinted = p.ok(&run(&[]));
+    let tail = hinted["tail"].as_str().unwrap();
+    assert!(tail.contains("c=3 cargo=3 make=-j1 go=3"), "{tail}");
+    assert_eq!(hinted["job"]["cpus"], 3);
+    let flagged = p.ok(&run(&["--cpus", "7"]));
+    let tail = flagged["tail"].as_str().unwrap();
+    assert!(tail.contains("c=7 cargo=7 make=-j1 go=7"), "{tail}");
+    let plan = p.ok(&run(&["--dry-run"]));
+    let names = plan["env"].as_array().unwrap();
+    assert!(names.contains(&json!("FLEET_CPUS")) && names.contains(&json!("CARGO_BUILD_JOBS")));
+    let free = p.ok(&run(&["--no-profile", "--cpus", "2"]));
+    assert!(
+        free["tail"]
+            .as_str()
+            .unwrap()
+            .contains("c=2 cargo=2 make=-j2 go=2")
+    );
+    assert_eq!(p.get(&run(&["--cpus", "0"]), 1)["stage"], "validate");
+    for bad in [r#"{"cpus":0}"#, r#"{"cpus":"4"}"#, r#"{"cpus":2000}"#] {
+        fs::write(&profile, bad).unwrap();
+        assert_eq!(p.get(&run(&[]), 1)["stage"], "validate", "{bad}");
+    }
+}
+
+#[test]
+fn auto_selection_prefers_the_worker_that_holds_the_images() {
+    let p = Pool::new();
+    // Without an image the lower overflow priority decides, so w1 wins a tie.
+    let worker = |name: &str, priority: u32| {
+        json!({"name":name,"ssh":name,"max_jobs":2,"capabilities":["linux","docker"],
+            "overflow_priority":priority,"min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000})
+    };
+    p.catalog(json!([worker("w1", 1), worker("w2", 20)]));
+    for name in ["w1", "w2"] {
+        let bin = p
+            .root()
+            .join("workers")
+            .join(name)
+            .join(".local/share/mise/shims");
+        fs::create_dir_all(&bin).unwrap();
+        executable(
+            &bin.join("docker"),
+            r#"#!/bin/sh
+store="$HOME/docker-images"
+mkdir -p "$store"
+case "$1 $2" in
+  "image inspect") for last; do :; done; test -f "$store/$last" ;;
+  "build -f") echo build >> "$HOME/builds"; : > "$store/$5" ;;
+  *) exit 7 ;;
+esac
+"#,
+        );
+    }
+    let dir = p.root().join("project");
+    fs::create_dir_all(dir.join("lib")).unwrap();
+    for (file, text) in [
+        ("Dockerfile", "FROM scratch"),
+        ("lock", "one"),
+        ("lib/a", "a"),
+    ] {
+        fs::write(dir.join(file), text).unwrap();
+    }
+    fs::write(
+        dir.join(".fleet.json"),
+        r#"{"images":[{"name":"app","inputs":["lock","lib"]}]}"#,
+    )
+    .unwrap();
+    let run = |host: &'static str, dry: bool| {
+        let mut args = vec![
+            "run",
+            "--host",
+            host,
+            "--sync",
+            dir.to_str().unwrap(),
+            "--isolated",
+        ];
+        if dry {
+            args.push("--dry-run");
+        }
+        args.extend(["--", "echo \"tag=$FLEET_IMAGE_APP\""]);
+        p.ok(&args)
+    };
+    let builds = |name: &str| {
+        fs::read_to_string(p.root().join("workers").join(name).join("builds"))
+            .map_or(0, |s| s.lines().count())
+    };
+    assert_eq!(run("auto", true)["host"], "w1");
+    // The image now exists on w2 only.
+    assert_eq!(run("w2", false)["exit_code"], 0);
+    assert_eq!((builds("w1"), builds("w2")), (0, 1));
+    let plan = run("auto", true);
+    assert_eq!(plan["host"], "w2", "{plan}");
+    assert!(
+        plan["pick_reason"]
+            .as_str()
+            .unwrap()
+            .ends_with("images=ready"),
+        "{plan}"
+    );
+    let again = run("auto", false);
+    assert_eq!(again["host"], "w2");
+    assert_eq!((builds("w1"), builds("w2")), (0, 1));
+    // Changed inputs need a new image everywhere, so the tie rule applies again.
+    fs::write(dir.join("lib/a"), "b").unwrap();
+    let plan = run("auto", true);
+    assert_eq!(plan["host"], "w1", "{plan}");
+    assert!(!plan["pick_reason"].as_str().unwrap().contains("images"));
+}
+
+#[test]
+fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let result = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(repo.join("input"), "committed\n").unwrap();
+    git(&["add", "input"]);
+    git(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+    ]);
+    p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":6,"capabilities":["linux"]}]));
+    let long = "sleep 40; echo long";
+    let slow = "sleep 3; echo finished";
+    let run = |extra: &[&'static str], command: &'static str| {
+        let mut args = vec![
+            "run",
+            "--host",
+            "w1",
+            "--sync",
+            "repo",
+            "--isolated",
+            "--no-rex",
+        ];
+        args.extend(extra);
+        args.extend(["--", command]);
+        args
+    };
+    let active = || {
+        p.ok(&["jobs", "w1"])["hosts"][0]["jobs"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let owner = p.ok(&run(&["--join", "--bg"], long));
+    let id = owner["job_id"].as_str().unwrap().to_owned();
+    assert!(owner.get("joined").is_none());
+    // A background launch reports the same job and sends nothing.
+    let second = p.ok(&run(&["--join", "--bg"], long));
+    assert_eq!(second["job_id"], id.as_str(), "{second}");
+    assert_eq!(second["joined"], true);
+    assert_eq!(second["launched_via"], "joined");
+    assert_eq!(second["host"], "w1");
+    assert_eq!(second["log"], owner["log"]);
+    // Other code, another command or a launch without the flag starts its own job.
+    let plain = p.ok(&run(&["--bg"], long));
+    assert_ne!(plain["job_id"], id.as_str());
+    p.ok(&["kill", "w1", plain["job_id"].as_str().unwrap()]);
+    let other = p.ok(&run(&["--join", "--bg"], "sleep 40; echo other"));
+    assert_ne!(other["job_id"], id.as_str());
+    p.ok(&["kill", "w1", other["job_id"].as_str().unwrap()]);
+    fs::write(repo.join("draft"), "one").unwrap();
+    let dirty = p.ok(&run(&["--join", "--bg"], long));
+    assert_ne!(dirty["job_id"], id.as_str());
+    // The same uncommitted files are the same code.
+    let same_dirty = p.ok(&run(&["--join", "--bg"], long));
+    assert_eq!(same_dirty["job_id"], dirty["job_id"]);
+    fs::write(repo.join("draft"), "two").unwrap();
+    let edited = p.ok(&run(&["--join", "--bg"], long));
+    assert_ne!(edited["job_id"], dirty["job_id"]);
+    for job in [&dirty, &edited] {
+        p.ok(&["kill", "w1", job["job_id"].as_str().unwrap()]);
+    }
+    fs::remove_file(repo.join("draft")).unwrap();
+    assert_eq!(active(), 1);
+
+    // Interrupting a joined foreground launch leaves the owner's job running.
+    let mut child = p
+        .cmd(CLI)
+        .args(run(&["--join"], long))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    // Keep the pipe open: the client reports the detachment on it.
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    errors.read_line(&mut line).unwrap();
+    assert!(line.contains(&format!("joined {id}")), "{line}");
+    // SAFETY: this is our own unreaped foreground client.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    line.clear();
+    errors.read_line(&mut line).unwrap();
+    assert!(line.contains("detached"), "{line}");
+    assert_eq!(active(), 1);
+
+    p.ok(&["kill", "w1", &id]);
+
+    // A foreground launch waits for the shared job and returns its result.
+    let owner = p.ok(&run(&["--join", "--bg"], slow));
+    let id = owner["job_id"].as_str().unwrap().to_owned();
+    let third = p.ok(&run(&["--join"], slow));
+    assert_eq!(third["job_id"], id.as_str(), "{third}");
+    assert_eq!(third["joined"], true);
+    assert_eq!(third["exit_code"], 0);
+    assert!(third["tail"].as_str().unwrap().contains("finished"));
+    assert_eq!(p.ok(&["wait", "--last"])["job_id"], id.as_str());
+    // A finished job is not shared. The next launch runs again.
+    let fresh = p.ok(&run(&["--join", "--bg"], slow));
+    assert_ne!(fresh["job_id"], id.as_str());
+    assert!(fresh.get("joined").is_none());
+
+    // When the owner stops the job, a joined launch runs its own copy.
+    let fresh_id = fresh["job_id"].as_str().unwrap().to_owned();
+    let child = p
+        .cmd(CLI)
+        .args(["--json"])
+        .args(run(&["--join"], slow))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    eventually(|| {
+        fs::read_to_string(p.root().join("state/client-jobs.jsonl"))
+            .unwrap()
+            .lines()
+            .any(|row| row.contains(&fresh_id) && row.contains("\"joined\":true"))
+            .then_some(())
+    });
+    p.ok(&["kill", "w1", &fresh_id]);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let own: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_ne!(own["job_id"], fresh_id.as_str(), "{own}");
+    assert!(own.get("joined").is_none());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("was stopped. Starting a new one"));
+
+    // Without Git there is nothing to compare, so the flag is ignored.
+    let dir = p.root().join("plain");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("file"), "x").unwrap();
+    let ignored = p.raw(
+        &[
+            "--json", "run", "--host", "w1", "--sync", "plain", "--join", "--", "true",
+        ],
+        0,
+    );
+    assert!(String::from_utf8_lossy(&ignored.stderr).contains("--join ignored"));
+    let no_sync = p.raw(
+        &["--json", "run", "--host", "w1", "--join", "--", "true"],
+        0,
+    );
+    assert!(String::from_utf8_lossy(&no_sync.stderr).contains("--join ignored"));
+}
+
+#[test]
 fn profile_validation_setup_and_isolation() {
     let p = Pool::new();
     let dir = p.root().join("project");
