@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.17.0">
-  <link rel="stylesheet" href="changelog.css?v=0.17.0">
-  <script defer src="changelog.js?v=0.17.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.18.0">
+  <link rel="stylesheet" href="changelog.css?v=0.18.0">
+  <script defer src="changelog.js?v=0.18.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.17.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.18.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.17.0">v0.17.0</option>
 <option value="v0.16.0">v0.16.0</option>
 <option value="v0.15.0">v0.15.0</option>
 <option value="v0.14.0">v0.14.0</option>
@@ -84,10 +85,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.17.0">
+    <div id="entries" data-latest="0.18.0">
+<article id="v0.18.0" class="release" aria-labelledby="title-v0.18.0">
+<div class="stamp"><a href="#v0.18.0">v0.18.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-22">2026-12-22</time></div>
+<div class="notes"><h2 id="title-v0.18.0"><span lang="ru">Очистка при нехватке места и свой каталог сборки Cargo</span><span lang="en">Cleanup on a low disk and private build directories for Cargo</span></h2><ul>
+<li><span lang="ru">Если на машине свободно меньше двойного порога места, автоочистка удаляет самые старые копии неудачных задач раньше срока. При обычном пороге 15 ГиБ это 30 ГиБ. Первый час копия остаётся всегда.</span><span lang="en">Automatic cleanup removes the oldest copies of failed jobs before the end of the period when a worker has less free space than twice its disk limit. With the default limit of 15 GiB this starts below 30 GiB. Every copy stays for at least an hour.</span></li>
+<li><span lang="ru">Автоочистка больше не пропускает копию, если задача записала файлы в <code>$FLEET_OUT</code>. Сами файлы остаются. Демон проверяет машины каждые десять минут. Раньше он делал это каждые шесть часов.</span><span lang="en">Cleanup no longer skips a copy because its job wrote files to <code>$FLEET_OUT</code>. The files themselves stay. The daemon checks workers every ten minutes. Before, it did so every six hours.</span></li>
+<li><span lang="ru">С <code>cache</code> или <code>--cache</code> каждая задача <code>--sync --isolated</code> в проекте Cargo получает отдельный каталог сборки с готовыми зависимостями. Раньше все копии использовали один каталог, и задача могла проверить код другой копии.</span><span lang="en">With <code>cache</code> or <code>--cache</code>, each <code>--sync --isolated</code> job of a Cargo project gets a private build directory with compiled dependencies. Before, all copies shared one directory, and a job could test the code of another copy.</span></li>
+<li><span lang="ru">Сборка всех тестов Fleet на Mac mini с M4 заняла 8 с вместо 45 с. На машине нужен Cargo 1.93 или новее. Программы остаются в каталоге <code>target</code> внутри копии.</span><span lang="en">A build of all Fleet tests on an M4 Mac mini took 8 s, down from 45 s. The worker needs Cargo 1.93 or newer. Binaries stay in <code>target</code> inside the copy.</span></li>
+<li><span lang="ru">Переменные из <code>env</code> профиля получают только <code>setup</code> и команда. Раньше имя вроде <code>WORK_DIR</code> или <code>PREFIX</code> могло изменить работу сценария Fleet на машине.</span><span lang="en">Only <code>setup</code> and the command receive the variables from the profile <code>env</code>. Before, a name such as <code>WORK_DIR</code> or <code>PREFIX</code> could change what Fleet's own script did on the worker.</span></li>
+<li><span lang="ru"><code>fleet kill</code> сразу после запуска останавливает задачу. Раньше Fleet мог сообщить об остановке, а команда всё равно запускалась.</span><span lang="en"><code>fleet kill</code> right after a launch stops the job. Before, it could report success while the command still started.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.18.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.17.0...v0.18.0"><span lang="ru">Сравнить с v0.17.0</span><span lang="en">Compare with v0.17.0</span></a>
+</div></div>
+</article>
 <article id="v0.17.0" class="release" aria-labelledby="title-v0.17.0">
 <div class="stamp"><a href="#v0.17.0">v0.17.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-21">2026-12-21</time></div>
 <div class="notes"><h2 id="title-v0.17.0"><span lang="ru">Число ядер на задачу, машины с готовыми образами и общий запуск</span><span lang="en">CPU cores per job, workers with ready images and shared runs</span></h2><ul>
 <li><span lang="ru">Укажите <code>"cpus": N</code> в профиле или передайте <code>fleet run --cpus N</code>. Fleet задаёт <code>FLEET_CPUS</code> и переменные числа потоков для cargo, make, cmake, Go, rayon, nextest и pytest-xdist. Значение из <code>env</code> профиля сохраняется.</span><span lang="en">Set <code>"cpus": N</code> in the profile or pass <code>fleet run --cpus N</code>. Fleet exports <code>FLEET_CPUS</code> and the job-count variables of cargo, make, cmake, Go, rayon, nextest and pytest-xdist. A value from the profile <code>env</code> wins.</span></li>
@@ -210,7 +225,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.17.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.18.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
