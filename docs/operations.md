@@ -91,6 +91,12 @@ Fleet exports `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `RUST_TEST_THREADS`, `NEXTEST_TE
 - The value is a hint for the tools. Fleet does not limit the CPU time of the job.
 - A job that runs alone on a worker becomes slower with a low value. Use the setting for projects that often run several jobs on one worker.
 
+With `"cpus": "auto"` or `--cpus auto`, the worker computes the number when the job starts. The value is the worker's cores divided by its `max_jobs`. It is at least a quarter of the cores and at least two. A worker with 16 cores and `max_jobs` 5 gives 4. A worker with 10 cores and `max_jobs` 2 gives 5.
+
+- With `auto`, a variable that the worker's own environment sets keeps its value too.
+- `auto` slows a job that runs alone. On a worker with 16 cores, a cold cargo build took 19.2 s with `auto` and 16.1 s without it. Three parallel builds took 29.1 s and 30.5 s. Use `auto` only when the worker usually runs several jobs at once.
+- `fleet run --dry-run` does not list the variables for `auto`. The job record has `"cpus": "auto"`.
+
 ## Project images
 
 From Fleet 0.15.0, a profile can list Docker images that the project needs. The worker builds a missing image from the synced copy before setup and the command. You do not copy images between workers or add a capability for the project.

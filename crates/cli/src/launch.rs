@@ -139,12 +139,23 @@ impl Plan {
         }
         profile.cache |= a.get_flag("cache");
         profile.timeout = number(a, "timeout", profile.timeout);
-        let cpus = number(a, "cpus", profile.cpus);
-        ensure!(
-            a.get_one::<u64>("cpus").is_none() || (1..=project::MAX_CPUS).contains(&cpus),
-            "--cpus requires an integer from 1 to {}",
-            project::MAX_CPUS
-        );
+        let mut cpus = profile.cpus;
+        let flag = value(a, "cpus");
+        if flag == "auto" {
+            (cpus, profile.cpus_auto) = (0, true);
+        } else if !flag.is_empty() {
+            cpus = flag
+                .parse()
+                .ok()
+                .filter(|n| (1..=project::MAX_CPUS).contains(n))
+                .with_context(|| {
+                    format!(
+                        "--cpus requires \"auto\" or an integer from 1 to {}",
+                        project::MAX_CPUS
+                    )
+                })?;
+            profile.cpus_auto = false;
+        }
         // A value from the profile's own env wins over the hint.
         if cpus > 0 {
             for (key, value) in project::cpu_env(cpus) {
@@ -205,6 +216,8 @@ impl Plan {
         }
         if cpus > 0 {
             meta["cpus"] = cpus.into();
+        } else if profile.cpus_auto {
+            meta["cpus"] = "auto".into();
         }
         Ok(Self {
             req,
@@ -292,6 +305,9 @@ impl Plan {
         let a = c.a;
         const FAILED: &str = "{ __fleet_rc=$?; : > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.setupfail\"; exit $__fleet_rc; }";
         let mut cmd = String::new();
+        if self.profile.cpus_auto {
+            cmd.push_str(&project::cpu_auto_script(h.max_jobs));
+        }
         if !self.profile.images.is_empty() {
             cmd.push_str(include_str!("worker/image.sh"));
             for image in &self.profile.images {

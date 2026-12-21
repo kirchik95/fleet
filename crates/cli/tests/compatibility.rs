@@ -1173,7 +1173,34 @@ fn cpus_hint_reaches_the_job_and_yields_to_the_profile_env() {
             .unwrap()
             .contains("c=2 cargo=2 make=-j2 go=2")
     );
+    // With auto the worker derives the number: its share per slot, a quarter of it or two.
+    let cores: u64 = String::from_utf8(
+        Command::new("sh")
+            .args(["-c", "(nproc || sysctl -n hw.ncpu) 2>/dev/null | head -n 1"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .parse()
+    .unwrap();
+    let share = (cores / 2).max(cores.div_ceil(4)).max(2).min(cores);
+    let auto = p.ok(&run(&["--no-profile", "--cpus", "auto"]));
+    let tail = auto["tail"].as_str().unwrap();
+    let expect = format!("c={share} cargo={share} make=-j{share} go={share}");
+    assert!(tail.contains(&expect), "{tail} != {expect}");
+    assert_eq!(auto["job"]["cpus"], "auto");
+    fs::write(&profile, r#"{"cpus":"auto","env":{"MAKEFLAGS":"-j1"}}"#).unwrap();
+    let auto = p.ok(&run(&[]));
+    let tail = auto["tail"].as_str().unwrap();
+    let expect = format!("c={share} cargo={share} make=-j1 go={share}");
+    assert!(tail.contains(&expect), "{tail} != {expect}");
+    // A number on the command line replaces auto from the profile.
+    let fixed = p.ok(&run(&["--cpus", "2"]));
+    assert!(fixed["tail"].as_str().unwrap().contains("c=2 cargo=2"));
     assert_eq!(p.get(&run(&["--cpus", "0"]), 1)["stage"], "validate");
+    assert_eq!(p.get(&run(&["--cpus", "many"]), 1)["stage"], "validate");
     for bad in [r#"{"cpus":0}"#, r#"{"cpus":"4"}"#, r#"{"cpus":2000}"#] {
         fs::write(&profile, bad).unwrap();
         assert_eq!(p.get(&run(&[]), 1)["stage"], "validate", "{bad}");

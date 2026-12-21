@@ -98,6 +98,31 @@ pub fn cpu_env(cpus: u64) -> Vec<(String, String)> {
     .collect()
 }
 
+/// Shell text for `cpus: auto`. The worker counts its cores and takes its share for one
+/// of `max_jobs` slots, at least a quarter of the machine and at least two.
+/// A variable that the job or the worker already has keeps its value.
+pub fn cpu_auto_script(max_jobs: u32) -> String {
+    let mut script = format!(
+        "__fleet_n=$( (nproc || sysctl -n hw.ncpu) 2>/dev/null | head -n 1)\n\
+         case \"$__fleet_n\" in ''|*[!0-9]*) __fleet_n=0 ;; esac\n\
+         if [ \"$__fleet_n\" -gt 0 ]; then\n\
+         __fleet_c=$((__fleet_n / {}))\n\
+         __fleet_q=$(((__fleet_n + 3) / 4))\n\
+         [ \"$__fleet_c\" -ge \"$__fleet_q\" ] || __fleet_c=$__fleet_q\n\
+         [ \"$__fleet_c\" -ge 2 ] || __fleet_c=2\n\
+         [ \"$__fleet_c\" -le \"$__fleet_n\" ] || __fleet_c=$__fleet_n\n",
+        max_jobs.max(1)
+    );
+    for (key, value) in cpu_env(0) {
+        let value = value.replace('0', "$__fleet_c");
+        script.push_str(&format!(
+            "[ -n \"${{{key}+x}}\" ] || export {key}=\"{value}\"\n"
+        ));
+    }
+    script.push_str("fi\n");
+    script
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -112,6 +137,9 @@ pub struct Profile {
     pub cwd: String,
     pub timeout: u64,
     pub cpus: u64,
+    /// `"cpus": "auto"`: the worker derives the number from its cores.
+    #[serde(skip)]
+    pub cpus_auto: bool,
     pub sync: SyncProfile,
     pub images: Vec<Image>,
 }
@@ -131,10 +159,13 @@ impl Profile {
             if let Some(limit) = raw.get("timeout") {
                 ensure!(limit.is_u64(), "timeout must be a nonnegative integer");
             }
-            if let Some(cpus) = raw.get("cpus") {
+            let cpus_auto = raw.get("cpus").is_some_and(|v| v == "auto");
+            if cpus_auto {
+                raw.as_object_mut().unwrap().remove("cpus");
+            } else if let Some(cpus) = raw.get("cpus") {
                 ensure!(
                     cpus.as_u64().is_some_and(|n| (1..=MAX_CPUS).contains(&n)),
-                    "cpus must be an integer from 1 to {MAX_CPUS}"
+                    "cpus must be \"auto\" or an integer from 1 to {MAX_CPUS}"
                 );
             }
             if let Some(env) = raw.get_mut("env").and_then(|v| v.as_object_mut()) {
@@ -147,6 +178,7 @@ impl Profile {
             }
             let mut profile: Self = serde_json::from_value(raw)
                 .with_context(|| format!("Invalid profile {}", file.display()))?;
+            profile.cpus_auto = cpus_auto;
             profile.validate_images()?;
             if !profile.resource_env.is_empty() {
                 profile.validate_resource_env()?;
