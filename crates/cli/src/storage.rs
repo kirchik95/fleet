@@ -2,7 +2,11 @@
 use crate::client::{Client, Writer, checked, quote, value};
 use anyhow::{Result, ensure};
 use clap::{Arg, ArgMatches, Command, value_parser};
-use fleet_core::{HostConfig, monitor::Monitor, policy::Mode};
+use fleet_core::{
+    HostConfig,
+    monitor::Monitor,
+    policy::{Mode, cleanup_below_gb},
+};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -49,9 +53,10 @@ async fn remote(c: &Client<'_>, host: &HostConfig, action: &str) -> Result<Value
     let cmd = format!(
         r#"bin="$HOME/.local/share/fleet/agent/fleet-agent"
 [ -x "$bin" ] || {{ echo 'Install the worker agent to manage storage' >&2; exit 1; }}
-exec "$bin" storage {action}"#
+"$bin" storage {action}"#
     );
-    let response = checked(c.remote(host, &cmd, 90).await?)?;
+    // One copy takes up to three seconds, and a worker can have more than a hundred of them.
+    let response = checked(c.remote(host, &cmd, 600).await?)?;
     Ok(serde_json::from_str(&response)?)
 }
 
@@ -95,8 +100,8 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     Ok(0)
 }
 
-/// A disabled policy causes no additional SSH traffic. The worker takes the launch
-/// lock and checks live jobs again. Time alone never authorizes cache deletion.
+/// A disabled policy causes no additional SSH traffic. The worker measures its disk, takes
+/// the launch lock and checks live jobs again. Caches always stay.
 pub async fn scheduled(monitor: &Monitor, a: &ArgMatches) {
     let c = Client {
         a,
@@ -107,19 +112,26 @@ pub async fn scheduled(monitor: &Monitor, a: &ArgMatches) {
         code: 1,
         extra: Value::Null,
     };
-    let mut tick = tokio::time::interval(Duration::from_secs(6 * 3600));
+    let mut tick = tokio::time::interval(Duration::from_secs(600));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
         let Ok(hosts) = c.hosts(&[]) else { continue };
         for host in hosts {
             let p = &host.fleet_policy;
+            let low = cleanup_below_gb(host.min_free_disk_gb);
             if let Some(days) = p.cleanup_days
                 && p.current_mode() == Mode::Active
                 && p.blocked().is_none()
                 && p.cleanup_target.as_ref() == Some(&host.ssh)
                 && c.host(&host.name).is_ok_and(|fresh| fresh == host)
-                && let Err(e) = remote(&c, &host, &format!("sweep {days}")).await
+                // An older agent knows only the period.
+                && let Err(e) = remote(
+                    &c,
+                    &host,
+                    &format!(r#"sweep {days} {low} || "$bin" storage sweep {days}"#),
+                )
+                .await
             {
                 eprintln!("{}: cleanup deferred: {e}", host.name);
             }

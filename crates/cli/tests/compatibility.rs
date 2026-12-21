@@ -360,77 +360,73 @@ fn disposable_cleanup_is_opt_in_and_preserves_kept_work_and_outputs() {
     let p = Pool::new();
     p.install();
     fs::create_dir(p.root().join("repo")).unwrap();
-    let fail = |keep: bool| {
-        let mut flags = vec![
-            "run",
-            "--host",
-            "w1",
-            "--sync",
-            "repo",
-            "--isolated",
-            "--no-rex",
-        ];
-        if keep {
-            flags.push("--keep");
-        }
-        flags.extend(["--", "exit 17"]);
-        p.get(&flags, 17)
+    let work = p.worker().join("fleet-work");
+    let fail = |flags: &[&'static str]| {
+        let head = ["run", "--host", "w1", "--sync", "repo", "--isolated"];
+        let tail = ["--no-rex", "--", "exit 17"];
+        let result = p.get(&[&head[..], flags, &tail].concat(), 17);
+        result["job_id"].as_str().unwrap().to_owned()
     };
-    let failed = fail(false);
-    let id = failed["id"].as_str().or(failed["job_id"].as_str()).unwrap();
-    let receipt = p.state().join("failed-copies").join(id);
-    let saved: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
-    let dir = p
-        .worker()
-        .join("fleet-work")
-        .join(saved["name"].as_str().unwrap());
-    assert!(dir.is_dir());
-    fail(true);
-    assert_eq!(fs::read_dir(receipt.parent().unwrap()).unwrap().count(), 1);
+    // Move the failure into the past. Return the copy and its receipt.
+    let aged = |id: &str, hours: u64| {
+        let receipt = p.state().join("failed-copies").join(id);
+        let saved: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        let dir = work.join(saved["name"].as_str().unwrap());
+        let time = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
+        let files = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path());
+        for path in files.chain([dir.clone(), receipt.clone()]) {
+            fs::File::open(path).unwrap().set_modified(time).unwrap();
+        }
+        (dir, receipt)
+    };
+    let sweep = || p.ok(&["storage", "w1", "--sweep", "--at", "w1"])["removed"].clone();
+    let clean_up = |dir: &Path| {
+        assert!(dir.exists());
+        p.ok(&["daemon", "start"]);
+        eventually(|| (!dir.exists()).then_some(()));
+        p.ok(&["daemon", "stop"]);
+    };
+
+    let id = fail(&[]);
+    fail(&["--keep"]);
+    let receipts = p.state().join("failed-copies");
+    assert_eq!(fs::read_dir(receipts).unwrap().count(), 1);
     assert_eq!(p.ok(&["storage", "w1"])["copies"], 0);
-    let aged = std::time::SystemTime::now() - std::time::Duration::from_secs(31 * 86400);
-    fs::File::open(&dir).unwrap().set_modified(aged).unwrap();
-    for entry in fs::read_dir(&dir).unwrap() {
-        fs::File::open(entry.unwrap().path())
-            .unwrap()
-            .set_modified(aged)
-            .unwrap();
-    }
-    fs::File::open(&receipt)
-        .unwrap()
-        .set_modified(aged)
-        .unwrap();
+    let (dir, receipt) = aged(&id, 31 * 24);
     assert_eq!(p.ok(&["storage", "w1"])["copies"], 1);
     p.get(&["storage", "w1", "--sweep", "--at", "different-host"], 1);
     assert!(dir.exists());
-    let out = p.state().join("out").join(id).join("unpulled");
+    // Results are outside the copy. They stay and do not keep the copy.
+    let out = p.state().join("out").join(&id).join("unpulled");
     fs::write(&out, b"report").unwrap();
-    assert_eq!(
-        p.ok(&["storage", "w1", "--sweep", "--at", "w1"])["removed"],
-        0
+    assert_eq!(sweep(), 1);
+    assert!(!dir.exists() && !receipt.exists() && out.is_file());
+    let result = p.state().join("results").join(format!("{id}.json"));
+    assert!(result.is_file());
+
+    // With enough space a copy stays until the end of the period. A low disk does not wait.
+    let (dir, _) = aged(&fail(&[]), 2);
+    assert_eq!(sweep(), 0);
+    let low = ["--disk", "1000000", "--limits", "normal"];
+    p.ok(&[&["policy", "w1", "--cleanup-days", "14"], &low[..]].concat());
+    clean_up(&dir);
+
+    // An older agent rejects the disk limit and still cleans up by age.
+    let agent = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    let real = agent.with_file_name("real");
+    let (dir, _) = aged(&fail(&[]), 31 * 24);
+    fs::rename(&agent, &real).unwrap();
+    executable(
+        &agent,
+        "#!/bin/sh\n[ $# -lt 4 ] && exec \"$(dirname \"$0\")/real\" \"$@\"\n",
     );
-    assert!(dir.exists());
-    fs::remove_file(out).unwrap();
-    p.ok(&["policy", "w1", "--cleanup-days", "14"]);
-    assert!(dir.exists());
-    p.ok(&["daemon", "start"]);
-    eventually(|| (!dir.exists() && !receipt.exists()).then_some(()));
-    p.ok(&["daemon", "stop"]);
-    assert!(!dir.exists() && !receipt.exists());
-    assert!(
-        p.state()
-            .join("results")
-            .join(format!("{id}.json"))
-            .is_file()
-    );
-    assert_eq!(
-        fs::read_dir(p.worker().join("fleet-work"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().is_dir())
-            .count(),
-        1
-    );
+    clean_up(&dir);
+    fs::rename(&real, &agent).unwrap();
+    // Only the copy with --keep is left.
+    eventually(|| {
+        let left = fs::read_dir(&work).unwrap().map(|e| e.unwrap().path());
+        (left.filter(|path| path.is_dir()).count() == 1).then_some(())
+    });
 }
 
 #[test]
