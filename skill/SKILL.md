@@ -204,7 +204,7 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 
 - With `--host auto`, each `--need` adds a capability to the profile's `need` list. The worker must satisfy all of them. The larger of `--min-ram-gb` and `min_ram_gb` sets the RAM requirement.
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
-- `cache` (or `--cache`) points Bundler, npm, Yarn, uv, and pip caches at `~/fleet-cache` on the worker. With `--sync --isolated`, a Cargo project also reuses compiled dependencies of earlier jobs. Binaries stay in `target` of the copy. Do not point `CARGO_TARGET_DIR` at a directory shared by several copies: Cargo can then test the code of another copy.
+- `cache` (or `--cache`) points Bundler, npm, Yarn, uv, and pip caches at `~/fleet-cache` on the worker. With `--sync --isolated`, a Cargo project also reuses compiled dependencies of earlier jobs. Binaries stay in `target` of the copy. Do not point `CARGO_TARGET_DIR` at a directory shared by several copies: Cargo can then test the code of another copy. Parallel jobs of a project with a `yarn.lock` get separate Yarn caches, so do not set `YARN_CACHE_FOLDER` yourself.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
 - `"cpus": N` (or `--cpus N`) sets `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS`, `PYTEST_XDIST_AUTO_NUM_WORKERS` and similar variables. Use it when several jobs of the project share one worker. For other tools, read `$FLEET_CPUS` in the command. A value in the profile's `env` wins.
 

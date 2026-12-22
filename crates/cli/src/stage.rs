@@ -31,7 +31,6 @@ impl Stage {
             for (key, dir) in [
                 ("BUNDLE_PATH", "bundle"),
                 ("npm_config_cache", "npm"),
-                ("YARN_CACHE_FOLDER", "yarn"),
                 ("UV_CACHE_DIR", "uv"),
                 ("PIP_CACHE_DIR", "pip"),
             ] {
@@ -51,17 +50,18 @@ impl Stage {
         Ok(lines)
     }
 
-    /// The job's shell text. The lease is a part of it, so `fleet kill` and the time limit cover both.
+    /// The job's shell text. The cache leases are a part of it, so `fleet kill` and the time limit cover them.
     fn job(&self) -> String {
-        if !(self.cache && self.remove) {
+        if !self.cache {
             return self.command.clone();
         }
-        let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
-        format!(
-            "{}__fleet_cargo {project}\n{}",
-            include_str!("worker/cargo.sh"),
-            self.command
-        )
+        let mut job = include_str!("worker/yarn.sh").to_owned();
+        if self.remove {
+            let project = slug(self.meta["project"].as_str().unwrap_or("default"), 80);
+            job.push_str(include_str!("worker/cargo.sh"));
+            job.push_str(&format!("__fleet_cargo {project}\n"));
+        }
+        job + &self.command
     }
 
     pub fn render(&self) -> Result<String> {

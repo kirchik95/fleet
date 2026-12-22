@@ -78,6 +78,7 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 - `setup` runs before the requested command on each synced launch. Make it safe to repeat. Use `--no-setup` to skip it.
 - `env` sets variables for `setup` and the command. Fleet's own scripts on the worker ignore them. The exception is `DOCKER_*`, which Fleet also uses to remove the job's containers.
 - `cache` points package caches for Bundler, npm, Yarn, uv and pip at `~/fleet-cache` on the worker. One-off copies of a Cargo project also [reuse compiled dependencies](#compiled-cargo-dependencies). A profile can also set `cwd` to a project subdirectory.
+- With `cache`, each running job of a project with a `yarn.lock` gets its own Yarn cache. The first job takes `~/fleet-cache/yarn`. A parallel job takes a spare `~/fleet-cache/yarn-*`, which starts empty. Fleet removes a spare cache after a week without use. Yarn 1 breaks a shared cache when two installs add the same package. A `YARN_CACHE_FOLDER` from the profile wins and gets no such protection.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
 - `"cpus": 4` or `--cpus 4` tells build and test tools to use four cores. See [CPU cores per job](#cpu-cores-per-job).
 
