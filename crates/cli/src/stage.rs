@@ -251,6 +251,91 @@ mod tests {
         assert!(validate_locks(&(0..17).map(|i| i.to_string()).collect::<Vec<_>>()).is_err());
     }
 
+    fn parses(shell: &str, name: &str, text: &str) {
+        let out = Command::new(shell)
+            .args(["-n", "-c", text])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // ShellCheck in CI reads the templates. This test reads what a worker receives:
+    // the admission script, and the runner that travels inside it as quoted text.
+    #[test]
+    fn worker_scripts_have_valid_syntax() {
+        let stage = Stage {
+            meta: json!({"id": "job", "exclusive": true, "locks": ["db"], "cwd": "~/x y",
+                "project": "it's"}),
+            command: "echo 'a b' \"$HOME\" @@q_cmd@@".into(),
+            max_jobs: 2,
+            force: true,
+            detach: true,
+            work: "~/fleet-work/x-000000-0000".into(),
+            remove: true,
+            cache: true,
+            timeout: 5,
+            env: BTreeMap::from([("DOCKER_HOST".into(), "it's".into())]),
+        };
+        let script = stage.render().unwrap();
+        parses("/bin/sh", "stage.sh", &script);
+        let mut lines = script.lines();
+        let end = lines
+            .find_map(|l| l.split_once("<<'").map(|(_, t)| t.trim_end_matches('\'')))
+            .unwrap();
+        let runner: Vec<_> = lines.take_while(|l| *l != end).collect();
+        assert!(runner.iter().any(|l| l.contains("@@q_cmd@@")));
+        assert!(runner.len() > 100);
+        parses("/bin/sh", "runner.sh", &runner.join("\n"));
+
+        parses(
+            "/bin/bash",
+            "supervise.sh",
+            include_str!("worker/supervise.sh"),
+        );
+        parses(
+            "/bin/bash",
+            "artifacts.sh",
+            include_str!("worker/artifacts.sh"),
+        );
+        for (name, text) in [
+            ("base_apply.sh", include_str!("worker/base_apply.sh")),
+            ("base_seed.sh", include_str!("worker/base_seed.sh")),
+            ("cargo.sh", include_str!("worker/cargo.sh")),
+            (
+                "cleanup_isolated.sh",
+                include_str!("worker/cleanup_isolated.sh"),
+            ),
+            ("configure.sh", include_str!("worker/configure.sh")),
+            ("directory.sh", include_str!("worker/directory.sh")),
+            ("doctor.sh", include_str!("worker/doctor.sh")),
+            ("exec.sh", include_str!("worker/exec.sh")),
+            ("gc.sh", include_str!("worker/gc.sh")),
+            ("image.sh", include_str!("worker/image.sh")),
+            ("install-agent.sh", include_str!("worker/install-agent.sh")),
+            ("kill.sh", include_str!("worker/kill.sh")),
+            ("manifest.sh", include_str!("worker/manifest.sh")),
+            ("prune.sh", include_str!("worker/prune.sh")),
+            ("storage.sh", include_str!("worker/storage.sh")),
+            ("toolchain.sh", include_str!("worker/toolchain.sh")),
+            ("update-agent.sh", include_str!("worker/update-agent.sh")),
+            ("watch.sh", include_str!("worker/watch.sh")),
+            ("yarn.sh", include_str!("worker/yarn.sh")),
+            ("probe.sh", include_str!("../../core/src/monitor/probe.sh")),
+        ] {
+            // The other modules fill these with one quoted word or a number.
+            let filled: String = text
+                .split("@@")
+                .enumerate()
+                .map(|(i, piece)| if i % 2 == 0 { piece } else { "0" })
+                .collect();
+            parses("/bin/sh", name, &filled);
+        }
+    }
+
     #[test]
     fn pending_resources_are_atomic_and_expire_with_the_start_marker() {
         let home = tempfile::tempdir().unwrap();
