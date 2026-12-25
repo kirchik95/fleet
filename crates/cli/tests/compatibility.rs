@@ -1775,6 +1775,34 @@ fn sync_filter_includes_only_opted_in_environment_files() {
 }
 
 #[test]
+fn an_exit_code_of_124_before_the_limit_is_not_a_timeout() {
+    let p = Pool::new();
+    // The command returns 124 by itself, long before the limit.
+    let own = p.get(
+        &["run", "--host", "w1", "--timeout", "30", "--", "exit 124"],
+        124,
+    );
+    assert_eq!(own["exit_code"], 124);
+    assert!(own.get("timed_out").is_none(), "{own}");
+    let id = own["job_id"].as_str().unwrap();
+    let waited = p.get(&["wait", "w1", id], 124);
+    assert_eq!(waited["status"], "finished");
+    assert!(waited.get("timed_out").is_none(), "{waited}");
+    // The limit stops the job.
+    let limit = p.get(
+        &["run", "--host", "w1", "--timeout", "1", "--", "sleep 8"],
+        124,
+    );
+    assert_eq!(limit["timed_out"], true, "{limit}");
+    let a = &p.ok(&["stats", "w1"])["analytics"];
+    assert_eq!(
+        (&a["completed"], &a["failed"], &a["timeouts"]),
+        (&json!(2), &json!(2), &json!(1)),
+        "{a}"
+    );
+}
+
+#[test]
 fn dry_run_starts_no_job_and_gc_spares_starting_jobs() {
     let p = Pool::new();
     let result = p.ok(&["run", "--host", "w1", "--dry-run", "--", "touch unexpected"]);
