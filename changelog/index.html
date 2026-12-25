@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.18.1">
-  <link rel="stylesheet" href="changelog.css?v=0.18.1">
-  <script defer src="changelog.js?v=0.18.1"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.19.0">
+  <link rel="stylesheet" href="changelog.css?v=0.19.0">
+  <script defer src="changelog.js?v=0.19.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.18.1/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.19.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.18.1">v0.18.1</option>
 <option value="v0.18.0">v0.18.0</option>
 <option value="v0.17.0">v0.17.0</option>
 <option value="v0.16.0">v0.16.0</option>
@@ -86,10 +87,21 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.18.1">
+    <div id="entries" data-latest="0.19.0">
+<article id="v0.19.0" class="release" aria-labelledby="title-v0.19.0">
+<div class="stamp"><a href="#v0.19.0">v0.19.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-25">2026-12-25</time></div>
+<div class="notes"><h2 id="title-v0.19.0"><span lang="ru">Сверка меток с машинами</span><span lang="en">Worker labels compared with the workers</span></h2><ul>
+<li><span lang="ru"><code>fleet doctor</code> сверяет поле <code>capabilities</code> из <code>hosts.json</code> с каждой машиной: систему, процессор, Docker, PostgreSQL, Redis, контекст kubectl и браузеры Playwright.</span><span lang="en"><code>fleet doctor</code> compares the <code>capabilities</code> in <code>hosts.json</code> with each worker: the system, the CPU, Docker, PostgreSQL, Redis, the kubectl context and Playwright browsers.</span></li>
+<li><span lang="ru">Отчёт показывает неверные метки с причиной и предлагает недостающие. Отдельно он перечисляет метки без проверки, например <code>vpn</code>. В JSON эти списки находятся в поле <code>labels</code> каждой машины. Команда не меняет <code>hosts.json</code>.</span><span lang="en">The report names wrong labels with a reason, labels to consider and labels that Fleet cannot check, such as <code>vpn</code>. In JSON they are in <code>labels</code> of each worker. The command does not change <code>hosts.json</code>.</span></li>
+<li><span lang="ru">Если признак неоднозначен, Fleet не сообщает об ошибке и ничего не предлагает. Пример: порт базы данных может обслуживать контейнер.</span><span lang="en">Evidence that is not clear, such as a port that a container may serve, is neither an error nor a suggestion.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.19.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.18.1...v0.19.0"><span lang="ru">Сравнить с v0.18.1</span><span lang="en">Compare with v0.18.1</span></a>
+</div></div>
+</article>
 <article id="v0.18.1" class="release" aria-labelledby="title-v0.18.1">
 <div class="stamp"><a href="#v0.18.1">v0.18.1</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-25">2026-12-25</time></div>
 <div class="notes"><h2 id="title-v0.18.1"><span lang="ru">Отдельные кэши Yarn для параллельных задач</span><span lang="en">Separate Yarn caches for parallel jobs</span></h2><ul>
 <li><span lang="ru">С <code>cache</code> или <code>--cache</code> каждая работающая задача проекта с <code>yarn.lock</code> получает свой кэш Yarn. Раньше все задачи на машине использовали один кэш, и две параллельные команды <code>yarn install</code> могли завершиться с ошибкой <code>ENOENT</code>.</span><span lang="en">With <code>cache</code> or <code>--cache</code>, each running job of a project with a <code>yarn.lock</code> gets its own Yarn cache. Before, all jobs on a worker shared one, and two parallel <code>yarn install</code> runs could fail with <code>ENOENT</code>.</span></li>
@@ -237,7 +249,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.18.1" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.19.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
