@@ -83,8 +83,89 @@ async fn local(c: &Client<'_>) -> Value {
     }
     info
 }
+/// Compare catalog labels with the worker's evidence. Advice only: the catalog stays unchanged.
+/// Labels such as `vpn`, `heavy-ram` or a project name express the operator's intent, so they
+/// are listed as unchecked.
+fn labels(catalog: &[String], seen: &BTreeMap<&str, &str>) -> Value {
+    let evidence = |key: &str| seen.get(key).copied().unwrap_or("unknown");
+    let (os, arch) = (evidence("label_os"), evidence("label_arch"));
+    let equals = |actual: &str, wanted: &str| match actual {
+        "unknown" => "unknown",
+        v if v == wanted => "yes",
+        _ => "no",
+    };
+    let docker = match evidence("docker_daemon") {
+        "up" => "yes",
+        "down" | "none" => "no",
+        _ => "unknown",
+    };
+    let checks = [
+        (
+            "linux",
+            equals(os, "linux"),
+            format!("the worker runs {os}"),
+        ),
+        (
+            "macos",
+            equals(os, "macos"),
+            format!("the worker runs {os}"),
+        ),
+        ("arm64", equals(arch, "arm64"), format!("the CPU is {arch}")),
+        (
+            "x86_64",
+            equals(arch, "x86_64"),
+            format!("the CPU is {arch}"),
+        ),
+        ("docker", docker, "the Docker daemon does not answer".into()),
+        (
+            "pg",
+            evidence("label_pg"),
+            "PostgreSQL does not answer on 127.0.0.1:5432".into(),
+        ),
+        (
+            "redis",
+            evidence("label_redis"),
+            "Redis does not answer on 127.0.0.1:6379".into(),
+        ),
+        (
+            "k8s",
+            evidence("label_k8s"),
+            "kubectl or its current context is missing".into(),
+        ),
+        (
+            "playwright",
+            evidence("label_playwright"),
+            "no Playwright browser is installed".into(),
+        ),
+    ];
+    let has = |label: &str| catalog.iter().any(|c| c.trim().eq_ignore_ascii_case(label));
+    let mut wrong = vec![];
+    let mut missing = vec![];
+    for (label, state, reason) in &checks {
+        match (has(label), *state) {
+            (true, "no") => wrong.push(json!({"label":label,"reason":reason})),
+            (false, "yes") => missing.push(*label),
+            _ => (),
+        }
+    }
+    let unchecked: Vec<_> = catalog
+        .iter()
+        .map(|c| c.trim().to_ascii_lowercase())
+        .filter(|c| {
+            !checks
+                .iter()
+                .any(|(label, state, _)| c == label && *state != "unknown")
+        })
+        .collect();
+    json!({"wrong":wrong,"missing":missing,"unchecked":unchecked})
+}
 pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
+    let catalog: BTreeMap<_, _> = c
+        .hosts(&names)?
+        .into_iter()
+        .map(|h| (h.name, h.capabilities))
+        .collect();
     let (responses, rsync) = tokio::join!(
         batch(
             c,
@@ -138,7 +219,8 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             missing[&name] = json!(absent);
         }
         rows.push(
-            json!({"name":name,"reachable":true,"error":null,"docker_daemon":daemon,"tools":tools}),
+            json!({"name":name,"reachable":true,"error":null,"docker_daemon":daemon,"tools":tools,
+                "labels":labels(catalog.get(&name).map_or(&[], Vec::as_slice), &values)}),
         );
     }
     versions.retain(|k, v| {
@@ -180,6 +262,29 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                         row["tools"][tool]["version"].as_str().unwrap_or("missing")
                     )?;
                 }
+                let labels = &row["labels"];
+                for item in labels["wrong"].as_array().into_iter().flatten() {
+                    writeln!(
+                        out,
+                        "  Wrong label {}: {}",
+                        item["label"].as_str().unwrap_or("?"),
+                        item["reason"].as_str().unwrap_or("")
+                    )?;
+                }
+                for (title, key) in [
+                    ("Labels to consider", "missing"),
+                    ("Labels not checked", "unchecked"),
+                ] {
+                    let list: Vec<_> = labels[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    if !list.is_empty() {
+                        writeln!(out, "  {title}: {}", list.join(", "))?;
+                    }
+                }
             }
         }
         for (tool, v) in versions {
@@ -187,4 +292,53 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(catalog: &[&str], seen: &[(&'static str, &'static str)]) -> Value {
+        let catalog: Vec<_> = catalog.iter().map(|s| s.to_string()).collect();
+        labels(&catalog, &seen.iter().copied().collect())
+    }
+
+    #[test]
+    fn labels_need_evidence_before_they_are_reported() {
+        let mac = [
+            ("label_os", "macos"),
+            ("label_arch", "arm64"),
+            ("docker_daemon", "down"),
+            ("label_pg", "no"),
+            ("label_redis", "yes"),
+            ("label_k8s", "no"),
+            ("label_playwright", "yes"),
+        ];
+        let r = check(&["macOS", "x86_64", "docker", "pg", "redis", "lms"], &mac);
+        let wrong: Vec<_> = r["wrong"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["label"])
+            .collect();
+        assert_eq!(wrong, ["x86_64", "docker", "pg"]);
+        assert_eq!(r["wrong"][0]["reason"], "the CPU is arm64");
+        assert_eq!(r["missing"], json!(["arm64", "playwright"]));
+        assert_eq!(r["unchecked"], json!(["lms"]));
+    }
+
+    #[test]
+    fn unclear_or_absent_evidence_never_accuses_or_suggests() {
+        // A container may serve the port. An older worker script prints no evidence at all.
+        let r = check(
+            &["pg"],
+            &[("label_pg", "unknown"), ("label_redis", "unknown")],
+        );
+        assert_eq!(r, json!({"wrong":[],"missing":[],"unchecked":["pg"]}));
+        let r = check(&["linux", "docker"], &[]);
+        assert_eq!(
+            r,
+            json!({"wrong":[],"missing":[],"unchecked":["linux","docker"]})
+        );
+    }
 }
