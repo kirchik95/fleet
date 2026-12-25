@@ -2942,6 +2942,76 @@ echo "$HOME $WORK_DIR $PREFIX $STATE $RC_FILE $PGID_FILE $TIMEOUT_S $limit $pgid
 }
 
 #[test]
+fn a_one_off_copy_is_removed_only_while_it_is_the_directory_of_the_job() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.install();
+        }
+        let repo = p.root().join("repo");
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("file"), "").unwrap();
+        let work = p.worker().join("fleet-work");
+        let run = |command: &str| {
+            let head = ["run", "--host", "w1", "--no-rex", "--sync", "repo"];
+            p.ok(&[&head[..], &["--isolated", "--", command]].concat())
+        };
+        let children = |dir: &Path| {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        // The runner reports a kept copy in the job log after it publishes the result.
+        let kept = |result: &Value| {
+            let id = result["job_id"].as_str().unwrap();
+            let log = p.state().join(format!("logs/{id}.log"));
+            eventually(|| {
+                let text = fs::read_to_string(&log).unwrap();
+                let line = text.lines().find(|l| l.starts_with("[fleet] Kept "))?;
+                Some(line.to_owned())
+            })
+        };
+
+        run("test -f file");
+        eventually(|| children(&work).is_empty().then_some(()));
+
+        // Another directory under the name of the copy stays, with its files.
+        let result =
+            run(r#"d="$FLEET_WORK_DIR" && mv "$d" "$d.old" && mkdir "$d" && touch "$d/mine""#);
+        assert!(kept(&result).ends_with(": another directory replaced it"));
+        let names = children(&work);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(work.join(&names[0]).join("mine").is_file());
+        assert!(work.join(&names[1]).join("file").is_file());
+        for name in names {
+            fs::remove_dir_all(work.join(name)).unwrap();
+        }
+
+        // A link under the name of the copy stays, and so does the directory that it names.
+        fs::create_dir(p.worker().join("outside")).unwrap();
+        fs::write(p.worker().join("outside/mine"), "").unwrap();
+        let result = run(r#"d="$FLEET_WORK_DIR" && rm -rf "$d" && ln -s "$HOME/outside" "$d""#);
+        assert!(kept(&result).ends_with(": a link replaced it"));
+        let names = children(&work);
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(work.join(&names[0]).is_symlink());
+        assert!(p.worker().join("outside/mine").is_file());
+        fs::remove_file(work.join(&names[0])).unwrap();
+
+        // With a link in place of ~/fleet-work, the copy stays where the link leads.
+        let result = run(r#"w="$HOME/fleet-work" && mv "$w" "$w.real" && ln -s "$w.real" "$w""#);
+        assert!(kept(&result).ends_with("/fleet-work is a link"));
+        let real = p.worker().join("fleet-work.real");
+        let names = children(&real);
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(real.join(&names[0]).join("file").is_file());
+    }
+}
+
+#[test]
 fn cleanup_removes_containers_from_the_docker_that_the_job_used() {
     let p = Pool::new();
     // The runner searches this directory first, ahead of a real Docker on the test machine.
