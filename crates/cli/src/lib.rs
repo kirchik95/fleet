@@ -3,6 +3,7 @@ mod agent;
 mod args;
 mod audit;
 mod autostart;
+mod buildinfo;
 mod client;
 mod commands;
 mod compat;
@@ -79,6 +80,24 @@ pub async fn start(mode: Mode) -> ExitCode {
 
 async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u8> {
     let as_json = args.get_flag("json");
+    // The build report needs no catalog and no worker.
+    if args.subcommand_name() == Some("version") {
+        let mut info = buildinfo::report();
+        if as_json {
+            info["ok"] = true.into();
+            writeln!(output, "{info}")?;
+        } else {
+            writeln!(output, "fleet {}", info["version"].as_str().unwrap_or("?"))?;
+            let commit = info["commit"].as_str().unwrap_or("unknown");
+            writeln!(output, "commit    {commit}")?;
+            writeln!(
+                output,
+                "platform  {}",
+                info["platform"].as_str().unwrap_or("?")
+            )?;
+        }
+        return Ok(0);
+    }
     let monitor = match args::monitor(args) {
         Ok(m) => m,
         Err(msg) => return error(output, as_json, msg, 2),
