@@ -36,6 +36,10 @@ case "$WORK_DIR" in
   "~/"*) WORK_DIR="$HOME/${WORK_DIR#"~/"}" ;;
 esac
 RM_WORK=@@rm_flag@@
+# The device and inode of the one-off copy before the job runs. GNU stat takes -c, BSD stat -f.
+fl_dir_id() { stat -c '%d:%i' "$1" 2>/dev/null || stat -f '%d:%i' "$1" 2>/dev/null || true; }
+WORK_ID=""
+if [ "$RM_WORK" = "1" ]; then WORK_ID="$(fl_dir_id "$WORK_DIR")"; fi
 START_TS="$(date +%s)"
 BASE_META=@@q_meta@@
 PREFIX="$(printf '%s' "$BASE_META" | sed 's/}$//')"
@@ -192,15 +196,28 @@ cleanup() {
     fi
   fi
   if [ "$RM_WORK" = "1" ] && [ "$FINAL_RC" = "0" ]; then
-    # One-off copy of a successful job: remove it. Only a direct child of ~/fleet-work qualifies.
+    # One-off copy of a successful job: remove it. Only a direct child of ~/fleet-work with
+    # the name of a one-off copy qualifies, and only while it is the directory that the job
+    # started in. The same rules guard the removal after a refused launch.
     WNAME="${WORK_DIR#"$HOME/fleet-work/"}"
+    KEPT=""
     case "$WNAME" in
-      ""|"$WORK_DIR"|*/*|.|..) ;;
-      *)
-        cd "$HOME" 2>/dev/null || true
-        rm -rf -- "$WORK_DIR" 2>/dev/null || true
-        ;;
+      ""|"$WORK_DIR"|*/*|.|..) KEPT="it is outside ~/fleet-work" ;;
+      *-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+      *) KEPT="its name is not the name of a one-off copy" ;;
     esac
+    if [ -z "$KEPT" ] && [ -L "$HOME/fleet-work" ]; then KEPT="$HOME/fleet-work is a link"; fi
+    if [ -z "$KEPT" ] && [ -L "$WORK_DIR" ]; then KEPT="a link replaced it"; fi
+    if [ -z "$KEPT" ] && [ -d "$WORK_DIR" ] && [ -n "$WORK_ID" ] &&
+       [ "$(fl_dir_id "$WORK_DIR")" != "$WORK_ID" ]; then
+      KEPT="another directory replaced it"
+    fi
+    if [ -n "$KEPT" ]; then
+      echo "[fleet] Kept $WORK_DIR: $KEPT" >> "$LOG_FILE"
+    elif [ -d "$WORK_DIR" ]; then
+      cd "$HOME" 2>/dev/null || true
+      rm -rf -- "$WORK_DIR" 2>/dev/null || true
+    fi
   fi
   exit "$FINAL_RC"
 }
