@@ -26,6 +26,10 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(crate::diagnostics::command())
         .subcommand(crate::update::command())
         .subcommand(
+            Command::new("version")
+                .about("Show the version, commit and platform of this build without contacting workers"),
+        )
+        .subcommand(
             Command::new("stats")
                 .about("Show local worker statistics without contacting workers")
                 .arg(Arg::new("compare").long("compare").action(clap::ArgAction::SetTrue)

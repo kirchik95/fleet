@@ -56,6 +56,14 @@ The project profile [.fleet.json](../.fleet.json) turns on `cache`, so isolated 
 
 The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
 
+`fleet version` and `fleet-agent version` report the version, the commit and the platform of the build. The commit comes from the `FLEET_BUILD_COMMIT` variable of the build. Set it for a release build. A worker copy has no Git data, so take the value on the machine with the repository.
+
+```sh
+FLEET_BUILD_COMMIT="$(git rev-parse --short=12 HEAD)" cargo build --locked --release -p fleet-next-rs --bins
+```
+
+Without the variable the commit is `null` in JSON and `unknown` in text. `--version` prints only `fleet X.Y.Z` or `fleet-agent X.Y.Z`, because the install scripts compare that line.
+
 ### Test the settings workflow
 
 Keep the live catalog and daemon out of tests. The [compatibility suite](../crates/cli/tests/compatibility.rs) uses disposable homes and a fake SSH transport. It covers mixed workers, SSH loss, local statistics, Docker confirmation and the application's update handshake. The [updater](../crates/cli/src/update.rs) tests cover stable release selection, digest changes, target changes, rollback and inactive monitors.

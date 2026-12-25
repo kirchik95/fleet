@@ -966,6 +966,55 @@ fn kill_accepts_a_runner_that_ends_during_the_check() {
 }
 
 #[test]
+fn version_reports_the_build_and_the_version_flag_keeps_its_line() {
+    let p = Pool::new();
+    let version = env!("CARGO_PKG_VERSION");
+    // The install scripts compare these two lines.
+    let flag = |bin: &str| {
+        let output = p.cmd(bin).arg("--version").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(flag(CLI), format!("fleet {version}\n"));
+    assert_eq!(flag(AGENT), format!("fleet-agent {version}\n"));
+
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        other => other,
+    };
+    let platform = format!("{}-{arch}", std::env::consts::OS);
+    // Cargo builds the test and the programs with the same variables.
+    let commit = option_env!("FLEET_BUILD_COMMIT").map(str::trim);
+    let commit = commit.filter(|commit| !commit.is_empty());
+    // The command needs no catalog.
+    fs::remove_file(p.root().join("hosts.json")).unwrap();
+    let report = p.ok(&["version"]);
+    let expected = json!({"ok":true,"version":version,"commit":commit,"platform":platform});
+    assert_eq!(report, expected);
+    let text = String::from_utf8(p.cmd(CLI).arg("version").output().unwrap().stdout).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    let commit = commit.unwrap_or("unknown");
+    assert_eq!(
+        lines,
+        [
+            format!("fleet {version}"),
+            format!("commit    {commit}"),
+            format!("platform  {platform}")
+        ]
+    );
+    let output = p.cmd(AGENT).arg("version").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let mut agent: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(agent["protocol"], "1");
+    agent.as_object_mut().unwrap().remove("protocol");
+    agent["ok"] = true.into();
+    assert_eq!(agent, expected);
+    // The simulator has no such command.
+    let demo = p.cmd(DEMO).arg("version").output().unwrap();
+    assert_eq!(demo.status.code(), Some(2), "{demo:?}");
+}
+
+#[test]
 fn catalog_init_never_clobbers_or_uses_simulator_and_sessions_are_scoped() {
     let p = Pool::new();
     let cfg = p.root().join("hosts.json");

@@ -7,6 +7,8 @@ mod runtime;
 mod service;
 mod storage;
 // Share the schema and templates directly. Linking the CLI also loads CoreFoundation on macOS.
+#[path = "../../buildinfo.rs"]
+mod buildinfo;
 #[path = "../../stage.rs"]
 mod stage;
 
@@ -22,6 +24,12 @@ async fn main() -> Result<ExitCode> {
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["--version"] => println!("fleet-agent {VERSION}"),
+        // One JSON line. An agent older than this command answers with the usage error.
+        ["version"] => {
+            let mut info = buildinfo::report();
+            info["protocol"] = PROTOCOL.into();
+            println!("{info}");
+        }
         ["protocol"] => println!("{PROTOCOL}"),
         ["supervise", limit, pgid, command] => {
             let seconds = limit.parse::<u64>().context("Invalid time limit")?;
@@ -42,7 +50,9 @@ async fn main() -> Result<ExitCode> {
             let info = service::Agent::new()?.control(action).await?;
             println!("{info}");
         }
-        _ => bail!("Usage: fleet-agent start | stop | restart | status | serve | --version"),
+        _ => bail!(
+            "Usage: fleet-agent start | stop | restart | status | serve | version | --version"
+        ),
     }
     Ok(ExitCode::SUCCESS)
 }
