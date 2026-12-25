@@ -2882,6 +2882,75 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
 }
 
 #[test]
+fn a_job_ends_with_its_command_and_stops_what_the_command_left_running() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.install();
+        }
+        let home = p.worker();
+        // A child that holds the log open. Before, the job lasted as long as the child,
+        // even past its time limit.
+        let started = Instant::now();
+        let head = ["run", "--host", "w1", "--timeout", "4", "--"];
+        let job = p.ok(&[&head[..], &["sleep 12 & echo main-done"]].concat());
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "agent={agent} {job}"
+        );
+        assert!(job.get("timed_out").is_none(), "{job}");
+        let tail = job["tail"].as_str().unwrap();
+        assert!(tail.contains("main-done"), "{tail}");
+        assert!(
+            tail.contains("[fleet] Stopping the processes that the command left"),
+            "{tail}"
+        );
+
+        // A child that lets go of the log is in the group of the command too. Each child
+        // sleeps for its own odd time, so that a search by that text finds only this child.
+        let gone = |text: &str| {
+            eventually(|| {
+                let found = Command::new("pgrep").args(["-f", text]).output().unwrap();
+                (!found.status.success()).then_some(())
+            })
+        };
+        let quiet = r#"(sleep 41.13; touch "$HOME/late") >/dev/null 2>&1 & echo ok"#;
+        let job = p.ok(&["run", "--host", "w1", "--", quiet]);
+        assert!(job["tail"].as_str().unwrap().contains("ok"), "{job}");
+        gone("sleep 41.13");
+        // A child that ignores the first signal is stopped after a short wait.
+        // The command waits until the child has set its trap.
+        let stubborn = concat!(
+            r#"(trap "" TERM; touch "$HOME/ready"; sleep 41.27) & "#,
+            r#"while [ ! -f "$HOME/ready" ]; do sleep 0.05; done; echo ok"#
+        );
+        let started = Instant::now();
+        p.ok(&["run", "--host", "w1", "--", stubborn]);
+        assert!(started.elapsed() > Duration::from_secs(2), "agent={agent}");
+        gone("sleep 41.27");
+        // A stop while the runner waits for such a child keeps the code of the command.
+        fs::remove_file(home.join("ready")).unwrap();
+        let id = p.launch(stubborn);
+        let log = p.state().join(format!("logs/{id}.log"));
+        eventually(|| {
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            text.contains("Stopping the processes").then_some(())
+        });
+        let _ = p.cmd(CLI).args(["kill", "w1", &id]).output().unwrap();
+        let ended = p.ok(&["wait", "w1", &id, "--timeout", "10"]);
+        assert_eq!(ended["status"], "finished", "{ended}");
+        assert_eq!(ended["exit_code"], 0, "{ended}");
+        gone("sleep 41.27");
+        // The exit code of the command stays, and a command that cleans up gets no notice.
+        let own = r#"sleep 30 & child=$!; echo work; kill $child; wait $child; exit 7"#;
+        let job = p.get(&["run", "--host", "w1", "--", own], 7);
+        let tail = job["tail"].as_str().unwrap();
+        assert!(!tail.contains("Stopping the processes"), "{job}");
+        assert!(!home.join("late").exists());
+    }
+}
+
+#[test]
 fn project_variables_reach_the_job_and_never_change_the_runner() {
     for agent in [false, true] {
         let p = Pool::new();

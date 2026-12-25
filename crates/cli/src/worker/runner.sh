@@ -220,6 +220,25 @@ if [ -n "$WORK_DIR" ]; then
 fi
 @@docker_env@@
 
+# The command has ended. Stop the processes that it left in its group. A process that still
+# holds the log keeps the job and its slot, even past the time limit. A process that must
+# outlive the job has to leave the group of the command.
+fl_stop_rest() {
+  [ -f "$1" ] || return 0
+  FL_GROUP=""
+  read -r FL_GROUP < "$1" || true
+  case "$FL_GROUP" in ""|0*|1|*[!0-9]*) return 0 ;; esac
+  kill -0 "-$FL_GROUP" 2>/dev/null || return 0
+  echo "[fleet] Stopping the processes that the command left running"
+  kill -TERM "-$FL_GROUP" 2>/dev/null || true
+  FL_TRY=0
+  while [ "$FL_TRY" -lt 20 ] && kill -0 "-$FL_GROUP" 2>/dev/null; do
+    /bin/sleep 0.1
+    FL_TRY=$((FL_TRY + 1))
+  done
+  kill -KILL "-$FL_GROUP" 2>/dev/null || true
+}
+
 rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
 (
   # The project's variables stay in this subshell. They can have the same names as the
@@ -227,7 +246,10 @@ rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
   set -- "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@ "$RC_FILE"
 @@env_block@@
   fl_supervise "$1" "$2" "$3"
+  # Record the exit code first. `fleet kill` can end this subshell at any moment, and a job
+  # without a recorded code would get the code of the log pipe.
   printf '%s' "$?" > "$4"
+  fl_stop_rest "$2"
 ) 2>&1 | (umask 077; tee "$LOG_FILE")
 
 FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo 1)"
