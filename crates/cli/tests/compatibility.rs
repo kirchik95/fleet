@@ -2387,14 +2387,23 @@ fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
     let before = fs::read(p.root().join("hosts.json")).unwrap();
     let browsers = p.worker().join(".cache/ms-playwright/chromium-1194");
     fs::create_dir_all(browsers).unwrap();
-    let report = p.ok(&["doctor"]);
+    // The worker script asks every tool for its version. With an empty HOME, mise shims from
+    // the PATH of this machine would download the tools again and exceed the time limit.
+    let doctor = |args: &[&str]| {
+        let path = format!("{}/bin:/usr/bin:/bin", p.root().display());
+        let output = p.cmd(CLI).env("PATH", path).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stdout
+    };
+    let report: Value = serde_json::from_slice(&doctor(&["--json", "doctor"])).unwrap();
+    assert_eq!(report["hosts"][0]["reachable"], true, "{report}");
     let labels = &report["hosts"][0]["labels"];
     assert_eq!(labels["wrong"][0]["label"], other, "{labels}");
     let missing = labels["missing"].as_array().unwrap();
     assert!(missing.contains(&json!(os)), "{labels}");
     assert!(missing.contains(&json!("playwright")), "{labels}");
     assert_eq!(labels["unchecked"], json!(["shop-image"]));
-    let text = String::from_utf8(p.raw(&["doctor"], 0).stdout).unwrap();
+    let text = String::from_utf8(doctor(&["doctor"])).unwrap();
     assert!(
         text.contains(&format!("Wrong label {other}: the worker runs {os}")),
         "{text}"
