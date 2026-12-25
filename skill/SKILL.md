@@ -134,7 +134,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 | Command | Purpose |
 |---|---|
-| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--cpus N] [--join] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
+| `fleet run [--host H] [--sync [DIR]] [--isolated \| --ref REF] [--keep] [--cwd DIR] [--timeout SEC] [--tail N \| --json] [--pull [DEST]] [--cache] [--lock NAME ... \| --exclusive] [--wait-lock SEC] [--cpus N\|auto] [--join] [--label NAME] [--dry-run] -- <cmd>` | Tracked foreground run. The job receives `$FLEET_OUT`, `$FLEET_JOB_ID` and, with `--sync`, `$FLEET_WORK_DIR`. |
 | `fleet run ... --bg [--no-rex] --json -- <cmd>` | Detached run (live Rex tab when configured, else a detached process); returns `job_id` |
 | `fleet wait [<host>] <job_id> \| --last [--timeout 600] [--tail 20] [--json]` | Block until the job ends; returns exit code, duration, artifact count, log tail |
 | `fleet logs [<host>] <job_id> \| --last [-n 80] [-f] [--grep REGEX] [--until REGEX [--timeout N]]` | Read a log; `-f` follows until the job ends; `--until` prints the first matching line and exits |
@@ -206,7 +206,7 @@ Read `fleet skill status --json` first. `fleet skill sync` refreshes a stock gui
 - `setup` runs before the command on every `--sync` run, so keep it idempotent and fast. Skip it with `--no-setup`.
 - `cache` (or `--cache`) points Bundler, npm, Yarn, uv, and pip caches at `~/fleet-cache` on the worker. With `--sync --isolated`, a Cargo project also reuses compiled dependencies of earlier jobs. Binaries stay in `target` of the copy. Do not point `CARGO_TARGET_DIR` at a directory shared by several copies: Cargo can then test the code of another copy. Parallel jobs of a project with a `yarn.lock` get separate Yarn caches, so do not set `YARN_CACHE_FOLDER` yourself.
 - `timeout` stops a job after that many seconds (exit `124`). `--timeout SEC` overrides it. `--timeout 0` removes the limit.
-- `"cpus": N` (or `--cpus N`) sets `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS`, `PYTEST_XDIST_AUTO_NUM_WORKERS` and similar variables. Use it when several jobs of the project share one worker. For other tools, read `$FLEET_CPUS` in the command. A value in the profile's `env` wins.
+- `"cpus": N` (or `--cpus N`) sets `FLEET_CPUS`, `CARGO_BUILD_JOBS`, `MAKEFLAGS`, `GOMAXPROCS`, `PYTEST_XDIST_AUTO_NUM_WORKERS` and similar variables. Use it when several jobs of the project share one worker. For other tools, read `$FLEET_CPUS` in the command. A value in the profile's `env` wins. `"cpus": "auto"` (or `--cpus auto`) lets the worker compute the number: its cores divided by `max_jobs`, at least a quarter of the cores and at least two. `auto` slows a job that runs alone by about 20 %, so use it only for batches of parallel jobs.
 
 ### Shared runs
 

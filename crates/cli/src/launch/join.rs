@@ -56,6 +56,7 @@ fn key(plan: &Plan, a: &ArgMatches, content: &str) -> String {
         "cwd": plan.cwd,
         "setup": plan.profile.setup,
         "env": plan.profile.env,
+        "cpus_auto": plan.profile.cpus_auto,
         "resource_env": plan.profile.resource_env,
         "images": images,
         "cache": plan.profile.cache,

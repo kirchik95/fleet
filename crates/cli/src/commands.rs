@@ -27,7 +27,7 @@ fn opt(key: &'static str) -> Arg {
         "tail" => "Return the last N lines instead of streaming output",
         "timeout" => "Timeout in seconds",
         "cpus" => {
-            "CPU cores for build and test tools. Sets FLEET_CPUS and the tools' own variables"
+            "CPU cores for build and test tools, or auto for the worker's share per slot. Sets FLEET_CPUS and the tools' own variables"
         }
         "wait-lock" => "Wait for admission in seconds (600 if omitted)",
         "cache" => "Enable shared package caches and reuse compiled Cargo dependencies",
@@ -223,7 +223,7 @@ pub fn extend(base: Command) -> Command {
         .arg(optional("pull", "fleet-out"))
         .arg(number("tail"))
         .arg(optional("wait-lock", "600").value_parser(value_parser!(u64)))
-        .arg(number("cpus").value_name("N"))
+        .arg(opt("cpus").value_name("N|auto"))
         .arg(opt("project"))
         .arg(opt("branch"))
         .arg(opt("caller")),
