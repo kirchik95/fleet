@@ -95,6 +95,19 @@ if [ -d "$EXCL" ]; then
 fi
 
 END_TS="$(date +%s)"
+# Two stops of one job can reach this point together. Each checks for a result and for a
+# history line before it writes. Let one finish first. The guard is a hard link, as in the
+# admission: with some versions of mkdir two callers can both create one directory.
+# A stop that was cut off can leave the guard behind, so wait for it only for a short time.
+END_GUARD="$STATE/jobs/$JOB_ID.ending"
+END_MINE="$END_GUARD.$$"
+: > "$END_MINE" 2>/dev/null || true
+GUARD_I=0
+until { ln "$END_MINE" "$END_GUARD" 2>/dev/null && [ "$END_MINE" -ef "$END_GUARD" ]; } ||
+      [ "$GUARD_I" -ge 20 ]; do
+  sleep 0.1
+  GUARD_I=$((GUARD_I + 1))
+done
 if [ -n "$JOB_SNAPSHOT" ]; then
   ST_TS="$(printf '%s' "$JOB_SNAPSHOT" | sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
   [ -z "$ST_TS" ] && ST_TS="$END_TS"
@@ -109,10 +122,13 @@ if [ -n "$JOB_SNAPSHOT" ]; then
        mv -f "$RESF.tmp.$$" "$RESF") || true
   fi
   if ! grep -Fq "\"$JOB_ID\"" "$HIST" 2>/dev/null; then
+    # A runner can end between its result and its history line. Keep the code of that result.
+    END_RC="$(sed -n 's/.*"exit_code"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$RESF" 2>/dev/null | head -n 1)"
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
-    printf '%s,"finished_at":%s,"duration_s":%s,"exit_code":137}\n' "$SNAP_PRE" "$END_TS" "$DUR" >> "$HIST"
+    printf '%s,"finished_at":%s,"duration_s":%s,"exit_code":%s}\n' "$SNAP_PRE" "$END_TS" "$DUR" "${END_RC:-137}" >> "$HIST"
   fi
 fi
+rm -f "$END_GUARD" "$END_MINE" 2>/dev/null || true
 
 rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
 echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"
