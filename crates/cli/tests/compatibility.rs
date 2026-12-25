@@ -3001,6 +3001,90 @@ echo "$CARGO_BUILD_BUILD_DIR""#;
 }
 
 #[test]
+fn parallel_yarn_jobs_get_separate_caches() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","max_jobs":4}]));
+    let repo = p.root().join("web");
+    fs::create_dir_all(repo.join("app")).unwrap();
+    // The lock file can be in a subdirectory of the project.
+    fs::write(repo.join("app/yarn.lock"), "").unwrap();
+    let caches = p.worker().join("fleet-cache");
+    let main = caches.join("yarn");
+    // An existing cache keeps its packages.
+    fs::create_dir_all(&main).unwrap();
+    fs::write(main.join("package"), "").unwrap();
+    let args = |flags: &[&'static str], command: &'static str| {
+        let head = ["run", "--host", "w1", "--no-rex", "--sync", "web"];
+        [
+            &head[..],
+            &["--cache", "--isolated"],
+            flags,
+            &["--", command],
+        ]
+        .concat()
+    };
+    const SHOW: &str = r#"echo "$YARN_CACHE_FOLDER""#;
+    let show = || PathBuf::from(p.ok(&args(&[], SHOW))["tail"].as_str().unwrap());
+    let hold = || {
+        let job = p.ok(&args(
+            &["--bg"],
+            r#"echo "$YARN_CACHE_FOLDER" > held.tmp; mv held.tmp held; sleep 60"#,
+        ));
+        let held = Path::new(job["cwd"].as_str().unwrap()).join("held");
+        eventually(|| held.is_file().then_some(()));
+        let cache = PathBuf::from(fs::read_to_string(held).unwrap().trim());
+        (job["job_id"].as_str().unwrap().to_owned(), cache)
+    };
+    assert_eq!(show(), main);
+    assert_eq!(show(), main);
+
+    // Running jobs never share a cache. A killed job gives its cache back.
+    let (first, first_cache) = hold();
+    let (second, spare) = hold();
+    assert_eq!(first_cache, main);
+    assert!(spare != main && spare.parent() == Some(caches.as_path()));
+    let third = show();
+    assert!(third != main && third != spare && third.is_dir());
+    p.ok(&["kill", "w1", &first]);
+    p.ok(&["kill", "w1", &second]);
+    assert_eq!(show(), main);
+    assert!(main.join("package").exists());
+
+    // A spare cache goes after a week without use. The main cache stays.
+    let lease = |cache: &Path| {
+        let prefix = format!("{}.lease-", cache.file_name().unwrap().to_str().unwrap());
+        fs::read_dir(&caches)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|e| {
+                let name = e.file_name().unwrap().to_str().unwrap();
+                name.starts_with(&prefix)
+            })
+            .unwrap()
+    };
+    let old = std::time::SystemTime::now() - Duration::from_secs(9 * 86400);
+    for cache in [&main, &spare] {
+        let lease = fs::File::open(lease(cache)).unwrap();
+        lease.set_modified(old).unwrap();
+    }
+    assert_eq!(show(), main);
+    assert!(!spare.exists() && third.exists());
+
+    // A job without Yarn leaves the main cache free. The profile's own folder wins.
+    fs::remove_file(repo.join("app/yarn.lock")).unwrap();
+    let (other, _) = hold();
+    fs::write(repo.join("app/yarn.lock"), "").unwrap();
+    assert_eq!(show(), main);
+    p.ok(&["kill", "w1", &other]);
+    fs::write(
+        repo.join(".fleet.json"),
+        r#"{"env":{"YARN_CACHE_FOLDER":"/own"}}"#,
+    )
+    .unwrap();
+    assert_eq!(show(), PathBuf::from("/own"));
+}
+
+#[test]
 fn oversized_log_uses_direct_ssh_without_losing_bytes() {
     let p = Pool::new();
     p.start();
