@@ -76,6 +76,7 @@ fleet run --sync -- <command>
 
 How it behaves:
 
+- `--host` accepts the worker name, its aliases and the name shown in the app (`display_name`). JSON output always holds the worker name.
 - `--host auto` is the default. `fleet` weighs slots, CPU, RAM, disk, and capabilities. It prefers a worker that already holds a copy of this project, so build caches stay warm.
 - In a Git repository, `--sync` copies tracked and untracked non-ignored files to `~/fleet-work/<name>`. Repeated runs transfer changes and prune files removed from the previous copy. Outside Git, `fleet` uses rsync filters.
 - Fleet 0.13.0+ can reuse unchanged files on the worker for `--sync --isolated` from a Git repository root with at least 256 selected files. Each job still gets its own directory. The sync result reports `"base_hit": true` when Fleet uses a base copy. Package caches use the separate `--cache` flag.

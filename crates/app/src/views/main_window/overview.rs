@@ -3,13 +3,14 @@ use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
 use crate::controller::{DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
-use crate::views::controls::{can_stop_job, stop_job_if_current};
+use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
 use crate::views::design::{self, Action};
 use crate::views::{
     duration,
     reservation::{self, exclusive},
 };
 use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -49,10 +50,8 @@ impl MainWindowView {
         let lang = ctrl.language;
         let size = window.viewport_size();
         let compact = size.width < px(1060.) || size.height < px(710.);
-        let width = (f32::from(size.width) * 0.565).min(960.);
-        let scale = ((width - 24.) / 620.)
-            .min(((f32::from(size.height) - 260.) / 500.).max(0.7))
-            .min(1.35);
+        let width = map_width(size);
+        let scale = self.map_scale(size, ctrl.hosts.len());
         div()
             .flex()
             .size_full()
@@ -87,20 +86,184 @@ impl MainWindowView {
                     )
                     .child(
                         div()
-                            .id("map-scroll")
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .overflow_y_scroll()
                             .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(div().flex_1())
-                            .child(self.network(ctrl, theme, scale, cx))
-                            .child(div().flex_1()),
+                            .child(self.map_pane(ctrl, theme, scale, cx))
+                            .when(!ctrl.hosts.is_empty(), |el| {
+                                el.child(self.zoom_controls(
+                                    lang,
+                                    theme,
+                                    scale,
+                                    ctrl.hosts.len() > 4,
+                                    cx,
+                                ))
+                            }),
                     )
                     .child(div().mx(px(26.)).child(summary(ctrl, theme, true))),
             )
             .child(self.activity(ctrl, theme, compact, cx))
+    }
+
+    /// Show the whole map by default. A pinch, ⌘ + scroll or the buttons set another scale.
+    pub(super) fn map_scale(&self, window: Size<Pixels>, count: usize) -> f32 {
+        self.map_zoom
+            .unwrap_or_else(|| Layout::new(count).fit(map_width(window), map_height(window)))
+    }
+
+    /// Keep the point under the pointer in place. Buttons use the centre of the pane.
+    fn zoom_map(
+        &mut self,
+        factor: f32,
+        at: Option<Point<Pixels>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let count = self.controller.read(cx).hosts.len();
+        let old = self.map_scale(window.viewport_size(), count);
+        let new = (old * factor).clamp(MIN_SCALE, MAX_SCALE);
+        if (new - old).abs() < 0.001 {
+            return;
+        }
+        let pane = self.map_scroll.bounds();
+        let at = at.map_or(point(pane.size.width / 2., pane.size.height / 2.), |p| {
+            p - pane.origin
+        });
+        let offset = self.map_scroll.offset();
+        let stage = Layout::new(count).size;
+        let axis = |at: Pixels, offset: Pixels, pane: Pixels, stage: f32| {
+            zoomed_offset(at.into(), offset.into(), pane.into(), stage, old, new)
+        };
+        self.map_scroll.set_offset(point(
+            px(axis(at.x, offset.x, pane.size.width, stage.0)),
+            px(axis(at.y, offset.y, pane.size.height, stage.1)),
+        ));
+        self.map_zoom = Some(new);
+        cx.notify();
+    }
+
+    fn map_pane(
+        &self,
+        ctrl: &FleetController,
+        theme: &FleetTheme,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let stage = Layout::new(ctrl.hosts.len()).size;
+        let mut pane = div()
+            .id("map-scroll")
+            .size_full()
+            .flex()
+            .overflow_scroll()
+            .track_scroll(&self.map_scroll);
+        // Pan a zoomed map in both directions at once.
+        pane.style().allow_concurrent_scroll = Some(true);
+        pane.child(
+            div()
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .min_w(px(stage.0 * scale))
+                .min_h(px(stage.1 * scale))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_pinch(cx.listener(|this, event: &PinchEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.zoom_map(1. + event.delta, Some(event.position), window, cx);
+                }))
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, window, cx| {
+                    if event.modifiers.platform {
+                        cx.stop_propagation();
+                        let delta = event.delta.pixel_delta(window.line_height()).y;
+                        let factor = (f32::from(delta) * 0.004).exp();
+                        this.zoom_map(factor, Some(event.position), window, cx);
+                    }
+                }))
+                .child(self.network(ctrl, theme, scale, cx)),
+        )
+    }
+
+    fn zoom_controls(
+        &self,
+        lang: Language,
+        theme: &FleetTheme,
+        scale: f32,
+        columns: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let part = |id: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .h_full()
+                .px(px(11.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(if enabled {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .when(enabled, |el| {
+                    el.cursor_pointer().hover(|s| s.bg(theme.surface_hover))
+                })
+        };
+        let step = |id, sign, enabled, factor: f32| {
+            part(id, enabled).text_size(px(16.)).child(sign).on_click(
+                cx.listener(move |this, _, window, cx| this.zoom_map(factor, None, window, cx)),
+            )
+        };
+        let fitted = self.map_zoom.is_none();
+        let bar = div()
+            .h(px(30.))
+            .flex()
+            .rounded(px(design::RADIUS))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
+            .overflow_hidden()
+            .occlude()
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(step("map-zoom-out", "−", scale > MIN_SCALE, 1. / 1.2))
+            .child(
+                part("map-zoom-fit", !fitted)
+                    .border_l_1()
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .child(svg().path(icons::FIT).size(px(14.)).text_color(if fitted {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    }))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(L10n::pick(lang, "Показать все машины", "Show all machines"))
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.map_zoom = None;
+                        this.map_scroll.set_offset(Point::default());
+                        cx.notify();
+                    })),
+            )
+            .child(step("map-zoom-in", "+", scale < MAX_SCALE, 1.2));
+        // Use the free space of the layout: below the hub or below the right machines.
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(12.))
+            .px(px(26.))
+            .flex()
+            .map(|el| {
+                if columns {
+                    el.justify_center()
+                } else {
+                    el.justify_end()
+                }
+            })
+            .child(bar)
     }
 
     fn network(
@@ -126,14 +289,21 @@ impl MainWindowView {
         }
         let layout = Layout::new(count);
         let selected = ctrl.selected_host_data();
-        let links = layout
-            .nodes
+        let working = ctrl.hosts.iter().any(|h| h.reachable && busy(h));
+        let mut links = ctrl
+            .hosts
             .iter()
-            .zip(&ctrl.hosts)
-            .map(|(&at, h)| (at, h.reachable, busy(h)))
+            .enumerate()
+            .map(|(i, h)| {
+                let active = h.reachable && busy(h);
+                (layout.route(i), h.reachable, active)
+            })
             .collect::<Vec<_>>();
+        // Shared segments show the most important state.
+        links.sort_by_key(|&(_, online, active)| (online, active));
         let hub = layout.hub;
         let laptop = layout.laptop;
+        let cable = layout.cable(scale);
         let amber = theme.amber.bar;
         let neutral = theme.text_muted;
         let muted = theme.border_strong;
@@ -141,56 +311,45 @@ impl MainWindowView {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let pos = |(x, y): (f32, f32)| bounds.origin + point(px(x * scale), px(y * scale));
-                let mut line = |start, end, color, width, dashed| {
+                let mut line = |points: &[(f32, f32)], color, width, dashed| {
                     let mut path = PathBuilder::stroke(px(width));
                     if dashed {
                         path = path.dash_array(&[px(4.), px(5.)]);
                     }
-                    path.move_to(pos(start));
-                    path.line_to(pos(end));
+                    path.move_to(pos(points[0]));
+                    for (i, &at) in points.iter().enumerate().skip(1) {
+                        if let Some(&next) = points.get(i + 1) {
+                            path.line_to(pos(towards(at, points[i - 1], 14.)));
+                            path.curve_to(pos(towards(at, next, 14.)), pos(at));
+                        } else {
+                            path.line_to(pos(at));
+                        }
+                    }
                     if let Ok(path) = path.build() {
                         window.paint_path(path, color);
                     }
                 };
-                let working = links.iter().any(|&(_, online, running)| online && running);
-                line(
-                    (laptop.0, laptop.1 + 55.),
-                    hub,
-                    if working { amber } else { neutral },
-                    2.4,
-                    false,
-                );
-                if count > 4 {
-                    line(
-                        (hub.0, links[0].0.1),
-                        (hub.0, links[count - 1].0.1),
-                        muted,
-                        1.5,
-                        false,
-                    );
-                }
-                for &((x, y), online, active) in &links {
+                line(&cable, if working { amber } else { neutral }, 2.4, false);
+                for (route, online, active) in &links {
                     let color = if !online {
                         muted
-                    } else if active {
+                    } else if *active {
                         amber
                     } else {
                         neutral
                     };
-                    let weight = if active && online { 2.4 } else { 1.5 };
-                    let from = if count > 4 { (hub.0, y) } else { hub };
-                    line(from, (x, y), color, weight, !online);
-                    if online && active && x - from.0 > 150. {
-                        let dx = x - from.0;
-                        let dy = y - from.1;
+                    let weight = if *active { 2.4 } else { 1.5 };
+                    line(&route.points, color, weight, !online);
+                    if let Some(tip) = route.tip.filter(|_| *active) {
+                        let from = route.points[route.points.len() - 2];
+                        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
                         let len = dx.hypot(dy);
-                        let tip = (from.0 + dx * 0.52, from.1 + dy * 0.52);
                         for sign in [-1., 1.] {
                             let end = (
                                 tip.0 - (10. * dx + sign * 5. * dy) / len,
                                 tip.1 - (10. * dy - sign * 5. * dx) / len,
                             );
-                            line(tip, end, color, weight, false);
+                            line(&[tip, end], color, weight, false);
                         }
                     }
                 }
@@ -209,24 +368,27 @@ impl MainWindowView {
                 .items_center()
         };
         let lang = ctrl.language;
+        // Text grows slower than the drawings, so names stay readable on a small map.
+        let text = scale.sqrt();
+        let name_size = px(15. * text);
         let mut stage = div()
             .relative()
             .flex_shrink_0()
-            .w(px(620. * scale))
-            .h(px(layout.height * scale))
+            .w(px(layout.size.0 * scale))
+            .h(px(layout.size.1 * scale))
             .child(routes)
             .child(
-                place(laptop, 216., 208.)
-                    .child(img(self.art.laptop()).size(px(208. * scale)))
+                place(laptop, 216., layout.laptop_side)
+                    .child(img(self.art.laptop()).size(px(layout.laptop_side * scale)))
                     .child(
                         div()
-                            .text_size(px(15.))
+                            .text_size(name_size)
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(L10n::pick(lang, "Ваш ноутбук", "Your laptop")),
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(12. * text))
                             .text_color(theme.text_secondary)
                             .child(L10n::pick(lang, "Запуск задач", "Task launcher")),
                     ),
@@ -235,17 +397,11 @@ impl MainWindowView {
                 place(hub, 76., 48.)
                     .child(img(self.art.hub()).w(px(76. * scale)).h(px(48. * scale))),
             );
-        for (i, (h, at)) in ctrl.hosts.iter().zip(layout.nodes).enumerate() {
+        for (i, (h, &at)) in ctrl.hosts.iter().zip(&layout.nodes).enumerate() {
             let active = selected.is_some_and(|s| s.name == h.name);
             let name = h.name.clone();
-            let top = at.1 < hub.1 && count <= 4;
-            let side = if count > 4 {
-                84.
-            } else if i > 1 {
-                106.
-            } else {
-                144.
-            };
+            let top = at.1 < hub.1 && layout.lanes.is_none();
+            let side = layout.node_side(i);
             let blocked = L10n::admission_hint(lang, h);
             let status = if let Some(reason) = blocked {
                 reason
@@ -263,7 +419,7 @@ impl MainWindowView {
                 L10n::pick(lang, "Свободна", "Available")
             };
             let narrow = scale < 0.93;
-            let cap_height = if narrow { 46. } else { 56. };
+            let cap_height = (56. * scale).max(36.);
             let caption = div()
                 .h(px(cap_height))
                 .justify_center()
@@ -283,15 +439,15 @@ impl MainWindowView {
                         .max_w_full()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
-                        .child(name.clone()),
+                        .text_size(name_size)
+                        .child(h.title().to_owned()),
                 )
                 .child(
                     div()
                         .max_w_full()
                         .truncate()
                         .font_family(MONO_FONT)
-                        .text_size(px(if narrow { 10.5 } else { 11.5 }))
+                        .text_size(px((11.5 * text).max(9.5)))
                         .text_color(if !h.reachable {
                             theme.text_muted
                         } else if busy(h) || blocked.is_some() {
@@ -315,6 +471,7 @@ impl MainWindowView {
             let node = place(at, 206., side)
                 .id(("map-node", i))
                 .map(|el| reservation::with_hint(el, h, lang))
+                .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))
                 .rounded(px(12.))
@@ -424,7 +581,7 @@ impl MainWindowView {
                                     .max_w(px(if compact { 72. } else { 115. }))
                                     .min_w_0()
                                     .truncate()
-                                    .child(name.clone()),
+                                    .child(host.title().to_owned()),
                             )
                             .child(
                                 div()
@@ -576,7 +733,7 @@ impl MainWindowView {
                             .font_family(MONO_FONT)
                             .text_size(px(12.))
                             .text_color(theme.text_secondary)
-                            .child(host.clone()),
+                            .child(ctrl.title(&host).to_owned()),
                     )
                     .child(
                         div()
@@ -597,7 +754,13 @@ impl MainWindowView {
             .map(|h| h.name.clone());
         let target_label = target
             .as_ref()
-            .map(|name| format!("{} · {name}", L10n::pick(lang, "Машина", "Machine")))
+            .map(|name| {
+                format!(
+                    "{} · {}",
+                    L10n::pick(lang, "Машина", "Machine"),
+                    ctrl.title(name)
+                )
+            })
             .unwrap_or_else(|| L10n::pick(lang, "Автовыбор машины", "Automatic selection").into());
         let cwd = compact_cmd(self.run_form.cwd_input.read(cx).value().trim());
         div()
@@ -677,45 +840,197 @@ impl MainWindowView {
     }
 }
 
-// Coordinates in a 620-unit stage. A vertical bus keeps large fleets scrollable.
+const MIN_SCALE: f32 = 0.55;
+const MAX_SCALE: f32 = 2.4;
+
+fn map_width(window: Size<Pixels>) -> f32 {
+    (f32::from(window.width) * 0.565).min(960.)
+}
+
+/// The window without the title bar, the heading and the summary.
+fn map_height(window: Size<Pixels>) -> f32 {
+    f32::from(window.height) - 240.
+}
+
+/// Move `from` towards `to` by at most `length`. Rounded corners start and end there.
+fn towards(from: (f32, f32), to: (f32, f32), length: f32) -> (f32, f32) {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let share = (length / dx.hypot(dy).max(1.)).min(0.5);
+    (from.0 + dx * share, from.1 + dy * share)
+}
+
+/// Scroll offset on one axis that keeps the stage point under `at` after a scale change.
+/// A stage smaller than the pane is centred.
+fn zoomed_offset(at: f32, offset: f32, pane: f32, stage: f32, old: f32, new: f32) -> f32 {
+    let margin = |scale: f32| ((pane - stage * scale) / 2.).max(0.);
+    let on_stage = (at - offset - margin(old)) / old;
+    let limit = (stage * new - pane).max(0.);
+    (at - margin(new) - on_stage * new).clamp(-limit, 0.)
+}
+
+struct Route {
+    points: Vec<(f32, f32)>,
+    /// Shows where a job runs.
+    tip: Option<(f32, f32)>,
+}
+
+// Coordinates in stage units. Up to four machines surround the hub. Larger fleets use two
+// columns with the laptop and the hub between them, in reading order.
 struct Layout {
+    size: (f32, f32),
     hub: (f32, f32),
     laptop: (f32, f32),
+    laptop_side: f32,
     nodes: Vec<(f32, f32)>,
-    height: f32,
+    /// Vertical cable runs next to the left and the right column.
+    lanes: Option<(f32, f32)>,
 }
+
 impl Layout {
+    const CELL: f32 = 170.;
+    const NODE: f32 = 108.;
+
     fn new(count: usize) -> Self {
         if count <= 4 {
-            Self {
+            return Self {
+                size: (620., 512.),
                 hub: (285., 248.),
                 laptop: (113., 228.),
-                height: 512.,
+                laptop_side: 208.,
                 nodes: [(485., 145.), (490., 342.), (283., 386.), (274., 124.)][..count].to_vec(),
-            }
+                lanes: None,
+            };
+        }
+        let rows = count.div_ceil(2);
+        let size = (640., rows as f32 * Self::CELL);
+        let middle = size.1 / 2.;
+        let nodes = (0..count)
+            .map(|i| {
+                let left = i % 2 == 0;
+                // An odd fleet has one machine less on the right. Centre that column.
+                let shift = if left { 0 } else { count % 2 };
+                (
+                    if left { 103. } else { size.0 - 103. },
+                    (i / 2) as f32 * Self::CELL + shift as f32 * Self::CELL / 2. + 57.,
+                )
+            })
+            .collect();
+        Self {
+            size,
+            hub: (size.0 / 2., middle + 80.),
+            laptop: (size.0 / 2., middle - 110.),
+            laptop_side: 156.,
+            nodes,
+            lanes: Some((222., size.0 - 222.)),
+        }
+    }
+
+    fn fit(&self, width: f32, height: f32) -> f32 {
+        ((width - 24.) / self.size.0)
+            .min(height / self.size.1)
+            .clamp(MIN_SCALE, 1.35)
+    }
+
+    fn node_side(&self, index: usize) -> f32 {
+        match self.lanes {
+            Some(_) => Self::NODE,
+            None if index > 1 => 106.,
+            None => 144.,
+        }
+    }
+
+    /// The link between the laptop and the hub.
+    fn cable(&self, scale: f32) -> [(f32, f32); 2] {
+        let (x, y) = self.laptop;
+        // The two-column layout keeps the caption of the laptop above the hub. The text shrinks
+        // slower than the stage, so on a small map it takes more of the stage.
+        let below = if self.lanes.is_some() {
+            self.laptop_side / 2. + 50. / scale.sqrt()
         } else {
-            Self {
-                hub: (280., 242.),
-                laptop: (113., 222.),
-                height: count as f32 * 160.,
-                nodes: (0..count).map(|i| (480., 54. + 160. * i as f32)).collect(),
-            }
+            55.
+        };
+        [(x, y + below), self.hub]
+    }
+
+    fn route(&self, index: usize) -> Route {
+        let (hub, node) = (self.hub, self.nodes[index]);
+        let Some((left, right)) = self.lanes else {
+            let (dx, dy) = (node.0 - hub.0, node.1 - hub.1);
+            return Route {
+                points: vec![hub, node],
+                tip: (dx > 150.).then_some((hub.0 + dx * 0.52, hub.1 + dy * 0.52)),
+            };
+        };
+        let lane = if node.0 < hub.0 { left } else { right };
+        // Stop behind the drawing. A machine without a link is translucent.
+        let side = (lane - node.0).signum();
+        let end = (node.0 + side * Self::NODE * 0.38, node.1);
+        let points = if (node.1 - hub.1).abs() < 1. {
+            vec![hub, end]
+        } else {
+            vec![hub, (lane, hub.1), (lane, node.1), end]
+        };
+        Route {
+            points,
+            tip: Some((node.0 + side * (Self::NODE / 2. + 8.), node.1)),
         }
     }
 }
 
+/// The place of a machine and the size of the stage.
+#[cfg(all(test, feature = "screenshots"))]
+pub(super) fn node_for_test(count: usize, index: usize) -> ((f32, f32), (f32, f32)) {
+    let layout = Layout::new(count);
+    (layout.nodes[index], layout.size)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Layout;
+    // A glob import would replace the standard test attribute with the one of GPUI.
+    use super::{Layout, MIN_SCALE, zoomed_offset};
+
     #[test]
-    fn all_nodes_fit_the_scrollable_stage() {
+    fn all_nodes_fit_the_stage_without_overlap() {
         for count in 0..=32 {
             let stage = Layout::new(count);
             assert_eq!(stage.nodes.len(), count);
-            for (x, y) in stage.nodes {
-                assert!((101.0..=519.0).contains(&x));
-                assert!(y > 0. && y < stage.height);
+            for (i, &(x, y)) in stage.nodes.iter().enumerate() {
+                assert!(x >= 103. && x <= stage.size.0 - 101., "{count}: {x}");
+                assert!(y > 0. && y < stage.size.1);
+                let end = *stage.route(i).points.last().unwrap();
+                assert!((end.0 - x).abs() < stage.node_side(i) / 2. && end.1 == y);
+                if count > 4 {
+                    // The picture, then the caption below it.
+                    assert!(y >= 54. && y + 54. + 56. <= stage.size.1);
+                    for &(other_x, other_y) in &stage.nodes[..i] {
+                        assert!(x != other_x || (y - other_y).abs() >= Layout::CELL);
+                    }
+                }
             }
         }
+    }
+
+    #[test]
+    fn the_default_window_shows_eight_machines_without_scrolling() {
+        let (width, height) = (1160. * 0.565, 800. - 240.);
+        for count in 1..=8 {
+            let stage = Layout::new(count);
+            let scale = stage.fit(width, height);
+            assert!(stage.size.0 * scale <= width && stage.size.1 * scale <= height);
+        }
+        assert_eq!(Layout::new(40).fit(width, height), MIN_SCALE);
+    }
+
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        // The stage is larger than the pane before and after the change.
+        let (at, offset, pane, stage) = (200., -100., 400., 640.);
+        let next = zoomed_offset(at, offset, pane, stage, 1., 1.5);
+        assert_eq!((at - offset) * 1.5, at - next);
+        // Back to a map that fits: no offset remains.
+        assert_eq!(zoomed_offset(at, next, pane, stage, 1.5, 0.6), 0.);
+        // From a centred map, the centre stays in the centre.
+        let next = zoomed_offset(200., 0., pane, stage, 0.5, 1.);
+        assert_eq!(next, -(stage - pane) / 2.);
     }
 }

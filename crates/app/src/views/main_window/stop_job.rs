@@ -18,9 +18,10 @@ pub(super) fn render(
     let machine = ctrl.hosts.iter().find(|h| h.name == host);
     let job = machine.and_then(|h| h.jobs.iter().find(|j| j.id == job_id));
     let enabled = job.is_some() && machine.is_some_and(|h| can_stop_job(ctrl, h, job_id));
+    let shown = ctrl.title(host);
     let title = match lang {
-        Language::Ru => format!("Остановить задачу на {host}?"),
-        Language::En => format!("Stop job on {host}?"),
+        Language::Ru => format!("Остановить задачу на {shown}?"),
+        Language::En => format!("Stop job on {shown}?"),
     };
     let detail = if ctrl.last_error.is_some() || !machine.is_some_and(|h| h.reachable) {
         L10n::pick(lang, "Нет связи с машиной", "Machine unavailable").to_string()

@@ -4,7 +4,9 @@ fn main() -> anyhow::Result<()> {
         let out = std::env::args_os()
             .nth(2)
             .ok_or_else(|| anyhow::anyhow!("Specify an empty output directory"))?;
-        return fleet_app::screenshots::export(std::path::PathBuf::from(out));
+        // Optional name prefixes, such as `map menu`, limit the export to some views.
+        let only = std::env::args().skip(3).collect();
+        return fleet_app::screenshots::export(std::path::PathBuf::from(out), only);
     }
     anyhow::ensure!(
         !std::env::args().any(|arg| arg == "--check-live"),

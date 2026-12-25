@@ -64,7 +64,7 @@ fn chart(title: &'static str, series: &[Option<f64>], color: Hsla, t: &FleetThem
         )
 }
 
-fn detail(w: &Worker, days: u32, l: Language, t: &FleetTheme) -> Div {
+fn detail(ctrl: &FleetController, w: &Worker, days: u32, l: Language, t: &FleetTheme) -> Div {
     let span = match days {
         1 => L10n::pick(l, "24 часа · шаг 1 ч", "24 hours · 1h intervals"),
         7 => L10n::pick(l, "7 дней · шаг 6 ч", "7 days · 6h intervals"),
@@ -85,7 +85,7 @@ fn detail(w: &Worker, days: u32, l: Language, t: &FleetTheme) -> Div {
     let mut body = card(t)
         .child(
             row()
-                .child(heading(t, &w.name))
+                .child(heading(t, ctrl.title(&w.name)))
                 .child(note(t, span))
                 .child(div().flex_1())
                 .child(note(t, label)),
@@ -181,7 +181,7 @@ fn table(owner: &Owner, ctrl: &FleetController, report: &Report, t: &FleetTheme)
                 })
                 .cursor_pointer()
                 .hover(|s| s.bg(t.surface_hover))
-                .child(name(&w.name))
+                .child(name(ctrl.title(&w.name)))
                 .child(cell(48., pct(w.cpu)))
                 .child(cell(48., pct(w.ram)))
                 .child(cell(56., pct(w.disk)))
@@ -312,7 +312,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
     }
     page = page.child(table(owner, ctrl, report, t));
     if let Some(w) = report.workers.get(s.selected) {
-        page = page.child(detail(w, report.days, l, t));
+        page = page.child(detail(ctrl, w, report.days, l, t));
     }
     if !report.projects.is_empty() {
         page = page.child(projects(report, l, t));

@@ -15,7 +15,8 @@ pub use format::{
 pub use hosts_config::{
     HostConfig, HostProbeInfo, add_host_config, add_host_config_to, default_capabilities,
     derive_short_name, hosts_config_path, list_available_ssh_aliases, load_host_configs,
-    load_host_configs_from, remove_host_config, remove_host_config_from, save_host_configs_to,
+    load_host_configs_from, remove_host_config, remove_host_config_from, rename_host_config_to,
+    reorder_host_configs_to, save_host_configs_to,
 };
 pub use l10n::{L10n, Language};
 pub use models::*;

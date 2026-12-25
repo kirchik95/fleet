@@ -31,19 +31,14 @@ pub struct Machine {
 
 impl Machine {
     pub fn matches(&self, alias: &str) -> bool {
-        let c = &self.config;
-        let name = alias.trim();
-        !name.is_empty()
-            && (c.name.eq_ignore_ascii_case(name)
-                || c.ssh.eq_ignore_ascii_case(name)
-                || c.rex.eq_ignore_ascii_case(name)
-                || c.aliases.iter().any(|a| a.eq_ignore_ascii_case(name)))
+        self.config.matches(alias)
     }
 
     fn initial(&self) -> HostStatus {
         let c = &self.config;
         HostStatus {
             name: c.name.clone(),
+            display_name: c.display_name.clone(),
             short_name: c.short_name.clone(),
             primary: c.primary,
             overflow_priority: if self.original.get("overflow_priority").is_none() {

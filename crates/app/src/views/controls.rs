@@ -60,6 +60,73 @@ pub(super) fn modal_card(
         )
 }
 
+#[derive(Clone)]
+struct DraggedMachine {
+    name: String,
+    title: SharedString,
+    theme: FleetTheme,
+    grab: Point<Pixels>,
+}
+
+impl Render for DraggedMachine {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // GPUI keeps the corner of the dragged element in place. Put the label at the pointer.
+        div()
+            .pl(self.grab.x + px(12.))
+            .pt(self.grab.y + px(6.))
+            .child(
+                div()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .rounded(px(design::RADIUS))
+                    .border_1()
+                    .border_color(self.theme.amber.border)
+                    .bg(self.theme.surface)
+                    .shadow_md()
+                    .font_family(UI_FONT)
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(self.theme.text)
+                    .child(self.title.clone()),
+            )
+    }
+}
+
+/// Drop one machine on another to take its place in the shared order.
+pub(super) fn movable(
+    el: Stateful<Div>,
+    controller: &Entity<FleetController>,
+    name: &str,
+    title: &str,
+    theme: &FleetTheme,
+) -> Stateful<Div> {
+    let owner = controller.clone();
+    let target = name.to_owned();
+    let own = target.clone();
+    let (border, bg) = (theme.amber.border, theme.amber.bg);
+    let dragged = DraggedMachine {
+        name: target.clone(),
+        title: title.to_owned().into(),
+        theme: *theme,
+        grab: Point::default(),
+    };
+    el.on_drag(dragged, |machine, grab, _, cx| {
+        cx.stop_propagation();
+        cx.new(|_| DraggedMachine {
+            grab,
+            ..machine.clone()
+        })
+    })
+    .can_drop(move |item, _, _| {
+        item.downcast_ref::<DraggedMachine>()
+            .is_some_and(|machine| machine.name != own)
+    })
+    .drag_over::<DraggedMachine>(move |style, _, _, _| style.bg(bg).border_color(border))
+    .on_drop(move |machine: &DraggedMachine, _, cx| {
+        owner.update(cx, |c, cx| c.move_host(&machine.name, &target, cx))
+    })
+}
+
 pub(super) fn close_button(
     id: &'static str,
     controller: &Entity<FleetController>,

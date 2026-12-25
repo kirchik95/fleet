@@ -82,6 +82,9 @@ pub struct FleetStatusResponse {
 pub struct HostStatus {
     #[serde(default)]
     pub name: String,
+    /// A label for people. Commands and stored keys use `name`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display_name: String,
     #[serde(default)]
     pub short_name: String,
     #[serde(default)]
@@ -171,6 +174,11 @@ fn default_disk_limit() -> f64 {
 }
 
 impl HostStatus {
+    /// The label chosen by the operator, or the worker name.
+    pub fn title(&self) -> &str {
+        crate::hosts_config::display_title(&self.display_name, &self.name)
+    }
+
     /// Only a whole-worker reservation prevents unrelated jobs from sharing slots.
     pub fn reserved(&self) -> bool {
         self.state == HostState::Exclusive

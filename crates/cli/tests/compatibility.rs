@@ -2376,6 +2376,26 @@ fn doctor_checks_local_rsync_flags_and_reports_an_unsupported_version() {
 }
 
 #[test]
+fn a_shown_name_selects_the_worker_and_jobs_keep_its_real_name() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w2","ssh":"w2"},
+        {"name":"w1","ssh":"w1","display_name":"Mini on the shelf"}
+    ]));
+    let job = p.ok(&["run", "--host", "mini on the shelf", "--", "true"]);
+    assert_eq!((&job["host"], &job["exit_code"]), (&json!("w1"), &json!(0)));
+    let id = job["job_id"].as_str().unwrap();
+    let waited = p.ok(&["wait", "Mini on the shelf", id, "--timeout", "10"]);
+    assert_eq!(waited["host"], "w1");
+    // Every list follows the order of the catalog.
+    let status = p.ok(&["status", "--direct"]);
+    let names = status["hosts"].as_array().unwrap().iter();
+    assert_eq!(names.map(|h| &h["name"]).collect::<Vec<_>>(), ["w2", "w1"]);
+    let text = String::from_utf8(p.raw(&["hosts"], 0).stdout).unwrap();
+    assert!(text.contains("Mini on the shelf"), "{text}");
+}
+
+#[test]
 fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
     let p = Pool::new();
     let (os, other) = if cfg!(target_os = "macos") {

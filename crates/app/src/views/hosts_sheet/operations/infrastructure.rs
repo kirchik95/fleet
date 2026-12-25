@@ -466,7 +466,11 @@ pub(in crate::views::hosts_sheet) fn infrastructure(
             .justify_between()
             .child(heading(
                 t,
-                format!("{}  /  {}", L10n::pick(l, "Управление", "Manage"), p.name),
+                format!(
+                    "{}  /  {}",
+                    L10n::pick(l, "Управление", "Manage"),
+                    ctrl.title(&p.name)
+                ),
             ))
             .child(action(
                 owner,

@@ -37,7 +37,8 @@ impl FleetController {
                 ctrl.busy_action = false;
                 match result {
                     Ok(()) => {
-                        let msg = L10n::job_stopped(ctrl.language, &job_label, &host_label);
+                        let msg =
+                            L10n::job_stopped(ctrl.language, &job_label, ctrl.title(&host_label));
                         ctrl.set_toast(msg, false, cx);
                         ctrl.refresh_status(cx);
                     }
@@ -72,9 +73,10 @@ impl FleetController {
                         if !resp.host.is_empty() {
                             ctrl.selected_host = resp.host.clone();
                         }
+                        let host = ctrl.title(&resp.host);
                         let msg = match ctrl.language {
-                            Language::Ru => format!("Запущено {} на {}", resp.job_id, resp.host),
-                            Language::En => format!("Started {} on {}", resp.job_id, resp.host),
+                            Language::Ru => format!("Запущено {} на {host}", resp.job_id),
+                            Language::En => format!("Started {} on {host}", resp.job_id),
                         };
                         ctrl.set_toast(msg, false, cx);
                         ctrl.refresh_status(cx);

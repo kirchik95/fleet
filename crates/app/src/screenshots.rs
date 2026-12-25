@@ -92,7 +92,7 @@ fn save_canvas<V: Render>(
     })?
 }
 
-pub fn export(out: PathBuf) -> anyhow::Result<()> {
+pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
     std::fs::create_dir(&out)?;
     let rt = Arc::new(
         tokio::runtime::Builder::new_current_thread()
@@ -166,6 +166,10 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                     ("reserved-dark", ThemePreference::Dark, ActiveModal::None),
                     ("map-light", ThemePreference::Light, ActiveModal::None),
                     ("map-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("map-fleet", ThemePreference::Light, ActiveModal::None),
+                    ("map-fleet-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("rename-worker", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("rename-worker-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
                     ("icons", ThemePreference::Light, ActiveModal::ManageHosts),
                     ("icons-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
                     ("workers", ThemePreference::Light, ActiveModal::ManageHosts),
@@ -233,6 +237,9 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                     ("clean-hygiene", ThemePreference::Light, ActiveModal::Clean),
                     ("menu-bar-popover", ThemePreference::Dark, ActiveModal::None),
                 ] {
+                    if !only.is_empty() && !only.iter().any(|name| file.starts_with(name)) {
+                        continue;
+                    }
                     let controller = cx.new(|_| {
                         let mut ctrl =
                             FleetController::new(rt.clone(), None, FleetClient::discover());
@@ -332,6 +339,12 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                             ctrl.editor.tab = HostsTab::List;
                             ctrl.icon_picker = Some(ctrl.selected_host.clone());
                             ctrl.machine_icons.insert(ctrl.selected_host.clone(), "rack".into());
+                        } else if file.starts_with("rename-worker") {
+                            ctrl.editor.tab = HostsTab::List;
+                            let label = if lang == Language::Ru { "Мини на полке" } else { "Shelf mini" };
+                            ctrl.editor.configs[2].display_name = label.into();
+                            ctrl.hosts[2].display_name = label.into();
+                            ctrl.editor.renaming = Some(ctrl.hosts[2].name.clone());
                         } else if file.starts_with("workers") {
                             ctrl.editor.tab = HostsTab::List;
                         } else if file.starts_with("add-worker") {
@@ -430,6 +443,19 @@ pub fn export(out: PathBuf) -> anyhow::Result<()> {
                                 ctrl.hosts[2].state=fleet_core::HostState::Offline;
                             }
                         }
+                        if file.starts_with("map-fleet") {
+                            // A second set of workers without jobs. Keep the public demo names.
+                            let mut more = ctrl.hosts.clone();
+                            for (host, name) in more.iter_mut().zip(["atlas", "nova", "pixel"]) {
+                                host.name = name.into();
+                                host.jobs.clear();
+                                host.exclusive_lock = None;
+                                host.state = fleet_core::HostState::Idle;
+                                host.cpu_pct = Some(4.);
+                            }
+                            more[2].reachable = false;
+                            ctrl.hosts.extend(more);
+                        }
                         if file=="remove-worker" {
                             ctrl.editor.tab=HostsTab::List;
                             ctrl.editor.confirm_delete=Some(ctrl.hosts[2].name.clone());
@@ -491,6 +517,11 @@ fn capture(
         if file.starts_with("run-task") || file.starts_with("map-") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_example(window, cx))
+            })?;
+        }
+        if file.starts_with("rename-worker") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_rename_example(window, cx))
             })?;
         }
         if file.starts_with("add-worker") {

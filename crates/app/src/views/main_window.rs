@@ -1,6 +1,8 @@
 mod active_job;
 pub(super) mod art;
 mod dock;
+#[cfg(all(test, feature = "screenshots"))]
+mod gestures;
 mod header;
 mod live_log;
 mod overview;
@@ -17,7 +19,8 @@ use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
 use crate::views::hosts_sheet::{
-    AddHostFormState, HostsSheetCallbacks, render_hosts_sheet, subscribe_add_host_inputs,
+    AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
+    subscribe_add_host_inputs, subscribe_rename_inputs,
 };
 use crate::views::run_task_sheet::{
     RunTaskCallbacks, RunTaskFormState, render_run_task_sheet, subscribe_run_task_inputs,
@@ -41,6 +44,10 @@ pub struct MainWindowView {
     live_log: Entity<LiveLog>,
     run_form: RunTaskFormState,
     add_host_form: AddHostFormState,
+    rename_form: RenameFormState,
+    /// The map fits its pane until the user picks a scale.
+    map_zoom: Option<f32>,
+    map_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -54,6 +61,13 @@ impl MainWindowView {
     pub(crate) fn fill_worker_example(&mut self, window: &mut Window, cx: &mut App) {
         self.add_host_form
             .select_ssh_alias("build@atlas", window, cx);
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_rename_example(&mut self, window: &mut Window, cx: &mut App) {
+        let host = &self.controller.read(cx).editor.configs[2];
+        let (label, code) = (host.title().to_owned(), host.short_name.clone());
+        self.rename_form.fill(&label, &code, window, cx);
     }
 
     #[cfg(feature = "screenshots")]
@@ -78,6 +92,7 @@ impl MainWindowView {
     ) -> Self {
         let run_form = RunTaskFormState::new(window, cx);
         let add_host_form = AddHostFormState::new(window, cx);
+        let rename_form = RenameFormState::new(window, cx);
         let live_log = cx.new(|cx| LiveLog::new(controller.clone(), cx));
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
@@ -100,6 +115,12 @@ impl MainWindowView {
             &controller,
             Self::on_host_caps_edited,
             Self::submit_add_host_form,
+        ));
+        subscriptions.extend(subscribe_rename_inputs(
+            &rename_form,
+            window,
+            cx,
+            Self::submit_rename_form,
         ));
 
         let ctrl_theme = controller.clone();
@@ -130,6 +151,10 @@ impl MainWindowView {
                     this.add_host_form.reset(window, cx);
                     cx.notify();
                 }
+                AppEvent::RenameStarted { label, code } => {
+                    this.rename_form.fill(label, code, window, cx);
+                    cx.notify();
+                }
                 AppEvent::HostProbeFinished(info) => {
                     this.add_host_form.apply_probe(info, window, cx);
                     cx.notify();
@@ -151,6 +176,9 @@ impl MainWindowView {
             run_form,
             live_log,
             add_host_form,
+            rename_form,
+            map_zoom: None,
+            map_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
     }
@@ -186,6 +214,12 @@ impl MainWindowView {
         let cfg = self.add_host_form.build_config(cx);
         self.controller
             .update(cx, |ctrl, cx| ctrl.add_host(cfg, cx));
+    }
+
+    fn submit_rename_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let (label, code) = self.rename_form.values(cx);
+        self.controller
+            .update(cx, |ctrl, cx| ctrl.rename_host(label, code, cx));
     }
 
     fn render_detail_pane(&self, compact: bool, theme: &FleetTheme, cx: &Context<Self>) -> Div {
@@ -300,6 +334,7 @@ impl Render for MainWindowView {
             ActiveModal::ManageHosts => Some(render_hosts_sheet(
                 &self.controller,
                 &self.add_host_form,
+                &self.rename_form,
                 &theme,
                 cx,
                 HostsSheetCallbacks {
@@ -350,6 +385,7 @@ impl Render for MainWindowView {
                         cx.notify();
                     },
                     on_submit: Self::submit_add_host_form,
+                    on_rename: Self::submit_rename_form,
                 },
             )),
         };

@@ -64,11 +64,15 @@ pub fn catalog(
                 .iter()
                 .map(|name| format!("`{name}`"))
                 .collect::<Vec<_>>();
+            let mut aliases = c.aliases.clone();
+            if !c.display_name.is_empty() {
+                aliases.insert(0, c.display_name.clone());
+            }
             writeln!(
                 out,
                 "| `{}` | {} | {} | {slots} | {} | {caps} | {} | {} |",
                 c.name,
-                joined(&c.aliases),
+                joined(&aliases),
                 field(&hardware),
                 field(&c.docker),
                 field(&c.role),
@@ -81,6 +85,9 @@ pub fn catalog(
                 "{}{primary}  ssh={}  slots={slots}  {hardware}",
                 c.name, c.ssh
             )?;
+            if !c.display_name.is_empty() {
+                writeln!(out, "    shown as:     {}", c.display_name)?;
+            }
             if !c.role.is_empty() {
                 writeln!(out, "    role:         {}", c.role)?;
             }
