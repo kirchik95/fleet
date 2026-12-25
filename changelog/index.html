@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.19.0">
-  <link rel="stylesheet" href="changelog.css?v=0.19.0">
-  <script defer src="changelog.js?v=0.19.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.20.0">
+  <link rel="stylesheet" href="changelog.css?v=0.20.0">
+  <script defer src="changelog.js?v=0.20.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-en="App">Приложение</a>
         <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
         <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.19.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.20.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-en="Show changes since">Показать изменения с</span>
         <select id="since">
           <option value="" data-en="All versions">Все версии</option>
+<option value="v0.19.0">v0.19.0</option>
 <option value="v0.18.1">v0.18.1</option>
 <option value="v0.18.0">v0.18.0</option>
 <option value="v0.17.0">v0.17.0</option>
@@ -87,10 +88,21 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-en="Show all versions">Все версии</button>
     </div>
-    <div id="entries" data-latest="0.19.0">
+    <div id="entries" data-latest="0.20.0">
+<article id="v0.20.0" class="release" aria-labelledby="title-v0.20.0">
+<div class="stamp"><a href="#v0.20.0">v0.20.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-25">2026-12-25</time></div>
+<div class="notes"><h2 id="title-v0.20.0"><span lang="ru">Имена и порядок машин, схема по размеру окна</span><span lang="en">Machine names, order and a map that fits the window</span></h2><ul>
+<li><span lang="ru">В разделе **Настройки → Машины** появилась ссылка **Переименовать**. Она меняет имя, которое показывает Fleet, и код в меню. Задачи, история и статистика по-прежнему привязаны к исходному имени. Команды принимают оба имени. Новое имя хранится в поле <code>display_name</code> файла <code>hosts.json</code>.</span><span lang="en">**Settings → Machines** has a **Rename** link for the shown name and the menu code. The original name stays the key of jobs, history and statistics. Commands accept both names. The new name is stored in <code>display_name</code> of <code>hosts.json</code>.</span></li>
+<li><span lang="ru">Машину можно перетащить на новое место в списке, на схеме и в настройках. В настройках есть и стрелки. Порядок записей в <code>hosts.json</code> общий для окна, меню и команд.</span><span lang="en">Machines can be dragged to a new place in Machines, Map and Settings, or moved with arrows in Settings. The window, the menu bar and commands share the order of <code>hosts.json</code>.</span></li>
+<li><span lang="ru">Если машин больше четырёх, схема ставит их по обе стороны от ноутбука и подбирает масштаб по размеру окна. Масштаб меняют кнопки, жест на трекпаде и прокрутка с клавишей ⌘.</span><span lang="en">With more than four machines, the map places them on both sides of the laptop and fits the window. Buttons, a trackpad pinch and ⌘ with scrolling change the scale.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.20.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.19.0...v0.20.0"><span lang="ru">Сравнить с v0.19.0</span><span lang="en">Compare with v0.19.0</span></a>
+</div></div>
+</article>
 <article id="v0.19.0" class="release" aria-labelledby="title-v0.19.0">
 <div class="stamp"><a href="#v0.19.0">v0.19.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-25">2026-12-25</time></div>
 <div class="notes"><h2 id="title-v0.19.0"><span lang="ru">Сверка меток с машинами</span><span lang="en">Worker labels compared with the workers</span></h2><ul>
 <li><span lang="ru"><code>fleet doctor</code> сверяет поле <code>capabilities</code> из <code>hosts.json</code> с каждой машиной: систему, процессор, Docker, PostgreSQL, Redis, контекст kubectl и браузеры Playwright.</span><span lang="en"><code>fleet doctor</code> compares the <code>capabilities</code> in <code>hosts.json</code> with each worker: the system, the CPU, Docker, PostgreSQL, Redis, the kubectl context and Playwright browsers.</span></li>
@@ -249,7 +261,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.19.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.20.0" alt="Задачи по проектам в меню Fleet">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
