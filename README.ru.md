@@ -2,16 +2,16 @@
 
 **С ноутбука запустите сборку на ПК с Linux, а тесты — на Mac mini.** Fleet объединяет ваши компьютеры по SSH. Выберите машину сами или поручите выбор Fleet. Пока другие машины выполняют задачи, продолжайте работу на ноутбуке.
 
-[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.18.1](https://github.com/kirchik95/fleet/releases/tag/v0.18.1) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
+[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.19.0](https://github.com/kirchik95/fleet/releases/tag/v0.19.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
 
-**Новое в 0.18.1** · [Очистка при нехватке места](docs/infrastructure.ru.md#хранилище) и [свой каталог сборки Cargo](docs/operations.md#compiled-cargo-dependencies) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+**Новое в 0.19.0** · [Сверка меток с машинами](docs/operations.md#maintain-workers) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/map-dark.png">
   <img alt="На схеме Fleet две машины выполняют задачи, а Mac mini свободен" src="docs/screenshots/ru/map-light.png" width="100%">
 </picture>
 
-В **Fleet 0.18.1** можно переключаться между двумя видами. На вкладке «Схема» видно, какие машины выполняют задачи, а какие свободны. На вкладке «Машины» можно проверить процессы, контейнеры и расход памяти или открыть журнал задачи. При переключении Fleet сохраняет выбор машины. [Выберите иконку](docs/screenshots/ru/icons.png) для каждой машины в разделе **Настройки → Машины**.
+В **Fleet 0.19.0** можно переключаться между двумя видами. На вкладке «Схема» видно, какие машины выполняют задачи, а какие свободны. На вкладке «Машины» можно проверить процессы, контейнеры и расход памяти или открыть журнал задачи. При переключении Fleet сохраняет выбор машины. [Выберите иконку](docs/screenshots/ru/icons.png) для каждой машины в разделе **Настройки → Машины**.
 
 В терминале запустите тесты из каталога проекта на Rust. Fleet выберет машину, скопирует проект в отдельный каталог и запустит команду.
 
@@ -24,9 +24,9 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
 
 ## Быстрый старт
 
-**Скачать Fleet** · [macOS на Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.18.1/fleet-0.18.1-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.18.1/fleet-0.18.1-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.18.1/SHA256SUMS)
+**Скачать Fleet** · [macOS на Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.19.0/fleet-0.19.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.19.0/fleet-0.19.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.19.0/SHA256SUMS)
 
-Если у вас версия с 0.8.0 по 0.18.0, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
+Если у вас версия с 0.8.0 по 0.18.1, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
 
 1. **Установите Fleet.** Сверьте контрольную сумму архива с `SHA256SUMS`. Распакуйте архив. На macOS закройте Fleet Next Live. В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live.
 

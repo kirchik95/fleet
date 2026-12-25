@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.19.0](https://github.com/kirchik95/fleet/releases/tag/v0.19.0) · 2026-12-25
+
+### Сверка меток с машинами
+
+- `fleet doctor` сверяет поле `capabilities` из `hosts.json` с каждой машиной: систему, процессор, Docker, PostgreSQL, Redis, контекст kubectl и браузеры Playwright.
+- Отчёт показывает неверные метки с причиной и предлагает недостающие. Отдельно он перечисляет метки без проверки, например `vpn`. В JSON эти списки находятся в поле `labels` каждой машины. Команда не меняет `hosts.json`.
+- Если признак неоднозначен, Fleet не сообщает об ошибке и ничего не предлагает. Пример: порт базы данных может обслуживать контейнер.
+
+[Сравнить с v0.18.1](https://github.com/kirchik95/fleet/compare/v0.18.1...v0.19.0) · [#14](https://github.com/kirchik95/fleet/pull/14)
+
 ## [v0.18.1](https://github.com/kirchik95/fleet/releases/tag/v0.18.1) · 2026-12-25
 
 ### Отдельные кэши Yarn для параллельных задач

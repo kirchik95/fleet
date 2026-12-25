@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.19.0](https://github.com/kirchik95/fleet/releases/tag/v0.19.0) · 2026-12-25
+
+### Worker labels compared with the workers
+
+- `fleet doctor` compares the `capabilities` in `hosts.json` with each worker: the system, the CPU, Docker, PostgreSQL, Redis, the kubectl context and Playwright browsers.
+- The report names wrong labels with a reason, labels to consider and labels that Fleet cannot check, such as `vpn`. In JSON they are in `labels` of each worker. The command does not change `hosts.json`.
+- Evidence that is not clear, such as a port that a container may serve, is neither an error nor a suggestion.
+
+[Compare with v0.18.1](https://github.com/kirchik95/fleet/compare/v0.18.1...v0.19.0) · [#14](https://github.com/kirchik95/fleet/pull/14)
+
 ## [v0.18.1](https://github.com/kirchik95/fleet/releases/tag/v0.18.1) · 2026-12-25
 
 ### Separate Yarn caches for parallel jobs
