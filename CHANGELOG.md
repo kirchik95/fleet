@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.20.0](https://github.com/kirchik95/fleet/releases/tag/v0.20.0) · 2026-12-25
+
+### Machine names, order and a map that fits the window
+
+- **Settings → Machines** has a **Rename** link for the shown name and the menu code. The original name stays the key of jobs, history and statistics. Commands accept both names. The new name is stored in `display_name` of `hosts.json`.
+- Machines can be dragged to a new place in Machines, Map and Settings, or moved with arrows in Settings. The window, the menu bar and commands share the order of `hosts.json`.
+- With more than four machines, the map places them on both sides of the laptop and fits the window. Buttons, a trackpad pinch and ⌘ with scrolling change the scale.
+
+[Compare with v0.19.0](https://github.com/kirchik95/fleet/compare/v0.19.0...v0.20.0) · [#15](https://github.com/kirchik95/fleet/pull/15)
+
 ## [v0.19.0](https://github.com/kirchik95/fleet/releases/tag/v0.19.0) · 2026-12-25
 
 ### Worker labels compared with the workers
