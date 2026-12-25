@@ -117,7 +117,8 @@ impl FleetController {
                                 "Агент установлен",
                                 "Agent installed",
                             );
-                            c.set_toast(format!("{} · {text}", status.host), false, cx);
+                            let host = c.title(&status.host).to_owned();
+                            c.set_toast(format!("{host} · {text}"), false, cx);
                         }
                         Err(error) => c.set_toast(error.to_string(), true, cx),
                     }

@@ -222,7 +222,7 @@ impl Render for MenuBarPopoverView {
                             div()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(name.clone()),
+                                .child(h.title().to_owned()),
                         )
                         .child(div().flex_shrink_0().text_size(px(12.)).child(text))
                         .on_click(move |_, w, cx| {
@@ -535,7 +535,7 @@ impl MenuBarPopoverView {
                             .w(px(84.))
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
-                            .child(name.clone()),
+                            .child(h.title().to_owned()),
                     )
                     .child(meter)
                     .child(
@@ -622,7 +622,7 @@ impl MenuBarPopoverView {
                         t,
                         format!(
                             "{detail}  ·  {}{}",
-                            host.name,
+                            host.title(),
                             if reservation::owns_lock(host, job) {
                                 L10n::pick(l, "  ·  Резерв", "  ·  Reserved")
                             } else {

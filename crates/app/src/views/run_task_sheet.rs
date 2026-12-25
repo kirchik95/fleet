@@ -523,7 +523,7 @@ fn host_selector<V: 'static>(
         format!(
             "{} → {} · CPU {}%",
             L10n::pick(lang, "Прогноз", "Estimate"),
-            h.name,
+            h.title(),
             h.display_cpu_pct()
         )
     } else {
@@ -649,7 +649,7 @@ fn host_selector<V: 'static>(
                                 .flex()
                                 .flex_col()
                                 .gap(px(3.))
-                                .child(design::label(name.clone(), theme).truncate())
+                                .child(design::label(h.title().to_owned(), theme).truncate())
                                 .child(
                                     design::hint(status, theme)
                                         .text_size(px(11.))

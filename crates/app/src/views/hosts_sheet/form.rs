@@ -167,6 +167,7 @@ impl AddHostFormState {
 
         HostConfig {
             name,
+            display_name: String::new(),
             short_name,
             primary: self.primary,
             aliases: Vec::new(),
@@ -189,6 +190,59 @@ impl AddHostFormState {
             extra: serde_json::Map::new(),
         }
     }
+}
+
+pub struct RenameFormState {
+    pub label_input: Entity<InputState>,
+    pub code_input: Entity<InputState>,
+}
+
+impl RenameFormState {
+    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+        Self {
+            label_input: cx.new(|cx| InputState::new(window, cx).placeholder("Mac mini 4")),
+            code_input: cx.new(|cx| InputState::new(window, cx).placeholder("M4")),
+        }
+    }
+
+    pub fn fill(&self, label: &str, code: &str, window: &mut Window, cx: &mut App) {
+        for (input, value) in [(&self.label_input, label), (&self.code_input, code)] {
+            input.update(cx, |state, cx| {
+                state.set_value(value.to_owned(), window, cx)
+            });
+        }
+        let focus = self.label_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    pub fn values(&self, cx: &App) -> (String, String) {
+        (
+            self.label_input.read(cx).value().to_string(),
+            self.code_input.read(cx).value().to_string(),
+        )
+    }
+}
+
+pub fn subscribe_rename_inputs<V: 'static>(
+    form: &RenameFormState,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_submit: fn(&mut V, &mut Window, &mut Context<V>),
+) -> Vec<Subscription> {
+    [&form.label_input, &form.code_input]
+        .into_iter()
+        .map(|input| {
+            cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => on_submit(this, window, cx),
+                    _ => {}
+                },
+            )
+        })
+        .collect()
 }
 
 fn derive_name_from_ssh(ssh: &str) -> String {

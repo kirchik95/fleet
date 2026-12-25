@@ -22,6 +22,9 @@ pub mod icons {
     pub const PLUS: &str = "fleet/plus.svg";
     pub const CLOSE: &str = "fleet/close.svg";
     pub const CHECK: &str = "fleet/check.svg";
+    pub const UP: &str = "fleet/up.svg";
+    pub const DOWN: &str = "fleet/down.svg";
+    pub const FIT: &str = "fleet/fit.svg";
     pub const THEME_SUN: &str = "fleet/theme_sun.svg";
     pub const THEME_MOON: &str = "fleet/theme_moon.svg";
 }
@@ -81,6 +84,15 @@ fn fleet_svg(path: &str) -> Option<&'static [u8]> {
         }
         icons::CHECK => {
             r#"<svg viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg"><path d="m2.2 6.2 2.4 2.4 5.2-5.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        }
+        icons::UP => {
+            r#"<svg viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg"><path d="m2.5 7.7 3.5-3.5 3.5 3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        }
+        icons::DOWN => {
+            r#"<svg viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg"><path d="m2.5 4.3 3.5 3.5 3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        }
+        icons::FIT => {
+            r#"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
         }
         icons::THEME_SUN => {
             r#"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><circle cx="8" cy="8" r="2.7" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.8v1.8M8 12.4v1.8M1.8 8h1.8M12.4 8h1.8M3.6 3.6l1.3 1.3M11.1 11.1l1.3 1.3M12.4 3.6l-1.3 1.3M4.9 11.1l-1.3 1.3" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>"#

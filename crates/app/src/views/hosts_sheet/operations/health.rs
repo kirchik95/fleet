@@ -196,7 +196,11 @@ pub(in crate::views::hosts_sheet) fn diagnostics(
         ))
         .child(heading(
             t,
-            format!("{}  /  {name}", L10n::pick(l, "Диагностика", "Diagnostics")),
+            format!(
+                "{}  /  {}",
+                L10n::pick(l, "Диагностика", "Diagnostics"),
+                ctrl.title(&name)
+            ),
         ))
         .child(div().flex_1())
         .when(!state.busy, |r| {

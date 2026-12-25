@@ -1,7 +1,8 @@
 use super::{ActiveModal, AppEvent, FleetController, HostsTab};
 use fleet_core::HostProbeInfo;
 use fleet_core::{
-    HostConfig, L10n, Language, add_host_config_to, load_host_configs_from, remove_host_config_from,
+    HostConfig, L10n, Language, add_host_config_to, load_host_configs_from,
+    remove_host_config_from, rename_host_config_to, reorder_host_configs_to,
 };
 use gpui_kit::Context;
 
@@ -9,6 +10,9 @@ use gpui_kit::Context;
 pub(crate) struct HostEditor {
     pub(crate) configs: Vec<HostConfig>,
     pub(crate) saving: bool,
+    /// A new order is being written. The list already shows it.
+    pub(super) ordering: bool,
+    pub(crate) renaming: Option<String>,
     pub(crate) setup_agent: bool,
     pub(super) generation: u64,
     pub(crate) aliases: Vec<String>,
@@ -29,10 +33,46 @@ impl HostEditor {
 enum ConfigEdit {
     Add(Box<HostConfig>),
     Remove(String),
+    Rename {
+        name: String,
+        label: String,
+        code: String,
+    },
+    Order(Vec<String>),
+}
+
+enum Edited {
+    Added(String),
+    Removed(String),
+    Renamed(String),
+    Ordered,
+}
+
+/// `name` takes the place of `target`. The machines between them shift by one.
+fn moved(mut names: Vec<String>, name: &str, target: &str) -> Option<Vec<String>> {
+    let from = names.iter().position(|n| n == name)?;
+    let to = names.iter().position(|n| n == target)?;
+    if from == to {
+        return None;
+    }
+    let item = names.remove(from);
+    names.insert(to, item);
+    Some(names)
 }
 
 impl FleetController {
-    fn can_edit_icon(&self, name: &str) -> bool {
+    /// The label of a machine. Keep the worker name for commands, job lookups and stored keys.
+    pub(crate) fn title<'a>(&'a self, name: &'a str) -> &'a str {
+        if let Some(host) = self.hosts.iter().find(|h| h.name == name) {
+            host.title()
+        } else if let Some(config) = self.editor.configs.iter().find(|h| h.name == name) {
+            config.title()
+        } else {
+            name
+        }
+    }
+
+    fn can_edit_row(&self, name: &str) -> bool {
         self.active_modal == ActiveModal::ManageHosts
             && self.editor.tab == HostsTab::List
             && !self.editor.saving
@@ -41,19 +81,67 @@ impl FleetController {
     }
 
     pub(crate) fn toggle_icon_picker(&mut self, name: &str, cx: &mut Context<Self>) {
-        if self.can_edit_icon(name) {
+        if self.can_edit_row(name) {
+            self.editor.renaming = None;
             self.icon_picker = (self.icon_picker.as_deref() != Some(name)).then(|| name.to_owned());
             cx.notify();
         }
     }
 
     pub(crate) fn choose_machine_icon(&mut self, name: &str, id: &str, cx: &mut Context<Self>) {
-        if self.icon_picker.as_deref() != Some(name) || !self.can_edit_icon(name) {
+        if self.icon_picker.as_deref() != Some(name) || !self.can_edit_row(name) {
             return;
         }
         self.icon_picker = None;
         self.set_machine_icon(name, id);
         cx.notify();
+    }
+
+    pub(crate) fn toggle_rename(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.can_edit_row(name) {
+            return;
+        }
+        self.icon_picker = None;
+        self.editor.error = None;
+        if self.editor.renaming.as_deref() == Some(name) {
+            self.editor.renaming = None;
+        } else if let Some(config) = self.editor.configs.iter().find(|h| h.name == name) {
+            cx.emit(AppEvent::RenameStarted {
+                label: config.title().to_owned(),
+                code: config.short_name.clone(),
+            });
+            self.editor.renaming = Some(name.to_owned());
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn rename_host(&mut self, label: String, code: String, cx: &mut Context<Self>) {
+        if let Some(name) = self.editor.renaming.clone()
+            && self.can_edit_row(&name)
+        {
+            self.editor.error = None;
+            self.edit_host_config(ConfigEdit::Rename { name, label, code }, cx);
+        }
+    }
+
+    /// Put one machine in the place of another. The menu bar and the CLI use the same order.
+    pub(crate) fn move_host(&mut self, name: &str, target: &str, cx: &mut Context<Self>) {
+        if self.updates.applying || self.editor.saving || self.editor.ordering {
+            return;
+        }
+        let names = if self.active_modal == ActiveModal::ManageHosts {
+            self.editor.configs.iter().map(|h| h.name.clone()).collect()
+        } else {
+            self.hosts.iter().map(|h| h.name.clone()).collect()
+        };
+        let Some(order) = moved(names, name, target) else {
+            return;
+        };
+        // Show the result at once. A failed write restores the saved order.
+        let rank = |name: &str| order.iter().position(|n| n == name);
+        self.hosts.sort_by_key(|h| rank(&h.name));
+        self.editor.configs.sort_by_key(|h| rank(&h.name));
+        self.edit_host_config(ConfigEdit::Order(order), cx);
     }
 
     fn set_machine_icon(&mut self, name: &str, id: &str) {
@@ -77,6 +165,7 @@ impl FleetController {
         self.editor.tab = tab;
         self.editor.setup_agent = false;
         self.editor.confirm_delete = None;
+        self.editor.renaming = None;
         self.editor.probing = false;
         self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
         self.editor.probe_result = None;
@@ -102,6 +191,7 @@ impl FleetController {
             self.operations_tab(tab, cx);
             self.editor.setup_agent = false;
             self.editor.confirm_delete = None;
+            self.editor.renaming = None;
             self.editor.error = None;
             if matches!(tab, HostsTab::List | HostsTab::Monitoring) {
                 self.reload_host_configs(cx);
@@ -227,6 +317,7 @@ impl FleetController {
             return;
         }
         self.icon_picker = None;
+        self.editor.renaming = None;
         if self.editor.confirm_delete.as_deref() != Some(name.as_str()) {
             self.editor.confirm_delete = Some(name);
             self.editor.error = None;
@@ -238,85 +329,65 @@ impl FleetController {
     }
 
     fn edit_host_config(&mut self, edit: ConfigEdit, cx: &mut Context<Self>) {
+        let ordering = matches!(edit, ConfigEdit::Order(_));
         if self.updates.applying
             || self.editor.saving
-            || self.active_modal != ActiveModal::ManageHosts
+            || self.editor.ordering
+            || (!ordering && self.active_modal != ActiveModal::ManageHosts)
         {
             return;
         }
-        self.editor.saving = true;
+        if ordering {
+            self.editor.ordering = true;
+        } else {
+            self.editor.saving = true;
+        }
         let setup_agent = self.editor.setup_agent && !self.client.is_demo();
         self.editor.generation = self.editor.generation.wrapping_add(1);
         let generation = self.editor.generation;
         cx.notify();
         let client = self.client.clone();
         let write = self.runtime.spawn_blocking(move || {
-            let (configs, name, added) = match edit {
+            let path = client.catalog();
+            let (configs, edited) = match edit {
                 ConfigEdit::Add(config) => {
                     let name = config.name.trim().to_owned();
-                    (add_host_config_to(client.catalog(), *config)?, name, true)
+                    (add_host_config_to(path, *config)?, Edited::Added(name))
                 }
-                ConfigEdit::Remove(name) => (
-                    remove_host_config_from(client.catalog(), &name)?,
-                    name,
-                    false,
+                ConfigEdit::Remove(name) => {
+                    (remove_host_config_from(path, &name)?, Edited::Removed(name))
+                }
+                ConfigEdit::Rename { name, label, code } => (
+                    rename_host_config_to(path, &name, &label, &code)?,
+                    Edited::Renamed(name),
                 ),
+                ConfigEdit::Order(names) => {
+                    (reorder_host_configs_to(path, &names)?, Edited::Ordered)
+                }
             };
             let aliases = client.available_aliases(&configs);
-            Ok::<_, anyhow::Error>((configs, aliases, name, added))
+            Ok::<_, anyhow::Error>((configs, aliases, edited))
         });
         cx.spawn(async move |this, cx| {
             let result = write.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |ctrl, cx| {
-                ctrl.editor.saving = false;
+                if ordering {
+                    ctrl.editor.ordering = false;
+                } else {
+                    ctrl.editor.saving = false;
+                }
                 let editing = ctrl.editor.generation == generation
                     && ctrl.active_modal == ActiveModal::ManageHosts;
                 match result {
-                    Ok((configs, aliases, name, added)) => {
+                    Ok((configs, aliases, edited)) => {
                         ctrl.editor.configs = configs;
                         ctrl.editor.aliases = aliases;
-                        if added && editing && ctrl.editor.tab == HostsTab::Add {
-                            ctrl.reset_log();
-                            ctrl.selected_host = name.clone();
-                            if setup_agent && !ctrl.agent.busy {
-                                // Keep the new machine visible even in a long catalog.
-                                ctrl.editor.configs.sort_by_key(|h| h.name != name);
-                                ctrl.editor.setup_agent = false;
-                                ctrl.editor.tab = HostsTab::Monitoring;
-                                ctrl.clear_host_probe(cx);
-                                ctrl.check_daemon(cx);
-                                ctrl.agent_intent(&name, super::AgentIntent::Setup, cx);
-                            } else {
-                                ctrl.close_modal(cx);
-                            }
-                        } else if !added {
-                            ctrl.set_machine_icon(&name, "auto");
-                            ctrl.hosts.retain(|h| !h.name.eq_ignore_ascii_case(&name));
-                            ctrl.history
-                                .retain(|job| !job.host.eq_ignore_ascii_case(&name));
-                            if ctrl.selected_host.eq_ignore_ascii_case(&name) {
-                                ctrl.selected_host = ctrl
-                                    .hosts
-                                    .first()
-                                    .map(|host| host.name.clone())
-                                    .unwrap_or_default();
-                            }
-                            if ctrl
-                                .log
-                                .key
-                                .as_ref()
-                                .is_some_and(|(host, _)| host.eq_ignore_ascii_case(&name))
-                            {
-                                ctrl.reset_log();
-                            }
-                        }
-                        let msg = match (ctrl.language, added) {
-                            (Language::Ru, true) => format!("Добавлена машина {name}"),
-                            (Language::En, true) => format!("Added machine {name}"),
-                            (Language::Ru, false) => format!("Удалена машина {name}"),
-                            (Language::En, false) => format!("Removed machine {name}"),
-                        };
-                        ctrl.set_toast(msg, false, cx);
+                        ctrl.finish_edit(edited, editing, setup_agent, cx);
+                        ctrl.hosts_changed(cx);
+                    }
+                    Err(err) if ordering => {
+                        ctrl.set_toast(err.to_string(), true, cx);
+                        ctrl.reload_host_configs(cx);
                         ctrl.hosts_changed(cx);
                     }
                     Err(err) if editing => ctrl.editor.error = Some(err.to_string()),
@@ -328,10 +399,95 @@ impl FleetController {
         .detach();
     }
 
+    fn finish_edit(
+        &mut self,
+        edited: Edited,
+        editing: bool,
+        setup_agent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.language;
+        let message = match edited {
+            Edited::Added(name) => {
+                if editing && self.editor.tab == HostsTab::Add {
+                    self.reset_log();
+                    self.selected_host = name.clone();
+                    if setup_agent && !self.agent.busy {
+                        // Keep the new machine visible even in a long catalog.
+                        self.editor.configs.sort_by_key(|h| h.name != name);
+                        self.editor.setup_agent = false;
+                        self.editor.tab = HostsTab::Monitoring;
+                        self.clear_host_probe(cx);
+                        self.check_daemon(cx);
+                        self.agent_intent(&name, super::AgentIntent::Setup, cx);
+                    } else {
+                        self.close_modal(cx);
+                    }
+                }
+                match lang {
+                    Language::Ru => format!("Добавлена машина {name}"),
+                    Language::En => format!("Added machine {name}"),
+                }
+            }
+            Edited::Removed(name) => {
+                let other = |host: &str| !host.eq_ignore_ascii_case(&name);
+                self.set_machine_icon(&name, "auto");
+                self.hosts.retain(|h| other(&h.name));
+                self.history.retain(|job| other(&job.host));
+                if !other(&self.selected_host) {
+                    self.selected_host = self
+                        .hosts
+                        .first()
+                        .map(|host| host.name.clone())
+                        .unwrap_or_default();
+                }
+                if self.log.key.as_ref().is_some_and(|(host, _)| !other(host)) {
+                    self.reset_log();
+                }
+                match lang {
+                    Language::Ru => format!("Удалена машина {name}"),
+                    Language::En => format!("Removed machine {name}"),
+                }
+            }
+            Edited::Renamed(name) => {
+                self.editor.renaming = None;
+                if let Some(config) = self.editor.configs.iter().find(|h| h.name == name)
+                    && let Some(host) = self.hosts.iter_mut().find(|h| h.name == name)
+                {
+                    host.display_name = config.display_name.clone();
+                    host.short_name = config.short_name.clone();
+                }
+                let label = self.title(&name);
+                match lang {
+                    Language::Ru => format!("Имя машины {name} в Fleet: {label}"),
+                    Language::En => format!("{name} is shown as {label}"),
+                }
+            }
+            Edited::Ordered => return,
+        };
+        self.set_toast(message, false, cx);
+    }
+
     pub fn cancel_remove_host(&mut self, cx: &mut Context<Self>) {
         if self.editor.confirm_delete.is_some() {
             self.editor.confirm_delete = None;
             cx.notify();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved;
+
+    #[test]
+    fn a_moved_machine_takes_the_place_of_the_target() {
+        let names = || ["a", "b", "c", "d"].map(String::from).to_vec();
+        assert_eq!(moved(names(), "a", "c").unwrap(), ["b", "c", "a", "d"]);
+        assert_eq!(moved(names(), "d", "b").unwrap(), ["a", "d", "b", "c"]);
+        assert_eq!(moved(names(), "b", "a").unwrap(), ["b", "a", "c", "d"]);
+        for (name, target) in [("a", "a"), ("x", "a"), ("a", "x")] {
+            assert!(moved(names(), name, target).is_none());
         }
     }
 }

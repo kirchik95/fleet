@@ -302,7 +302,11 @@ fn containers(
                         )
                         .child(
                             design::label(
-                                format!("{} {}", L10n::pick(lang, "На", "On"), item.host),
+                                format!(
+                                    "{} {}",
+                                    L10n::pick(lang, "На", "On"),
+                                    ctrl.title(&item.host)
+                                ),
                                 theme,
                             )
                             .w(px(130.)),
@@ -539,7 +543,11 @@ fn disks(ctrl: &FleetController, theme: &FleetTheme) -> Div {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(6.))
-                                .child(design::label(h.name.clone(), theme).min_w_0().truncate())
+                                .child(
+                                    design::label(h.title().to_owned(), theme)
+                                        .min_w_0()
+                                        .truncate(),
+                                )
                                 .child(
                                     design::hint(
                                         if h.reachable {
@@ -631,8 +639,8 @@ fn confirmation(
         .collect::<Vec<_>>();
     let title = match items.as_slice() {
         [item] => match lang {
-            Language::Ru => format!("Удалить контейнер на {}?", item.host),
-            Language::En => format!("Remove container on {}?", item.host),
+            Language::Ru => format!("Удалить контейнер на {}?", ctrl.title(&item.host)),
+            Language::En => format!("Remove container on {}?", ctrl.title(&item.host)),
         },
         _ => format!("{}?", L10n::remove_containers_cta(lang, items.len())),
     };
@@ -642,7 +650,7 @@ fn confirmation(
             if items.len() == 1 {
                 container_name(item).to_owned()
             } else {
-                format!("{} · {}", item.host, container_name(item))
+                format!("{} · {}", ctrl.title(&item.host), container_name(item))
             }
         })
         .collect::<Vec<_>>()

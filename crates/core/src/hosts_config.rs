@@ -28,6 +28,13 @@ fn default_overflow_priority() -> u32 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HostConfig {
     pub name: String,
+    /// A label for people. `name` stays the key of jobs, statistics and agents.
+    #[serde(
+        default,
+        deserialize_with = "optional_alias",
+        skip_serializing_if = "String::is_empty"
+    )]
+    pub display_name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub short_name: String,
     #[serde(default)]
@@ -71,6 +78,29 @@ pub struct HostConfig {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+impl HostConfig {
+    /// The label chosen by the operator, or the worker name.
+    pub fn title(&self) -> &str {
+        display_title(&self.display_name, &self.name)
+    }
+
+    /// True for every spelling that commands accept for this worker.
+    pub fn matches(&self, alias: &str) -> bool {
+        let wanted = alias.trim();
+        !wanted.is_empty()
+            && ([&self.name, &self.ssh, &self.rex]
+                .into_iter()
+                .chain(&self.aliases)
+                .any(|own| own.eq_ignore_ascii_case(wanted))
+                // Labels can use any script, so ASCII folding is not enough.
+                || self.display_name.to_lowercase() == wanted.to_lowercase())
+    }
+}
+
+pub(crate) fn display_title<'a>(label: &'a str, name: &'a str) -> &'a str {
+    if label.trim().is_empty() { name } else { label }
+}
+
 // A catalog can explicitly disable Rex with null. Preserve it in the source JSON.
 fn optional_alias<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
@@ -80,6 +110,7 @@ impl Default for HostConfig {
     fn default() -> Self {
         Self {
             name: String::new(),
+            display_name: String::new(),
             short_name: String::new(),
             primary: false,
             aliases: Vec::new(),
@@ -297,6 +328,16 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     {
         bail!("Host '{}' already exists in hosts.json", host.name);
     }
+    // Commands also accept labels. The same label on two workers would block `--host auto`.
+    host.display_name = clean_label(&host.display_name, &host.name)?;
+    for wanted in [&host.name, &host.display_name] {
+        if let Some(other) = hosts
+            .iter()
+            .find(|h| !h.display_name.is_empty() && h.matches(wanted))
+        {
+            bail!("'{wanted}' already refers to machine {}", other.name);
+        }
+    }
 
     if host.short_name.is_empty() {
         host.short_name = derive_short_name(&host.name);
@@ -390,6 +431,90 @@ pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig
     });
     write_catalog(path, &rows)?;
     Ok(hosts)
+}
+
+/// Change the label and the menu bar code. The worker name, its jobs and its history stay as is.
+pub fn rename_host_config_to(
+    path: &Path,
+    name: &str,
+    label: &str,
+    short_name: &str,
+) -> Result<Vec<HostConfig>> {
+    let _guard = edit_lock(path)?;
+    let (mut rows, mut hosts) = read_catalog(path)?;
+    let i = hosts
+        .iter()
+        .position(|h| h.name == name)
+        .with_context(|| format!("Host '{name}' not found in hosts.json"))?;
+    let label = clean_label(label, name)?;
+    if let Some(other) = hosts
+        .iter()
+        .enumerate()
+        .find_map(|(k, h)| (k != i && h.matches(&label)).then_some(h))
+    {
+        bail!("'{label}' already refers to machine {}", other.name);
+    }
+    let mut short = short_name.trim().to_owned();
+    if short.is_empty() {
+        short = derive_short_name(name);
+    }
+    if short.chars().count() > 8 || short.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        bail!("Menu bar code must be 8 characters or fewer, without spaces");
+    }
+    let row = rows[i].as_object_mut().context("Invalid host entry")?;
+    if label.is_empty() {
+        row.remove("display_name");
+    } else {
+        row.insert("display_name".into(), label.clone().into());
+    }
+    if hosts[i].short_name != short {
+        row.insert("short_name".into(), short.clone().into());
+    }
+    hosts[i].display_name = label;
+    hosts[i].short_name = short;
+    write_catalog(path, &rows)?;
+    Ok(hosts)
+}
+
+/// An empty label, or one equal to the worker name, restores the original name.
+fn clean_label(label: &str, name: &str) -> Result<String> {
+    let label = label.trim();
+    if label == name {
+        return Ok(String::new());
+    }
+    if label.chars().count() > 64 {
+        bail!("Machine name must be 64 characters or fewer");
+    }
+    if label.starts_with('-') || label.chars().any(char::is_control) {
+        bail!("Machine name cannot start with '-' or contain control characters");
+    }
+    if label.eq_ignore_ascii_case("auto") {
+        bail!("'auto' is reserved for automatic selection");
+    }
+    Ok(label.to_owned())
+}
+
+/// Save the order of machines. Entries missing from `order` stay in their positions, so a
+/// machine added by another client meanwhile is never lost or moved.
+pub fn reorder_host_configs_to(path: &Path, order: &[String]) -> Result<Vec<HostConfig>> {
+    let _guard = edit_lock(path)?;
+    let (rows, hosts) = read_catalog(path)?;
+    let rank = |host: &HostConfig| order.iter().position(|name| *name == host.name);
+    let slots: Vec<_> = (0..hosts.len())
+        .filter(|&i| rank(&hosts[i]).is_some())
+        .collect();
+    let mut listed = slots.clone();
+    listed.sort_by_key(|&i| rank(&hosts[i]));
+    if listed == slots {
+        return Ok(hosts);
+    }
+    let (mut next_rows, mut next_hosts) = (rows.clone(), hosts.clone());
+    for (&to, from) in slots.iter().zip(listed) {
+        next_rows[to] = rows[from].clone();
+        next_hosts[to] = hosts[from].clone();
+    }
+    write_catalog(path, &next_rows)?;
+    Ok(next_hosts)
 }
 
 pub fn validate_host_name(name: &str) -> Result<()> {
@@ -841,6 +966,87 @@ mod tests {
         let updated: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(initial, updated);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn labels_keep_worker_names_and_never_become_ambiguous() {
+        let path = temp_config_path("rename");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = serde_json::json!([
+            {"name":"mac1", "short_name":"M1", "aliases":["mini1"], "custom":1},
+            {"name":"mac2", "short_name":"M2", "rex":"Mac mini 2"}
+        ]);
+        fs::write(&path, initial.to_string()).unwrap();
+        let raw = || -> serde_json::Value {
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+        };
+
+        let hosts = rename_host_config_to(&path, "mac1", "  Студия у окна ", "СТ").unwrap();
+        assert_eq!(
+            (hosts[0].name.as_str(), hosts[0].title()),
+            ("mac1", "Студия у окна")
+        );
+        assert!(hosts[0].matches("студия У ОКНА") && hosts[0].matches("mini1"));
+        assert_eq!(raw()[0]["short_name"], "СТ");
+        assert_eq!(raw()[0]["custom"], 1);
+        assert_eq!(raw()[1], initial[1]);
+
+        // Every spelling that commands accept for another worker is taken.
+        for taken in ["MAC1", "mini1", "студия у окна"] {
+            let error = rename_host_config_to(&path, "mac2", taken, "M2").unwrap_err();
+            assert!(error.to_string().contains("machine mac1"), "{error}");
+        }
+        for invalid in ["auto", "-x", "a\nb", &"x".repeat(65)] {
+            assert!(rename_host_config_to(&path, "mac2", invalid, "M2").is_err());
+        }
+        assert!(rename_host_config_to(&path, "mac2", "ok", "too long").is_err());
+        assert!(rename_host_config_to(&path, "missing", "ok", "OK").is_err());
+        let duplicate = HostConfig {
+            name: "studio".into(),
+            display_name: "Студия у окна".into(),
+            ..Default::default()
+        };
+        assert!(add_host_config_to(&path, duplicate).is_err());
+
+        // The original name or an empty field removes the label.
+        for reset in ["mac1", ""] {
+            rename_host_config_to(&path, "mac1", "Temporary", "M1").unwrap();
+            rename_host_config_to(&path, "mac1", reset, "").unwrap();
+            assert_eq!(raw(), initial);
+        }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reordering_moves_whole_entries_and_keeps_unknown_ones() {
+        let path = temp_config_path("order");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let row = |name: &str| serde_json::json!({"name":name, "custom":name});
+        let write = |names: &[&str]| {
+            let rows: Vec<_> = names.iter().map(|n| row(n)).collect();
+            fs::write(&path, serde_json::json!(rows).to_string()).unwrap();
+        };
+        let order = |names: &[&str]| -> Vec<String> {
+            let names: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+            reorder_host_configs_to(&path, &names).unwrap();
+            let rows: Vec<serde_json::Value> =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            rows.iter()
+                .map(|r| {
+                    assert_eq!(r, &row(r["name"].as_str().unwrap()));
+                    r["name"].as_str().unwrap().to_owned()
+                })
+                .collect()
+        };
+        write(&["a", "b", "c"]);
+        assert_eq!(order(&["c", "a", "b"]), ["c", "a", "b"]);
+        // Another client added `d` and removed `b` after the app had read the catalog.
+        write(&["a", "d", "c"]);
+        assert_eq!(order(&["c", "b", "a"]), ["c", "d", "a"]);
+        let before = fs::read_to_string(&path).unwrap();
+        order(&["c", "d", "a"]);
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

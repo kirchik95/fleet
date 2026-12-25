@@ -1,7 +1,7 @@
 use super::{MainWindowView, sidebar::decimal};
 use crate::assets::icons;
 use crate::controller::DockTab;
-use crate::theme::FleetTheme;
+use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::design::{self, Action};
 use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language};
@@ -169,8 +169,19 @@ impl MainWindowView {
                                             .truncate()
                                             .text_size(px(if compact { 22. } else { 27. }))
                                             .font_weight(FontWeight::BOLD)
-                                            .child(host.name.clone()),
+                                            .child(host.title().to_owned()),
                                     )
+                                    // Commands and agents use the worker name.
+                                    .when(host.title() != host.name, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .font_family(MONO_FONT)
+                                                .text_size(px(13.))
+                                                .text_color(theme.text_secondary)
+                                                .child(host.name.clone()),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id("worker-status")

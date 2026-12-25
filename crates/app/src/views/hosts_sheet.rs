@@ -15,7 +15,9 @@ use crate::controller::{FleetController, HostsTab};
 use crate::theme::FleetTheme;
 use add::render_add_host_tab;
 use fleet_core::L10n;
-pub use form::{AddHostFormState, subscribe_add_host_inputs};
+pub use form::{
+    AddHostFormState, RenameFormState, subscribe_add_host_inputs, subscribe_rename_inputs,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use list::render_hosts_list_tab;
@@ -29,11 +31,13 @@ pub struct HostsSheetCallbacks<V: 'static> {
     pub on_adjust_slots: fn(&mut V, i32, &mut Context<V>),
     pub on_toggle_primary: fn(&mut V, &mut Context<V>),
     pub on_submit: fn(&mut V, &mut Window, &mut Context<V>),
+    pub on_rename: fn(&mut V, &mut Window, &mut Context<V>),
 }
 
 pub fn render_hosts_sheet<V: 'static>(
     controller: &Entity<FleetController>,
     form: &AddHostFormState,
+    rename: &RenameFormState,
     theme: &FleetTheme,
     cx: &mut Context<V>,
     cb: HostsSheetCallbacks<V>,
@@ -47,7 +51,12 @@ pub fn render_hosts_sheet<V: 'static>(
     let notifications = tab == HostsTab::Notifications;
     let monitoring = tab == HostsTab::Monitoring;
     let local = !matches!(tab, HostsTab::List | HostsTab::Add);
-    let form_error = ctrl.editor.error.as_ref().filter(|_| !local);
+    // The rename form shows its own error next to the fields.
+    let form_error = ctrl
+        .editor
+        .error
+        .as_ref()
+        .filter(|_| !local && ctrl.editor.renaming.is_none());
     let cfg_path = ctrl.client.catalog();
     let cfg_display = compact_home_path(&cfg_path.display().to_string());
 
@@ -164,7 +173,9 @@ pub fn render_hosts_sheet<V: 'static>(
         HostsTab::Diagnostics => operations::diagnostics(controller, ctrl, theme),
         HostsTab::Statistics => operations::statistics(controller, ctrl, theme),
         HostsTab::Updates => operations::updates(controller, ctrl, theme),
-        HostsTab::List => render_hosts_list_tab(controller, ctrl, theme, art),
+        HostsTab::List => {
+            render_hosts_list_tab(controller, ctrl, rename, theme, art, cx, cb.on_rename)
+        }
         HostsTab::Add => render_add_host_tab(controller, form, ctrl, theme, cx, cb),
         HostsTab::Monitoring => monitoring::render(controller, ctrl, theme, art),
         HostsTab::Notifications => notifications::render(controller, ctrl, theme),

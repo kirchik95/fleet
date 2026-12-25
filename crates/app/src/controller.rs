@@ -60,6 +60,7 @@ pub enum AppEvent {
     LanguageChanged,
     ModalOpened(ActiveModal),
     HostProbeFinished(HostProbeInfo),
+    RenameStarted { label: String, code: String },
 }
 
 #[derive(Debug, Clone)]
@@ -296,6 +297,7 @@ impl FleetController {
             self.cleanup.mutagen_inspect_text = None;
             self.cleanup.mutagen_generation = self.cleanup.mutagen_generation.wrapping_add(1);
             self.editor.confirm_delete = None;
+            self.editor.renaming = None;
             self.agent.dismiss();
             self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
             self.editor.probing = false;

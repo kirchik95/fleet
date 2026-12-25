@@ -37,6 +37,12 @@ cargo test --locked --workspace
 cargo test --locked --release --workspace
 ```
 
+The [pointer and keyboard tests](../crates/app/src/views/main_window/gestures.rs) drag machines, zoom the map and rename a worker in a window without a display. They need the test support of GPUI:
+
+```sh
+cargo test --locked -p fleet-app --features screenshots gestures
+```
+
 For the CLI on a Unix worker without the macOS SDK, use `cargo test --locked -p fleet-core -p fleet-next-rs`. The [compatibility suite](../crates/cli/tests/compatibility.rs) uses Cargo's binaries and temporary worker homes. It checks agent lifecycle, job timeouts, recovery, transfers, the simulator and operation without an agent. The [contract suite](../crates/cli/tests/contracts.rs) verifies actual CLI output against the app's data models. These tests need subprocesses, Unix sockets and access to `ps`. They put failing `python` and `python3` stubs on the test path so an accidental runtime dependency fails the suite.
 
 For release-mode CLI checks on Linux or macOS run these commands.
@@ -108,7 +114,9 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
   "$tmp/Preview.app/Contents/MacOS/FleetNext" --screenshots "$tmp/frames"
 ```
 
-Review all 48 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines, Reserved and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+To render only some views, add the beginnings of their file names after the output directory, for example `map menu`.
+
+Review all 52 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines, Reserved and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

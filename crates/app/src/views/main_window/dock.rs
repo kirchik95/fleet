@@ -33,7 +33,7 @@ impl MainWindowView {
                 .log
                 .key
                 .as_ref()
-                .map(|(name, id)| format!("{name} · {id}.log"))
+                .map(|(name, id)| format!("{} · {id}.log", ctrl.title(name)))
                 .unwrap_or_else(|| {
                     L10n::pick(lang, "нет активного лога", "no active log").to_string()
                 }),
@@ -45,7 +45,7 @@ impl MainWindowView {
             .to_string(),
             DockTab::RexTabs => format!(
                 "{} · {}",
-                host.rex.as_deref().unwrap_or(&host.name),
+                host.rex.as_deref().unwrap_or(host.title()),
                 L10n::pick(lang, "активные вкладки", "active blocks")
             ),
         };
@@ -113,7 +113,7 @@ impl MainWindowView {
                                         })
                                         .child(format!("exit {}", j.exit_code)),
                                 )
-                                .child(crate::views::host_column(&j.host, theme))
+                                .child(crate::views::host_column(ctrl.title(&j.host), theme))
                                 .child(
                                     div()
                                         .flex_1()

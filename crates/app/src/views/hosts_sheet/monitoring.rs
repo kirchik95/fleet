@@ -277,7 +277,7 @@ impl WorkerRow<'_> {
                     .text_size(px(16.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(theme.text)
-                    .child(self.name.to_owned()),
+                    .child(self.ctrl.title(self.name).to_owned()),
             )
             .child(div().text_color(theme.text_muted).child(version))
             .child(div().flex_1())
@@ -386,21 +386,23 @@ impl WorkerRow<'_> {
                     "The agent will start now and when clients connect.",
                 ),
             };
-            return area.child(format!("{} · {message}", self.name)).child(
-                div()
-                    .flex()
-                    .gap(px(6.))
-                    .child(self.button(
-                        "agent-cancel",
-                        L10n::pick(lang, "Отмена", "Cancel"),
-                        AgentIntent::Cancel,
-                    ))
-                    .child(self.button(
-                        "agent-confirm",
-                        action_label(lang, action),
-                        AgentIntent::Confirm,
-                    )),
-            );
+            return area
+                .child(format!("{} · {message}", self.ctrl.title(self.name)))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.))
+                        .child(self.button(
+                            "agent-cancel",
+                            L10n::pick(lang, "Отмена", "Cancel"),
+                            AgentIntent::Cancel,
+                        ))
+                        .child(self.button(
+                            "agent-confirm",
+                            action_label(lang, action),
+                            AgentIntent::Confirm,
+                        )),
+                );
         }
         let mut buttons = div().flex().items_center().gap(px(6.)).child(self.button(
             "agent-refresh",

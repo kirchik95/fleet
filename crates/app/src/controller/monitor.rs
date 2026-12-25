@@ -493,7 +493,7 @@ impl FleetController {
             let text = L10n::job_finished(
                 self.language,
                 name,
-                &job.host,
+                self.title(&job.host),
                 job.duration_s,
                 job.exit_code,
             );

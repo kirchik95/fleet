@@ -1,6 +1,7 @@
 use super::MainWindowView;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT};
+use crate::views::controls::movable;
 use crate::views::reservation::{self, exclusive};
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
@@ -239,6 +240,7 @@ impl MainWindowView {
         let mut card = div()
             .id(("host-card", idx))
             .map(|el| reservation::with_hint(el, h, lang))
+            .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -279,7 +281,7 @@ impl MainWindowView {
                                             .truncate()
                                             .text_size(px(17.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(h.name.clone()),
+                                            .child(h.title().to_owned()),
                                     )
                                     .child(
                                         div()

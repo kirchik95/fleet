@@ -38,7 +38,7 @@ fn versions(ctrl: &FleetController, t: &FleetTheme, plan: &UpdatePlan) -> Div {
                         .w(px(100.))
                         .truncate()
                         .text_color(t.text)
-                        .child(a.name.clone()),
+                        .child(ctrl.title(&a.name).to_owned()),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(a.target.clone()));
             if let Some(e) = &a.error {
@@ -90,7 +90,7 @@ fn install(owner: &Owner, ctrl: &FleetController, t: &FleetTheme, plan: &UpdateP
         .agents
         .iter()
         .filter(|a| a.upgrade)
-        .map(|a| a.name.as_str())
+        .map(|a| ctrl.title(&a.name))
         .collect::<Vec<_>>();
     let include = u.include_agents || !plan.available;
     let targets = if include && !agents.is_empty() {
@@ -217,7 +217,7 @@ fn background(owner: &Owner, ctrl: &FleetController, t: &FleetTheme, plan: &Upda
             .agents
             .iter()
             .filter(|a| a.installed.is_some())
-            .map(|a| a.name.as_str())
+            .map(|a| ctrl.title(&a.name))
             .collect::<Vec<_>>()
             .join(", ");
         let info = L10n::pick(

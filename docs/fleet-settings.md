@@ -12,12 +12,31 @@ Fleet Next Live 0.19.0 gives you two views of the same workers. Switch between t
 
 **Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
 
+With more than four machines, Fleet places them on both sides of the laptop and scales the map to the window. To zoom, click **−** or **+**, pinch on the trackpad or scroll while holding ⌘. The middle button shows all machines again.
+
+[Map with six machines](screenshots/map-fleet.png) · [Dark appearance](screenshots/map-fleet-dark.png)
+
 In **Map**, Fleet pauses log streaming and Rex tab checks. Return to **Machines** to resume the selected panel. Jobs continue running in either view.
 
 A slot is room for one job. The menu shows used slots and the machine list shows free slots.
 **Reserved** means a job with `--exclusive` blocks other launches on this worker. For example, one job can occupy one of five slots and reserve the whole worker. CPU and memory still show actual usage. Hover over the status for the caller, project and elapsed time when available.
 
 [Reservation example](screenshots/reserved-light.png) · [Dark appearance](screenshots/reserved-dark.png)
+
+### Rename a machine
+
+1. Open **Settings → Machines**.
+2. Click **Rename** next to a machine.
+3. Enter a name. Change the menu code if needed.
+4. Click **Save**.
+
+The new name appears in Machines, Map, the menu bar and notifications. The original name stays the same, so jobs, history and statistics are kept. Commands accept both names. To restore the original name, clear the **Name** field and save the form. Fleet rejects a name that already refers to another machine.
+
+[Rename form](screenshots/rename-worker.png) · [Dark appearance](screenshots/rename-worker-dark.png)
+
+### Change the machine order
+
+Drag a machine to a new place in Machines, Map or **Settings → Machines**. In Settings, you can also click the arrows next to a machine. Fleet saves the order in `hosts.json`. The window, the menu bar and commands share it. If two workers suit a job equally well, `--host auto` picks the first one.
 
 ### Choose a machine icon
 
