@@ -910,6 +910,79 @@ fn timeout_waiting_is_distinct_from_cancellation() {
 }
 
 #[test]
+fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
+    let p = Pool::new();
+    let home = p.worker();
+    let shims = home.join(".local/share/mise/shims");
+    fs::create_dir_all(&shims).unwrap();
+    // Hold the runner before it publishes its PID. Only `fleet kill` can then record the end.
+    executable(
+        &shims.join("mktemp"),
+        concat!(
+            "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
+            "  while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
+            "exec /usr/bin/mktemp \"$@\"\n"
+        ),
+    );
+    let held = || {
+        let _ = fs::remove_file(home.join("claimed"));
+        let _ = fs::remove_file(home.join("go"));
+        let id = p.launch("true");
+        eventually(|| home.join("claimed").exists().then_some(()));
+        id
+    };
+    let recorded = |id: &str| -> Vec<Value> {
+        let text = fs::read_to_string(p.state().join("history.jsonl")).unwrap_or_default();
+        let lines = text.lines().filter(|line| line.contains(id));
+        lines
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    };
+    for _ in 0..4 {
+        let id = held();
+        let stops: Vec<_> = (0..2)
+            .map(|_| {
+                let mut stop = p.cmd(CLI);
+                stop.args(["kill", "w1", &id]).stdout(Stdio::null());
+                stop.stderr(Stdio::null()).spawn().unwrap()
+            })
+            .collect();
+        for mut stop in stops {
+            stop.wait().unwrap();
+        }
+        fs::write(home.join("go"), "").unwrap();
+        let ends = recorded(&id);
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert_eq!(ends[0]["exit_code"], 137);
+        assert_eq!(p.get(&["wait", "w1", &id], 137)["status"], "finished");
+        assert!(!p.state().join(format!("jobs/{id}.ending")).exists());
+    }
+
+    // A result without a history line: the stop restores the line with the code of the result.
+    let id = held();
+    let result = json!({"id":id,"exit_code":3,"schema_version":1,"artifacts":[]});
+    fs::write(
+        p.state().join(format!("results/{id}.json")),
+        result.to_string(),
+    )
+    .unwrap();
+    p.ok(&["kill", "w1", &id]);
+    fs::write(home.join("go"), "").unwrap();
+    let ends = recorded(&id);
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    assert_eq!(ends[0]["exit_code"], 3);
+
+    // A guard that a cut-off stop left behind delays the next stop and does not block it.
+    let id = held();
+    fs::write(p.state().join(format!("jobs/{id}.ending")), "").unwrap();
+    p.ok(&["kill", "w1", &id]);
+    fs::write(home.join("go"), "").unwrap();
+    assert_eq!(recorded(&id).len(), 1);
+    assert_eq!(p.get(&["wait", "w1", &id], 137)["status"], "finished");
+    assert!(!p.state().join(format!("jobs/{id}.ending")).exists());
+}
+
+#[test]
 fn kill_during_a_launch_keeps_the_command_from_running() {
     let p = Pool::new();
     let home = p.worker();
