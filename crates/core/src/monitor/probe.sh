@@ -49,10 +49,18 @@ echo "===JOBS==="
 JDIR="$HOME/.local/state/fleet/jobs"
 LDIR="$HOME/.local/state/fleet/exclusive.lock"
 PROBE_NOW="${NOW:-$(date +%s)}"
+# A runner can end without its cleanup while its command still runs. The supervisor of the
+# command has the path of the job's .pgid file in its arguments. Only a job with a dead
+# runner needs this search.
+fl_job_alive() {
+  if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then return 0; fi
+  case "$2" in ""|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  pgrep -f "/jobs/$2[.]pgid" >/dev/null 2>&1
+}
 if [ -d "$LDIR" ]; then
   LPID="$(cat "$LDIR/pid" 2>/dev/null || true)"
   LPTS="$(cat "$LDIR/pending_ts" 2>/dev/null || true)"
-  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+  if fl_job_alive "$LPID" "$(cat "$LDIR/job_id" 2>/dev/null || true)"; then
     echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo "$LPID")"
   elif [ -n "$LPTS" ] && [ $((PROBE_NOW - LPTS)) -lt 30 ]; then
     echo "EXCL_LOCK=$(cat "$LDIR/meta" 2>/dev/null || echo '{"pending":true}')"
@@ -74,7 +82,8 @@ if [ -d "$JDIR" ]; then
     # A worker may release the slot at any point. Keep the PID and job body from one read.
     JOB_JSON="$(tr -d '\n' 2>/dev/null < "$f")" || continue
     JPID="$(printf '%s\n' "$JOB_JSON" | sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
-    if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    JNAME="${f##*/}"
+    if fl_job_alive "$JPID" "${JNAME%.json}"; then
       printf 'JOB=%s\n' "$JOB_JSON"
     fi
   done

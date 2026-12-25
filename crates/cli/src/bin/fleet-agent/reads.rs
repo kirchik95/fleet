@@ -60,6 +60,20 @@ fn alive(job: &Value) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// A runner can end without its cleanup while its command still runs. The supervisor of the
+/// command has the path of the job's `.pgid` file in its arguments. The worker scripts
+/// search in the same way, and only for a job with a dead runner.
+fn supervised(id: &str) -> bool {
+    use std::process::{Command, Stdio};
+    Command::new("pgrep")
+        .args(["-f", &format!("/jobs/{id}[.]pgid")])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn range(file: &File, offset: u64, size: u64) -> Result<Vec<u8>> {
     let mut bytes = vec![0; usize::try_from(size)?];
     file.read_exact_at(&mut bytes, offset)?;
@@ -131,7 +145,7 @@ fn jobs(state: &Path, lines: usize) -> Result<ReadReply> {
                 .context("Job name")?;
             validate_id(id)?;
             if let Some(job) = record(&path, id, &mut budget)?
-                && alive(&job)
+                && (alive(&job) || supervised(id))
             {
                 active.push(job);
             }

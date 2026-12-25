@@ -1903,6 +1903,81 @@ fn named_locks_validate_before_contact_and_obey_profile_rules() {
 }
 
 #[test]
+fn a_job_keeps_its_slot_and_locks_while_its_command_outlives_the_runner() {
+    for agent in [false, true] {
+        let p = Pool::new();
+        if agent {
+            p.start();
+            p.ok(&["daemon", "start"]);
+            p.online();
+        }
+        let jobs = p.state().join("jobs");
+        // Start a job, wait for its command, then end only the runner, without its cleanup.
+        let orphan = |args: &[&str]| {
+            let head = ["run", "--host", "w1", "--bg", "--no-rex"];
+            let launch = p.ok(&[&head[..], args].concat());
+            let id = launch["job_id"].as_str().unwrap().to_owned();
+            eventually(|| jobs.join(format!("{id}.pgid")).is_file().then_some(()));
+            let job = fs::read(jobs.join(format!("{id}.json"))).unwrap();
+            let job: Value = serde_json::from_slice(&job).unwrap();
+            let runner = job["pid"].as_i64().unwrap().to_string();
+            let kill = Command::new("kill").args(["-KILL", &runner]).status();
+            assert!(kill.unwrap().success());
+            eventually(|| {
+                let seen = Command::new("ps").args(["-p", &runner]).output().unwrap();
+                (!seen.status.success()).then_some(())
+            });
+            id
+        };
+
+        let id = orphan(&["--lock", "db", "--", "sleep 40"]);
+        let conflict = p.get(&["run", "--host", "w1", "--lock", "db", "--", "true"], 75);
+        let error = conflict["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("resource db held by job {id}")),
+            "{error}"
+        );
+        p.get(&["run", "--host", "w1", "--exclusive", "--", "true"], 75);
+        let status = p.ok(&["status", "w1", "--direct", "--compact", "--no-rex"]);
+        assert_eq!(status["hosts"][0]["slots"], "1/2", "{status}");
+        assert_eq!(status["hosts"][0]["jobs"][0]["id"], id.as_str(), "{status}");
+        let listed = p.ok(&["jobs", "w1"]);
+        assert_eq!(listed["hosts"][0]["jobs"][0]["id"], id.as_str(), "{listed}");
+        // No result can come without the runner. A waiting client learns that at once, as before.
+        let lost = p.get(&["wait", "w1", &id, "--timeout", "8"], 1);
+        assert!(lost["error"].as_str().unwrap().ends_with("LOST"), "{lost}");
+        // The cleanup of old files leaves the log of this job.
+        p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+        assert!(p.state().join(format!("logs/{id}.log")).is_file());
+        // Other work goes on, and `fleet kill` still ends the command and frees the name.
+        p.ok(&["run", "--host", "w1", "--", "true"]);
+        p.ok(&["kill", "w1", &id]);
+        p.ok(&["run", "--host", "w1", "--lock", "db", "--", "true"]);
+        assert!(!jobs.join(format!("{id}.json")).exists());
+
+        // Without a kill, the name is free as soon as the command ends.
+        orphan(&["--lock", "db", "--", "sleep 6"]);
+        p.get(&["run", "--host", "w1", "--lock", "db", "--", "true"], 75);
+        eventually(|| {
+            let args = [
+                "--json", "run", "--host", "w1", "--lock", "db", "--", "true",
+            ];
+            let free = p.cmd(CLI).args(args).output().unwrap().status.success();
+            free.then_some(())
+        });
+
+        let id = orphan(&["--exclusive", "--", "sleep 40"]);
+        let locked = p.get(&["run", "--host", "w1", "--", "true"], 75);
+        let error = locked["error"].as_str().unwrap();
+        assert!(error.contains("exclusive"), "{locked}");
+        let status = p.ok(&["status", "w1", "--direct", "--compact", "--no-rex"]);
+        assert_eq!(status["hosts"][0]["jobs"][0]["id"], id.as_str(), "{status}");
+        p.ok(&["kill", "w1", &id]);
+        p.ok(&["run", "--host", "w1", "--", "true"]);
+    }
+}
+
+#[test]
 fn named_locks_block_only_matching_jobs_and_release_on_kill_or_failure() {
     for agent in [false, true] {
         let p = Pool::new();
