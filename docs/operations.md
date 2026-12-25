@@ -80,6 +80,7 @@ Fleet falls back to copying all selected files for partial Git indexes, Git filt
 - `cache` points package caches for Bundler, npm, Yarn, uv and pip at `~/fleet-cache` on the worker. One-off copies of a Cargo project also [reuse compiled dependencies](#compiled-cargo-dependencies). A profile can also set `cwd` to a project subdirectory.
 - With `cache`, each running job of a project with a `yarn.lock` gets its own Yarn cache. The first job takes `~/fleet-cache/yarn`. A parallel job takes a spare `~/fleet-cache/yarn-*`, which starts empty. Fleet removes a spare cache after a week without use. Yarn 1 breaks a shared cache when two installs add the same package. A `YARN_CACHE_FOLDER` from the profile wins and gets no such protection.
 - `--timeout SEC` overrides the profile limit. A value of `0` removes the limit.
+- A job ends when its command ends. Fleet then stops the processes that the command left running in its process group: first with `SIGTERM`, after 2 seconds with `SIGKILL`. The log gets the line `[fleet] Stopping the processes that the command left running`. Wait for background work in the command itself, for example with `wait`. A process that must outlive the job has to leave the process group, for example as a container or through `setsid`.
 - `"cpus": 4` or `--cpus 4` tells build and test tools to use four cores. See [CPU cores per job](#cpu-cores-per-job).
 
 ## Compiled Cargo dependencies
