@@ -217,7 +217,7 @@ Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `f
 | Observation | Next action |
 | --- | --- |
 | `wait` exits with `124` and `"status":"timeout"` | Only the wait expired. Repeat the same `wait`. |
-| Result contains `"timed_out":true` | The job exceeded its limit and stopped. Inspect the log and artifacts. |
+| Result contains `"timed_out":true` | The job exceeded its limit and stopped. Inspect the log and artifacts. A command that returns `124` by itself before the limit gets no such field. |
 | A connection drops or `stage=wait` reports a lost connection | Look up `fleet jobs HOST --history 10 --json` and resume with the original ID. Check before submitting a duplicate. |
 | `stage=setup` | Inspect the profile setup command. The requested command has yet to run. |
 | `stage=run` | Inspect the command's exit code and log. A job can itself return `255`. |
