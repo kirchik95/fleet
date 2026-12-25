@@ -2396,6 +2396,60 @@ fn a_shown_name_selects_the_worker_and_jobs_keep_its_real_name() {
 }
 
 #[test]
+fn misspelled_keys_get_a_hint_and_change_nothing_else() {
+    let p = Pool::new();
+    let profile = r#"{"timout":1,"sync":{"includeEnv":true},"owner":"me","env":{"timout":"x"}}"#;
+    fs::write(p.root().join(".fleet.json"), profile).unwrap();
+    // The misspelled limit does not apply, and the job runs as before.
+    let output = p.raw(
+        &[
+            "--json",
+            "run",
+            "--host",
+            "w1",
+            "--",
+            "sleep 2; echo $timout",
+        ],
+        0,
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        (&result["exit_code"], &result["tail"]),
+        (&json!(0), &json!("x"))
+    );
+    let hints: Vec<_> = std::str::from_utf8(&output.stderr)
+        .unwrap()
+        .lines()
+        .filter(|l| l.contains("unknown key"))
+        .collect();
+    assert_eq!(hints.len(), 2, "{hints:?}");
+    assert!(hints[0].ends_with(r#".fleet.json: unknown key "timout". Did you mean "timeout"?"#));
+    assert!(
+        hints[1].ends_with(r#"unknown key "sync.includeEnv". Did you mean "sync.include_env"?"#)
+    );
+    let quiet = p.raw(&["run", "--host", "w1", "--no-profile", "--", "true"], 0);
+    assert!(!String::from_utf8_lossy(&quiet.stderr).contains("unknown key"));
+
+    p.catalog(json!([{"name":"w1","ssh":"w1","max_job":4,"custom_tag":"mine"}]));
+    let before = fs::read(p.root().join("hosts.json")).unwrap();
+    // See the next test for the reason for this PATH.
+    let path = format!("{}/bin:/usr/bin:/bin", p.root().display());
+    let doctor = |args: &[&str]| p.cmd(CLI).env("PATH", &path).args(args).output().unwrap();
+    for args in [&["--json", "doctor"][..], &["doctor"]] {
+        let output = doctor(args);
+        assert!(output.status.success(), "{output:?}");
+        let hints = String::from_utf8(output.stderr).unwrap();
+        let hint = r#"fleet: hosts.json: worker w1 has an unknown key "max_job". Did you mean "max_jobs"?"#;
+        assert_eq!(hints.matches("unknown key").count(), 1, "{hints}");
+        assert!(hints.contains(hint), "{hints}");
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("unknown key"));
+    }
+    let report: Value = serde_json::from_slice(&doctor(&["--json", "doctor"]).stdout).unwrap();
+    assert_eq!(report["hosts"][0]["reachable"], true, "{report}");
+    assert_eq!(fs::read(p.root().join("hosts.json")).unwrap(), before);
+}
+
+#[test]
 fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
     let p = Pool::new();
     let (os, other) = if cfg!(target_os = "macos") {

@@ -161,8 +161,17 @@ fn labels(catalog: &[String], seen: &BTreeMap<&str, &str>) -> Value {
 }
 pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
-    let catalog: BTreeMap<_, _> = c
-        .hosts(&names)?
+    let hosts = c.hosts(&names)?;
+    // Custom keys are allowed in the catalog. Only a likely misspelling gets a hint.
+    for host in &hosts {
+        for (key, known) in host.misspelled_keys() {
+            eprintln!(
+                "fleet: hosts.json: worker {} has an unknown key \"{key}\". Did you mean \"{known}\"?",
+                host.name
+            );
+        }
+    }
+    let catalog: BTreeMap<_, _> = hosts
         .into_iter()
         .map(|h| (h.name, h.capabilities))
         .collect();

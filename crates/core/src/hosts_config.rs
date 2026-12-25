@@ -25,6 +25,68 @@ fn default_overflow_priority() -> u32 {
     10
 }
 
+/// The keys of a catalog entry that Fleet reads, as `hosts.json` spells them.
+pub const HOST_KEYS: &[&str] = &[
+    "name",
+    "display_name",
+    "short_name",
+    "primary",
+    "aliases",
+    "ssh",
+    "rex",
+    "os",
+    "arch",
+    "cpu_model",
+    "docker",
+    "role",
+    "capabilities",
+    "protected_containers",
+    "protected_services",
+    "max_jobs",
+    "fleet_policy",
+    "busy_cpu_pct",
+    "min_free_ram_gb",
+    "min_free_disk_gb",
+    "overflow_priority",
+];
+
+/// The known key that `key` most likely misspells. Files may hold custom keys, so only
+/// a near match counts: another letter case or separator, or one changed, missing,
+/// extra or swapped character in a key of five or more characters.
+pub fn misspelled<'a>(key: &str, known: &[&'a str]) -> Option<&'a str> {
+    let plain = |s: &str| -> Vec<u8> {
+        s.bytes()
+            .filter(u8::is_ascii_alphanumeric)
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    if known.contains(&key) {
+        return None;
+    }
+    let typed = plain(key);
+    known.iter().copied().find(|name| {
+        let name = plain(name);
+        typed == name || (name.len() >= 5 && one_edit(&typed, &name))
+    })
+}
+
+fn one_edit(a: &[u8], b: &[u8]) -> bool {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let same = long.iter().zip(short).take_while(|(x, y)| x == y).count();
+    match long.len() - short.len() {
+        0 if same == long.len() => false,
+        0 => {
+            long[same + 1..] == short[same + 1..]
+                || (same + 1 < long.len()
+                    && long[same] == short[same + 1]
+                    && long[same + 1] == short[same]
+                    && long[same + 2..] == short[same + 2..])
+        }
+        1 => long[same + 1..] == short[same..],
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HostConfig {
     pub name: String,
@@ -79,6 +141,18 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
+    /// Custom keys of this entry that look like a misspelled Fleet key, with that key.
+    pub fn misspelled_keys(&self) -> Vec<(&str, &'static str)> {
+        let mut keys: Vec<_> = self
+            .extra
+            .keys()
+            .filter_map(|key| Some((key.as_str(), misspelled(key, HOST_KEYS)?)))
+            .collect();
+        // The order of keys in a JSON object depends on how the binary was built.
+        keys.sort();
+        keys
+    }
+
     /// The label chosen by the operator, or the worker name.
     pub fn title(&self) -> &str {
         display_title(&self.display_name, &self.name)
@@ -846,6 +920,60 @@ fn shorten_cpu_model(raw: &str, cores: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_near_match_of_a_fleet_key_counts_as_misspelled() {
+        for (typed, known) in [
+            ("max_job", "max_jobs"),
+            ("max_jobss", "max_jobs"),
+            ("max_jops", "max_jobs"),
+            ("mxa_jobs", "max_jobs"),
+            ("maxJobs", "max_jobs"),
+            ("Max-Jobs", "max_jobs"),
+            ("SSH", "ssh"),
+            ("capabilties", "capabilities"),
+            ("displayname", "display_name"),
+        ] {
+            assert_eq!(misspelled(typed, HOST_KEYS), Some(known), "{typed}");
+        }
+        // Short keys and unrelated names stay custom keys without a hint.
+        for custom in [
+            "max_jobs",
+            "ssl",
+            "rule",
+            "note",
+            "owner",
+            "custom_tag",
+            "jobs",
+            "",
+            "ключ",
+            "max",
+        ] {
+            assert_eq!(misspelled(custom, HOST_KEYS), None, "{custom}");
+        }
+    }
+
+    #[test]
+    fn every_listed_catalog_key_is_a_field_and_a_custom_key_survives_with_a_hint() {
+        let mut entry = serde_json::json!({"custom_tag": 1, "max_job": 4});
+        for key in HOST_KEYS {
+            entry[*key] = match *key {
+                "primary" => true.into(),
+                "aliases" | "capabilities" | "protected_containers" | "protected_services" => {
+                    serde_json::json!(["x"])
+                }
+                "max_jobs" | "overflow_priority" => 1.into(),
+                "busy_cpu_pct" | "min_free_ram_gb" | "min_free_disk_gb" => 1.5.into(),
+                "fleet_policy" => serde_json::json!({}),
+                _ => "x".into(),
+            };
+        }
+        let host: HostConfig = serde_json::from_value(entry).unwrap();
+        let mut custom: Vec<_> = host.extra.keys().map(String::as_str).collect();
+        custom.sort();
+        assert_eq!(custom, ["custom_tag", "max_job"]);
+        assert_eq!(host.misspelled_keys(), [("max_job", "max_jobs")]);
+    }
 
     fn temp_config_path(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
