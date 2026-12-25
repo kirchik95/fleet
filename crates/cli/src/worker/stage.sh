@@ -67,6 +67,15 @@ if [ "$ADMIT_GOT" != "1" ]; then
   exit 75
 fi
 
+# A runner can end without its cleanup while its command still runs. The supervisor of the
+# command has the path of the job's .pgid file in its arguments. Only a job with a dead
+# runner needs this search.
+fl_job_alive() {
+  if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then return 0; fi
+  case "$2" in ""|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  pgrep -f "/jobs/$2[.]pgid" >/dev/null 2>&1
+}
+
 NOW_S="$(date +%s)"
 ACTIVE_JOBS=0
 # A runner publishes its JSON before removing the starting marker. Look at
@@ -94,8 +103,8 @@ for f in "$JDIR"/*.json; do
     echo "FLEET_BUSY: cannot verify resource owner" >&2
     exit 75
   fi
-  if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
-    name="${f##*/}"
+  name="${f##*/}"
+  if fl_job_alive "$JPID" "${name%.json}"; then
     case "$PENDING" in
       *" ${name%.json} "*) ;;
       *) ACTIVE_JOBS=$((ACTIVE_JOBS + 1)) ;;
@@ -133,7 +142,7 @@ done
 if [ -d "$EXCL" ]; then
   LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
   LPTS="$(cat "$EXCL/pending_ts" 2>/dev/null || true)"
-  if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+  if fl_job_alive "$LPID" "$(cat "$EXCL/job_id" 2>/dev/null || true)"; then
     if [ "@@force_flag@@" != "1" ]; then
       echo "FLEET_LOCKED: active exclusive lock (pid=$LPID)" >&2
       exit 75

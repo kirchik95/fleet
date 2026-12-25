@@ -42,6 +42,15 @@ PREFIX="$(printf '%s' "$BASE_META" | sed 's/}$//')"
 LOCK_OWNED=0
 CLEANED=0
 
+# A runner can end without its cleanup while its command still runs. The supervisor of the
+# command has the path of the job's .pgid file in its arguments. Only a job with a dead
+# runner needs this search.
+fl_job_alive() {
+  if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then return 0; fi
+  case "$2" in ""|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  pgrep -f "/jobs/$2[.]pgid" >/dev/null 2>&1
+}
+
 abort_start() {
   rm -f "$START_MARKER" "$CLAIM" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
   exit 75
@@ -58,7 +67,7 @@ if [ -d "$EXCL" ]; then
     LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
     LPTS="$(cat "$EXCL/pending_ts" 2>/dev/null || true)"
     NOW_CHK="$(date +%s)"
-    if [ -n "$LPID" ] && kill -0 "$LPID" 2>/dev/null; then
+    if fl_job_alive "$LPID" "$LOCK_JOB"; then
       echo "FLEET_LOCKED: host has active exclusive lock (pid=$LPID)" >&2
       abort_start
     elif [ -n "$LPTS" ] && [ $((NOW_CHK - LPTS)) -lt 30 ]; then
@@ -75,7 +84,7 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
     for f in "$JDIR"/*.json; do
       [ -f "$f" ] || continue
       OPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
-      if [ -n "$OPID" ] && kill -0 "$OPID" 2>/dev/null; then
+      if fl_job_alive "$OPID" "$(basename "$f" .json)"; then
         echo "FLEET_BUSY: job $(basename "$f" .json) (pid=$OPID) is active" >&2
         abort_start
       else

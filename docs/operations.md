@@ -166,6 +166,8 @@ The worker reserves all names together before setup and releases them when the j
 
 Use up to 16 distinct names matching `[a-z0-9][a-z0-9._-]{0,63}`. A profile with `"locks": ["test-db"]` adds a lock to every tracked run. Additional CLI names must be distinct. `--no-profile` ignores the profile. Combining named locks with `--force` or `--exclusive` fails validation. Run `fleet run --dry-run --json -- true` to check profile support. Older clients can ignore this field. `pick` only considers explicit names.
 
+A runner can end without its cleanup, for example after `kill -9`, while its command still runs. The job then keeps its slot, its names and its exclusive lock until the command ends. `fleet status` and `fleet jobs` still list it, and `fleet wait` reports it as `LOST`, because no result can come. Stop the command with `fleet kill`.
+
 Names appear in job metadata and worker history. Use public identifiers. A lock does not bind a port, provision a service or cover file transfers. Use isolated working copies when syncing. Other workers, untracked commands and jobs that omit the name can still access the service. Coordinate shared services across workers separately.
 
 The CLI sends its admission script over SSH for named locks, including on workers with older agents. The worker checks active and starting jobs under the existing admission lock. An abandoned start expires after 30 seconds. A late runner checks ownership again before it runs setup.
