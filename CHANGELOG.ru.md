@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.18.1](https://github.com/kirchik95/fleet/releases/tag/v0.18.1) · 2026-12-25
+
+### Отдельные кэши Yarn для параллельных задач
+
+- С `cache` или `--cache` каждая работающая задача проекта с `yarn.lock` получает свой кэш Yarn. Раньше все задачи на машине использовали один кэш, и две параллельные команды `yarn install` могли завершиться с ошибкой `ENOENT`.
+- Первая задача использует `~/fleet-cache/yarn`. Параллельная задача использует запасной кэш. Сначала он пуст, поэтому первая установка идёт дольше. Fleet удаляет запасной кэш после недели без использования.
+- `YARN_CACHE_FOLDER` из профиля по-прежнему имеет приоритет.
+
+[Сравнить с v0.18.0](https://github.com/kirchik95/fleet/compare/v0.18.0...v0.18.1) · [#13](https://github.com/kirchik95/fleet/pull/13)
+
 ## [v0.18.0](https://github.com/kirchik95/fleet/releases/tag/v0.18.0) · 2026-12-22
 
 ### Очистка при нехватке места и свой каталог сборки Cargo

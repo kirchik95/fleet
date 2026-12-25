@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.18.1](https://github.com/kirchik95/fleet/releases/tag/v0.18.1) · 2026-12-25
+
+### Separate Yarn caches for parallel jobs
+
+- With `cache` or `--cache`, each running job of a project with a `yarn.lock` gets its own Yarn cache. Before, all jobs on a worker shared one, and two parallel `yarn install` runs could fail with `ENOENT`.
+- The first job uses `~/fleet-cache/yarn`. A parallel job uses a spare cache that starts empty, so its first install is slower. Fleet removes a spare cache after a week without use.
+- `YARN_CACHE_FOLDER` from the profile still wins.
+
+[Compare with v0.18.0](https://github.com/kirchik95/fleet/compare/v0.18.0...v0.18.1) · [#13](https://github.com/kirchik95/fleet/pull/13)
+
 ## [v0.18.0](https://github.com/kirchik95/fleet/releases/tag/v0.18.0) · 2026-12-22
 
 ### Cleanup on a low disk and private build directories for Cargo

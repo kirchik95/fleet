@@ -1772,7 +1772,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-app"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "fleet-core",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-core"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1805,7 +1805,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-macos"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "block2 0.6.2",
  "fleet-core",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "fleet-next-rs"
-version = "0.18.0"
+version = "0.18.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
