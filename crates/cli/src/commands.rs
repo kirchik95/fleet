@@ -240,7 +240,7 @@ pub fn extend(base: Command) -> Command {
         .arg(number("timeout")),
     )
     .subcommand(
-        hosts(Command::new("doctor").about("Check tool versions and local rsync"))
+        hosts(Command::new("doctor").about("Check tool versions, catalog labels and local rsync"))
             .arg(number("timeout")),
     )
     .subcommand(

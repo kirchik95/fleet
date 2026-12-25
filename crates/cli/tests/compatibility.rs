@@ -2376,6 +2376,34 @@ fn doctor_checks_local_rsync_flags_and_reports_an_unsupported_version() {
 }
 
 #[test]
+fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
+    let p = Pool::new();
+    let (os, other) = if cfg!(target_os = "macos") {
+        ("macos", "linux")
+    } else {
+        ("linux", "macos")
+    };
+    p.catalog(json!([{"name":"w1","ssh":"w1","capabilities":[other, "shop-image"]}]));
+    let before = fs::read(p.root().join("hosts.json")).unwrap();
+    let browsers = p.worker().join(".cache/ms-playwright/chromium-1194");
+    fs::create_dir_all(browsers).unwrap();
+    let report = p.ok(&["doctor"]);
+    let labels = &report["hosts"][0]["labels"];
+    assert_eq!(labels["wrong"][0]["label"], other, "{labels}");
+    let missing = labels["missing"].as_array().unwrap();
+    assert!(missing.contains(&json!(os)), "{labels}");
+    assert!(missing.contains(&json!("playwright")), "{labels}");
+    assert_eq!(labels["unchecked"], json!(["shop-image"]));
+    let text = String::from_utf8(p.raw(&["doctor"], 0).stdout).unwrap();
+    assert!(
+        text.contains(&format!("Wrong label {other}: the worker runs {os}")),
+        "{text}"
+    );
+    assert!(text.contains("Labels not checked: shop-image"), "{text}");
+    assert_eq!(fs::read(p.root().join("hosts.json")).unwrap(), before);
+}
+
+#[test]
 fn managed_toolchain_requires_a_named_host_and_preserves_a_custom_config() {
     let p = Pool::new();
     let bin = p.worker().join(".local/bin");
