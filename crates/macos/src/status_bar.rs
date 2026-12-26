@@ -88,7 +88,6 @@ fn anchor_from_sender(sender: Option<&AnyObject>) -> StatusBarAnchor {
     anchor
 }
 
-/// A shared lower bar distinguishes Next from the four-tile live Fleet icon.
 fn build_status_bar_icon() -> Retained<NSImage> {
     let size = NSSize::new(STATUS_BAR_ICON_SIZE_PT, STATUS_BAR_ICON_SIZE_PT);
     let handler = RcBlock::new(|dst_rect: NSRect| -> Bool {

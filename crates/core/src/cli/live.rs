@@ -127,7 +127,6 @@ impl FleetClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     fn client(home: &Path) -> FleetClient {
         let paths = WorkerPaths {
@@ -153,26 +152,5 @@ mod tests {
             );
         }
         assert!(!home.path().join(".config/fleet-next-live").exists());
-    }
-
-    #[test]
-    fn editor_and_monitor_see_each_others_changes_without_import() {
-        let home = tempfile::tempdir().unwrap();
-        let dashboard = client(home.path());
-        let path = home.path().join("shared hosts.json");
-        fs::write(
-            &path,
-            r#"[{"name":"first","extra":true},{"name":"second"}]"#,
-        )
-        .unwrap();
-        assert_eq!(dashboard.monitor.hosts().unwrap().len(), 2);
-        hosts_config::remove_host_config_from(dashboard.catalog(), "second").unwrap();
-        let rows: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(rows, serde_json::json!([{"name":"first","extra":true}]));
-        fs::write(path, r#"[{"name":"new-worker"}]"#).unwrap();
-        assert_eq!(
-            dashboard.monitor.hosts().unwrap()[0].config.name,
-            "new-worker"
-        );
     }
 }

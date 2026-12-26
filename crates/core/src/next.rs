@@ -50,11 +50,8 @@ pub(crate) fn ensure_catalog(dir: &Path) -> Result<()> {
         return Ok(());
     }
     let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
+    use std::os::unix::fs::DirBuilderExt;
+    builder.mode(0o700);
     builder.recursive(true).create(dir)?;
     // The app and independent CLI processes can open a fresh demo at the same time.
     let mut seed = tempfile::NamedTempFile::new_in(dir)?;

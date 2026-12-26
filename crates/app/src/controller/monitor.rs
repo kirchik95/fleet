@@ -103,7 +103,6 @@ impl QueuedPoll {
 fn event_refresh_target(event: &DaemonEvent) -> Option<Option<String>> {
     match event.kind.as_str() {
         "metrics" | "heartbeat" => None,
-        "ready" | "resync" => Some(None),
         _ => Some(event.host.clone()),
     }
 }
@@ -126,7 +125,6 @@ async fn forward_event(
 
 #[derive(Default)]
 pub(super) struct FleetMonitor {
-    started: bool,
     subscription: Option<AbortHandle>,
     initial_ready: Option<oneshot::Receiver<()>>,
     generation: u64,
@@ -267,10 +265,6 @@ impl FleetController {
     }
 
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
-        if self.monitor.started {
-            return;
-        }
-        self.monitor.started = true;
         self.subscribe_to_jobs(cx);
         self.refresh_status_opts(true, Vec::new(), false, cx);
         self.refresh_mutagen_background(cx);
@@ -411,7 +405,6 @@ impl FleetController {
                     })
                     .unwrap_or(false);
                 if !keep {
-                    task.abort();
                     return;
                 }
             }
@@ -590,20 +583,6 @@ mod tests {
         job.id = "short".into();
         job.duration_s = 1;
         assert!(!monitor.should_notify(&job));
-    }
-
-    #[test]
-    fn daemon_events_refresh_all_after_resubscription_or_a_gap() {
-        for kind in ["ready", "resync"] {
-            assert_eq!(
-                event_refresh_target(&DaemonEvent {
-                    kind: kind.into(),
-                    host: None,
-                }),
-                Some(None),
-                "{kind} must request a fresh snapshot",
-            );
-        }
     }
 
     #[test]

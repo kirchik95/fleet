@@ -178,11 +178,9 @@ if [ "@@excl_flag@@" = "1" ]; then
 fi
 mkdir -p "$STATE/out"
 mkdir @@remote_out@@
-chmod 700 @@remote_out@@ 2>/dev/null || true
 cat > @@remote_runner@@ <<'@@eof_tok@@'
 @@wrapper@@
 @@eof_tok@@
-chmod 700 @@remote_runner@@
 if [ -n "$LOCK_NAMES" ]; then
   printf '%s\n' "$LOCK_NAMES" > "$JDIR/"@@q_job_id@@.locks
 fi

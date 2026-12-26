@@ -221,7 +221,6 @@ impl MainWindowView {
                         }),
                     ),
             )
-            // Command box (clickable to copy)
             .child(
                 div()
                     .id("active-job-cmd-box")

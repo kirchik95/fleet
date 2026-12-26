@@ -83,7 +83,6 @@ if [ "$EXECUTABLE" = FleetLive ]; then
     }
   fi
 fi
-chmod +x "$CLI" "$MAC" "$BUNDLED"
 plutil -lint "$PLIST"
 for item in "$BUNDLED" "$CLI" "$APP_DIR"; do
   codesign --force --sign - "$item"

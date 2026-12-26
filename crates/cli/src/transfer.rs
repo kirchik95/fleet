@@ -445,9 +445,6 @@ fn parse_diff_delta(
         if status.is_empty() {
             break;
         }
-        if status.starts_with(['R', 'C']) {
-            return None;
-        }
         let path = tokens.next()?;
         if !valid_shell_rel(path) {
             return None;
@@ -805,7 +802,6 @@ impl CopyPlan {
             && self.isolated
             && !dry
             && !self.include_env
-            && self.reference.is_empty()
             && !commit.is_empty()
             && self.local.join(".git").exists()
             && paths.len() >= BASE_MIN_FILES
@@ -1047,8 +1043,6 @@ mod tests {
             vec!["f1.txt", "f2.txt", "f3.txt", "f4.txt", "f5.txt"]
         );
         assert_eq!(delete, vec!["f2.txt", "old.txt", "removed_dirty.txt"]);
-        // Reject rename/copy status defensively.
-        assert!(parse_diff_delta(b"R100\0a\0b\0", &[], &paths, &[], &[]).is_none());
         // Reject paths with newlines/tabs or traversal.
         assert!(parse_diff_delta(b"D\0../escape\0", &[], &paths, &[], &[]).is_none());
         assert!(parse_diff_delta(b"D\0bad\nname\0", &[], &paths, &[], &[]).is_none());

@@ -97,7 +97,6 @@ pub struct FleetController {
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
 
-    // Live log cache for the currently inspected job
     pub(crate) log: logs::LogSession,
 
     // History cache (arrives with every status poll)
@@ -273,7 +272,6 @@ impl FleetController {
         self.cleanup.mutagen_inspect_text = None;
         self.refresh_status(cx);
         self.refresh_clean_audit(cx);
-        cx.emit(AppEvent::ModalOpened(ActiveModal::Clean));
         cx.notify();
     }
 

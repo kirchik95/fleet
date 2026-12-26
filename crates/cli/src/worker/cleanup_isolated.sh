@@ -1,9 +1,4 @@
 set -eu
-case "$RDIR" in
-  "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;;
-  /*) ;;
-  *) RDIR="$HOME/$RDIR" ;;
-esac
 WORK="$HOME/fleet-work"
 [ ! -L "$WORK" ] || exit 0
 [ "${RDIR%/*}" = "$WORK" ] || exit 0

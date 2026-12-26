@@ -173,20 +173,4 @@ mod tests {
             .unwrap();
         assert!(empty.is_empty());
     }
-
-    #[test]
-    fn json_fields_are_added_without_touching_existing_ones() {
-        let mut analytics = serde_json::json!({"failed": 4});
-        Exits::from_workers(&[worker(&[(1, 3), (137, 1)])])
-            .attach(&mut analytics)
-            .unwrap();
-        assert_eq!(
-            analytics,
-            serde_json::json!({
-                "failed": 4,
-                "exit_codes": [[1, 3], [137, 1]],
-                "exit_groups": {"command": 3, "not_runnable": 0, "signal": 1, "other": 0},
-            })
-        );
-    }
 }

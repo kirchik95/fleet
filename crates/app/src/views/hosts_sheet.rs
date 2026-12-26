@@ -181,7 +181,6 @@ pub fn render_hosts_sheet<V: 'static>(
         HostsTab::Notifications => notifications::render(controller, ctrl, theme),
     };
     modal_backdrop("hosts-modal-backdrop", controller, theme)
-        .flex_col()
         .py(px(16.))
         .child(
             modal_card("hosts-modal-card", 818., 728., theme)

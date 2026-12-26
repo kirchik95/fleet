@@ -6,7 +6,6 @@ RESF="$STATE/results/$JOB_ID.json"
 HF="$STATE/history.jsonl"
 LF="$STATE/logs/$JOB_ID.log"
 W_T0="$(date +%s)"
-W_HB="$W_T0"
 W_SEEN=0
 W_RES_SINCE=""
 W_DEAD_SINCE=""
@@ -90,11 +89,6 @@ while :; do
     fl_mark "OFF $W_OFF"
     fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
     exit 0
-  fi
-  # Heartbeat: a dead client makes this write fail, which ends an orphaned watcher.
-  if [ $((W_NOW - W_HB)) -ge 20 ]; then
-    fl_mark "HB"
-    W_HB="$W_NOW"
   fi
   W_ITER=$((W_ITER + 1))
   # Poll fast at first (most jobs are short), then back off.

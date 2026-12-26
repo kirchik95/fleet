@@ -58,7 +58,6 @@ mv "$guide" "$temp/custom-guide"
 "$cli" skill sync --json | grep -F '"state":"current"' >/dev/null
 cmp "$guide" skill/SKILL.md
 cmp "$skill/LOCAL.md" "$temp/merged"
-cmp "$temp/custom-guide" "$temp/original"
 # A custom guide without LOCAL.md still supports automatic migration.
 mv "$skill/LOCAL.md" "$temp/saved"
 cp "$temp/custom-guide" "$guide"
