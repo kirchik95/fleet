@@ -28,32 +28,33 @@ pub fn format_gb_short(gb: f64) -> String {
     }
 }
 
+/// Replace `/home/<user>/` and `/Users/<user>/` with `~/` at the start of each word.
 pub fn compact_cmd(cmd: &str) -> String {
-    let trimmed = cmd.trim();
-    if let Some(rest) = trimmed.strip_prefix("/home/")
-        && let Some((_, tail)) = rest.split_once('/')
-    {
-        return format!("~/{tail}");
-    }
-    if let Some(rest) = trimmed.strip_prefix("/Users/")
-        && let Some((_, tail)) = rest.split_once('/')
-    {
-        return format!("~/{tail}");
-    }
-    // Also shorten inline `/home/<user>/` or `/Users/<user>/`
-    let mut out = trimmed.to_string();
-    for prefix in [" /home/", " /Users/"] {
-        while let Some(idx) = out.find(prefix) {
-            let after_prefix = &out[idx + prefix.len()..];
-            if let Some((user, _)) = after_prefix.split_once('/') {
-                let full_seg = format!("{prefix}{user}/");
-                out = out.replacen(&full_seg, " ~/", 1);
-            } else {
-                break;
-            }
+    let mut rest = cmd.trim();
+    let mut out = String::with_capacity(rest.len());
+    let mut word_start = true;
+    while let Some(c) = rest.chars().next() {
+        if word_start && let Some(tail) = home_tail(rest) {
+            out.push_str("~/");
+            rest = tail;
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
         }
+        word_start = c == ' ';
     }
     out
+}
+
+/// The text after `/home/<user>/`. Without a user name and a slash right after it the path is
+/// something else, for example `/home/alice` in `du -sh /home/alice /data`.
+fn home_tail(s: &str) -> Option<&str> {
+    let rest = s
+        .strip_prefix("/home/")
+        .or_else(|| s.strip_prefix("/Users/"))?;
+    let (user, tail) = rest.split_once('/')?;
+    let name = |c: char| c.is_alphanumeric() || "._-@".contains(c);
+    (!user.is_empty() && user.chars().all(name)).then_some(tail)
 }
 
 /// Compact menu bar summary string matching `fleet status --swiftbar`:
@@ -246,6 +247,19 @@ mod tests {
             compact_cmd("/Users/alice/projects/app/test.sh"),
             "~/projects/app/test.sh"
         );
+        assert_eq!(compact_cmd("cp /home/alice/a /Users/alice/b"), "cp ~/a ~/b");
+    }
+
+    #[test]
+    fn compact_cmd_keeps_a_home_path_without_a_file() {
+        for cmd in [
+            "du -sh /home/alice /data/x",
+            "ls /home/ && cat x/y",
+            "/home/alice && ls /x",
+            "find /Users -name a/b",
+        ] {
+            assert_eq!(compact_cmd(cmd), cmd);
+        }
     }
 
     #[test]
