@@ -263,7 +263,14 @@ async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut stale = vec![];
     let mut warnings = vec![];
     let mut live = vec![];
-    for h in rows.iter().map(|r| &r.host).filter(|h| h.reachable) {
+    // An absent finding means something only for a worker that was checked.
+    let mut unchecked = vec![];
+    for h in rows.iter().map(|r| &r.host) {
+        if !h.reachable {
+            let why = h.error.as_deref().unwrap_or("no answer");
+            unchecked.push(json!({"host":h.name,"scope":"all","error":why}));
+            continue;
+        }
         live.push(h.name.clone());
         for v in &h.stale_containers {
             // Use the full ID so Fleet can recheck the selection before removal.
@@ -298,7 +305,13 @@ docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null |
 "#
         );
         for (h, result) in batch(c, &live, script, timeout.max(20)).await? {
-            let Ok(text) = result else { continue };
+            let text = match result {
+                Ok(text) => text,
+                Err(e) => {
+                    unchecked.push(json!({"host":h,"scope":"storage","error":e.to_string()}));
+                    continue;
+                }
+            };
             let mut section = "";
             let mut usage = json!({"host":h,"total_mb":0,"logs_mb":0,"out_mb":0});
             for line in text.lines() {
@@ -334,10 +347,12 @@ docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null |
     data["docker_usage"] = docker.into();
     data["stale_containers"] = stale.into();
     data["disk_warnings"] = warnings.into();
+    data["unchecked"] = unchecked.into();
     if c.json {
         writeln!(out, "{data}")?;
     } else {
         for key in [
+            "unchecked",
             "stale_containers",
             "disk_warnings",
             "mutagen_issues",

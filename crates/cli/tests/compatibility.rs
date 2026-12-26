@@ -2901,6 +2901,36 @@ fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
 }
 
 #[test]
+fn clean_names_the_workers_it_could_not_check() {
+    let p = Pool::new();
+    assert_eq!(p.ok(&["clean"])["unchecked"], json!([]));
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1"},{"name":"w2","ssh":"w2"},{"name":"lost","ssh":"lost"}
+    ]));
+    // The scan of one worker fails after its first answer.
+    let ssh = p.root().join("ssh");
+    fs::rename(&ssh, p.root().join("ssh-real")).unwrap();
+    executable(
+        &ssh,
+        "#!/bin/sh\ncase \"$*\" in *' w2 '*===WORK_DU===*) echo 'scan failed' >&2; exit 3;; esac\nexec \"$(dirname \"$0\")/ssh-real\" \"$@\"\n",
+    );
+    let audit = p.ok(&["clean"]);
+    let unchecked = audit["unchecked"].as_array().unwrap();
+    let row = |i: usize| (&unchecked[i]["host"], &unchecked[i]["scope"]);
+    assert_eq!(unchecked.len(), 2, "{audit}");
+    assert_eq!(row(0), (&json!("lost"), &json!("all")));
+    assert_eq!(row(1), (&json!("w2"), &json!("storage")));
+    assert!(
+        unchecked[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("scan failed")
+    );
+    let text = String::from_utf8(p.raw(&["clean"], 0).stdout).unwrap();
+    assert!(text.starts_with("unchecked 2\n"), "{text}");
+}
+
+#[test]
 fn managed_toolchain_requires_a_named_host_and_preserves_a_custom_config() {
     let p = Pool::new();
     let bin = p.worker().join(".local/bin");
