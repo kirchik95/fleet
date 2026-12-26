@@ -15,6 +15,7 @@ pub(super) struct Waiter {
     events: Option<Events>,
     subscribed: bool,
     seed: u64,
+    shown: Option<Pressure>,
 }
 
 impl Waiter {
@@ -35,6 +36,16 @@ impl Waiter {
         self.seed = x;
         let jitter_ms = x.wrapping_mul(0x2545_f491_4f6c_dd1d) % (MAX_JITTER_MS + 1);
         Duration::from_millis(base_ms + jitter_ms).min(remaining)
+    }
+
+    /// A long silent wait looks like a hang. Name the reason once, then again only when the
+    /// kind of refusal changes: numbers such as free RAM differ on every attempt.
+    fn notice(&mut self, kind: Pressure, why: &str, remaining: Duration) -> Option<String> {
+        if self.shown.replace(kind) == Some(kind) {
+            return None;
+        }
+        let seconds = remaining.as_secs_f64().ceil();
+        Some(format!("fleet: waiting up to {seconds} s: {why}"))
     }
 
     fn relevant_event(event: &Event, target_host: Option<&str>) -> bool {
@@ -99,6 +110,14 @@ impl Waiter {
     }
 }
 
+/// The worker explains a refusal on its last line. SSH may print warnings before it.
+pub(super) fn refusal(stderr: &str) -> &str {
+    let line = stderr.trim_end().lines().last().unwrap_or("");
+    line.strip_prefix("FLEET_BUSY: ")
+        .or_else(|| line.strip_prefix("FLEET_LOCKED: "))
+        .unwrap_or(line)
+}
+
 /// One observation per actual run. Keep refusals and selection retries on that run.
 #[derive(Default)]
 pub(super) struct Observation {
@@ -125,7 +144,16 @@ impl Observation {
         c: &Client<'_>,
         remaining: Duration,
         target_host: Option<&str>,
+        why: &str,
     ) {
+        // Callers often merge both streams, so a line on stderr would spoil the JSON answer.
+        if !c.json
+            && !c.a.get_flag("quiet")
+            && let Some(kind) = self.timing.pressure
+            && let Some(line) = waiter.notice(kind, why, remaining)
+        {
+            eprintln!("{line}");
+        }
         self.timing.wait += waiter.pause(c, remaining, target_host).await;
     }
 
@@ -218,6 +246,36 @@ mod tests {
             waiter.next_delay(Duration::from_millis(300)),
             Duration::from_millis(300)
         );
+    }
+
+    #[test]
+    fn waiter_repeats_the_reason_only_when_its_kind_changes() {
+        let mut waiter = Waiter::default();
+        let mut notice = |kind, why, ms| waiter.notice(kind, why, Duration::from_millis(ms));
+        assert_eq!(
+            notice(Pressure::Memory, "w1: avail RAM 1G < 4G", 59_990).as_deref(),
+            Some("fleet: waiting up to 60 s: w1: avail RAM 1G < 4G")
+        );
+        assert_eq!(
+            notice(Pressure::Memory, "w1: avail RAM 2G < 4G", 58_000),
+            None
+        );
+        assert_eq!(
+            notice(Pressure::Slots, "w1: slots full (2/2)", 50_000).as_deref(),
+            Some("fleet: waiting up to 50 s: w1: slots full (2/2)")
+        );
+        assert!(notice(Pressure::Memory, "w1: avail RAM 2G < 4G", 40_000).is_some());
+    }
+
+    #[test]
+    fn refusal_keeps_the_last_line_without_its_prefix() {
+        let text = "Warning: a new host key\nFLEET_BUSY: slots full (2/2)\n\n";
+        assert_eq!(refusal(text), "slots full (2/2)");
+        assert_eq!(
+            refusal("FLEET_LOCKED: resource db held by job x"),
+            "resource db held by job x"
+        );
+        assert_eq!(refusal(""), "");
     }
 
     #[test]

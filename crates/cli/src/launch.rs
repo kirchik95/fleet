@@ -366,7 +366,8 @@ async fn submit(
     capture(c.ssh(h, "exec sh -s")?, Some(script.as_bytes()), 20).await
 }
 
-/// No worker in the catalog has the requested capabilities, so `--wait-lock` cannot help.
+/// The catalog itself rules the request out, so `--wait-lock` cannot help: no worker has the
+/// requested capabilities, or none has the requested name.
 #[derive(Debug)]
 struct Unsatisfiable(String);
 
@@ -388,7 +389,14 @@ async fn choose(
 ) -> Result<(HostConfig, String)> {
     let target = value(c.a, "host");
     if target != "auto" {
-        let host = c.host(target)?;
+        let host = c.host(target).map_err(|error| {
+            // A catalog that cannot be read now may be readable at the next attempt.
+            if c.monitor.hosts().is_ok() {
+                anyhow::Error::new(Unsatisfiable(error.to_string()))
+            } else {
+                error
+            }
+        })?;
         crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req)).await?;
         return Ok((host, "explicit".into()));
     }
@@ -535,6 +543,7 @@ async fn run_tracked(
     let limit = Duration::from_secs(number(a, "wait-lock", 0));
     let mut waiter = metrics::Waiter::default();
     let mut skip = HashSet::new();
+    let mut refusals = Vec::new();
     let mut copies = HashMap::new();
     let check_pinned_busy =
         !auto && plan.copy.is_some() && !a.get_flag("dry-run") && !a.get_flag("force");
@@ -562,20 +571,23 @@ async fn run_tracked(
         let (h, reason) = match choice {
             Ok(result) => result,
             Err(e) if e.is::<Unsatisfiable>() => {
-                if !limit.is_zero() {
+                if auto && !limit.is_zero() {
                     eprintln!(
                         "fleet: not waiting: no worker in the catalog has the requested capabilities"
                     );
                 }
                 return Err(e);
             }
-            Err(_) if waited.elapsed() < limit => {
+            Err(error) if waited.elapsed() < limit => {
                 skip.clear();
+                // Selection leaves out the workers that refused this round at launch.
+                refusals.push(error.to_string());
+                let why = std::mem::take(&mut refusals).join("; ");
                 let remaining = limit.saturating_sub(waited.elapsed());
                 let pinned = (!auto)
                     .then(|| obs.host.as_ref().map(|h| h.name.clone()))
                     .flatten();
-                obs.pause_with(&mut waiter, c, remaining, pinned.as_deref())
+                obs.pause_with(&mut waiter, c, remaining, pinned.as_deref(), &why)
                     .await;
                 continue;
             }
@@ -668,12 +680,14 @@ async fn run_tracked(
                 if let Some(remote) = discard_isolated(&mut copies) {
                     let _ = transfer::cleanup_isolated(c, &h, &remote).await;
                 }
+                refusals.push(format!("{}: {}", h.name, metrics::refusal(&stderr)));
                 skip.insert(h.name);
                 continue;
             }
             if waited.elapsed() < limit {
                 let remaining = limit.saturating_sub(waited.elapsed());
-                obs.pause_with(&mut waiter, c, remaining, Some(&h.name))
+                let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
+                obs.pause_with(&mut waiter, c, remaining, Some(&h.name), &why)
                     .await;
                 continue;
             }

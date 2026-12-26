@@ -2063,6 +2063,72 @@ fn wait_lock_does_not_wait_for_a_capability_missing_from_the_catalog() {
 }
 
 #[test]
+fn wait_lock_names_the_reason_once_and_keeps_json_output_clean() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":4,"min_free_disk_gb":0.001}]));
+    let holder = p.ok(&[
+        "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 60",
+    ]);
+    let holder = holder["job_id"].as_str().unwrap();
+    let wait = |host: &str, seconds: &str, extra: &[&str]| {
+        let mut c = p.cmd(CLI);
+        c.args(["run", "--host", host, "--lock", "db"])
+            .args(["--wait-lock", seconds])
+            .args(extra)
+            .args(["--", "true"]);
+        c
+    };
+
+    // Two seconds hold several attempts. The reason stays the same, so there is one line.
+    for (host, reason) in [
+        ("w1", format!("w1: resource db held by job {holder}")),
+        ("auto", "w1: resource lock active (db)".to_owned()),
+    ] {
+        let out = wait(host, "2", &[]).output().unwrap();
+        assert_eq!(out.status.code(), Some(75), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<_> = text.lines().filter(|l| l.contains("waiting")).collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].starts_with("fleet: waiting up to "), "{text}");
+        assert!(lines[0].ends_with(&format!(" s: {reason}")), "{text}");
+    }
+
+    // Callers often merge both streams and parse the answer.
+    let out = wait("w1", "1", &["--json"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(75), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let out = wait("w1", "1", &["--quiet"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("waiting"));
+
+    // The line appears while the launch still waits, not after it.
+    let mut run = wait("w1", "30", &[])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(run.stderr.as_mut().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(line.starts_with("fleet: waiting up to "), "{line}");
+    assert!(run.try_wait().unwrap().is_none());
+    p.ok(&["kill", "w1", holder]);
+    assert!(run.wait().unwrap().success());
+}
+
+#[test]
+fn wait_lock_does_not_wait_for_an_unknown_worker() {
+    let p = Pool::new();
+    let started = Instant::now();
+    let reply = p.get(
+        &["run", "--host", "w-1", "--wait-lock", "20", "--", "true"],
+        1,
+    );
+    assert!(started.elapsed() < Duration::from_secs(10), "{reply}");
+    assert_eq!(reply["error"], "Unknown host: w-1");
+    assert_eq!(reply["stage"], "select");
+}
+
+#[test]
 fn simultaneous_lock_requests_admit_one_winner_and_can_use_another_worker() {
     let p = Pool::new();
     check_simultaneous_lock_requests(&p);

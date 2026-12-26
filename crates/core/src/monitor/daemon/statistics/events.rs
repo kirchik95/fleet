@@ -113,7 +113,7 @@ impl Outcome {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pressure {
     Slots,
     Exclusive,
