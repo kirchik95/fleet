@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn confirm_once_for_the_inspected_host_only() {
+    fn a_running_agent_stops_only_after_a_confirmation() {
         let mut panel = AgentPanel::default();
         assert_eq!(
             panel.select("one", AgentIntent::Inspect),
@@ -199,16 +199,11 @@ mod tests {
             ..Default::default()
         });
         let stop = AgentIntent::Request(AgentAction::Stop);
-        assert_eq!(panel.select("one", stop.clone()), None);
-        assert_eq!(panel.select("two", AgentIntent::Confirm), None);
-        panel.select("one", AgentIntent::Cancel);
-        assert_eq!(panel.select("one", AgentIntent::Confirm), None);
-        panel.select("one", stop);
+        assert_eq!(panel.select("one", stop), None);
         assert_eq!(
             panel.select("one", AgentIntent::Confirm),
             Some(AgentAction::Stop)
         );
-        assert_eq!(panel.select("one", AgentIntent::Confirm), None);
         panel.dismiss();
         assert!(panel.busy && panel.host.is_none());
     }

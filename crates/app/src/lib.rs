@@ -245,9 +245,6 @@ fn open_or_focus_main_window(
             appears_transparent: true,
             traffic_light_position: Some(point(px(18.0), px(24.0))),
         }),
-        focus: true,
-        show: true,
-        kind: WindowKind::Normal,
         ..Default::default()
     };
 
@@ -294,8 +291,6 @@ fn toggle_menu_bar_popover(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: None,
-        focus: true,
-        show: true,
         kind: WindowKind::PopUp,
         is_movable: false,
         is_resizable: false,

@@ -67,9 +67,7 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                 .filter(|s| !s.is_empty())
                 .collect::<Vec<_>>()
                 .join(" ");
-            if !hw.is_empty() {
                 meta_parts.push(hw);
-            }
             meta_parts.push(match lang {
                 Language::Ru => format!("Слоты · {}", cfg.max_jobs.max(1)),
                 Language::En => format!("{} slots", cfg.max_jobs.max(1)),

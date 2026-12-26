@@ -233,11 +233,8 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     let tmp_path = path.with_file_name(tmp_name);
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
     let mut file = options
         .open(&tmp_path)
         .with_context(|| format!("Failed to create {}", tmp_path.display()))?;
@@ -366,7 +363,6 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
         host.min_free_disk_gb = 15.0;
     }
 
-    // Deduplicate and clean capabilities
     let mut seen_caps = HashSet::new();
     host.capabilities = host
         .capabilities
@@ -561,9 +557,6 @@ pub fn validate_ssh_target(ssh: &str) -> Result<()> {
 /// Examples: `mac4` -> `M4`, `worker-3` -> `W3`, `gpu-box` -> `GPU`, `homepc` -> `HOM`.
 pub fn derive_short_name(name: &str) -> String {
     let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return "HST".to_string();
-    }
     let trailing_digits: String = trimmed
         .chars()
         .rev()
@@ -617,9 +610,6 @@ pub fn parse_ssh_config_aliases(content: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     for raw_line in content.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
-            continue;
-        }
         let mut parts = line.split_whitespace();
         let Some(key) = parts.next() else {
             continue;
@@ -858,7 +848,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn refuses_linked_catalog_and_staging_file_without_touching_target() {
         let path = temp_config_path("links");
         let dir = path.parent().unwrap();

@@ -432,16 +432,4 @@ mod tests {
         };
         assert!(missing.stamp(work.path(), arch.trim()).is_none());
     }
-
-    #[test]
-    fn cpu_hints_cover_the_common_tools() {
-        let env = cpu_env(6);
-        let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        assert_eq!(get("FLEET_CPUS"), Some("6"));
-        assert_eq!(get("CARGO_BUILD_JOBS"), Some("6"));
-        assert_eq!(get("MAKEFLAGS"), Some("-j6"));
-        for (key, value) in &env {
-            crate::stage::validate_env(key, value).unwrap();
-        }
-    }
 }

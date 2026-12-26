@@ -618,9 +618,6 @@ async fn run_tracked(
         if plan.copy.is_some() {
             crate::policy::check(c, &current).await?;
         }
-        if let Some(reason) = current.fleet_policy.blocked() {
-            bail!("{}: policy: {reason}", h.name)
-        }
         let mut meta = plan.resolve(copy);
         let label = meta["label"].as_str().unwrap_or("job");
         let id = format!(

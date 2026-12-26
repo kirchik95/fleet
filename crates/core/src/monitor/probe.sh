@@ -1,7 +1,6 @@
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 echo "===META==="
 OS="$(uname -s)"
-echo "OS=$OS"
 NOW="$(date +%s)"
 echo "NOW=$NOW"
 PROCS_RAW="$(LC_ALL=C ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null || true)"

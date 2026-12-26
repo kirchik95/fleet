@@ -391,12 +391,6 @@ impl Render for MenuBarPopoverView {
                             .cursor_pointer()
                             .rounded(px(4.))
                             .hover(|s| s.bg(t.surface_hover))
-                            .text_size(px(16.))
-                            .text_color(if ctrl.is_polling {
-                                t.blue.fg
-                            } else {
-                                t.text_secondary
-                            })
                             .child(svg().path(icons::REFRESH).size(px(15.)).text_color(
                                 if ctrl.is_polling || !ctrl.auto_refresh {
                                     t.amber.fg

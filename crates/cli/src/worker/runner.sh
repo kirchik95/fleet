@@ -9,8 +9,6 @@ HIST="$STATE/history.jsonl"
 
 JOB_ID=@@q_job_id@@
 OUT_DIR="$STATE/out/$JOB_ID"
-mkdir -p "$JDIR" "$LDIR" "$RES_DIR" "$OUT_DIR"
-chmod 700 "$STATE" "$JDIR" "$LDIR" "$RES_DIR" "$OUT_DIR" 2>/dev/null || true
 
 export FLEET_JOB_ID="$JOB_ID"
 export FLEET_OUT="$OUT_DIR"
@@ -185,7 +183,6 @@ cleanup() {
   fi
   rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
   if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
-    LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
     LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
     if [ "$LJOB" = "$JOB_ID" ]; then
       rm -rf "$EXCL" 2>/dev/null || true

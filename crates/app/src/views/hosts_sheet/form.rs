@@ -22,36 +22,18 @@ pub struct AddHostFormState {
 
 impl AddHostFormState {
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
-        let ssh_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("gpu-box / user@192.168.1.50")
-                .default_value("")
-        });
-        let name_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("gpu-box")
-                .default_value("")
-        });
-        let short_name_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("GPU")
-                .default_value("")
-        });
+        let ssh_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("gpu-box / user@192.168.1.50"));
+        let name_input = cx.new(|cx| InputState::new(window, cx).placeholder("gpu-box"));
+        let short_name_input = cx.new(|cx| InputState::new(window, cx).placeholder("GPU"));
         let caps_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("linux, x86_64, docker")
                 .default_value("linux, x86_64")
         });
-        let role_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Heavy builds / tests")
-                .default_value("")
-        });
-        let rex_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Mac mini 4")
-                .default_value("")
-        });
+        let role_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Heavy builds / tests"));
+        let rex_input = cx.new(|cx| InputState::new(window, cx).placeholder("Mac mini 4"));
 
         Self {
             ssh_input,

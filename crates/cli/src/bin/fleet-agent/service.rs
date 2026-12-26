@@ -82,7 +82,6 @@ impl Agent {
     }
 
     async fn start(&self) -> Result<Value> {
-        self.check()?;
         ensure!(self.enabled.is_file(), "Agent monitoring is disabled");
         if let Some(info) = self.request(STATUS).await? {
             return Ok(info);

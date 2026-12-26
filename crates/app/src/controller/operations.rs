@@ -14,7 +14,6 @@ pub(crate) struct Health {
     pub error: Option<String>,
     pub busy: bool,
     pub confirm: bool,
-    revision: u64,
 }
 
 #[derive(Default)]
@@ -113,11 +112,9 @@ impl FleetController {
             None
         };
         self.set_hosts_modal_tab(HostsTab::Diagnostics, cx);
-        let revision = self.health.revision.wrapping_add(1);
         self.health = Health {
             name: name.clone(),
             busy: true,
-            revision,
             ..Default::default()
         };
         let client = self.client.clone();
@@ -128,9 +125,6 @@ impl FleetController {
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |c, cx| {
-                if revision != c.health.revision {
-                    return;
-                }
                 c.health.busy = false;
                 match result {
                     Ok(d) if d.ssh == address => c.health.data = Some(d),
@@ -375,7 +369,6 @@ impl FleetController {
             || self.health.busy
             || self.daemon.changing
             || !self.updates.detailed
-            || (background && !self.background_allowed())
         {
             return;
         }

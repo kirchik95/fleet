@@ -10,7 +10,6 @@ impl FleetController {
             return;
         }
         if self.busy_action
-            || job_id.is_empty()
             || self.last_error.is_some()
             || !self
                 .hosts

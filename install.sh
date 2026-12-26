@@ -15,15 +15,8 @@ Usage: ./install.sh [--app] [--skill | --update-skill] [--from-dist]
   --skill         Install remote-hosts. Keep existing custom instructions.
   --update-skill  Migrate custom instructions into a new LOCAL.md with a backup.
   --from-dist     Use the verified build in dist/compat instead of building.
-  --live          Build the live package only, without installing.
-  --preview       Build the simulator only, without installing.
 HELP
 }
-if [ "$#" = 1 ]; then
-  case "$1" in
-    --live|--preview) exec "$ROOT/Packaging/build-app.sh" "$1" ;;
-  esac
-fi
 for arg in "$@"; do
   case "$arg" in
     --app) app=1 ;;

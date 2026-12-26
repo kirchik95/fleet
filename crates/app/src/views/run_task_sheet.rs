@@ -78,21 +78,12 @@ impl RunTaskFormState {
                 .placeholder("vitest-import-time")
                 .default_value("task")
         });
-        let cwd_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("~/fleet-work/project")
-                .default_value("")
-        });
-        let cmd_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("yarn test --run --maxWorkers=6")
-                .default_value("")
-        });
-        let sync_dir_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("/path/to/my-repo")
-                .default_value("")
-        });
+        let cwd_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("~/fleet-work/project"));
+        let cmd_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("yarn test --run --maxWorkers=6"));
+        let sync_dir_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/path/to/my-repo"));
         let locks_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("test-db, port-5432"));
         Self {
