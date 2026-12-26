@@ -2081,6 +2081,44 @@ fn dry_run_starts_no_job_and_gc_spares_starting_jobs() {
 }
 
 #[test]
+fn gc_counts_only_what_it_removed() {
+    let p = Pool::new();
+    let work = p.worker().join("fleet-work");
+    let base = p.state().join("sync/bases/base-0a1b");
+    let copies = ["gone-010203-abcd", "stuck-010203-abcd"].map(|name| work.join(name));
+    for dir in copies.iter().chain([&base]) {
+        fs::create_dir_all(dir.join("cache")).unwrap();
+        fs::write(dir.join("cache/data"), vec![1; 300_000]).unwrap();
+    }
+    // This account cannot empty the directory, as with files from a container.
+    let locked = [copies[1].join("cache"), base.join("cache")];
+    let mode = |bits| {
+        for dir in &locked {
+            fs::set_permissions(dir, fs::Permissions::from_mode(bits)).unwrap();
+        }
+    };
+    mode(0o555);
+    let gc = ["gc", "w1", "--older-than", "0"];
+    let preview = p.ok(&gc)["hosts"][0].clone();
+    assert_eq!(preview["work_dirs"].as_array().unwrap().len(), 2);
+    let applied = p.ok(&[&gc[..], &["--apply"]].concat())["hosts"][0].clone();
+    assert!(!copies[0].exists() && locked.iter().all(|dir| dir.exists()));
+    let removed = applied["work_dirs"].as_array().unwrap();
+    assert_eq!(removed.len(), 1, "{applied}");
+    assert_eq!(removed[0]["path"], "~/fleet-work/gone-010203-abcd");
+    assert_eq!(applied["freed_mb"], removed[0]["size_mb"]);
+    assert_eq!(applied["failed"].as_array().unwrap().len(), 2, "{applied}");
+    let text = p.raw(&[&gc[..], &["--apply"]].concat(), 0).stdout;
+    let text = String::from_utf8(text).unwrap();
+    assert!(text.contains("removed 0.0 MB") && text.contains("0 work directories"));
+    assert!(
+        text.contains("not removed: ~/fleet-work/stuck-010203-abcd"),
+        "{text}"
+    );
+    mode(0o755);
+}
+
+#[test]
 fn lost_rex_acknowledgment_does_not_duplicate_jobs() {
     let p = Pool::new();
     p.catalog(json!([{"name":"w1","ssh":"w1","rex":"Mock Mac mini"}]));

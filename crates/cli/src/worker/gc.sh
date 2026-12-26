@@ -53,16 +53,18 @@ gc_item() {
     *) return 0 ;;
   esac
   KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
+  if [ "$GC_APPLY" = "1" ]; then
+    case "$2" in
+      "$STATE/logs/"?*|"$STATE/results/"?*) rm -f -- "$2" ;;
+      "$STATE/out/"?*) rm -rf -- "$2" ;;
+      "$WORK/"?*)
+        rm -rf -- "$2" 2>/dev/null || true
+        ;;
+    esac
+    # Report an item as removed only when it is gone.
+    if [ -e "$2" ]; then printf 'FAILED\t0\t%s\n' "$2"; return 0; fi
+  fi
   printf '%s\t%s\t%s\n' "$1" "${KB:-0}" "$2"
-  [ "$GC_APPLY" = "1" ] || return 0
-  case "$2" in
-    "$STATE/logs/"?*|"$STATE/results/"?*) rm -f -- "$2" ;;
-    "$STATE/out/"?*) rm -rf -- "$2" ;;
-    "$WORK/"?*)
-      rm -rf -- "$2" 2>/dev/null || true
-      ;;
-  esac
-  if [ -e "$2" ]; then printf 'FAILED\t0\t%s\n' "$2"; fi
 }
 if [ -d "$STATE/logs" ]; then
   find "$STATE/logs" -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
@@ -105,12 +107,12 @@ if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
     fi
     if [ -n "$(find "$target" -maxdepth 0 $AGE 2>/dev/null)" ]; then
       KB="$(du -sk "$bdir" 2>/dev/null | awk '{print $1}')"
-      printf 'BASE\t%s\t%s\n' "${KB:-0}" "$bdir"
       if [ "$GC_APPLY" = "1" ]; then
         # Invalidate readers before removing any files in the current generation.
-        [ ! -L "$bmeta" ] && rm -f -- "$bmeta" 2>/dev/null || continue
-        rm -rf -- "$bdir" 2>/dev/null || true
+        [ ! -L "$bmeta" ] && rm -f -- "$bmeta" 2>/dev/null && rm -rf -- "$bdir" 2>/dev/null
+        if [ -e "$bdir" ]; then printf 'FAILED\t0\t%s\n' "$bdir"; continue; fi
       fi
+      printf 'BASE\t%s\t%s\n' "${KB:-0}" "$bdir"
     elif [ "$GC_APPLY" = "1" ] && [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
       cur="$(sed -n 's/^DIR=//p' "$bmeta" | head -n 1)"
       find "$bdir" -mindepth 1 -maxdepth 1 -type d -name 'g-*' -mmin +10 2>/dev/null | while IFS= read -r old; do

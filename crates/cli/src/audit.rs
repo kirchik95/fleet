@@ -177,6 +177,10 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                     row["work_dirs"].as_array().unwrap().len(),
                     row["images"]
                 )?;
+                for path in row["failed"].as_array().unwrap() {
+                    let path = path.as_str().unwrap_or_default();
+                    writeln!(out, "  not removed: {path}")?;
+                }
             }
         }
         rows.push(row);
