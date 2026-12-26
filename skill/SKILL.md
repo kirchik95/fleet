@@ -175,7 +175,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
-- Exit code `75` with `"status": "busy"` means the worker refused admission. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
+- Exit code `75` with `"status": "busy"` means the worker refused admission. With `--host auto` it means that no worker could take the job and at least one was only busy. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
 - Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
 

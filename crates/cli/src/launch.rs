@@ -580,7 +580,8 @@ async fn run_tracked(
                 continue;
             }
             Err(e) => {
-                if !skip.is_empty() || obs.resource_blocked() || (!auto && obs.admission_busy()) {
+                // One busy worker is enough: it can become free, so the caller may retry.
+                if !skip.is_empty() || obs.admission_busy() {
                     c.code = 75;
                 }
                 return Err(e);

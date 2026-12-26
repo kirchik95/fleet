@@ -108,10 +108,7 @@ pub(super) struct Observation {
 }
 
 impl Observation {
-    pub fn resource_blocked(&self) -> bool {
-        matches!(self.timing.pressure, Some(Pressure::Resource))
-    }
-
+    /// A slot or a reservation was the obstacle. Load, disk and connection problems are not.
     pub fn admission_busy(&self) -> bool {
         matches!(
             self.timing.pressure,
