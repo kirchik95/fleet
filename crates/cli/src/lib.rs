@@ -63,17 +63,7 @@ pub async fn start(mode: Mode) -> ExitCode {
     let code = match result {
         Ok(code) => code,
         Err(e) if broken_pipe(&e) => 141,
-        Err(e) => {
-            // The original CLI reports unknown names on stderr.
-            let msg = format!("{e:#}");
-            error(
-                &mut output,
-                as_json && !msg.starts_with("Unknown host:"),
-                &msg,
-                1,
-            )
-            .unwrap_or(141)
-        }
+        Err(e) => error(&mut output, as_json, &format!("{e:#}"), 1).unwrap_or(141),
     };
     ExitCode::from(code)
 }
