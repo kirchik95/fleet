@@ -38,13 +38,25 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let rows = c.monitor.jobs(query).await?;
     let mut data = Vec::new();
     let mut any = false;
+    let mut silent = false;
     for row in &rows {
         let h = &row.host;
         let jobs: Vec<_> = row.raw_jobs().iter().filter(selected).collect();
         let history: Vec<_> = row.raw_history().iter().filter(selected).collect();
         if c.json {
             data.push(json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history}));
-        } else if c.a.get_flag("id-only") {
+            continue;
+        }
+        if !h.reachable {
+            // Scripts read the IDs from stdout. A worker without an answer may still run jobs.
+            silent = true;
+            let why = h.error.as_deref().unwrap_or("no answer");
+            eprintln!(
+                "fleet: {} did not answer, its jobs are unknown: {why}",
+                h.name
+            );
+        }
+        if c.a.get_flag("id-only") {
             for j in jobs {
                 if rows.len() > 1 {
                     write!(out, "{} ", h.name)?;
@@ -75,7 +87,7 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     }
     if c.json {
         writeln!(out, "{}", json!({"ok":true,"hosts":data}))?;
-    } else if !any && !c.a.get_flag("id-only") {
+    } else if !any && !silent && !c.a.get_flag("id-only") {
         writeln!(out, "No active jobs.")?;
     }
     Ok(0)

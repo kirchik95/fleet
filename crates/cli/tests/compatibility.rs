@@ -3223,6 +3223,31 @@ fn shared_reads_use_current_jobs_and_never_open_another_ssh_session() {
 }
 
 #[test]
+fn jobs_names_the_workers_that_did_not_answer() {
+    let p = Pool::new();
+    let text = |args: &[&str]| {
+        let out = p.raw(args, 0);
+        let read = |bytes| String::from_utf8(bytes).unwrap();
+        (read(out.stdout), read(out.stderr))
+    };
+    assert_eq!(text(&["jobs"]), ("No active jobs.\n".into(), String::new()));
+    p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"lost","ssh":"lost"}]));
+    let id = p.launch("sleep 30");
+    // The local SSH double knows no worker with this name.
+    for args in [&["jobs", "lost"][..], &["jobs", "lost", "--id-only"]] {
+        let (jobs, warning) = text(args);
+        assert_eq!(jobs, "");
+        assert!(warning.contains("lost did not answer"), "{warning}");
+    }
+    let (jobs, warning) = text(&["jobs"]);
+    assert!(jobs.contains(&id) && jobs.lines().count() == 1, "{jobs}");
+    assert!(!warning.contains("w1 did not"), "{warning}");
+    assert_eq!(text(&["jobs", "--id-only"]).0, format!("w1 {id}\n"));
+    assert_eq!(p.ok(&["jobs", "lost"])["hosts"][0]["reachable"], false);
+    p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
 fn watch_drains_binary_frames_and_recovers_on_a_lost_stream() {
     let p = Pool::new();
     p.start();
