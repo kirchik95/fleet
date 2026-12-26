@@ -399,15 +399,19 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     {
         bail!("Host '{}' already exists in hosts.json", host.name);
     }
-    // Commands also accept labels. The same label on two workers would block `--host auto`.
+    // Commands accept every spelling of a worker: its name, label, aliases, SSH and Rex names.
+    // `--host auto` skips a worker whose name also means another one.
     host.display_name = clean_label(&host.display_name, &host.name)?;
     for wanted in [&host.name, &host.display_name] {
-        if let Some(other) = hosts
-            .iter()
-            .find(|h| !h.display_name.is_empty() && h.matches(wanted))
-        {
+        if let Some(other) = hosts.iter().find(|h| h.matches(wanted)) {
             bail!("'{wanted}' already refers to machine {}", other.name);
         }
+    }
+    if let Some(other) = hosts.iter().find(|h| host.matches(&h.name)) {
+        bail!(
+            "'{0}' already refers to machine {0}. Use another SSH or Rex name",
+            other.name
+        );
     }
 
     if host.short_name.is_empty() {
@@ -1132,6 +1136,39 @@ mod tests {
             rename_host_config_to(&path, "mac1", reset, "").unwrap();
             assert_eq!(raw(), initial);
         }
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_worker_never_shares_a_name_with_another_one() {
+        let path = temp_config_path("spelling");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let initial = serde_json::json!([
+            {"name":"mac1", "ssh":"mac1.local", "rex":"Studio", "aliases":["mini1"]}
+        ]);
+        fs::write(&path, initial.to_string()).unwrap();
+        let worker = |name: &str, ssh: &str, rex: &str| HostConfig {
+            name: name.into(),
+            ssh: ssh.into(),
+            rex: rex.into(),
+            ..Default::default()
+        };
+        for (name, ssh, rex) in [
+            ("mini1", "new.local", ""),
+            ("MAC1.local", "new.local", ""),
+            ("studio", "new.local", ""),
+            // The new worker would also answer to the name of the old one.
+            ("mac2", "mac1", ""),
+            ("mac2", "new.local", "Mac1"),
+        ] {
+            let error = add_host_config_to(&path, worker(name, ssh, rex)).unwrap_err();
+            assert!(error.to_string().contains("machine mac1"), "{error}");
+        }
+        let kept: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept, initial);
+        // Two workers may share a connection while their names differ.
+        add_host_config_to(&path, worker("mac2", "mac1.local", "")).unwrap();
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
