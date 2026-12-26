@@ -101,6 +101,13 @@ fn mb(kb: u64) -> f64 {
 fn work_path(s: &str) -> String {
     format!("~/fleet-work/{}", s.rsplit('/').next().unwrap_or(""))
 }
+/// Shorten an absolute path on a worker. Cleanup touches only these two directories.
+fn worker_path(s: &str) -> String {
+    ["/.local/state/fleet/", "/fleet-work/"]
+        .iter()
+        .find_map(|dir| s.find(dir))
+        .map_or_else(|| s.into(), |i| format!("~{}", &s[i..]))
+}
 async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
     let apply = c.a.get_flag("apply");
@@ -135,7 +142,7 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                             row["failed"]
                                 .as_array_mut()
                                 .unwrap()
-                                .push(work_path(path).into());
+                                .push(worker_path(path).into());
                             continue;
                         }
                         "LOG" => "logs",
