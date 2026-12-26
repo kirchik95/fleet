@@ -2120,6 +2120,35 @@ exit 1
 }
 
 #[test]
+fn gc_names_the_real_place_of_a_failed_removal() {
+    let p = Pool::new();
+    let stuck = [
+        p.state().join("out/old-job/report"),
+        p.worker().join("fleet-work/repo-010203-abcd/cache"),
+    ];
+    let mode = |bits| {
+        for dir in &stuck {
+            fs::set_permissions(dir, fs::Permissions::from_mode(bits)).unwrap();
+        }
+    };
+    for dir in &stuck {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("data"), "1").unwrap();
+    }
+    // This account cannot empty the directories, as with files from a container.
+    mode(0o555);
+    let applied = p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert_eq!(
+        applied["hosts"][0]["failed"],
+        json!([
+            "~/.local/state/fleet/out/old-job",
+            "~/fleet-work/repo-010203-abcd"
+        ])
+    );
+    mode(0o755);
+}
+
+#[test]
 fn verified_result_keeps_exit_code_and_log_selection() {
     let p = Pool::new();
     let j = p.get(
