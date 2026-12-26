@@ -5,6 +5,14 @@ for path in "$STATE" "$WORK" "$STATE/jobs" "$STATE/logs" "$STATE/out" "$STATE/re
 done
 AGE=""
 if [ "$GC_DAYS" -gt 0 ]; then AGE="-mmin +$((GC_DAYS * 1440))"; fi
+# A runner can end without its cleanup while its command still runs. The supervisor of the
+# command has the path of the job's .pgid file in its arguments. Only a job with a dead
+# runner needs this search.
+fl_job_alive() {
+  if [ -n "$1" ] && kill -0 "$1" 2>/dev/null; then return 0; fi
+  case "$2" in ""|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  pgrep -f "/jobs/$2[.]pgid" >/dev/null 2>&1
+}
 ACTIVE_IDS=" "
 ACTIVE_CWDS=""
 STARTING=0
@@ -17,7 +25,7 @@ if [ -d "$STATE/jobs" ]; then
   for f in "$STATE/jobs"/*.json; do
     [ -f "$f" ] || continue
     JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
-    if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
+    if fl_job_alive "$JPID" "$(basename "$f" .json)"; then
       ACTIVE_IDS="$ACTIVE_IDS$(basename "$f" .json) "
       JCWD="$(sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1)"
       case "$JCWD" in "~") JCWD="$HOME" ;; "~/"*) JCWD="$HOME/${JCWD#"~/"}" ;; esac
