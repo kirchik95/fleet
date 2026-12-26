@@ -380,7 +380,7 @@ impl MachineIcon<'_> {
                             .path(icons::CHECK)
                             .size(px(15.))
                             .text_color(theme.amber.fg)))
-                        .child(art.device_icon(id, self.linux, self.model, self.primary, 44.))
+                        .child(art.device_icon(id, self.linux, self.model, selected, 44.))
                         .child(design::label(L10n::pick(self.lang, ru, en), theme)
                             .text_size(px(12.))
                             .text_color(if selected { theme.amber.fg } else { theme.text }))
