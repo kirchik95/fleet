@@ -178,7 +178,7 @@ Two agents can start the same check of the same code at the same time. Pass `--j
 fleet run --sync --isolated --join -- cargo test
 ```
 
-Fleet attaches only when all of these match: the commit, the uncommitted and untracked files, the command, the working directory, the profile settings, the requirements and the `--host` value. It looks only at running jobs that this computer started with `--join`.
+Fleet attaches only when all of these match: the commit, the synced directory, its uncommitted and untracked files, the command, the working directory, the profile settings, the requirements and the `--host` value. It looks only at running jobs that this computer started with `--join`.
 
 - The answer of an attached launch contains `"joined":true` and the `host` and `job_id` of the shared job. A foreground launch prints `[fleet] joined JOB_ID on HOST`.
 - The first launch owns the job. Ctrl-C in an attached launch detaches it and leaves the job running. `fleet kill --last` from another session is refused.

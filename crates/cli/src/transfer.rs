@@ -237,6 +237,7 @@ struct GitSnapshot {
     dirty_tracked: Vec<String>,
     untracked: Vec<String>,
     commit: String,
+    prefix: String,
     base_scope: Option<PathBuf>,
 }
 
@@ -321,8 +322,19 @@ async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
         && fields.next().is_none()
 }
 
+/// The path from the root of the repository to `dir`, such as `crates/cli/`. Empty at the root.
+async fn git_prefix(dir: &Path) -> Result<String> {
+    let out = git_output(dir, &["rev-parse", "--show-prefix"]).await?;
+    ensure!(
+        out.status.success(),
+        "Cannot find the directory in its repository"
+    );
+    let text = std::str::from_utf8(&out.stdout)?;
+    Ok(text.strip_suffix('\n').unwrap_or(text).to_owned())
+}
+
 async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
-    let (raw, status, rev) = tokio::join!(
+    let (raw, status, rev, prefix) = tokio::join!(
         git_output(
             dir,
             &[
@@ -355,6 +367,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
                 "HEAD",
             ],
         ),
+        git_prefix(dir),
     );
     let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
@@ -385,6 +398,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
     }
     let status = status?;
     ensure!(status.status.success(), "Cannot read repository status");
+    let prefix = prefix?;
     let mut dirty = false;
     let mut dirty_tracked = Vec::new();
     let mut untracked = Vec::new();
@@ -392,7 +406,8 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
         .split('\0')
         .filter(|s| !s.is_empty())
     {
-        let Some(p) = entry.get(3..) else {
+        // `git status` prints paths from the root of the repository, `git ls-files` from `dir`.
+        let Some(p) = entry.get(3..).and_then(|p| p.strip_prefix(&prefix)) else {
             continue;
         };
         if excluded(Path::new(p), exclude) {
@@ -425,6 +440,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
         dirty_tracked,
         untracked,
         commit,
+        prefix,
         base_scope: common_dir.filter(|_| complete_index),
     })
 }
@@ -594,7 +610,8 @@ impl CopyPlan {
             let sha = project::resolve(&self.local, &self.reference).await?;
             // The transfer must send the commit that the key names.
             let _ = self.pinned.set(sha);
-            return Ok(Ok(format!("ref {}", self.pinned.get().unwrap())));
+            let prefix = git_prefix(&self.local).await?;
+            return Ok(Ok(format!("ref {} {prefix}", self.pinned.get().unwrap())));
         }
         if !self.git {
             return Ok(Err("the directory is not a Git working tree"));
@@ -611,7 +628,8 @@ impl CopyPlan {
         }
         use std::os::unix::fs::MetadataExt;
         let mut hash = Sha256::new();
-        hash.update(format!("git {}\0", snap.commit));
+        // Two directories of one repository can have the same name and no changes.
+        hash.update(format!("git {} {}\0", snap.commit, snap.prefix));
         for path in changed {
             let file = self.local.join(path);
             let state = match file.symlink_metadata() {
@@ -619,6 +637,8 @@ impl CopyPlan {
                 Ok(meta) if meta.is_symlink() => {
                     format!("link {}", std::fs::read_link(&file)?.display())
                 }
+                // Git names a nested repository as one directory. The copy leaves it out.
+                Ok(meta) if meta.is_dir() => "directory".to_owned(),
                 Ok(meta) if meta.len() > FINGERPRINT_READ_MAX => {
                     format!(
                         "large {} {} {}",
