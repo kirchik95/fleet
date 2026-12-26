@@ -2593,9 +2593,34 @@ fn shared_git_sync_skips_only_unchanged_path_indexes() {
         .unwrap()
         .unwrap()
         .path();
-    fs::remove_file(index).unwrap();
+    fs::remove_file(&index).unwrap();
     p.ok(&sync);
     assert_eq!(calls(), 3);
+
+    // Two dots inside a name are ordinary. Only a parent directory leads out of the copy.
+    let dotted = ["app/[...slug]/page.tsx", "a..b", "..rc", "end.."];
+    for name in dotted {
+        fs::create_dir_all(repo.join(name).parent().unwrap()).unwrap();
+        fs::write(repo.join(name), name).unwrap();
+    }
+    p.ok(&sync);
+    for name in dotted {
+        assert!(target.join(name).is_file(), "{name}");
+        fs::remove_file(repo.join(name)).unwrap();
+    }
+    let outside = p.worker().join("fleet-work/outside");
+    fs::write(&outside, "keep").unwrap();
+    // The worker reads the index in the byte order of its lines.
+    let mut names = fs::read_to_string(&index).unwrap();
+    names.push_str("../outside\napp/../../outside\n");
+    let mut lines: Vec<_> = names.lines().collect();
+    lines.sort_unstable();
+    fs::write(&index, lines.join("\n") + "\n").unwrap();
+    assert_eq!(p.ok(&sync)["pruned"], dotted.len());
+    for name in dotted {
+        assert!(!target.join(name).exists(), "{name}");
+    }
+    assert!(outside.is_file());
 }
 
 #[test]
