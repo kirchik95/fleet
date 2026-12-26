@@ -98,6 +98,50 @@ pub fn cpu_env(cpus: u64) -> Vec<(String, String)> {
     .collect()
 }
 
+/// The keys of `.fleet.json` and of its `sync` object, for hints about misspelled ones.
+const PROFILE_KEYS: &[&str] = &[
+    "env",
+    "resource_env",
+    "locks",
+    "setup",
+    "need",
+    "cache",
+    "min_ram_gb",
+    "fast_single",
+    "cwd",
+    "timeout",
+    "cpus",
+    "sync",
+    "images",
+];
+const SYNC_KEYS: &[&str] = &["exclude", "isolated", "include_env"];
+
+/// Fleet ignores an unknown key, so that a newer profile works with an older client.
+/// A key that is one slip away from a known one is more likely a mistake. Names inside
+/// `env` belong to the project and are not checked.
+fn key_hints(raw: &serde_json::Value) -> Vec<String> {
+    let hints = |object: &serde_json::Value, known: &[&str], prefix: &str| -> Vec<String> {
+        // The order of keys in a JSON object depends on how the binary was built.
+        let mut keys: Vec<_> = object
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .filter_map(|key| {
+                let known = fleet_core::hosts_config::misspelled(key, known)?;
+                Some(format!(
+                    "unknown key \"{prefix}{key}\". Did you mean \"{prefix}{known}\"?"
+                ))
+            })
+            .collect()
+    };
+    let mut all = hints(raw, PROFILE_KEYS, "");
+    all.extend(hints(&raw["sync"], SYNC_KEYS, "sync."));
+    all
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct Profile {
@@ -125,6 +169,9 @@ impl Profile {
             ensure!(!file.is_symlink(), "Refusing a linked project profile");
             let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
             ensure!(raw.is_object(), "Expected an object in .fleet.json");
+            for hint in key_hints(&raw) {
+                eprintln!("fleet: {}: {hint}", file.display());
+            }
             if let Some(v) = raw["sync"].get("include_env") {
                 ensure!(v.is_boolean(), "sync.include_env must be boolean");
             }
@@ -366,6 +413,35 @@ pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String>
 mod tests {
     use super::*;
     use std::process::Command as Shell;
+
+    #[test]
+    fn hints_name_misspelled_profile_keys_and_leave_custom_ones() {
+        let raw = serde_json::json!({
+            "timout": 600, "resourceEnv": [], "cache": true, "notes": "custom", "owner": "me",
+            "env": {"timout": "a variable of the project"},
+            "sync": {"isolted": true, "includeEnv": true, "exclude": [], "mine": 1},
+        });
+        assert_eq!(
+            key_hints(&raw),
+            [
+                r#"unknown key "resourceEnv". Did you mean "resource_env"?"#,
+                r#"unknown key "timout". Did you mean "timeout"?"#,
+                r#"unknown key "sync.includeEnv". Did you mean "sync.include_env"?"#,
+                r#"unknown key "sync.isolted". Did you mean "sync.isolated"?"#,
+            ]
+        );
+        assert!(key_hints(&serde_json::json!({"sync": true, "images": []})).is_empty());
+        // Every listed key is a real field: a profile with all of them loads without a hint.
+        let full = serde_json::json!({
+            "env": {}, "resource_env": [], "locks": [], "setup": "", "need": [], "cache": true,
+            "min_ram_gb": 1.0, "fast_single": true, "cwd": "", "timeout": 1, "cpus": 1,
+            "sync": {"exclude": [], "isolated": true, "include_env": true}, "images": [],
+        });
+        assert_eq!(full.as_object().unwrap().len(), PROFILE_KEYS.len());
+        assert_eq!(full["sync"].as_object().unwrap().len(), SYNC_KEYS.len());
+        assert!(key_hints(&full).is_empty());
+        serde_json::from_value::<Profile>(full).unwrap();
+    }
 
     #[test]
     fn image_stamp_matches_the_worker_script() {
