@@ -1324,6 +1324,75 @@ esac
 }
 
 #[test]
+fn join_ignores_a_job_whose_runner_is_gone() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+        let result = p.cmd("git").current_dir(&repo).args(id).args(args).output();
+        assert!(result.as_ref().unwrap().status.success(), "{result:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-qm", "fixture", "--allow-empty"]);
+    let run = |extra: &[&str]| {
+        let mut args = vec!["run", "--host", "w1", "--sync", "repo", "--isolated"];
+        args.extend(["--no-rex", "--join"]);
+        args.extend(extra);
+        args.extend(["--", "[ -f ~/quick ] || sleep 40; echo finished"]);
+        p.ok(&args)
+    };
+    let jobs = p.state().join("jobs");
+    // A restart of the worker ends the runner and its command. The record of the job stays.
+    let lose = |launch: &Value| {
+        let id = launch["job_id"].as_str().unwrap().to_owned();
+        assert!(launch.get("joined").is_none(), "{launch}");
+        let group = eventually(|| {
+            fs::read_to_string(jobs.join(format!("{id}.pgid")))
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        });
+        let file = jobs.join(format!("{id}.json"));
+        let job: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        let runner = job["pid"].to_string();
+        for target in [runner.clone(), format!("-{}", group.trim())] {
+            let kill = Command::new("kill").args(["-KILL", "--", &target]).status();
+            assert!(kill.unwrap().success());
+        }
+        eventually(|| {
+            let seen = Command::new("ps").args(["-p", &runner]).output().unwrap();
+            (!seen.status.success()).then_some(())
+        });
+        assert!(file.is_file());
+        id
+    };
+    let first = lose(&run(&["--bg"]));
+    let second = lose(&run(&["--bg"]));
+    assert_ne!(first, second);
+
+    // A job without a record is starting while its marker is fresh.
+    fs::remove_file(jobs.join(format!("{second}.json"))).unwrap();
+    let marker = jobs.join(format!("{second}.starting"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    fs::write(&marker, now.to_string()).unwrap();
+    let starting = run(&["--bg"]);
+    assert_eq!(starting["job_id"], second.as_str(), "{starting}");
+    assert_eq!(starting["joined"], true);
+    fs::write(&marker, (now - 31).to_string()).unwrap();
+    lose(&run(&["--bg"]));
+
+    // A foreground launch runs the command itself.
+    fs::write(p.worker().join("quick"), "").unwrap();
+    let own = run(&[]);
+    assert!(own.get("joined").is_none(), "{own}");
+    assert_eq!(own["exit_code"], 0);
+    assert!(own["tail"].as_str().unwrap().contains("finished"));
+}
+
+#[test]
 fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     let p = Pool::new();
     let repo = p.root().join("repo");
