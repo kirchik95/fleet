@@ -2,6 +2,24 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.21.0](https://github.com/kirchik95/fleet/releases/tag/v0.21.0) · 2026-12-26
+
+### Jobs end with their command, clearer refusals and machine highlight
+
+- A job ends when its command ends. Fleet stops the background processes that the command left in its process group, also those started with `nohup`. If they must finish, end the command with `wait`. Before, such a process could hold the job and its slot past `--timeout`.
+- `fleet run --host auto` returns code `75` with `"status":"busy"` when no worker could take the job and at least one was only busy. Before, it returned `1` for full slots.
+- `--wait-lock` prints the reason of the wait, for example full slots. With `--json` and `--quiet` it stays silent. An unknown worker name fails at once.
+- `fleet run --join` from a subdirectory compares the content of its files. Before, it could attach to a job with older code. It also ignores a job whose runner is gone.
+- A shared copy on a worker loses deleted files with two dots in the name, such as `[...slug]/page.tsx`. Files left behind earlier stay until you delete the copy in `~/fleet-work` once.
+- `fleet jobs` and `fleet clean` name the workers that did not answer. `fleet gc --apply` counts only what it removed and lists the rest. Records of dead jobs no longer block the disk cleanup.
+- If the runner of a job is gone but its command still runs, the job keeps its slot and locks. `timed_out` appears only after the whole limit.
+- `fleet version` shows the version, the commit and the platform of the build. Fleet hints at misspelled keys in `.fleet.json` and `hosts.json`.
+- A new worker cannot take a name that already means another one. If a worker name does not resolve, Fleet no longer blames the sandbox.
+- The app highlights the icon of any selected machine in the list, on the map, in the menu and in the new job form. Before, only a PC had the highlight.
+- `install.sh` no longer accepts `--live` and `--preview`. Use `Packaging/build-app.sh` with the same options.
+
+[Compare with v0.20.0](https://github.com/kirchik95/fleet/compare/v0.20.0...v0.21.0) · [#16–#40](https://github.com/kirchik95/fleet/pulls?q=is%3Apr+is%3Amerged+merged%3A2026-12-26)
+
 ## [v0.20.0](https://github.com/kirchik95/fleet/releases/tag/v0.20.0) · 2026-12-25
 
 ### Machine names, order and a map that fits the window
