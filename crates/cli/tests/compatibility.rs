@@ -1480,6 +1480,70 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
 }
 
 #[test]
+fn join_from_a_subdirectory_compares_the_files_of_that_directory() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    let git = |dir: &Path, args: &[&str]| {
+        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
+        let result = p.cmd("git").current_dir(dir).args(id).args(args).output();
+        assert!(result.as_ref().unwrap().status.success(), "{result:?}");
+    };
+    // Two directories with one name give the same directory on the worker.
+    for dir in ["a/app", "b/app"] {
+        fs::create_dir_all(repo.join(dir)).unwrap();
+        fs::write(repo.join(dir).join("input"), dir).unwrap();
+    }
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "fixture"]);
+    p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":9,"capabilities":["linux"]}]));
+    let run = |dir: &str, extra: &[&str]| {
+        let mut args = vec!["run", "--host", "w1", "--sync", dir, "--isolated"];
+        args.extend(["--no-rex", "--join", "--bg"]);
+        args.extend(extra);
+        args.extend(["--", "sleep 40"]);
+        p.ok(&args)
+    };
+    // The launch starts its own job, and the same launch then joins it.
+    let own = |dir: &str, extra: &[&str]| {
+        let first = run(dir, extra);
+        assert!(first.get("joined").is_none(), "{dir} {extra:?} {first}");
+        let second = run(dir, extra);
+        assert_eq!(second["joined"], true, "{dir} {extra:?} {second}");
+        assert_eq!(second["job_id"], first["job_id"]);
+        first["job_id"].as_str().unwrap().to_owned()
+    };
+    let input = repo.join("a/app/input");
+    let mut jobs = vec![own("repo/a/app", &[]), own("repo/b/app", &[])];
+    let head = ["--ref", "HEAD"];
+    jobs.extend([own("repo/a/app", &head), own("repo/b/app", &head)]);
+    for text in ["first edit", "second edit"] {
+        fs::write(&input, text).unwrap();
+        jobs.push(own("repo/a/app", &[]));
+    }
+    // Changes in another directory are not part of this copy.
+    fs::write(repo.join("b/app/input"), "edit").unwrap();
+    let same = run("repo/a/app", &[]);
+    assert_eq!(same["job_id"], jobs.last().unwrap().as_str(), "{same}");
+    // Git reports a nested repository as one directory.
+    let nested = repo.join("a/app/nested");
+    fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]);
+    git(&nested, &["commit", "-qm", "nested", "--allow-empty"]);
+    jobs.push(own("repo/a/app", &[]));
+    for id in &jobs {
+        p.ok(&["kill", "w1", id]);
+    }
+
+    // Exclusions apply to paths inside the copied directory, not to its parents.
+    fs::write(repo.join(".fleet.json"), r#"{"sync":{"exclude":["a/"]}}"#).unwrap();
+    let sync = ["run", "--host", "w1", "--sync", "repo/a/app", "--"];
+    let done = p.ok(&[&sync[..], &["cat input"]].concat());
+    assert!(done["tail"].as_str().unwrap().contains("second edit"));
+    assert_eq!(done["dirty"], true, "{done}");
+}
+
+#[test]
 fn profile_validation_setup_and_isolation() {
     let p = Pool::new();
     let dir = p.root().join("project");
