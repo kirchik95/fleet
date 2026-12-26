@@ -14,7 +14,7 @@ fleet pick --need docker --min-ram-gb 8 --json
 fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run -- docker compose build
 ```
 
-`pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity.
+`pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity. With `--host auto` it means that no worker could take the job and at least one of them was only out of slots or reserved, so a retry can help. If a full disk, high load or a lost connection stopped every worker, the code is `1`.
 
 With `fleet run --host auto`, Fleet checks the catalog for required capabilities and worker policies before opening SSH connections. With a named worker and `--sync`, Fleet checks slots and reservations before uploading. The worker checks capacity again at launch. While `--wait-lock` is active, Fleet spaces out retries. A job change reported by the local daemon can trigger an earlier check. If no worker in the catalog has a required capability, Fleet fails at once and does not wait.
 

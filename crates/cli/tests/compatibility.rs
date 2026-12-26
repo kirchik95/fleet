@@ -2256,6 +2256,67 @@ fn exclusive_job_blocks_admission_and_auto_uses_second_worker() {
 }
 
 #[test]
+fn auto_reports_busy_while_a_suitable_worker_only_has_no_room() {
+    let p = Pool::new();
+    let w1 = json!({"name":"w1","ssh":"w1","max_jobs":1,"min_free_disk_gb":0.001});
+    let w2 = json!({"name":"w2","ssh":"w2","max_jobs":1,"min_free_disk_gb":0.001});
+    let with = |host: &Value, key: &str, value: Value| {
+        let mut host = host.clone();
+        host[key] = value;
+        host
+    };
+    let auto = |extra: &[&str], code| {
+        let args = [&["run", "--host", "auto"], extra, &["--", "touch started"]].concat();
+        p.get(&args, code)
+    };
+    p.catalog(json!([w1, w2]));
+    let jobs = ["w1", "w2"].map(|host| {
+        let job = p.ok(&["run", "--host", host, "--bg", "--no-rex", "--", "sleep 60"]);
+        (host, job["job_id"].as_str().unwrap().to_owned())
+    });
+
+    // Every worker is busy: the same answer as for a named worker.
+    for extra in [&[][..], &["--wait-lock", "1"], &["--exclusive"]] {
+        let reply = auto(extra, 75);
+        assert_eq!(reply["status"], "busy", "{extra:?} {reply}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("w1: ") && error.contains("w2: "), "{error}");
+    }
+    p.raw(&["run", "--host", "auto", "--", "touch started"], 75);
+
+    // The other worker cannot help, but the busy one can become free.
+    for other in [
+        with(&w2, "ssh", json!("gone")),
+        with(&w2, "fleet_policy", json!({"mode":"drain"})),
+    ] {
+        p.catalog(json!([w1, other]));
+        assert_eq!(auto(&[], 75)["status"], "busy", "{other}");
+    }
+
+    // Nobody is busy: a full disk, a closed or an unreachable worker is not a reason to retry.
+    p.catalog(json!([w1, w2]));
+    for (host, id) in &jobs {
+        p.ok(&["kill", host, id]);
+    }
+    for hosts in [
+        json!([with(&w1, "min_free_disk_gb", json!(1e9))]),
+        json!([with(&w1, "fleet_policy", json!({"mode":"drain"}))]),
+        json!([with(&w1, "ssh", json!("gone"))]),
+    ] {
+        p.catalog(hosts.clone());
+        let reply = auto(&[], 1);
+        assert!(reply.get("status").is_none(), "{hosts} {reply}");
+    }
+    p.catalog(json!([w1, w2]));
+    for host in ["w1", "w2"] {
+        assert!(!p.root().join("workers").join(host).join("started").exists());
+    }
+    let outcomes = &p.ok(&["stats"])["analytics"]["outcomes"];
+    assert_eq!(outcomes["rejected"], 6, "{outcomes}");
+    assert_eq!(outcomes["no_worker"], 3, "{outcomes}");
+}
+
+#[test]
 fn legacy_paths_and_shell_characters_in_artifact_names() {
     let p = Pool::new();
     p.install();
