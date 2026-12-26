@@ -2979,9 +2979,13 @@ fn misspelled_keys_get_a_hint_and_change_nothing_else() {
 
     p.catalog(json!([{"name":"w1","ssh":"w1","max_job":4,"custom_tag":"mine"}]));
     let before = fs::read(p.root().join("hosts.json")).unwrap();
-    // See the next test for the reason for this PATH.
+    // See the next test for the reason for this PATH and the time limit.
     let path = format!("{}/bin:/usr/bin:/bin", p.root().display());
-    let doctor = |args: &[&str]| p.cmd(CLI).env("PATH", &path).args(args).output().unwrap();
+    let doctor = |args: &[&str]| {
+        let mut command = p.cmd(CLI);
+        command.env("PATH", &path).args(args);
+        command.args(["--timeout", "60"]).output().unwrap()
+    };
     for args in [&["--json", "doctor"][..], &["doctor"]] {
         let output = doctor(args);
         assert!(output.status.success(), "{output:?}");
@@ -3010,9 +3014,16 @@ fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
     fs::create_dir_all(browsers).unwrap();
     // The worker script asks every tool for its version. With an empty HOME, mise shims from
     // the PATH of this machine would download the tools again and exceed the time limit.
+    // Even the tools of the system can take longer than the usual 8 s on a busy machine.
     let doctor = |args: &[&str]| {
         let path = format!("{}/bin:/usr/bin:/bin", p.root().display());
-        let output = p.cmd(CLI).env("PATH", path).args(args).output().unwrap();
+        let output = p
+            .cmd(CLI)
+            .env("PATH", path)
+            .args(args)
+            .args(["--timeout", "60"])
+            .output()
+            .unwrap();
         assert!(output.status.success(), "{output:?}");
         output.stdout
     };
@@ -3368,12 +3379,9 @@ fn shared_reads_use_current_jobs_and_never_open_another_ssh_session() {
     let id = p.launch(
         "echo begin; for i in 1 2 3 4 5 6 7 8; do [ ! -f ready ] || break; sleep 1; done; echo end",
     );
-    eventually(|| {
-        p.state()
-            .join(format!("logs/{id}.log"))
-            .exists()
-            .then_some(())
-    });
+    // The runner creates the log before the command writes to it.
+    let log = p.state().join(format!("logs/{id}.log"));
+    eventually(|| (fs::read(&log).ok()? == b"begin\n").then_some(()));
     // The existing stream stays connected. Any attempt to spawn another SSH must fail.
     executable(
         &p.root().join("ssh"),
