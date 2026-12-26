@@ -240,6 +240,48 @@ mod tests {
     use serde_json::json;
     use std::process::Command;
 
+    // Bash reports on a finished child as soon as it waits for another one. The slow `printf`
+    // makes that happen before the supervisor waits for the job.
+    #[test]
+    fn the_fallback_supervisor_keeps_the_reports_of_bash_out_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let slow = dir.path().join("slow");
+        std::fs::write(
+            &slow,
+            "printf() { /bin/sleep 0.3; builtin printf \"$@\"; }\n",
+        )
+        .unwrap();
+        let group = dir.path().join("group");
+        let run = |limit: &str, group: &std::path::Path, command: &str| {
+            let output = Command::new("/bin/bash")
+                .args(["-c", include_str!("worker/supervise.sh"), "fleet", limit])
+                .arg(group)
+                .arg(command)
+                .env("BASH_ENV", &slow)
+                .output()
+                .unwrap();
+            let text = |bytes| String::from_utf8(bytes).unwrap();
+            (
+                output.status.code(),
+                text(output.stdout),
+                text(output.stderr),
+            )
+        };
+        let ok = |code: i32, out: &str, err: &str| (Some(code), out.into(), err.into());
+        for limit in ["0", "60"] {
+            let command = "echo out; echo err >&2; exit 3";
+            assert_eq!(run(limit, &group, command), ok(3, "out\n", "err\n"));
+        }
+        assert_eq!(
+            run("1", &group, "sleep 30"),
+            ok(124, "", "[fleet] timeout after 1 s\n")
+        );
+        assert_eq!(
+            run("0", &dir.path().join("none/group"), "sleep 30"),
+            ok(125, "", "[fleet] cannot record the process group\n")
+        );
+    }
+
     // The client names every one-off copy. The runner still refuses another name,
     // so a wrong launch description cannot remove a lasting copy.
     #[test]
