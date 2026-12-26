@@ -3379,12 +3379,9 @@ fn shared_reads_use_current_jobs_and_never_open_another_ssh_session() {
     let id = p.launch(
         "echo begin; for i in 1 2 3 4 5 6 7 8; do [ ! -f ready ] || break; sleep 1; done; echo end",
     );
-    eventually(|| {
-        p.state()
-            .join(format!("logs/{id}.log"))
-            .exists()
-            .then_some(())
-    });
+    // The runner creates the log before the command writes to it.
+    let log = p.state().join(format!("logs/{id}.log"));
+    eventually(|| (fs::read(&log).ok()? == b"begin\n").then_some(()));
     // The existing stream stays connected. Any attempt to spawn another SSH must fail.
     executable(
         &p.root().join("ssh"),
