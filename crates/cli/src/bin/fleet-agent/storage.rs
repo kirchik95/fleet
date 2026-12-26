@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime};
 const DAY: Duration = Duration::from_secs(86400);
 /// A low disk shortens the period, but there must be time to look into a new failure.
 const FRESH: Duration = Duration::from_secs(3600);
+/// A launch that has not published its job by then is lost. `stage.sh` has the same limit.
+const START_LIMIT: Duration = Duration::from_secs(30);
 
 fn period(days: &str) -> Result<Duration> {
     let days = days.parse()?;
@@ -102,6 +104,38 @@ fn measure(
     Ok(bytes)
 }
 
+/// Check a process, or a process group for a negative number.
+fn running(id: i32) -> bool {
+    // SAFETY: Signal 0 checks the target without sending a signal.
+    unsafe { libc::kill(id, 0) == 0 }
+}
+
+/// Read a PID. The negative form of 0 and 1 would address other processes.
+fn read_pid(path: &Path) -> Option<i32> {
+    let text = fs::read_to_string(path).ok()?;
+    text.trim().parse().ok().filter(|pid| *pid > 1)
+}
+
+/// A file that has just disappeared also counts: a launch or a job changes it right now.
+fn recent(path: &Path) -> bool {
+    let changed = path.symlink_metadata().and_then(|md| md.modified());
+    !changed.is_ok_and(|time| time.elapsed().is_ok_and(|age| age >= START_LIMIT))
+}
+
+/// A job counts while its runner or the process group of its command is alive.
+fn active_job(record: &Path) -> bool {
+    let job: Value = fs::read(record)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let runner = job["pid"].as_i64().and_then(|n| i32::try_from(n).ok());
+    let group = read_pid(&record.with_extension("pgid"));
+    group.is_some_and(|id| running(-id))
+        || runner
+            .filter(|pid| *pid > 1)
+            .map_or_else(|| recent(record), running)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     name: String,
@@ -164,18 +198,24 @@ impl Store {
         receipt.write_all(&serde_json::to_vec(&data)?)?;
         Ok(())
     }
+    /// A restart of the worker leaves records behind, so a file alone does not mean a job.
     fn idle(&self) -> Result<bool> {
-        if self.state.join("exclusive.lock").try_exists()? {
+        let lock = self.state.join("exclusive.lock");
+        if lock.try_exists()? && read_pid(&lock.join("pid")).map_or_else(|| recent(&lock), running)
+        {
             return Ok(false);
         }
         let jobs = self.state.join("jobs");
         if jobs.try_exists()? {
             directory(&jobs)?;
             for e in fs::read_dir(jobs)? {
-                if matches!(
-                    e?.path().extension().and_then(|s| s.to_str()),
-                    Some("json" | "starting" | "claim")
-                ) {
+                let path = e?.path();
+                let busy = match path.extension().and_then(|s| s.to_str()) {
+                    Some("json") => active_job(&path),
+                    Some("starting" | "claim") => recent(&path),
+                    _ => false,
+                };
+                if busy {
                     return Ok(false);
                 }
             }
@@ -425,6 +465,57 @@ mod tests {
         assert_eq!(s.sweep(DAY, u64::MAX).unwrap()["removed"], 1);
         assert!(!next.exists() && fresh.exists() && edited.exists());
         assert!(!s.state.join("admit.lock").exists());
+    }
+    #[test]
+    fn records_of_dead_jobs_do_not_block_the_cleanup() {
+        use std::os::unix::process::CommandExt;
+        let (_home, s) = setup();
+        let jobs = s.state.join("jobs");
+        let lock = s.state.join("exclusive.lock");
+        for dir in [&jobs, &lock] {
+            fs::create_dir(dir).unwrap();
+        }
+        let mut child = Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let record = jobs.join("job.json");
+        let write = |pid| fs::write(&record, json!({"id":"job","pid":pid}).to_string()).unwrap();
+        write(dead);
+        fs::write(lock.join("pid"), dead.to_string()).unwrap();
+        let old = START_LIMIT * 2;
+        for name in ["lost.starting", "lost.claim", "empty.json"] {
+            fs::write(jobs.join(name), "").unwrap();
+            assert!(!s.idle().unwrap(), "{name}");
+            touch(&jobs.join(name), old);
+            assert!(s.idle().unwrap(), "{name}");
+        }
+        let work = failed(&s, "old", DAY * 2);
+        assert_eq!(s.sweep(DAY, 0).unwrap()["removed"], 1);
+        assert!(!work.exists());
+
+        // The runner is gone, but its command still runs in its own group.
+        let mut command = Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        fs::write(jobs.join("job.pgid"), command.id().to_string()).unwrap();
+        assert!(!s.idle().unwrap());
+        command.kill().unwrap();
+        command.wait().unwrap();
+        assert!(s.idle().unwrap());
+
+        let this = std::process::id();
+        write(this);
+        assert!(!s.idle().unwrap());
+        write(dead);
+        fs::write(lock.join("pid"), this.to_string()).unwrap();
+        assert!(!s.idle().unwrap());
+        // An exclusive launch creates the lock before its runner writes the PID.
+        fs::remove_file(lock.join("pid")).unwrap();
+        assert!(!s.idle().unwrap());
+        touch(&lock, old);
+        assert!(s.idle().unwrap());
     }
     #[test]
     fn cache_confirmation_is_bound_to_directory_and_idle_state() {
