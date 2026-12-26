@@ -2963,6 +2963,33 @@ fn blocked_local_ssh_and_invalid_worker_paths_fail_before_launch() {
 }
 
 #[test]
+fn an_unknown_ssh_name_is_not_reported_as_a_sandbox() {
+    let p = Pool::new();
+    let ssh = |message: &str| {
+        let script = format!("#!/bin/sh\necho 'ssh: {message}' >&2\nexit 255\n");
+        executable(&p.root().join("ssh"), &script);
+        let error = p.get(&["run", "--", "true"], 1)["error"].clone();
+        error.as_str().unwrap().to_owned()
+    };
+    for reason in [
+        "nodename nor servname provided, or not known",
+        "Name or service not known",
+        "Temporary failure in name resolution",
+    ] {
+        let error = ssh(&format!("Could not resolve hostname w1.local: {reason}"));
+        assert!(
+            error.starts_with("w1: offline (name does not resolve)"),
+            "{error}"
+        );
+        assert!(error.contains("check the network connection"), "{error}");
+        assert!(!error.contains("not offline"), "{error}");
+    }
+    // A sandbox can refuse the name lookup too.
+    let error = ssh("Could not resolve hostname w1.local: Operation not permitted");
+    assert!(error.contains("sandbox blocks ssh"), "{error}");
+}
+
+#[test]
 fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
     let p = Pool::new();
     let repo = p.root().join("repo");

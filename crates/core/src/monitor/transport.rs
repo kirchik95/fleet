@@ -65,29 +65,9 @@ impl Ssh {
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
             let error = error.trim();
-            let lower = error.to_lowercase();
-            if [
-                "operation not permitted",
-                "permission denied",
-                "nodename nor servname",
-                "could not resolve hostname",
-            ]
-            .iter()
-            .any(|needle| lower.contains(needle))
-                && [
-                    "connect",
-                    "resolve",
-                    "socket",
-                    "control",
-                    "operation not permitted",
-                ]
-                .iter()
-                .any(|needle| lower.contains(needle))
-            {
-                bail!(
-                    "sandbox blocked ssh transport: retry outside sandbox / with escalation (ssh: {})",
-                    error.chars().take(140).collect::<String>()
-                );
+            if let Some(cause) = local_cause(error) {
+                let detail = error.chars().take(140).collect::<String>();
+                bail!("{cause} (ssh: {detail})");
             }
             ensure!(
                 !error.is_empty(),
@@ -112,6 +92,22 @@ impl Ssh {
             Ok(out) if out.status.success() => parse_blocks(&String::from_utf8_lossy(&out.stdout)),
             _ => vec![],
         }
+    }
+}
+
+/// A connection can fail on this computer before SSH reaches the worker. A refused system call
+/// proves a sandbox. A name that does not resolve proves nothing about the reason.
+fn local_cause(error: &str) -> Option<&'static str> {
+    let error = error.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|needle| error.contains(needle));
+    if has(&["operation not permitted"])
+        || has(&["permission denied"]) && has(&["connect", "resolve", "socket", "control"])
+    {
+        Some("sandbox blocked ssh transport: retry outside sandbox / with escalation")
+    } else if has(&["nodename nor servname", "could not resolve hostname"]) {
+        Some("worker name did not resolve: check the network, the SSH name or the sandbox")
+    } else {
+        None
     }
 }
 

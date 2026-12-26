@@ -17,7 +17,7 @@ Offload heavy operations — tests, builds (`cargo`, `dotnet`, `yarn build`, `rs
 
 Use the `fleet` executable selected by the operator's `PATH`. The installed Rust CLI and Fleet Next Live share a worker catalog and job history. Keep the same `FLEET_CONFIG`, `FLEET_STATE_DIR`, and `FLEET_SESSION` across calls when the operator sets them. During a transition, keep the exact host and job ID. Never substitute `fleet-next` or `fleet-next-rs` for `fleet`. They can report a simulated result.
 
-**Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host.
+**Transport & sandbox:** `fleet` runs over `ssh` (fast with `ControlMaster`), `rsync`, and optionally `rex` for live background tabs (`--bg`). If your agent sandbox blocks SSH or network sockets, request unsandboxed execution or escalation for `fleet` commands. The message `local sandbox blocks ssh` means exactly that: the workers are online, so do not look for another host. The message `No worker name resolves` has two possible causes: the computer has no network, or the sandbox blocks name lookup. Rerun the command with network access once. If the message stays, report a network problem.
 
 **Which command:**
 

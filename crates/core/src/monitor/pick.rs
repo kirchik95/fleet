@@ -12,6 +12,8 @@ pub fn valid_locks(names: &[String]) -> bool {
         })
 }
 
+const UNRESOLVED: &str = "offline (name does not resolve)";
+
 /// Used by both the GUI preview and the CLI. The caller still rechecks availability at launch.
 #[derive(Default, Debug)]
 pub struct Requirements {
@@ -76,12 +78,14 @@ impl Requirements {
         let mut best: Option<(f64, &HostStatus)> = None;
         let mut rejected = Vec::new();
         let mut all_blocked = true;
+        let mut all_unresolved = true;
         for host in hosts {
             match self.score(host, &needs) {
                 Ok(score) if best.is_none_or(|(old, _)| score < old) => best = Some((score, host)),
                 Ok(_) => {}
                 Err(why) => {
                     all_blocked &= why == "ssh blocked locally";
+                    all_unresolved &= why == UNRESOLVED;
                     rejected.push(format!("{}: {why}", host.name));
                 }
             }
@@ -92,6 +96,11 @@ impl Requirements {
             Err("no available hosts".into())
         } else if all_blocked {
             Err("local sandbox blocks ssh, the workers are not offline: rerun this command with network access (sandbox escalation)".into())
+        } else if all_unresolved {
+            Err(format!(
+                "{}. No worker name resolves: check the network connection. In a sandbox, rerun this command with network access",
+                rejected.join("; ")
+            ))
         } else {
             Err(rejected.join("; "))
         }
@@ -102,12 +111,11 @@ impl Requirements {
             return Err(format!("policy: {reason}"));
         }
         if !h.reachable {
-            return Err(if h
-                .error
-                .as_deref()
-                .is_some_and(|s| s.contains("sandbox blocked ssh transport"))
-            {
+            let failed = |text| h.error.as_deref().is_some_and(|s| s.contains(text));
+            return Err(if failed("sandbox blocked ssh transport") {
                 "ssh blocked locally"
+            } else if failed("worker name did not resolve") {
+                UNRESOLVED
             } else {
                 "offline"
             }
