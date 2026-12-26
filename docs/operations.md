@@ -6,7 +6,7 @@ For Fleet 0.10.0 and later, see [agent labels and worker controls](infrastructur
 
 ## Choose a worker
 
-Give each worker a unique `name` in [hosts.json](../hosts.example.json). Use that name in Fleet commands. The `ssh` field selects the SSH destination. The local SSH configuration controls the account, port and connection options. The optional `display_name` changes the name that Fleet shows. Commands accept it too. Job records, JSON output and statistics keep `name`. Lists follow the order of the entries. Run `fleet hosts` to inspect the catalog without making a connection.
+Give each worker a unique `name` in [hosts.json](../hosts.example.json). Use that name in Fleet commands. The `ssh` field selects the SSH destination. The local SSH configuration controls the account, port and connection options. The optional `display_name` changes the name that Fleet shows. Commands accept it too. Job records, JSON output and statistics keep `name`. Lists follow the order of the entries. Run `fleet hosts` to inspect the catalog without making a connection. Run `fleet version` to see the version, the commit and the platform of the installed client.
 
 ```sh
 fleet status --direct --json
