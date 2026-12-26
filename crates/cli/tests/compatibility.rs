@@ -3319,6 +3319,20 @@ fn compressed_reads_round_trip_without_an_extra_connection() {
 }
 
 #[test]
+fn status_reports_an_unknown_worker_as_json() {
+    let p = Pool::new();
+    for args in [&["status", "nosuch"][..], &["jobs", "nosuch"]] {
+        let answer = p.get(args, 1);
+        assert_eq!(answer["ok"], false);
+        let error = answer["error"].as_str().unwrap();
+        assert!(error.starts_with("Unknown host: nosuch"), "{error}");
+    }
+    let text = p.raw(&["status", "nosuch"], 1);
+    assert!(text.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&text.stderr).contains("Known: w1"));
+}
+
+#[test]
 fn plain_rpc_worker_remains_connected_without_compression() {
     let p = Pool::new();
     p.start();
