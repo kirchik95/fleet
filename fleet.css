@@ -188,7 +188,6 @@ h1 em { font-style: normal; color: #c66100 }
   user-select: text;
 }
 .quick .line { margin-block: 1rem .25rem; font-size: .94rem }
-.quick .line:hover { color: var(--accent) }
 .examples { padding: 8px 0 clamp(58px, 4.86vw, 78px) }
 .sample-heading { border-top: 1px solid var(--muted); justify-content: space-between }
 #sample-title { font: 500 .875rem var(--mono); gap: 12px; text-transform: uppercase; color: #505966; letter-spacing: 0 }
