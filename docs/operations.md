@@ -38,7 +38,7 @@ Host linux-box mac-worker
 | Command | Source and lifetime |
 | --- | --- |
 | `fleet run --sync -- cargo test` | Reusable copy under `~/fleet-work/`. Useful for repeated builds on one worker. |
-| `fleet run --sync --isolated -- cargo test` | Separate working copy for a parallel run. Fleet removes it after success. The optional [retention policy](infrastructure.md#storage) can later remove an unchanged failed copy. Add `--keep` to retain it in both cases. |
+| `fleet run --sync --isolated -- cargo test` | Separate working copy for a parallel run. Fleet removes it after success, unless the job put a link or another directory in its place. Then the job log ends with a `[fleet] Kept` line. The optional [retention policy](infrastructure.md#storage) can later remove an unchanged failed copy. Add `--keep` to retain it in both cases. |
 | `fleet run --sync --ref HEAD -- cargo test` | Isolated copy of a Git revision. Local edits stay on the client. The local project profile still applies. |
 | `fleet run --host builder --cwd /tmp -- pwd` | Uses a directory already on the worker. Skips the file transfer. |
 

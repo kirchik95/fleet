@@ -240,6 +240,51 @@ mod tests {
     use serde_json::json;
     use std::process::Command;
 
+    // The client names every one-off copy. The runner still refuses another name,
+    // so a wrong launch description cannot remove a lasting copy.
+    #[test]
+    fn the_runner_removes_only_a_directory_with_the_name_of_a_one_off_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let state = home.path().join(".local/state/fleet");
+        for (id, name, removed) in [
+            ("a", "repo-123456-0a1b", true),
+            ("b", "repo", false),
+            ("c", "repo-123456-0A1B", false),
+            ("d", "repo-12345-0a1b", false),
+        ] {
+            let copy = home.path().join("fleet-work").join(name);
+            std::fs::create_dir_all(&copy).unwrap();
+            let stage = Stage {
+                meta: json!({"id": id, "exclusive": false}),
+                command: "true".into(),
+                max_jobs: 4,
+                force: false,
+                detach: false,
+                work: format!("~/fleet-work/{name}"),
+                remove: true,
+                cache: false,
+                timeout: 0,
+                env: BTreeMap::new(),
+            };
+            let sh = |args: &[&str]| {
+                let out = Command::new("/bin/sh")
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .env("PATH", "/usr/bin:/bin")
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{id} {out:?}");
+            };
+            sh(&["-c", &stage.render().unwrap()]);
+            let runner = state.join(format!("logs/{id}.run.sh"));
+            sh(&[runner.to_str().unwrap()]);
+            assert_eq!(copy.exists(), !removed, "{name}");
+            let log = std::fs::read_to_string(state.join(format!("logs/{id}.log"))).unwrap();
+            assert_eq!(log.contains("[fleet] Kept "), !removed, "{name} {log}");
+        }
+    }
+
     #[test]
     fn resource_names_are_unambiguous_shell_words() {
         validate_locks(&["db-2".into(), "0.redis_v1".into(), "x".repeat(64)]).unwrap();
