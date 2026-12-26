@@ -69,7 +69,7 @@ fleet run --sync -- <command>
 | `fleet run --sync --json -- <cmd>` | You parse the result: one JSON object with `exit_code`, `duration_s`, `artifacts_count`, `tail`. |
 | `fleet run --sync --pull -- <cmd>` | The command finishes well within the tool timeout and writes reports into `$FLEET_OUT`: runs, waits, and downloads verified artifacts in one call instead of `run --bg` + `wait` + `pull`. |
 | `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. `fleet` removes it after a successful job and keeps it after a failed one. `--keep` always keeps it. |
-| `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. |
+| `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. A job ends when its command ends. `fleet` then stops the background processes that the command left running, so end the command with `wait` if they must finish. |
 | `fleet run --sync --dry-run -- <cmd>` | You want to see the plan first: the chosen worker, the files to copy, the commit, and the final command. Copies nothing and starts nothing. |
 | `fleet run --sync --ref HEAD -- <cmd>` | You need a clean committed tree without local edits (implies `--isolated`). |
 | `fleet run -- <cmd>` | The command needs no project files. |
