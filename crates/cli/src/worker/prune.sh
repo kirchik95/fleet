@@ -9,7 +9,7 @@ REMOVED=0
 if [ -f "$OLD" ] && [ -d "$RDIR" ]; then
   LC_ALL=C comm -23 "$OLD" "$NEW" > "$NEW.gone"
   while IFS= read -r f; do
-    case "$f" in ""|/*|*..*) continue ;; esac
+    case "$f" in ""|/*|..|../*|*/..|*/../*) continue ;; esac
     parent="$RDIR/$f"
     linked=0
     while [ "$parent" != "$RDIR" ]; do
