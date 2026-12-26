@@ -171,9 +171,6 @@ impl Endpoint {
     }
 
     fn record_at(&self, samples: Vec<Sample>, now: i64) -> Result<()> {
-        if samples.is_empty() {
-            return Ok(());
-        }
         self.write_statistics(now, |tx| {
             let minute = now / 60 * 60;
             for s in samples {
@@ -353,7 +350,6 @@ impl Endpoint {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HistoryJob;
     #[test]
     fn keeps_only_measured_intervals_and_deduplicates_history() {
         let d = tempfile::tempdir().unwrap();

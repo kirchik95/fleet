@@ -21,26 +21,6 @@ impl HostState {
             Self::Offline => "offline",
         }
     }
-
-    pub fn short_badge(&self) -> &'static str {
-        match self {
-            HostState::Idle => "IDLE",
-            HostState::Light => "LIGHT",
-            HostState::Busy => "BUSY",
-            HostState::Exclusive => "EXCL",
-            HostState::Offline => "OFF",
-        }
-    }
-
-    pub fn full_badge(&self) -> &'static str {
-        match self {
-            HostState::Idle => "IDLE",
-            HostState::Light => "LIGHT",
-            HostState::Busy => "BUSY",
-            HostState::Exclusive => "EXCLUSIVE",
-            HostState::Offline => "OFFLINE",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,14 +36,6 @@ impl ThemePreference {
             ThemePreference::System => ThemePreference::Light,
             ThemePreference::Light => ThemePreference::Dark,
             ThemePreference::Dark => ThemePreference::System,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ThemePreference::System => "Auto",
-            ThemePreference::Light => "Light",
-            ThemePreference::Dark => "Dark",
         }
     }
 }
@@ -198,13 +170,6 @@ impl HostStatus {
         self.load.first().copied().unwrap_or(0.0)
     }
 
-    pub fn top_proc_cpu(&self) -> f64 {
-        self.active_procs
-            .iter()
-            .map(|p| p.pcpu)
-            .fold(0.0_f64, f64::max)
-    }
-
     pub fn sum_proc_cpu(&self) -> f64 {
         self.active_procs.iter().map(|p| p.pcpu).sum()
     }
@@ -223,14 +188,6 @@ impl HostStatus {
         let by_load = (self.load1() / cores) * 100.0;
         let by_procs = self.sum_proc_cpu() / cores;
         by_load.max(by_procs).round().clamp(0.0, 100.0) as u32
-    }
-
-    /// Peak single-core usage among active workload processes (rounded %).
-    pub fn peak_core_pct(&self) -> u32 {
-        if !self.reachable {
-            return 0;
-        }
-        self.top_proc_cpu().round().max(0.0) as u32
     }
 
     pub fn ram_used_pct(&self) -> f32 {
@@ -272,23 +229,6 @@ impl HostStatus {
         }
     }
 
-    pub fn idle_subtitle(&self) -> String {
-        if !self.reachable {
-            return self
-                .error
-                .clone()
-                .unwrap_or_else(|| "Недоступен".to_string());
-        }
-        let docker_label = match self.docker_mode.as_str() {
-            "native" => "Native Docker",
-            "docker-desktop" => "Docker Desktop",
-            "colima (4c/6G)" => "Colima 4c/6G",
-            other if !other.is_empty() => other,
-            _ => "Docker",
-        };
-        format!("Свободен · {docker_label}")
-    }
-
     pub fn metadata_line(&self) -> String {
         let os_label = if self.os.eq_ignore_ascii_case("linux") {
             "Ubuntu"
@@ -300,7 +240,6 @@ impl HostStatus {
         let docker_label = match self.docker_mode.as_str() {
             "native" => "Native Docker",
             "docker-desktop" => "Docker Desktop",
-            "colima (4c/6G)" => "Colima 4c/6G",
             other => other,
         };
         let core_unit = if self.os.eq_ignore_ascii_case("linux") {
@@ -445,26 +384,6 @@ pub struct RexBlock {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct JobsResponse {
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    pub hosts: Vec<HostJobsRow>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct HostJobsRow {
-    #[serde(default)]
-    pub host: String,
-    #[serde(default)]
-    pub reachable: bool,
-    #[serde(default)]
-    pub jobs: Vec<FleetJob>,
-    #[serde(default)]
-    pub history: Vec<HistoryJob>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HistoryJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_s: Option<u64>,
@@ -516,12 +435,6 @@ pub struct CleanAuditResponse {
     pub disk_warnings: Vec<DiskWarningFinding>,
     #[serde(default)]
     pub mutagen_issues: Vec<MutagenIssue>,
-}
-
-impl CleanAuditResponse {
-    pub fn total_issues(&self) -> usize {
-        self.stale_containers.len() + self.mutagen_issues.len()
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

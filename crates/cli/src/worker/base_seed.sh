@@ -1,9 +1,4 @@
 set -eu
-case "$RDIR" in
-  "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;;
-  /*) ;;
-  *) RDIR="$HOME/$RDIR" ;;
-esac
 case "$BKEY" in
   base-*[!0-9a-f]*) exit 2 ;;
   base-?*) ;;
@@ -36,10 +31,8 @@ esac
 printf 'DIR=%s\nCOMMIT=%s\n' "$BGEN" "$BCOMMIT" > "$META"
 TAB="$(printf '\t')"
 while IFS= read -r line; do
-  [ -n "$line" ] || continue
   kind="${line%%"$TAB"*}"
   rel="${line#*"$TAB"}"
-  [ "$rel" != "$line" ] || continue
   case "$rel" in
     ""|/*|.|./*|*/.|*/./*|..|../*|*/..|*/../*) exit 2 ;;
   esac

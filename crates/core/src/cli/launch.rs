@@ -219,9 +219,6 @@ impl FleetClient {
     }
 
     async fn container_action(&self, action: &str, ssh: &str, ids: &[String]) -> Result<usize> {
-        if ids.is_empty() {
-            return Ok(0);
-        }
         crate::hosts_config::validate_ssh_target(ssh)?;
         if ids
             .iter()

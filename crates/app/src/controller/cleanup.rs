@@ -120,13 +120,6 @@ impl FleetController {
         }
         self.monitor.checking_mutagen();
         let show_loading = explicit || self.active_modal == ActiveModal::Clean;
-        if !self.client.has_mutagen() {
-            let changed = self.cleanup.apply_mutagen_issues(true, Some(Vec::new()));
-            if changed && show_loading {
-                cx.notify();
-            }
-            return;
-        }
         self.cleanup.loading = true;
         if show_loading {
             cx.notify();
@@ -245,7 +238,6 @@ impl FleetController {
             let _ = this.update(cx, |ctrl, cx| {
                 ctrl.cleanup.deleting = false;
                 ctrl.cleanup.selected.clear();
-                ctrl.cleanup.confirm_delete = false;
                 // Reconcile partial success and external changes on failure as well.
                 ctrl.refresh_status(cx);
                 match result {

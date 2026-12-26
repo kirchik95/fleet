@@ -84,9 +84,6 @@ impl FleetClient {
     }
 
     fn installer(&self, status: &AgentStatus) -> Option<AgentInstall> {
-        if status.installed || self.is_demo() {
-            return None;
-        }
         let sums = self.fleet_bin.parent()?.join("agents/SHA256SUMS");
         let manifest = std::fs::read_to_string(sums).ok()?;
         let plan = AgentInstall::from_manifest(status, &manifest)?;

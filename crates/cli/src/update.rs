@@ -170,7 +170,6 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         );
     }
     if !c.a.get_flag("apply") {
-        ensure!(!handoff_requested, "No client upgrade pending");
         let mut text = format!(
             "Installed {current} · latest {} · {changes} agent upgrades\nPlan {}",
             plan.latest, plan.plan

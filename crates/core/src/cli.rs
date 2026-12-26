@@ -119,7 +119,6 @@ struct LogFollower(tokio::process::Child);
 
 impl LogFollower {
     fn spawn(cmd: &mut Command) -> Result<Self> {
-        #[cfg(unix)]
         cmd.process_group(0);
         cmd.kill_on_drop(true)
             .spawn()
@@ -128,7 +127,6 @@ impl LogFollower {
     }
 }
 
-#[cfg(unix)]
 impl Drop for LogFollower {
     fn drop(&mut self) {
         // Child::id becomes None after wait. Until wait the PID remains reserved.
@@ -363,12 +361,6 @@ impl FleetClient {
         self.audit(&CLEAN_AUDIT_ARGS).await
     }
 
-    pub fn has_mutagen(&self) -> bool {
-        !self.monitor.is_demo()
-            && crate::workers::executable(std::ffi::OsStr::new(&self.enriched_path), "mutagen")
-                .is_some()
-    }
-
     pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
         // The simulator has no Mutagen sessions. Avoid launching a process on a timer.
         if self.monitor.is_demo() {
@@ -397,9 +389,6 @@ impl FleetClient {
         }
         let parsed: CleanAuditResponse =
             serde_json::from_slice(&out.stdout).context("Invalid JSON from `fleet clean`")?;
-        if !parsed.ok {
-            bail!("fleet clean returned an unsuccessful audit");
-        }
         Ok(parsed)
     }
 
@@ -446,9 +435,6 @@ impl FleetClient {
     }
 
     pub async fn inspect_mutagen(&self, session_name: &str) -> Result<String> {
-        if self.is_demo() {
-            return Ok("Fleet Next · simulation".into());
-        }
         anyhow::ensure!(
             !session_name.is_empty() && !session_name.starts_with('-'),
             "Invalid Mutagen session"
@@ -542,7 +528,6 @@ mod tests {
         assert!(invalid.is_empty());
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn cancelling_a_quiet_follower_closes_its_descendants_pipes() {
         let mut cmd = Command::new("/bin/sh");

@@ -212,7 +212,6 @@ fn renaming_from_the_settings_updates_every_view_and_keeps_the_worker_name(
     bench
         .ctrl
         .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
-    bench.eventually(cx, |_| true);
     let end = Instant::now() + Duration::from_secs(5);
     while bench.ctrl.read_with(cx, |c, _| c.editor.configs.is_empty()) {
         assert!(Instant::now() < end);

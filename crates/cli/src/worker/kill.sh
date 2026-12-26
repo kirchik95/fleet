@@ -87,7 +87,6 @@ if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
 fi
 
 if [ -d "$EXCL" ]; then
-  LPID="$(cat "$EXCL/pid" 2>/dev/null || true)"
   LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
   if [ "$LJOB" = "$JOB_ID" ]; then
     rm -rf "$EXCL" 2>/dev/null || true
@@ -100,8 +99,6 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   [ -z "$ST_TS" ] && ST_TS="$END_TS"
   DUR=$((END_TS - ST_TS))
   if [ ! -f "$RESF" ]; then
-    mkdir -p "$STATE/results"
-    chmod 700 "$STATE/results" 2>/dev/null || true
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
     (umask 077
      printf '%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s","artifacts":[]}\n' \

@@ -27,8 +27,6 @@ async fn sample() -> Result<(Vec<u8>, bool)> {
     let mut child = Command::new("/bin/sh")
         .args(["-c", PROBE])
         .env("HIST_N", "12")
-        .env("AFF_DIR", "")
-        .env("IMG_SETS", "")
         .process_group(0)
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -60,10 +58,6 @@ async fn sample() -> Result<(Vec<u8>, bool)> {
         return Err(e);
     }
     let raw = String::from_utf8_lossy(&bytes);
-    ensure!(
-        raw.starts_with("===META===\n") && raw.contains("\n===PROCS===\n"),
-        "Incomplete probe"
-    );
     let active = raw.contains("\nJOB=") || !raw.contains("\nSTARTING_COUNT=0\n");
     let mut wire =
         serde_json::to_vec(&json!({"protocol":PROTOCOL,"version":VERSION,"snapshot":raw}))?;

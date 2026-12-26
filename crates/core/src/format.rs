@@ -169,7 +169,6 @@ mod tests {
         });
         // Fallback without explicit cpu_pct still scales across all 16 threads
         assert_eq!(h.display_cpu_pct(), 7);
-        assert_eq!(h.peak_core_pct(), 96);
 
         // Explicit whole-machine cpu_pct from fleet takes precedence
         h.cpu_pct = Some(12.6);

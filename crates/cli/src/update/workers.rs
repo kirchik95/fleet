@@ -76,7 +76,6 @@ fn worker_script(digest: &str, old: &str, next: &str) -> String {
 
 pub async fn apply(c: &Client<'_>, agent: &WorkerUpdate, dir: &Path, next: &str) -> Result<()> {
     let old = agent.installed.as_deref().context("No agent installed")?;
-    ensure!(version(old)? < version(next)?, "No upgrade available");
     let host = c.host(&agent.name)?;
     ensure!(
         agent.name == host.name && agent.target == host.ssh,
@@ -86,10 +85,6 @@ pub async fn apply(c: &Client<'_>, agent: &WorkerUpdate, dir: &Path, next: &str)
         .platform
         .as_deref()
         .context("Missing worker platform")?;
-    ensure!(
-        matches!(platform, "linux-x86_64" | "macos-arm64"),
-        "Unsupported platform"
-    );
     let bin = payload(&dir.join("dist/agents"), &format!("{platform}/fleet-agent"))?;
     let digest = crate::transfer::hex(Sha256::digest(&bin));
     let script = worker_script(&digest, old, next);

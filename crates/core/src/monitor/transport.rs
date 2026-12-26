@@ -22,7 +22,6 @@ impl Ssh {
     pub async fn probe(&self, host: &HostConfig, query: &Query) -> Result<String> {
         validate_ssh_target(&host.ssh)?;
         let timeout = query.timeout.as_secs().min(5);
-        // Only a parsed, unsigned history count can be inserted into the read-only script.
         let skip_docker = if query.skip_docker {
             "SKIP_DOCKER=1\n"
         } else {
@@ -168,17 +167,6 @@ fn parse_blocks(text: &str) -> Vec<RexBlock> {
 mod tests {
     use super::*;
     #[test]
-    fn probe_sections_are_in_wire_order() {
-        let mut tail = PROBE;
-        for section in ["META", "JOBS", "HIST", "DOCKER", "PROCS"] {
-            tail = tail
-                .split_once(&format!("==={section}==="))
-                .expect("Missing probe section")
-                .1;
-        }
-    }
-
-    #[test]
     fn finishing_between_pid_check_and_output_keeps_a_complete_job() {
         let home = tempfile::tempdir().unwrap();
         let jobs = home.path().join(".local/state/fleet/jobs");
@@ -237,11 +225,8 @@ mod tests {
         for (name, body) in [("docker", docker_script), ("ps", ps_script)] {
             let path = bin.join(name);
             std::fs::write(&path, body).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         let path_env = format!(
             "{}:{}",

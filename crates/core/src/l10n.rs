@@ -1,5 +1,3 @@
-use crate::models::ThemePreference;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Language {
     #[default]
@@ -67,24 +65,6 @@ impl L10n {
         Some(Self::pick(lang, ru, en))
     }
 
-    pub fn theme_label(lang: Language, pref: ThemePreference) -> &'static str {
-        match (lang, pref) {
-            (Language::Ru, ThemePreference::System) => "Авто",
-            (Language::Ru, ThemePreference::Light) => "Светлая",
-            (Language::Ru, ThemePreference::Dark) => "Тёмная",
-            (Language::En, ThemePreference::System) => "Auto",
-            (Language::En, ThemePreference::Light) => "Light",
-            (Language::En, ThemePreference::Dark) => "Dark",
-        }
-    }
-
-    pub fn online_count(lang: Language, online: usize, total: usize) -> String {
-        match lang {
-            Language::Ru => format!("{online}/{total} онлайн"),
-            Language::En => format!("{online}/{total} online"),
-        }
-    }
-
     pub fn issues_count(lang: Language, n: usize) -> String {
         if n == 0 {
             return Self::pick(lang, "чисто", "clean").to_string();
@@ -111,19 +91,6 @@ impl L10n {
         }
     }
 
-    pub fn confirm_remove_containers_cta(lang: Language, n: usize) -> String {
-        match lang {
-            Language::Ru => format!(
-                "Подтвердить удаление ({n} {})",
-                ru_plural(n, "контейнер", "контейнера", "контейнеров")
-            ),
-            Language::En => format!(
-                "Confirm remove ({n} {})",
-                if n == 1 { "container" } else { "containers" }
-            ),
-        }
-    }
-
     pub fn conflicts_label(lang: Language, n: u32) -> String {
         match lang {
             Language::Ru => format!(
@@ -131,92 +98,6 @@ impl L10n {
                 ru_plural(n as usize, "конфликт", "конфликта", "конфликтов")
             ),
             Language::En => format!("{n} {}", if n == 1 { "conflict" } else { "conflicts" }),
-        }
-    }
-
-    pub fn ssd_free_short(lang: Language, gb: f64) -> String {
-        match lang {
-            Language::Ru => format!("SSD {:.0}G своб.", gb),
-            Language::En => format!("SSD {:.0}G free", gb),
-        }
-    }
-
-    pub fn ssd_free_with_pct(lang: Language, gb: f64, pct: u32) -> String {
-        match lang {
-            Language::Ru => format!("SSD {:.0}G своб. ({pct}%)", gb),
-            Language::En => format!("SSD {:.0}G free ({pct}%)", gb),
-        }
-    }
-
-    pub fn disk_free_card(lang: Language, gb: f64) -> String {
-        match lang {
-            Language::Ru => format!("{:.0}G своб.", gb),
-            Language::En => format!("{:.0}G free", gb),
-        }
-    }
-
-    pub fn disk_total_free_suffix(lang: Language, total_gb: f64) -> String {
-        match lang {
-            Language::Ru => format!("/ {:.0} ГБ своб.", total_gb),
-            Language::En => format!("/ {:.0} GB free", total_gb),
-        }
-    }
-
-    pub fn disk_used_pct(lang: Language, pct: u32) -> String {
-        match lang {
-            Language::Ru => format!("{pct}% занято"),
-            Language::En => format!("{pct}% used"),
-        }
-    }
-
-    pub fn mem_free(lang: Language, avail_gb: f64) -> String {
-        match lang {
-            Language::Ru => format!("{:.1}G своб.", avail_gb),
-            Language::En => format!("{:.1}G free", avail_gb),
-        }
-    }
-
-    pub fn cpu_detail_summary(lang: Language, total_pct: u32, peak_core_pct: u32) -> String {
-        if peak_core_pct >= 50 {
-            match lang {
-                Language::Ru => format!("{total_pct}% · пик {peak_core_pct}%"),
-                Language::En => format!("{total_pct}% · peak {peak_core_pct}%"),
-            }
-        } else {
-            format!("{total_pct}% CPU")
-        }
-    }
-
-    pub fn idle_subtitle(lang: Language, docker_mode: &str) -> String {
-        let docker_label = match docker_mode {
-            "native" => "Native Docker",
-            "docker-desktop" => "Docker Desktop",
-            "colima (4c/6G)" => "Colima 4c/6G",
-            other if !other.is_empty() => other,
-            _ => "Docker",
-        };
-        match lang {
-            Language::Ru => format!("Свободен · {docker_label}"),
-            Language::En => format!("Idle · {docker_label}"),
-        }
-    }
-
-    pub fn processes_docker_header(lang: Language, total: usize, stale: usize) -> String {
-        match lang {
-            Language::Ru => {
-                if stale == 0 {
-                    format!("ПРОЦЕССЫ И DOCKER · {total} КОНТЕЙНЕРОВ")
-                } else {
-                    format!("ПРОЦЕССЫ И DOCKER · {total} КОНТЕЙНЕРОВ ({stale} СТАРЫХ)")
-                }
-            }
-            Language::En => {
-                if stale == 0 {
-                    format!("PROCESSES & DOCKER · {total} CONTAINERS")
-                } else {
-                    format!("PROCESSES & DOCKER · {total} CONTAINERS ({stale} STALE)")
-                }
-            }
         }
     }
 
@@ -252,13 +133,6 @@ impl L10n {
         match lang {
             Language::Ru => format!("На машине {host} остановлено контейнеров: {n}"),
             Language::En => format!("Stopped {n} container(s) on {host}"),
-        }
-    }
-
-    pub fn containers_removed(lang: Language, n: usize, host: &str) -> String {
-        match lang {
-            Language::Ru => format!("Удалено контейнеров на {host}: {n}"),
-            Language::En => format!("Removed {n} container(s) on {host}"),
         }
     }
 
@@ -332,14 +206,6 @@ mod tests {
         assert_eq!(
             L10n::remove_containers_cta(Language::En, 1),
             "Remove 1 container"
-        );
-        assert_eq!(
-            L10n::confirm_remove_containers_cta(Language::Ru, 2),
-            "Подтвердить удаление (2 контейнера)"
-        );
-        assert_eq!(
-            L10n::confirm_remove_containers_cta(Language::En, 2),
-            "Confirm remove (2 containers)"
         );
     }
 }

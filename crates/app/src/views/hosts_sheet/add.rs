@@ -68,7 +68,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                     ),
             )
         })
-        // Row 1: SSH target + Probe button
         .child(
             div()
                 .flex()
@@ -114,7 +113,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         })),
                 ),
         )
-        // Probe feedback banner
         .when_some(probe_result, |el, res| match res {
             Ok(info) => {
                 let docker_str = if info.docker.is_empty() {
@@ -198,7 +196,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                 }),
             ))
         })
-        // Row 2: Name + Short name + Slots stepper
         .child(
             div()
                 .flex()
@@ -292,7 +289,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         ),
                 ),
         )
-        // Row 3: OS + Arch + Docker segmented selectors
         .child(
             div()
                 .flex()
@@ -426,7 +422,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         ),
                 ),
         )
-        // Row 4: Capabilities
         .child(render_input_field(
             L10n::pick(
                 lang,
@@ -436,7 +431,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
             &form.caps_input,
             theme,
         ))
-        // Row 5: Role + Rex (optional)
         .child(
             div()
                 .flex()
@@ -454,7 +448,6 @@ pub(super) fn render_add_host_tab<V: 'static>(
                     )),
                 ),
         )
-        // Row 6: Primary toggle
         .child(render_toggle_row(
             "host-toggle-primary",
             L10n::pick(lang, "Основная машина", "Primary machine"),

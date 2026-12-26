@@ -209,7 +209,6 @@ impl MainWindowView {
             })
             .flex()
             .flex_col()
-            // Tabs header
             .child(
                 div()
                     .h(px(42.0))
@@ -277,7 +276,6 @@ impl MainWindowView {
                             .child(right_hint),
                     ),
             )
-            // Scrollable Dock Body
             .child(
                 div()
                     .id("dock-body-scroll")

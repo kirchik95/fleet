@@ -135,7 +135,6 @@ impl MainWindowView {
                     .into_any_element(),
             );
         }
-        // Active workload processes
         for p in procs.iter().take(4) {
             let mem_gb = (p.pmem / 100.0) * host.ram_total_gb;
             rows.push(
@@ -159,10 +158,8 @@ impl MainWindowView {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(MONO_FONT)
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
                             .child(if p.args.is_empty() {
                                 p.comm.clone()
                             } else if p.args.starts_with(&p.comm) {
@@ -228,7 +225,6 @@ impl MainWindowView {
             );
         }
 
-        // Active temporary Docker containers
         for (idx, c) in temporary.take(6).enumerate() {
             let ctrl_stop = self.controller.clone();
             let ssh = host.ssh.clone();
@@ -259,7 +255,6 @@ impl MainWindowView {
                             .font_family(MONO_FONT)
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
                             .child(c.name.clone()),
                     )
                     .child(
@@ -312,7 +307,6 @@ impl MainWindowView {
             );
         }
 
-        // Stale containers summary row
         if !stale.is_empty() {
             let shown_names: Vec<&str> = stale.iter().take(3).map(|c| c.name.as_str()).collect();
             let extra = stale.len().saturating_sub(3);
@@ -376,7 +370,6 @@ impl MainWindowView {
             );
         }
 
-        // Protected containers (when toggled on)
         if show_prot {
             for c in protected {
                 rows.push(

@@ -424,7 +424,6 @@ pub struct JobTiming {
 
 impl Endpoint {
     pub fn job_timing(&self, host: &HostConfig, id: &str, days: u32) -> Result<Option<JobTiming>> {
-        ensure!(matches!(days, 1 | 7 | 30), "Choose 1, 7 or 30 days");
         let Some(mut conn) = self.stats_db(false)? else {
             return Ok(None);
         };

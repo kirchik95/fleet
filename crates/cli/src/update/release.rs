@@ -180,10 +180,6 @@ impl Release {
         let file = temp.join(&self.name);
         let url = format!("{DOWNLOAD}/v{}/{}", self.tag, self.name);
         checked(curl(&url, self.size, 600).arg("-o").arg(&file))?;
-        ensure!(
-            file.metadata()?.len() == self.size,
-            "Incomplete Fleet archive"
-        );
         verify_digest(&fs::read(&file)?, &self.digest)?;
         let dir = temp.join(&self.dir);
         if MAC {

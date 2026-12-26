@@ -17,7 +17,6 @@ pub struct StatePalette {
 #[derive(Debug, Clone, Copy)]
 pub struct FleetTheme {
     pub is_dark: bool,
-    pub chrome_bg: Hsla,
     pub sidebar_bg: Hsla,
     pub surface: Hsla,
     pub surface_subtle: Hsla,
@@ -26,7 +25,6 @@ pub struct FleetTheme {
     pub surface_hover: Hsla,
     pub surface_code: Hsla,
     pub surface_dock: Hsla,
-    pub active_job_bg: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub border_row: Hsla,
@@ -36,8 +34,6 @@ pub struct FleetTheme {
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
     pub icon_neutral: Hsla,
-    pub icon_box_bg: Hsla,
-    pub icon_box_border: Hsla,
     pub primary_btn_bg: Hsla,
     pub primary_btn_fg: Hsla,
     pub orange: StatePalette,
@@ -63,7 +59,6 @@ impl FleetTheme {
     pub fn light() -> Self {
         Self {
             is_dark: false,
-            chrome_bg: rgb(0xF1F2F4).into(),
             sidebar_bg: rgb(0xF5F7F9).into(),
             surface: rgb(0xFFFFFF).into(),
             surface_subtle: rgb(0xF7F8FA).into(),
@@ -72,7 +67,6 @@ impl FleetTheme {
             surface_hover: rgb(0xEEF0F4).into(),
             surface_code: rgb(0xF4F6F8).into(),
             surface_dock: rgb(0xFAFBFD).into(),
-            active_job_bg: rgb(0xFFFFFF).into(),
             border: rgb(0xE0E5EA).into(),
             border_strong: rgb(0xC8CFD9).into(),
             border_row: rgb(0xECEFF3).into(),
@@ -82,8 +76,6 @@ impl FleetTheme {
             text_secondary: rgb(0x596472).into(),
             text_muted: rgb(0x657081).into(),
             icon_neutral: rgb(0x3D4452).into(),
-            icon_box_bg: rgb(0xECEEF2).into(),
-            icon_box_border: rgb(0xD8DCE3).into(),
             primary_btn_bg: rgb(0xFFB43C).into(),
             primary_btn_fg: rgb(0x17191D).into(),
             orange: StatePalette {
@@ -123,7 +115,6 @@ impl FleetTheme {
     pub fn dark() -> Self {
         Self {
             is_dark: true,
-            chrome_bg: rgb(0x101216).into(),
             sidebar_bg: rgb(0x101216).into(),
             surface: rgb(0x15181E).into(),
             surface_subtle: rgb(0x15181F).into(),
@@ -132,7 +123,6 @@ impl FleetTheme {
             surface_hover: rgb(0x1D222C).into(),
             surface_code: rgb(0x12151B).into(),
             surface_dock: rgb(0x12151A).into(),
-            active_job_bg: rgb(0x181716).into(),
             border: rgb(0x242934).into(),
             border_strong: rgb(0x303747).into(),
             border_row: rgb(0x1F242E).into(),
@@ -142,8 +132,6 @@ impl FleetTheme {
             text_secondary: rgb(0x9BA4B5).into(),
             text_muted: rgb(0x909AAB).into(),
             icon_neutral: rgb(0xB6C0D2).into(),
-            icon_box_bg: rgb(0x1D222C).into(),
-            icon_box_border: rgb(0x2C3342).into(),
             primary_btn_bg: rgb(0xFFB43C).into(),
             primary_btn_fg: rgb(0x101216).into(),
             orange: StatePalette {

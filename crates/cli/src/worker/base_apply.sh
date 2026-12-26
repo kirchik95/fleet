@@ -1,9 +1,4 @@
 set -eu
-case "$RDIR" in
-  "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;;
-  /*) ;;
-  *) RDIR="$HOME/$RDIR" ;;
-esac
 case "$BKEY" in
   base-*[!0-9a-f]*) exit 2 ;;
   base-?*) ;;

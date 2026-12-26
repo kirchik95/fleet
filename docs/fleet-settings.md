@@ -183,8 +183,6 @@ The report includes only jobs this client observed. A reading includes up to 12 
 
 The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.
 
-<a id="job-analytics-in-0110"></a>
-
 ### Job analytics
 
 Open **Settings → Statistics → Analytics**, pick a period and click **Refresh** to reread the local report.

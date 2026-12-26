@@ -10,13 +10,6 @@ pub mod icons {
     pub const SETTINGS: &str = "fleet/settings.svg";
     pub const MAP: &str = "fleet/map.svg";
     pub const PANEL: &str = "fleet/panel.svg";
-    pub const BRAND_LIGHT: &str = "fleet/brand_light.svg";
-    pub const BRAND_DARK: &str = "fleet/brand_dark.svg";
-    pub const PC_TOWER: &str = "fleet/pc_tower.svg";
-    pub const MAC_MINI_IDLE: &str = "fleet/mac_mini_idle.svg";
-    pub const MAC_MINI_LIGHT: &str = "fleet/mac_mini_light.svg";
-    pub const MAC_MINI_BUSY: &str = "fleet/mac_mini_busy.svg";
-    pub const MAC_MINI_OFFLINE: &str = "fleet/mac_mini_offline.svg";
     pub const AUTO_SPARK: &str = "fleet/auto_spark.svg";
     pub const REFRESH: &str = "fleet/refresh.svg";
     pub const PLUS: &str = "fleet/plus.svg";
@@ -48,27 +41,6 @@ fn fleet_svg(path: &str) -> Option<&'static [u8]> {
         }
         icons::PANEL => {
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.3"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 3v10"/></svg>"#
-        }
-        icons::BRAND_LIGHT => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" fill="#14171D"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" fill="#E04F1A"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" fill="#9AA2B0"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2" fill="#9AA2B0"/></svg>"##
-        }
-        icons::BRAND_DARK => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="1.5" width="5.5" height="5.5" rx="1.2" fill="#EEF1F6"/><rect x="9" y="1.5" width="5.5" height="5.5" rx="1.2" fill="#F2742C"/><rect x="1.5" y="9" width="5.5" height="5.5" rx="1.2" fill="#4B5466"/><rect x="9" y="9" width="5.5" height="5.5" rx="1.2" fill="#4B5466"/></svg>"##
-        }
-        icons::PC_TOWER => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="3.5" y="1.5" width="9" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.75 4.5h4.5M5.75 7h4.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="8" cy="11.5" r="1" fill="currentColor"/></svg>"##
-        }
-        icons::MAC_MINI_IDLE => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="4.5" width="13" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 7.75h2.5M4 13h8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="11.8" cy="7.75" r="1.15" fill="#2CC87D"/></svg>"##
-        }
-        icons::MAC_MINI_LIGHT => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="4.5" width="13" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 7.75h2.5M4 13h8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="11.8" cy="7.75" r="1.15" fill="#5CA4FF"/></svg>"##
-        }
-        icons::MAC_MINI_BUSY => {
-            r##"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="4.5" width="13" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 7.75h2.5M4 13h8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="11.8" cy="7.75" r="1.15" fill="#F2742C"/></svg>"##
-        }
-        icons::MAC_MINI_OFFLINE => {
-            r#"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><rect x="1.5" y="4.5" width="13" height="6.5" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4 7.75h2.5M4 13h8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><circle cx="11.8" cy="7.75" r="1.15" fill="currentColor"/></svg>"#
         }
         icons::AUTO_SPARK => {
             r#"<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><circle cx="8" cy="8" r="2.2" fill="currentColor"/><path d="M8 2v2.2M8 11.8V14M2 8h2.2M11.8 8H14M3.8 3.8l1.5 1.5M10.7 10.7l1.5 1.5M12.2 3.8l-1.5 1.5M5.3 10.7l-1.5 1.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>"#

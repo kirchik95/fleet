@@ -52,7 +52,6 @@ enum Request {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct WorkerStatus {
-    #[serde(default)]
     pub agent_version: Option<String>,
     pub name: String,
     pub connected: bool,
@@ -169,7 +168,6 @@ impl Endpoint {
 
     /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
     pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
-        query.validate().ok()?;
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),

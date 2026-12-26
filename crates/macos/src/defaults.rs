@@ -24,7 +24,6 @@ pub fn load_language() -> Language {
         return lang;
     }
 
-    // Fall back to macOS preferred AppleLanguages
     let apple_key = NSString::from_str("AppleLanguages");
     if let Some(langs) = defaults.stringArrayForKey(&apple_key)
         && let Some(first) = langs.firstObject()
@@ -33,7 +32,6 @@ pub fn load_language() -> Language {
         return lang;
     }
 
-    // Fallback to LANG env
     if let Ok(env_lang) = std::env::var("LANG")
         && let Some(lang) = Language::from_code(&env_lang)
     {

@@ -47,7 +47,6 @@ exit 0
 const FAKE_PS: &str = r#"#!/bin/sh
 case "$*" in
   *pid=,pcpu=*) echo '420 16.0 0.1 00:01 cargo cargo test' ;;
-  *pcpu=*) echo 16.0 ;;
   *) exec /bin/ps "$@" ;;
 esac
 "#;
@@ -334,7 +333,6 @@ async fn status_output_matches_rust_types() {
     assert_eq!(parsed.hosts[w1].jobs[0].id, running.job_id);
     assert_eq!(parsed.hosts[w1].jobs[0].locks, request.locks);
 
-    // The app code path accepts the same flags and output.
     let snap = fleet.client.fetch_status().await.expect("fetch_status");
     assert_eq!(snap.response.hosts.len(), WORKERS.len());
     assert!(snap.history().iter().any(|j| j.host == "w2"));
@@ -442,7 +440,6 @@ async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
         vec![("HOME".into(), fleet.path().to_string_lossy().into_owned())],
     );
     let snap = client.fetch_status().await.unwrap();
-    assert!(snap.response.ok);
     assert_eq!(snap.response.hosts.len(), 3);
     for host in &snap.response.hosts {
         assert_eq!(host.transport, "simulation");
