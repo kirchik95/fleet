@@ -23,7 +23,13 @@ impl From<&HistoryJob> for ResultRow {
         let kind = match job.exit_code {
             0 => "success",
             _ if job.failed_stage.as_deref() == Some("setup") => "setup",
-            124 if job.timeout_s.unwrap_or_default() > 0 => "timeout",
+            // A command can return 124 by itself, before the limit.
+            124 if job
+                .timeout_s
+                .is_some_and(|limit| limit > 0 && job.duration_s >= limit) =>
+            {
+                "timeout"
+            }
             _ => "exit",
         };
         let seconds = i64::try_from(job.duration_s).unwrap_or(i64::MAX);
@@ -239,5 +245,30 @@ impl Endpoint {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_return_of_124_before_the_limit_is_an_exit_and_not_a_timeout() {
+        let kind = |seconds: u64, limit: Option<u64>, code: i32| {
+            let job = HistoryJob {
+                duration_s: seconds,
+                timeout_s: limit,
+                exit_code: code,
+                ..Default::default()
+            };
+            ResultRow::from(&job).kind
+        };
+        assert_eq!(kind(30, Some(30), 124), "timeout");
+        assert_eq!(kind(41, Some(30), 124), "timeout");
+        assert_eq!(kind(29, Some(30), 124), "exit");
+        assert_eq!(kind(30, Some(0), 124), "exit");
+        assert_eq!(kind(30, None, 124), "exit");
+        assert_eq!(kind(30, Some(30), 1), "exit");
+        assert_eq!(kind(30, Some(30), 0), "success");
     }
 }

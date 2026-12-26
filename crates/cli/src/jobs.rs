@@ -380,7 +380,11 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
     if rc != 0 {
         data["stage"] = job["failed_stage"].as_str().unwrap_or("run").into();
     }
-    if rc == 124 && job["timeout_s"].as_u64().unwrap_or(0) > 0 {
+    // A command can return 124 by itself. The limit stopped the job only if the job ran for
+    // the whole limit. The worker measures both values with one clock.
+    let limit = job["timeout_s"].as_u64().unwrap_or(0);
+    let ran = job["duration_s"].as_u64();
+    if rc == 124 && limit > 0 && ran.is_none_or(|ran| ran >= limit) {
         data["timed_out"] = true.into();
     }
     for key in ["commit", "dirty"] {
@@ -390,4 +394,29 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
     }
     data["job"] = job;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limit_is_the_cause_only_when_the_job_ran_for_the_whole_limit() {
+        let report = |seconds: Value, limit: u64, rc: u8| {
+            let mut job = json!({"id":"a","exit_code":rc,"timeout_s":limit});
+            if !seconds.is_null() {
+                job["duration_s"] = seconds;
+            }
+            summary("w1", "a", job, "", false).unwrap()
+        };
+        assert_eq!(report(json!(30), 30, 124)["timed_out"], true);
+        assert_eq!(report(json!(41), 30, 124)["timed_out"], true);
+        // A record without a duration keeps the former rule.
+        assert_eq!(report(Value::Null, 30, 124)["timed_out"], true);
+        for (seconds, limit, rc) in [(29, 30, 124), (0, 30, 124), (30, 0, 124), (30, 30, 1)] {
+            let data = report(json!(seconds), limit, rc);
+            assert!(data.get("timed_out").is_none(), "{data}");
+            assert_eq!(data["exit_code"], rc);
+        }
+    }
 }
