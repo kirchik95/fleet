@@ -52,6 +52,19 @@ cargo build --locked --release -p fleet-next-rs --bins
 cargo test --locked --release -p fleet-next-rs --test compatibility --test contracts
 ```
 
+### Shell scripts and continuous integration
+
+The worker scripts in [crates/cli/src/worker](../crates/cli/src/worker) are fragments. Rust fills their placeholders and sends them over SSH. Two checks cover them:
+
+- A [unit test](../crates/cli/src/stage.rs) runs `sh -n` on the scripts that a worker receives, including the runner that travels inside the admission script. It is part of `cargo test`.
+- [Packaging/shellcheck.sh](../Packaging/shellcheck.sh) runs [ShellCheck](https://www.shellcheck.net) on every script with the right dialect. Errors fail the check. Pass `warning` to list the warnings too. Some scripts split variables such as `$DCIDS` and `$AGE` into words on purpose, so read a warning before you follow it.
+
+```sh
+bash Packaging/shellcheck.sh
+```
+
+[GitHub Actions](../.github/workflows/ci.yml) runs the checks on every pull request and on `main`: formatting and ShellCheck, Clippy and tests of the CLI and the core on Linux, and Clippy and tests of the whole workspace on macOS. The workflow pins the Rust version. Change it together with the Rust version on the workers. The workflow does not build or publish a release.
+
 The project profile [.fleet.json](../.fleet.json) turns on `cache`, so isolated copies on a worker [reuse compiled dependencies](operations.md#compiled-cargo-dependencies). Pass `--no-profile` for a build from scratch.
 
 The compatibility suite supplies its own `HOME`, `FLEET_CONFIG`, `FLEET_STATE_DIR` and `FLEET_SSH`. Follow that pattern when adding tests. A temporary state directory alone still permits connections to live workers. Keep the socket path short. A separate `FLEET_SESSION` scopes local job selection.
