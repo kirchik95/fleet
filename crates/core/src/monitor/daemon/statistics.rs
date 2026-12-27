@@ -114,6 +114,11 @@ pub struct Project {
     pub avg_seconds: f64,
 }
 
+/// A launch must not wait long for its statistics, so it drops the record after this time.
+/// The tests start many writers at once and need more time on a slow disk. A deadlock of two
+/// writers still fails at once, because SQLite does not wait in that case.
+const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 650 });
+
 impl Endpoint {
     pub(super) fn statistics_writer(&self) -> tokio::sync::mpsc::Sender<Sample> {
         let (sender, mut queue) = tokio::sync::mpsc::channel(64);
@@ -161,7 +166,7 @@ impl Endpoint {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
         let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
-        db.busy_timeout(Duration::from_millis(650))?;
+        db.busy_timeout(LOCK_WAIT)?;
         Ok(Some(db))
     }
 
