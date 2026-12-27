@@ -30,6 +30,8 @@ impl Pool {
             fs::create_dir_all(root.join("workers").join(host)).unwrap();
         }
         fs::create_dir(root.join("bin")).unwrap();
+        let identity = "[user]\nname = Test\nemail = test@example.invalid\n";
+        fs::write(root.join(".gitconfig"), identity).unwrap();
         executable(&root.join("ssh"), include_str!("fixtures/ssh.sh"));
         for program in ["python", "python3"] {
             executable(
@@ -1671,8 +1673,7 @@ fn join_ignores_a_job_whose_runner_is_gone() {
     let repo = p.root().join("repo");
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
-        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
-        let result = p.cmd("git").current_dir(&repo).args(id).args(args).output();
+        let result = p.cmd("git").current_dir(&repo).args(args).output();
         assert!(result.as_ref().unwrap().status.success(), "{result:?}");
     };
     git(&["init", "-q"]);
@@ -1746,15 +1747,7 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     git(&["init", "-q"]);
     fs::write(repo.join("input"), "committed\n").unwrap();
     git(&["add", "input"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "fixture",
-    ]);
+    git(&["commit", "-qm", "fixture"]);
     p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":6,"capabilities":["linux"]}]));
     let long = "sleep 40; echo long";
     let slow = "sleep 3; echo finished";
@@ -1895,8 +1888,7 @@ fn join_from_a_subdirectory_compares_the_files_of_that_directory() {
     let p = Pool::new();
     let repo = p.root().join("repo");
     let git = |dir: &Path, args: &[&str]| {
-        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
-        let result = p.cmd("git").current_dir(dir).args(id).args(args).output();
+        let result = p.cmd("git").current_dir(dir).args(args).output();
         assert!(result.as_ref().unwrap().status.success(), "{result:?}");
     };
     // Two directories with one name give the same directory on the worker.
@@ -3897,15 +3889,7 @@ fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
     git(&["init", "-q"]);
     fs::write(repo.join("input"), "committed\n").unwrap();
     git(&["add", "input"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "fixture",
-    ]);
+    git(&["commit", "-qm", "fixture"]);
     let sha = git(&["rev-parse", "HEAD"]);
     fs::write(repo.join(".env"), "excluded").unwrap();
     let run = [
@@ -5329,15 +5313,7 @@ fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
     fs::create_dir(repo.join("sub")).unwrap();
     fs::write(repo.join("sub/nested.txt"), "nested\n").unwrap();
     git(&["add", "."]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "initial",
-    ]);
+    git(&["commit", "-qm", "initial"]);
     fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
     // Dirty one tracked file before the cold seed so it is omitted from the base mirror.
     fs::write(repo.join("dirty_at_seed.txt"), "dirty-seed\n").unwrap();
@@ -5524,15 +5500,7 @@ impl SyncRepo {
             fs::write(fixture.repo.join(dir).join("active"), dir).unwrap();
         }
         fixture.git(&["add", "."]);
-        fixture.git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "initial",
-        ]);
+        fixture.git(&["commit", "-qm", "initial"]);
         fixture
     }
 
@@ -5590,15 +5558,7 @@ fn isolated_sync_builds_a_base_for_a_tree_with_many_untracked_files() {
         fs::write(r.repo.join("more").join(format!("t{i}")), "tracked").unwrap();
     }
     r.git(&["add", "."]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "more",
-    ]);
+    r.git(&["commit", "-qm", "more"]);
     fs::create_dir(r.repo.join("scratch")).unwrap();
     for i in 0..300 {
         fs::write(r.repo.join("scratch").join(format!("f{i}")), "tmp").unwrap();
@@ -5782,15 +5742,7 @@ fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
     )
     .unwrap();
     r.git(&["add", ".gitattributes"]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "filter generated digits",
-    ]);
+    r.git(&["commit", "-qm", "filter generated digits"]);
 
     let index = r.git(&["write-tree"]);
     for content in ["one1", "one22"] {
@@ -5829,15 +5781,7 @@ fn isolated_sync_preserves_crlf_despite_a_clean_text_diff() {
     let path = r.repo.join("one/active");
     fs::write(&path, "a\nb\n").unwrap();
     r.git(&["add", ".gitattributes", "one/active"]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "use text normalization",
-    ]);
+    r.git(&["commit", "-qm", "use text normalization"]);
     let index = r.git(&["write-tree"]);
     assert!(!r.sync(&["one", "two"]));
     fs::write(&path, "a\r\nb\r\n").unwrap();
