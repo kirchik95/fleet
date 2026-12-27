@@ -599,16 +599,9 @@ pub fn validate_ssh_target(ssh: &str) -> Result<()> {
 /// Examples: `mac4` -> `M4`, `worker-3` -> `W3`, `gpu-box` -> `GPU`, `homepc` -> `HOM`.
 pub fn derive_short_name(name: &str) -> String {
     let trimmed = name.trim();
-    let trailing_digits: String = trimmed
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    if !trailing_digits.is_empty()
-        && trailing_digits.len() <= 2
+    let digits_at = trimmed.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let trailing_digits = &trimmed[digits_at..];
+    if (1..=2).contains(&trailing_digits.len())
         && let Some(first_alpha) = trimmed.chars().find(|c| c.is_ascii_alphabetic())
     {
         return format!("{}{}", first_alpha.to_ascii_uppercase(), trailing_digits);
@@ -1193,6 +1186,9 @@ mod tests {
         assert_eq!(derive_short_name("worker-12"), "W12");
         assert_eq!(derive_short_name("gpu-box"), "GPU");
         assert_eq!(derive_short_name("homepc"), "HOM");
+        assert_eq!(derive_short_name("a123"), "A12");
+        assert_eq!(derive_short_name("12"), "12");
+        assert_eq!(derive_short_name(""), "HST");
     }
 
     #[test]
