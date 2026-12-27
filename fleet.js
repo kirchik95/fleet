@@ -11,9 +11,8 @@ let view = 'main';
 let light = true;
 let task = 'test';
 let platform = 'mac';
-let sampleTask = 'build';
+let sampleTask = 'test';
 const compact = window.matchMedia('(max-width: 805px)');
-const narrow = window.matchMedia('(max-width: 359px)');
 const continuation = ' \\\n  ';
 const t = (ru, en) => english ? en : ru;
 
@@ -42,7 +41,7 @@ function updateGallery() {
                   'Check traffic and agent status. Start, stop or restart the agent from this panel.'),
   }[view];
   pressed('view', view);
-  $('screen').src = 'screens/' + document.documentElement.lang + '/' + frame + '.png?v=' + version;
+  $('screen').src = 'docs/screenshots/' + t('ru/', '') + frame + '.webp?v=' + version;
   $('screen').alt = text;
   $('caption').textContent = text;
   $('appearance').setAttribute('aria-label', dark ? t('Светлая тема','Light theme') : t('Тёмная тема','Dark theme'));
@@ -92,17 +91,19 @@ function example(kind, worker = 'auto', commitOnly = false) {
   };
 }
 
+// The shortest useful commands. The demo below shows more options.
+const samples = {
+  test: ['--sync', 'cargo test'],
+  build: ['--need linux --sync', 'cargo build --release'],
+  docker: ['--need docker --sync', 'docker compose build'],
+};
+
 function updateSnippet() {
-  const { flags, command } = example(sampleTask);
+  const [flags, command] = samples[sampleTask];
   const options = document.createElement('span');
   const program = document.createElement('b');
-  if (compact.matches) {
-    const splitFlags = narrow.matches || sampleTask === 'docker';
-    const prefix = narrow.matches && sampleTask === 'test' ? continuation : ' ';
-    options.textContent = prefix + flags.join(splitFlags ? continuation : ' ') + continuation + '-- ';
-  } else {
-    options.textContent = ' --host auto ' + flags.join(' ') + ' -- ';
-  }
+  // Only the command for tests fits one line on a phone.
+  options.textContent = ' ' + flags + (compact.matches && sampleTask !== 'test' ? continuation : ' ') + '-- ';
   program.textContent = command;
   $('sample-command').replaceChildren('fleet run', options, program);
   pressed('sample', sampleTask);
@@ -113,7 +114,6 @@ for (const tab of $$('[data-sample]')) tab.onclick = () => {
   updateSnippet();
 };
 compact.addEventListener('change', updateSnippet);
-narrow.addEventListener('change', updateSnippet);
 
 function supportsTask(host) {
   return task !== 'docker' || workers[host].docker;
@@ -224,7 +224,7 @@ $('workers').onchange = $('commit-only').onchange = () => {
 function updateInstaller() {
   const mac = platform === 'mac';
   pressed('os', platform);
-  $('platform-title').textContent = mac ? 'macOS 14+ · Apple Silicon' : 'Linux · x86_64 · glibc';
+  $('platform-title').textContent = mac ? 'macOS 14+ · Apple Silicon' : 'Linux · x86_64 · glibc 2.39+';
   $('package-info').textContent = mac
     ? t('Приложение Fleet Next Live, CLI и навык для ИИ-агентов.', 'Fleet Next Live, the CLI and the AI agent skill.')
     : t('CLI и навык для ИИ-агентов. Графический интерфейс доступен на Mac.', 'CLI and AI agent skill. The desktop app runs on macOS.');
@@ -243,7 +243,7 @@ function updateInstaller() {
 
 function setupInstructions() {
   const release = root + '/releases/tag/v' + version;
-  const guide = root + '/blob/v' + version + '/README' + t('.ru.md', '.md');
+  const guide = 'https://kirchik95.github.io/fleet/docs/' + t('ru/', '');
   return t(
     `Настрой Fleet на этом компьютере и запусти первую задачу на моей второй машине.
 Скачай Fleet из ${release}
@@ -287,8 +287,8 @@ function updateLanguage() {
   document.documentElement.lang = lang;
   document.title = t('Fleet — сборки и тесты на ваших машинах','Fleet — builds and tests on your own machines');
   document.querySelector('meta[name=description]').content = t(
-    'Fleet запускает сборки и тесты на ваших компьютерах с Linux и macOS через SSH. Управляйте задачами из приложения для Mac или терминала.',
-    'Run builds and tests on your Linux and macOS workers over SSH. Manage jobs in the Mac app or from the terminal.');
+    'Fleet запускает сборки и тесты, ваши и ваших ИИ-агентов, на ваших компьютерах с Linux и macOS по SSH. Управляйте задачами из приложения для Mac или терминала.',
+    "Run builds and tests, yours and those of your AI agents, on your own Linux and macOS computers over SSH. Manage jobs in the Mac app or from the terminal.");
   for (const [el, en] of defaults) el.textContent = t(el.dataset.ru, en);
   for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
   for (const el of $$('[data-doc]')) el.href = 'docs/' + t('ru/','') + el.dataset.doc;
