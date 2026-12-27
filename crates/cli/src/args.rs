@@ -53,10 +53,6 @@ pub fn command() -> Command {
                         .help("Host, SSH alias or Rex alias (repeatable)"),
                 )
                 .arg(flag("compact", "With --json, print a one-line summary"))
-                .arg(flag(
-                    "stream",
-                    "With --json, print each completed worker and a final done event",
-                ))
                 .arg(flag("swiftbar", "Print a SwiftBar menu"))
                 .arg(flag("rex", "Include Rex blocks with JSON"))
                 .arg(flag("no-rex", "Skip Rex blocks"))
@@ -73,14 +69,6 @@ pub fn command() -> Command {
                         .value_parser(value_parser!(u32))
                         .default_value("6")
                         .help("Probe timeout in seconds"),
-                )
-                .arg(
-                    Arg::new("defer-offline")
-                        .long("defer-offline")
-                        .num_args(2)
-                        .action(ArgAction::Append)
-                        .value_names(["NAME", "SSH"])
-                        .help("With --stream, skip an offline worker matching both values"),
                 ),
         )
         .subcommand(
@@ -172,37 +160,21 @@ pub fn strings(args: &ArgMatches, key: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn query(args: &ArgMatches) -> Result<Query, &'static str> {
+pub fn query(args: &ArgMatches) -> Query {
     let json = args.get_flag("json");
-    let stream = args.get_flag("stream");
-    if stream && (!json || args.get_flag("compact") || args.get_flag("swiftbar")) {
-        return Err("--stream requires --json without --compact or --swiftbar");
-    }
-    let pairs = strings(args, "defer-offline");
-    if !stream && !pairs.is_empty() {
-        return Err("--defer-offline requires --stream");
-    }
     let mut names = strings(args, "hosts");
     names.extend(strings(args, "host"));
-    Ok(Query {
-        affinity_dir: String::new(),
-        image_sets: Vec::new(),
+    Query {
         history: if json {
             (*args.get_one::<i64>("history").unwrap()).max(0) as usize
         } else {
             0
         },
         include_rex: !args.get_flag("no-rex") && (!json || args.get_flag("rex")),
-        skip_docker: false,
         timeout: Duration::from_secs(u64::from(*args.get_one::<u32>("timeout").unwrap())),
         names,
-        deferred: pairs
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|p| (p[0].clone(), p[1].clone()))
-            .collect(),
-    })
+        ..Default::default()
+    }
 }
 
 pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
