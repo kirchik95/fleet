@@ -475,6 +475,11 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         !c.monitor.is_demo(),
         "Untracked commands are disabled in simulation"
     );
+    if c.a.get_flag("exclusive") {
+        eprintln!(
+            "fleet: `exec` does not reserve the worker, other jobs can start on it. Use `fleet run --exclusive`"
+        );
+    }
     let (h, _) = choose(
         c,
         &args::requirements(c.a).map_err(anyhow::Error::msg)?,
