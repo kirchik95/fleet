@@ -1316,10 +1316,15 @@ fn catalog_init_never_clobbers_or_uses_simulator_and_sessions_are_scoped() {
     let cfg = p.root().join("hosts.json");
     p.get(&["init"], 1);
     assert_eq!(p.ok(&["hosts"])["hosts"][0]["name"], "w1");
-    assert!(
-        String::from_utf8_lossy(&p.raw(&["status", "--swiftbar", "--no-rex"], 0).stdout)
-            .contains("w1")
-    );
+    // A reserved slot counts before its job has a record.
+    let marker = p.state().join("jobs/pending.starting");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    fs::write(&marker, now.to_string()).unwrap();
+    let menu = p.raw(&["status", "--swiftbar", "--no-rex"], 0).stdout;
+    let menu = String::from_utf8(menu).unwrap();
+    assert!(menu.starts_with("w1:1j\n---\n"), "{menu}");
+    fs::remove_file(marker).unwrap();
     let job = p.get(&["run", "--host", "w1", "--", "echo ok; exit 255"], 255);
     assert_eq!(job["status"], "finished");
     assert_eq!(p.get(&["wait", "--last"], 255)["job_id"], job["job_id"]);

@@ -59,12 +59,9 @@ fn home_tail(s: &str) -> Option<&str> {
 
 /// Compact menu bar summary string matching `fleet status --swiftbar`:
 /// e.g. `PC:EXCL M3:ok M1:ok M2:1j`
-pub fn format_menu_bar_summary(hosts: &[HostStatus]) -> String {
-    if hosts.is_empty() {
-        return "FLEET …".to_string();
-    }
-    hosts
-        .iter()
+pub fn format_menu_bar_summary<'a>(hosts: impl IntoIterator<Item = &'a HostStatus>) -> String {
+    let title = hosts
+        .into_iter()
         .map(|h| {
             let short = if !h.short_name.is_empty() {
                 h.short_name.as_str()
@@ -87,7 +84,11 @@ pub fn format_menu_bar_summary(hosts: &[HostStatus]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    if title.is_empty() {
+        return "FLEET …".to_string();
+    }
+    title
 }
 
 /// Mirrors `fleet pick`'s scoring locally so the Run Task sheet gives an instant
