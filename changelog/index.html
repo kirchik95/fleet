@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>История изменений — Fleet</title>
-  <meta name="description" content="Что изменилось в каждом выпуске Fleet для macOS и Linux. Сравните версии, откройте заметки и скачайте нужную сборку.">
+  <title>Changelog — Fleet</title>
+  <meta name="description" content="Read the release history of Fleet for macOS and Linux. Compare versions and download any release.">
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
@@ -30,38 +30,38 @@
     <div class="wrap navigation">
       <a class="brand" data-home href="../#top"><img src="../fleet.svg" alt="" width="30" height="30">Fleet</a>
       <nav id="links">
-        <a class="mobile" data-home href="../#quick-start" data-en="Quick start">Быстрый старт</a>
-        <a data-home href="../#how" data-en="How it works">Как это работает</a>
-        <a class="mobile" data-home href="../#demo" data-en="Demo">Демо</a>
-        <a data-home href="../#app" data-en="App">Приложение</a>
-        <a class="mobile" data-home href="../#install" data-en="Install">Установка</a>
-        <a aria-current="page" href="#top" data-changes data-en="Changelog">Изменения</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.21.0/README.ru.md" data-doc="README" class="docs-link" data-en="Docs">Документация</a>
+        <a class="mobile" data-home href="../#quick-start" data-ru="Быстрый старт">Quick start</a>
+        <a data-home href="../#how" data-ru="Как это работает">How it works</a>
+        <a class="mobile" data-home href="../#demo" data-ru="Демо">Demo</a>
+        <a data-home href="../#app" data-ru="Приложение">App</a>
+        <a class="mobile" data-home href="../#install" data-ru="Установка">Install</a>
+        <a aria-current="page" href="#top" data-changes data-ru="Изменения">Changelog</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.21.0/README.md" data-doc="README" class="docs-link" data-ru="Документация">Docs</a>
       </nav>
-      <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-en="Download Fleet">Скачать Fleet</span></a>
+      <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-ru="Скачать Fleet">Download Fleet</span></a>
       <div class="tools">
         <div class="languages">
-          <select id="language" name="lang" aria-label="Язык">
-            <option value="ru" lang="ru">RU</option>
+          <select id="language" name="lang" aria-label="Language">
             <option value="en" lang="en">EN</option>
+            <option value="ru" lang="ru">RU</option>
           </select>
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
         </div>
         <a class="github" href="https://github.com/kirchik95/fleet" aria-label="GitHub"><svg aria-hidden="true"><use href="#github"/></svg></a>
-        <button class="mobile" id="menu" type="button" aria-controls="links" aria-expanded="false" aria-label="Меню"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+        <button class="mobile" id="menu" type="button" aria-controls="links" aria-expanded="false" aria-label="Menu"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
       </div>
     </div>
   </header>
   <main class="wrap history">
     <div class="history-heading">
       <div>
-        <a class="back" data-home href="../" data-en="← Back to Fleet">← На главную</a>
-        <h1 data-en="Changelog">История изменений</h1>
+        <a class="back" data-home href="../" data-ru="← На главную">← Back to Fleet</a>
+        <h1 data-ru="История изменений">Changelog</h1>
       </div>
       <label class="picker" hidden>
-        <span data-en="Show changes since">Показать изменения с</span>
+        <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
-          <option value="" data-en="All versions">Все версии</option>
+          <option value="" data-ru="Все версии">All versions</option>
 <option value="v0.20.0">v0.20.0</option>
 <option value="v0.19.0">v0.19.0</option>
 <option value="v0.18.1">v0.18.1</option>
@@ -87,7 +87,7 @@
     </div>
     <div class="comparison" hidden>
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
-      <button id="reset" type="button" data-en="Show all versions">Все версии</button>
+      <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
     <div id="entries" data-latest="0.21.0">
 <article id="v0.21.0" class="release" aria-labelledby="title-v0.21.0">
@@ -281,7 +281,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/ru/menu-bar-popover-light.png?v=0.21.0" alt="Задачи по проектам в меню Fleet">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/en/menu-bar-popover-light.png?v=0.21.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
@@ -350,12 +350,12 @@
 </div></div>
 </article>
     </div>
-    <a class="back" href="#top" data-en="↑ Back to top">↑ Наверх</a>
+    <a class="back" href="#top" data-ru="↑ Наверх">↑ Back to top</a>
   </main>
   <footer class="wrap">
     <a class="brand" data-home href="../"><img src="../fleet.svg" alt="" width="24" height="24">Fleet</a>
-    <a class="source" href="https://github.com/kirchik95/fleet/blob/main/CHANGELOG.ru.md" data-en="Changelog on GitHub">История на GitHub</a>
-    <a href="https://github.com/kirchik95/fleet/releases" data-en="All releases">Все выпуски</a>
+    <a class="source" href="https://github.com/kirchik95/fleet/blob/main/CHANGELOG.md" data-ru="История на GitHub">Changelog on GitHub</a>
+    <a href="https://github.com/kirchik95/fleet/releases" data-ru="Все выпуски">All releases</a>
   </footer>
 </body>
 </html>
