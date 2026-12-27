@@ -286,6 +286,33 @@ fn oh_my_pi_detection_respects_caller_overrides() {
 }
 
 #[test]
+fn settings_of_an_agent_do_not_name_the_caller() {
+    let p = Pool::new();
+    let preview = |env: &[(&str, &str)]| {
+        let mut run = p.cmd(CLI);
+        run.envs(env.iter().copied());
+        run.args(["run", "--dry-run", "--json", "--", "true"]);
+        let out = run.output().unwrap();
+        serde_json::from_slice::<fleet_core::FleetJob>(&out.stdout).unwrap()
+    };
+    let settings = [
+        ("CODEX_HOME", "/home/me/.codex"),
+        ("OPENCODE_CONFIG_DIR", "/home/me/opencode"),
+        ("ANTIGRAVITY_EXECUTABLE_DATA_DIR", "/home/me/data"),
+    ];
+    assert_eq!(preview(&settings).caller, "user");
+    for (key, caller, label) in [
+        ("CODEX_THREAD_ID", "codex", "Codex"),
+        ("ANTIGRAVITY_CONVERSATION_ID", "agy", "Antigravity"),
+        ("OPENCODE_SESSION_ID", "opencode", "OpenCode"),
+        ("PI_SESSION", "pi", "Pi"),
+    ] {
+        let job = preview(&[&settings[..], &[(key, "123456")]].concat());
+        assert_eq!((job.caller.as_str(), job.origin()), (caller, label));
+    }
+}
+
+#[test]
 fn shipped_skill_previews_an_isolated_background_job_on_a_matching_worker() {
     let p = Pool::new();
     let installed = p.ok(&["skill", "sync"]);

@@ -130,7 +130,9 @@ fn caller() -> String {
     if setting("OMPCODE").as_deref() == Some("1") {
         return "omp".into();
     }
-    for (name, keys, prefix) in [
+    // Name only variables that an agent sets for its commands. A user can export the others,
+    // such as CODEX_HOME, in the shell profile.
+    for (name, keys) in [
         (
             "claude",
             &[
@@ -138,19 +140,22 @@ fn caller() -> String {
                 "CLAUDE_CODE_ENTRYPOINT",
                 "CLAUDE_CODE_SESSION_ID",
             ][..],
-            None,
         ),
-        ("codex", &[], Some("CODEX_")),
-        ("agy", &["AGY_SESSION"], Some("ANTIGRAVITY_")),
-        ("pi", &["PI_SESSION", "PI_CODING_AGENT"], None),
-        ("cursor", &["CURSOR_AGENT", "CURSOR_TRACE_ID"], None),
-        ("opencode", &["OPENCODE"], Some("OPENCODE_")),
-        ("gemini", &["GEMINI_CLI"], None),
+        ("codex", &["CODEX_THREAD_ID", "CODEX_CI", "CODEX_SANDBOX"]),
+        (
+            "agy",
+            &[
+                "AGY_SESSION",
+                "ANTIGRAVITY_CONVERSATION_ID",
+                "ANTIGRAVITY_TRAJECTORY_ID",
+            ],
+        ),
+        ("pi", &["PI_SESSION", "PI_CODING_AGENT"]),
+        ("cursor", &["CURSOR_AGENT", "CURSOR_TRACE_ID"]),
+        ("opencode", &["OPENCODE", "OPENCODE_SESSION_ID"]),
+        ("gemini", &["GEMINI_CLI"]),
     ] {
-        if keys.iter().any(|k| setting(k).is_some())
-            || prefix
-                .is_some_and(|p| env::vars_os().any(|(k, _)| k.to_string_lossy().starts_with(p)))
-        {
+        if keys.iter().any(|k| setting(k).is_some()) {
             return name.into();
         }
     }

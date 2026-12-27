@@ -317,6 +317,8 @@ impl FleetJob {
             "cursor" => "Cursor",
             "gemini" => "Gemini",
             "opencode" => "OpenCode",
+            "agy" => "Antigravity",
+            "pi" => "Pi",
             "omp" => "Oh My Pi",
             "" | "user" | "fleet-next" | "fleet" => "",
             name => name,
