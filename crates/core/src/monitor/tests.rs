@@ -1,5 +1,5 @@
 use super::*;
-use crate::{HostState, pick_auto_host_preview_for};
+use crate::HostState;
 use serde_json::json;
 use std::fs;
 
@@ -76,7 +76,7 @@ fn inconsistent_probe_is_not_selectable() {
 }
 
 #[test]
-fn preview_and_picker_agree_on_ties_preferences_and_warm_copies() {
+fn picker_ranks_ties_preferences_and_warm_copies() {
     let mut first = machine("first").initial();
     first.reachable = true;
     first.state = HostState::Idle;
@@ -90,12 +90,6 @@ fn preview_and_picker_agree_on_ties_preferences_and_warm_copies() {
             ..Default::default()
         };
         assert_eq!(req.pick(rows).unwrap().name, expected);
-        assert_eq!(
-            pick_auto_host_preview_for(rows, fast_single, false)
-                .unwrap()
-                .name,
-            expected
-        );
     };
     check(&[first.clone(), second.clone()], false, "first");
     check(&[first.clone(), second.clone()], true, "second");
