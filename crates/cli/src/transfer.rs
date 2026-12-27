@@ -250,6 +250,10 @@ struct GitSnapshot {
     dirty: bool,
     dirty_tracked: Vec<String>,
     untracked: Vec<String>,
+    /// Git hides changes of assume-unchanged and skip-worktree files. These exist on disk.
+    unwatched: Vec<String>,
+    /// The hidden files that the copy lacks, such as the rest of a sparse checkout.
+    skipped: Vec<String>,
     commit: String,
     prefix: String,
     base_scope: Option<PathBuf>,
@@ -386,6 +390,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
     let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
     let mut files = vec![];
+    let (mut unwatched, mut skipped) = (vec![], vec![]);
     let mut complete_index = true;
     for entry in std::str::from_utf8(&raw.stdout)?
         .split('\0')
@@ -404,10 +409,14 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
                 .all(|p| matches!(p, std::path::Component::Normal(_))),
             "Unsafe git path"
         );
-        if let Ok(meta) = dir.join(path).symlink_metadata()
-            && (meta.is_file() || meta.is_symlink())
-        {
-            files.push(s.into())
+        let meta = dir.join(path).symlink_metadata();
+        let copied = meta.is_ok_and(|m| m.is_file() || m.is_symlink());
+        if copied {
+            files.push(s.to_owned());
+        }
+        if !matches!(tag, "H" | "?") {
+            let list = if copied { &mut unwatched } else { &mut skipped };
+            list.push(s.to_owned());
         }
     }
     let status = status?;
@@ -453,6 +462,8 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
         dirty,
         dirty_tracked,
         untracked,
+        unwatched,
+        skipped,
         commit,
         prefix,
         base_scope: common_dir.filter(|_| complete_index),
@@ -631,7 +642,12 @@ impl CopyPlan {
         if snap.commit.is_empty() {
             return Ok(Err("the repository has no commit"));
         }
-        let mut changed: Vec<_> = snap.dirty_tracked.iter().chain(&snap.untracked).collect();
+        let mut changed: Vec<_> = snap
+            .dirty_tracked
+            .iter()
+            .chain(&snap.untracked)
+            .chain(&snap.unwatched)
+            .collect();
         changed.sort_unstable();
         changed.dedup();
         if changed.len() > FINGERPRINT_MAX_PATHS {
@@ -641,6 +657,9 @@ impl CopyPlan {
         let mut hash = Sha256::new();
         // Two directories of one repository can have the same name and no changes.
         hash.update(format!("git {} {}\0", snap.commit, snap.prefix));
+        for path in &snap.skipped {
+            hash.update(format!("{path}\0skipped\0"));
+        }
         for path in changed {
             let file = self.local.join(path);
             let state = match file.symlink_metadata() {
@@ -911,7 +930,7 @@ impl CopyPlan {
                 cmd.arg("--delete");
             }
             if dry {
-                cmd.args(["--dry-run", "--out-format=%n"]);
+                cmd.args(["--dry-run", "--out-format=%i|%n"]);
             }
             cmd.arg(format!("{}/", source.display())).arg(&dest);
             let r = capture(cmd, input.as_deref(), 3600).await?;
@@ -982,20 +1001,26 @@ impl CopyPlan {
             data["ref_sha"] = commit.into();
         }
         if dry {
-            let files: Vec<_> = stdout
-                .lines()
-                .take_while(|line| !line.starts_with("Number of files"))
-                .filter(|s| {
-                    !s.trim().is_empty()
-                        && !s.ends_with('/')
-                        && !["sending ", "building ", "created "]
-                            .iter()
-                            .any(|p| s.starts_with(p))
-                })
-                .collect();
+            let (mut files, mut extra) = (vec![], vec![]);
+            for line in stdout.lines().filter(|line| !line.ends_with('/')) {
+                if let Some(name) = line.strip_prefix("*deleting") {
+                    // The rsync of macOS prints no separator here.
+                    let name = name.trim_start();
+                    extra.push(name.strip_prefix('|').unwrap_or(name));
+                } else if let Some((change, name)) = line.split_once('|')
+                    // A dot means that only attributes differ.
+                    && !change.starts_with('.')
+                {
+                    files.push(name);
+                }
+            }
             data["remote_exists"] = exists.into();
             data["files_count"] = files.len().into();
             data["files"] = json!(&files[..files.len().min(200)]);
+            if self.delete {
+                data["delete_count"] = extra.len().into();
+                data["delete"] = json!(&extra[..extra.len().min(200)]);
+            }
         }
         Ok(data)
     }
@@ -1008,10 +1033,12 @@ pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
         data["host"].as_str().unwrap_or(""),
         data["remote"].as_str().unwrap_or("")
     )?;
-    if let Some(files) = data["files"].as_array() {
-        writeln!(out, "  to copy:  {} file(s)", data["files_count"])?;
-        for f in files {
-            writeln!(out, "    {}", f.as_str().unwrap_or(""))?;
+    for (title, key) in [("to copy:  ", "files"), ("to delete:", "delete")] {
+        if let Some(files) = data[key].as_array() {
+            writeln!(out, "  {title} {} file(s)", data[format!("{key}_count")])?;
+            for f in files {
+                writeln!(out, "    {}", f.as_str().unwrap_or(""))?;
+            }
         }
     }
     Ok(())

@@ -1939,6 +1939,20 @@ fn join_from_a_subdirectory_compares_the_files_of_that_directory() {
     fs::write(repo.join("b/app/input"), "edit").unwrap();
     let same = run("repo/a/app", &[]);
     assert_eq!(same["job_id"], jobs.last().unwrap().as_str(), "{same}");
+    // Git reports no change of such a file, but the copy contains it.
+    git(
+        &repo,
+        &["update-index", "--assume-unchanged", "a/app/input"],
+    );
+    fs::write(&input, "hidden edit").unwrap();
+    jobs.push(own("repo/a/app", &[]));
+    fs::remove_file(&input).unwrap();
+    jobs.push(own("repo/a/app", &[]));
+    git(
+        &repo,
+        &["update-index", "--no-assume-unchanged", "a/app/input"],
+    );
+    fs::write(&input, "second edit").unwrap();
     // Git reports a nested repository as one directory.
     let nested = repo.join("a/app/nested");
     fs::create_dir(&nested).unwrap();
