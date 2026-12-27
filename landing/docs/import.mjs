@@ -82,6 +82,13 @@ function whole(text) {
     cell.replace(/`(-[^`]{1,24})`/g, (_, code) => `<code class="whole">${escape(code)}</code>`));
 }
 
+/// The first sentences describe the page in search results and in link previews.
+function summary(text) {
+  const paragraph = text.split(/\n{2,}/).find(part => /^[\p{L}*]/u.test(part));
+  const plain = paragraph.replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`]/g, '').replace(/\s+/g, ' ');
+  return /^.{1,200}(?<=[.!?])(?= |$)/.exec(plain)?.[0] ?? plain;
+}
+
 async function convert(file, source, title) {
   let text = source.replace(/^---\n[\s\S]*?\n---\n/, '');
   const heading = /^# (.+)\n/m.exec(text);
@@ -89,6 +96,7 @@ async function convert(file, source, title) {
   // The sidebar, the header and the language menu replace the row of links under the title.
   text = text.replace(/^\[[^\n]*\](?:\([^)\n]*\))(?: · \[[^\]\n]*\]\([^)\n]*\))*\n+/, '');
   text = text.replace(/(?: · )?\[(?:English|Русский)\]\([^)\n]*\)/g, '');
+  const description = summary(text);
   text = await rewrite(
     text,
     /<picture>\s*<source [^>]*srcset="(?<dark>[^"]+)"[^>]*>\s*<img alt="(?<alt>[^"]*)" src="(?<light>[^"]+)" width="(?<width>[^"]*)">\s*<\/picture>/,
@@ -99,7 +107,7 @@ async function convert(file, source, title) {
   text = whole(text);
   // A page that starts with a screenshot loads it at once. The others wait until they are close.
   text = text.replace(/^((?:(?!\n## )[\s\S])*?<img[^>]*) loading="lazy">(<img[^>]*) loading="lazy">/, '$1>$2>');
-  const data = { title: title ?? heading[1], editUrl: `${repository}/edit/main/${file}` };
+  const data = { title: title ?? heading[1], description, editUrl: `${repository}/edit/main/${file}` };
   return `---\n${Object.entries(data).map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join('\n')}\n---\n\n${text}`;
 }
 

@@ -1,6 +1,6 @@
 # Upgrade Fleet
 
-On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [the commands for an update](../../../docs/fleet-settings.md#update-fleet). For 0.7.0 or earlier, install the archive for your computer from the [quick start](../../../README.md#quick-start).
+On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [the commands for an update](../../../docs/fleet-settings.md#update-fleet). For 0.7.0 or earlier, install the archive for your computer from the [quick start](../../../docs/quick-start.md).
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 

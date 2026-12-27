@@ -50,7 +50,7 @@ function translate() {
   document.querySelector('[data-doc]').href = '../docs/' + (en ? '' : 'ru/');
   document.querySelector('.source').href = repository + '/blob/main/CHANGELOG' + ext;
   const image = byId('menu-shot');
-  image.src = '../screens/' + lang + '/menu-bar-popover-light.png?v=' + latest.slice(1);
+  image.src = '../docs/screenshots/' + (en ? '' : 'ru/') + 'menu-bar-popover-light.webp?v=' + latest.slice(1);
   image.alt = en ? 'Fleet jobs grouped by project in the macOS menu' : 'Задачи по проектам в меню Fleet';
   document.querySelectorAll('time').forEach(item => {
     item.textContent = new Intl.DateTimeFormat(en ? 'en-US' : 'ru-RU', {
