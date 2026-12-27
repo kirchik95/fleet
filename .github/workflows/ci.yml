@@ -1,4 +1,5 @@
 # Checks for every pull request and for main. docs/development.md lists the same commands.
+# The macOS job runs only on request: gh workflow run ci.yml --ref BRANCH
 # The repository allows only actions owned by GitHub.
 name: CI
 
@@ -6,12 +7,14 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A push does not cancel a run that somebody started by hand.
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -74,6 +77,8 @@ jobs:
 
   macos:
     name: Workspace on macOS
+    # Mac runners of GitHub can queue for many minutes. Run these commands on a Mac worker before a merge.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 45
     steps:
