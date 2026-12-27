@@ -70,6 +70,10 @@
         <h1><span data-ru="Код на Mac.">Code on Mac.</span><br><span data-ru="Сборка на">Build on</span> <em>Linux.</em></h1>
         <p class="desktop" data-ru="Вы и ваши ИИ-агенты запускаете сборки и тесты на других своих компьютерах. Fleet выберет свободную машину, скопирует проект по SSH и продолжит задачу, даже если ноутбук уснёт.">You and your AI agents run builds and tests on your other computers. Fleet picks a free machine, copies the project over SSH and keeps the job running even when your laptop sleeps.</p>
         <p class="mobile" data-ru="Вы и ваши ИИ-агенты запускаете сборки и тесты на других своих компьютерах. Задача продолжится, даже если ноутбук уснёт.">You and your AI agents run builds and tests on your other computers. Jobs keep running even when your laptop sleeps.</p>
+        <div class="install-code get">
+          <code id="get">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh</code>
+          <button type="button" class="copy" data-copy="get"><svg aria-hidden="true"><use href="#copy"/></svg></button>
+        </div>
         <div class="actions">
           <a class="button primary" href="#demo" id="start-demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-ru="Запустить демо">Run demo</span></a>
           <a class="desktop jump" href="#quick-start"><span data-ru="Быстрый старт">Quick start</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
@@ -223,9 +227,10 @@
       <div class="detail">
         <span class="kicker" data-ru="Установка">Install</span>
         <h2 data-ru="Скачать Fleet">Get Fleet</h2>
-        <p data-ru="Проверьте контрольную сумму SHA-256 скачанного архива. Распакуйте архив. Запустите установщик из распакованной папки.">Download the archive, check its SHA-256 checksum, then unpack it. Run the installer from the extracted directory.</p>
+        <p data-ru="Выполните команду в терминале. Скрипт скачает архив для вашей системы, сверит контрольную сумму SHA-256 и установит Fleet в домашнюю папку. Пароль не нужен.">Run the command in a terminal. The script downloads the archive for your system, checks its SHA-256 checksum and installs Fleet in your home folder. It needs no password.</p>
         <div class="resources">
           <a class="line" href="#quick-start" data-ru="Настроить с ИИ-агентом">Set up with an AI agent</a>
+          <a class="line" href="https://github.com/kirchik95/fleet/blob/main/landing/install.sh" data-ru="Текст скрипта">Read the script</a>
           <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.22.0/SHA256SUMS">SHA256SUMS</a>
           <a class="line" href="docs/" data-doc="" data-ru="Подключить машину">Connect a worker</a>
         </div>
@@ -238,10 +243,10 @@
         <h3 id="platform-title">macOS 14+ · Apple Silicon</h3>
         <p id="package-info" aria-live="polite"></p>
         <div class="install-code">
-          <code id="installer">./install.sh --from-dist --app --skill</code>
+          <code id="installer">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh</code>
           <button type="button" class="copy" data-copy="installer"><svg aria-hidden="true"><use href="#copy"/></svg></button>
         </div>
-        <a class="button primary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.22.0/fleet-0.22.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.22.0 · ZIP</span></a>
+        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.22.0/fleet-0.22.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.22.0 · ZIP</span></a>
         <div id="notice"></div>
       </div>
     </section>
