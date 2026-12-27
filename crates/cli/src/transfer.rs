@@ -741,27 +741,16 @@ impl CopyPlan {
             include_str!("worker/directory.sh")
         );
         let response = checked(c.remote(h, &script, 10).await?)?;
+        let field = |key: &str| response.lines().find_map(|s| s.strip_prefix(key));
         let exists = response.lines().any(|s| s == "EXISTS");
-        let absolute = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_RDIR="))
-            .context("Missing worker path")?;
+        let absolute = field("FLEET_RDIR=").context("Missing worker path")?;
         ensure!(
             absolute.starts_with('/'),
             "Expected an absolute worker directory"
         );
-        let index_sha = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_INDEX="))
-            .map(str::to_owned);
-        let base_dir = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_BASE_DIR="))
-            .filter(|s| valid_gen(s));
-        let base_commit = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_BASE_COMMIT="))
-            .filter(|s| valid_commit(s));
+        let index_sha = field("FLEET_INDEX=").map(str::to_owned);
+        let base_dir = field("FLEET_BASE_DIR=").filter(|s| valid_gen(s));
+        let base_commit = field("FLEET_BASE_COMMIT=").filter(|s| valid_commit(s));
         let base = match (base_dir, base_commit) {
             (Some(generation), Some(commit)) => {
                 let omits: Vec<String> = response
