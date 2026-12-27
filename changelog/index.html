@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.21.0">
-  <link rel="stylesheet" href="changelog.css?v=0.21.0">
-  <script defer src="changelog.js?v=0.21.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.21.1">
+  <link rel="stylesheet" href="changelog.css?v=0.21.1">
+  <script defer src="changelog.js?v=0.21.1"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-ru="Приложение">App</a>
         <a class="mobile" data-home href="../#install" data-ru="Установка">Install</a>
         <a aria-current="page" href="#top" data-changes data-ru="Изменения">Changelog</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.21.0/README.md" data-doc="README" class="docs-link" data-ru="Документация">Docs</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.21.1/README.md" data-doc="README" class="docs-link" data-ru="Документация">Docs</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-ru="Скачать Fleet">Download Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.21.0">v0.21.0</option>
 <option value="v0.20.0">v0.20.0</option>
 <option value="v0.19.0">v0.19.0</option>
 <option value="v0.18.1">v0.18.1</option>
@@ -89,10 +90,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.21.0">
+    <div id="entries" data-latest="0.21.1">
+<article id="v0.21.1" class="release" aria-labelledby="title-v0.21.1">
+<div class="stamp"><a href="#v0.21.1">v0.21.1</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-27">2026-12-27</time></div>
+<div class="notes"><h2 id="title-v0.21.1"><span lang="ru">История по местному времени и надёжные блокировки на машинах</span><span lang="en">Job history in local time and safer locks on workers</span></h2><ul>
+<li><span lang="ru">Приложение показывает время завершения задачи в часовом поясе Mac. Раньше в истории было время UTC.</span><span lang="en">The app shows the end of a job in the time zone of the Mac. Before, the job history showed UTC.</span></li>
+<li><span lang="ru">Две задачи, которые стартовали одновременно, больше не получают общий кеш Yarn и не собирают один образ дважды. Раньше это могло случиться на машинах, где <code>mkdir</code> сообщает об успехе обеим задачам, например в Ubuntu 26.04 с uutils. Монопольная блокировка защищена так же.</span><span lang="en">Two jobs that start at the same moment no longer share one Yarn cache or build the same image twice. Before, this could happen on workers whose <code>mkdir</code> reports success to both, such as Ubuntu 26.04 with uutils. The exclusive lock has the same protection.</span></li>
+<li><span lang="ru"><code>fleet agent status</code> больше не завершается ошибкой <code>Connection reset by peer</code>, если агент завершается в этот же момент.</span><span lang="en"><code>fleet agent status</code> no longer fails with <code>Connection reset by peer</code> when the agent ends at the same moment.</span></li>
+<li><span lang="ru">Стрелки на схеме заканчиваются у машины, которая выполняет задачу. Раньше линия продолжалась после стрелки.</span><span lang="en">Arrows on the map end at the machine that runs a job. Before, the line went on after the arrow.</span></li>
+<li><span lang="ru">Нижняя панель окна «Очистка» повторяет скругление углов окна.</span><span lang="en">The footer of the cleanup window follows the rounded corners of the window.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.21.1"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.21.0...v0.21.1"><span lang="ru">Сравнить с v0.21.0</span><span lang="en">Compare with v0.21.0</span></a>
+</div></div>
+</article>
 <article id="v0.21.0" class="release" aria-labelledby="title-v0.21.0">
 <div class="stamp"><a href="#v0.21.0">v0.21.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-26">2026-12-26</time></div>
 <div class="notes"><h2 id="title-v0.21.0"><span lang="ru">Задача кончается вместе с командой, понятные отказы и подсветка машин</span><span lang="en">Jobs end with their command, clearer refusals and machine highlight</span></h2><ul>
 <li><span lang="ru">Задача завершается вместе со своей командой. Fleet останавливает фоновые процессы, которые команда оставила в своей группе, в том числе запущенные через <code>nohup</code>. Если они должны закончить работу, завершите команду на <code>wait</code>. Раньше такой процесс мог удерживать задачу и слот дольше <code>--timeout</code>.</span><span lang="en">A job ends when its command ends. Fleet stops the background processes that the command left in its process group, also those started with <code>nohup</code>. If they must finish, end the command with <code>wait</code>. Before, such a process could hold the job and its slot past <code>--timeout</code>.</span></li>
@@ -281,7 +295,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/en/menu-bar-popover-light.png?v=0.21.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/en/menu-bar-popover-light.png?v=0.21.1" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
