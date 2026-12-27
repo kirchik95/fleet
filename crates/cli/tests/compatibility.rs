@@ -1014,9 +1014,93 @@ fn kill_during_a_launch_keeps_the_command_from_running() {
     // A launch that waits for the job learns that it was stopped.
     let result = p.get(&["wait", "w1", &id], 137);
     assert_eq!(result["status"], "finished");
+    assert_eq!(result["stopped"], true);
     assert_eq!(result["job"]["cmd"], "touch \"$HOME/ran\"");
     let again = p.raw(&["kill", "w1", &id], 1);
     assert!(String::from_utf8_lossy(&again.stderr).contains("not running"));
+}
+
+#[test]
+fn a_result_tells_a_stop_from_a_command_that_ended_by_itself() {
+    let p = Pool::new();
+    let ready = p.worker().join("ready");
+    let history = |id: &str| {
+        let text = fs::read_to_string(p.state().join("history.jsonl")).unwrap();
+        let lines = text
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        let mut rows: Vec<_> = lines.filter(|row| row["id"] == id).collect();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows.remove(0)
+    };
+    // The agent sends the same runner as the client.
+    for agent in [false, true] {
+        if agent {
+            p.start();
+        }
+        // The command decides about the code. A client that already waits learns the cause too.
+        for (command, code) in [
+            ("touch ready; exec sleep 60", 143),
+            (
+                "trap 'exit 0' TERM; touch ready; while :; do sleep 0.1; done",
+                0,
+            ),
+        ] {
+            let _ = fs::remove_file(&ready);
+            let id = p.launch(command);
+            eventually(|| ready.exists().then_some(()));
+            let waiting = p
+                .cmd(CLI)
+                .args(["--json", "wait", "w1", &id])
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            p.ok(&["kill", "w1", &id]);
+            let out = waiting.wait_with_output().unwrap();
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["stopped"], true, "{result}");
+            assert_eq!(result["exit_code"], code, "{result}");
+            assert_eq!(history(&id)["stopped"], true);
+            assert!(!p.state().join(format!("jobs/{id}.stopped")).exists());
+            let text = p.raw(&["wait", "w1", &id], code);
+            let text = String::from_utf8_lossy(&text.stdout);
+            assert!(
+                text.contains(&format!("exit={code} (stopped by fleet kill)")),
+                "{text}"
+            );
+        }
+        for code in [137, 143] {
+            let command = format!("kill -{} $$", code - 128);
+            let result = p.get(&["run", "--host", "w1", "--", &command], code);
+            assert!(result.get("stopped").is_none(), "{result}");
+            let id = result["job_id"].as_str().unwrap();
+            assert!(history(id).get("stopped").is_none());
+        }
+    }
+
+    // Nothing is left to stop: the worker restarted, for example.
+    let _ = fs::remove_file(&ready);
+    let id = p.launch("touch ready; exec sleep 60");
+    eventually(|| ready.exists().then_some(()));
+    let job = fs::read_to_string(p.state().join(format!("jobs/{id}.json"))).unwrap();
+    let job: Value = serde_json::from_str(&job).unwrap();
+    let group = fs::read_to_string(p.state().join(format!("jobs/{id}.pgid"))).unwrap();
+    for target in [job["pid"].to_string(), format!("-{}", group.trim())] {
+        p.cmd("kill")
+            .args(["-KILL", "--", &target])
+            .status()
+            .unwrap();
+        eventually(|| {
+            let alive = p.cmd("kill").args(["-0", "--", &target]).output().unwrap();
+            (!alive.status.success()).then_some(())
+        });
+    }
+    // The log pipe of the dead runner can still record the code of the command.
+    let _ = fs::remove_file(p.state().join(format!("logs/{id}.rc")));
+    p.ok(&["kill", "w1", &id]);
+    let result = p.get(&["wait", "w1", &id], 137);
+    assert!(result.get("stopped").is_none(), "{result}");
+    assert!(history(&id).get("stopped").is_none());
 }
 
 #[test]
