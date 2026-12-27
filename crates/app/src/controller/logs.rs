@@ -32,8 +32,14 @@ impl LogSession {
         self.window_open && !self.dock_hidden
     }
 
+    /// The stream is open, but a job that writes to a file can stay silent until its end.
+    pub(crate) fn streaming(&self) -> bool {
+        matches!(self.reader, Reader::Streaming(_))
+    }
+
     fn cancel(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.loading = false;
         match std::mem::take(&mut self.reader) {
             Reader::Loading(task) | Reader::Streaming(task) => task.abort(),
             Reader::Loaded | Reader::Idle => {}
@@ -86,14 +92,12 @@ impl FleetController {
         self.log.pinned = false;
         self.log.key = None;
         self.log.text.clear();
-        self.log.loading = false;
     }
 
     /// The reader belongs to the currently visible job. Abort even when no bytes arrive.
     pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
         if !self.dock_shown() || self.dock_tab != DockTab::LiveLog {
             self.log.cancel();
-            self.log.loading = false;
             return;
         }
         let target = if self.log.pinned {
@@ -116,11 +120,16 @@ impl FleetController {
         let Some(host) = self
             .hosts
             .iter()
-            .find(|host| host.name == key.0 && host.reachable)
+            .find(|host| host.name == key.0)
+            .filter(|host| host.reachable || self.log.pinned)
         else {
             self.reset_log();
             return;
         };
+        if !host.reachable {
+            // One failed poll must not replace the log that the user opened.
+            return;
+        }
         let running = host.jobs.iter().any(|job| job.id == key.1);
         if self.log.key.as_ref() != Some(&key) {
             self.log.cancel();
@@ -192,8 +201,8 @@ impl FleetController {
     }
 
     fn fetch_log_once(&mut self, key: (String, String), cx: &mut Context<Self>) {
-        self.log.loading = true;
         self.log.cancel();
+        self.log.loading = true;
         let generation = self.log.generation;
         let client = self.client.clone();
         let (host, job_id) = key;

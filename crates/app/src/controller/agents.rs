@@ -109,9 +109,10 @@ impl FleetController {
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |c, cx| {
-                if installing && c.agent.host.is_none() {
+                // The panel that started the command is closed.
+                if changed && c.agent.host.is_none() {
                     match &result {
-                        Ok(status) => {
+                        Ok(status) if installing => {
                             let text = fleet_core::L10n::pick(
                                 c.language,
                                 "Агент установлен",
@@ -120,6 +121,7 @@ impl FleetController {
                             let host = c.title(&status.host).to_owned();
                             c.set_toast(format!("{host} · {text}"), false, cx);
                         }
+                        Ok(_) => {}
                         Err(error) => c.set_toast(error.to_string(), true, cx),
                     }
                 }
