@@ -19,6 +19,7 @@
 
 /* Keep words whole. A wide table scrolls. Two screenshots fit side by side. */
 .sl-markdown-content :is(td, th) { overflow-wrap: normal }
+.sl-markdown-content .whole { white-space: nowrap }
 .sl-markdown-content td img { width: 20.5rem; max-width: none }
 
 /* The menu cuts "Русский" at its own width. */

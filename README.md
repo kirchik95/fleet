@@ -2,7 +2,7 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Quick start](#quick-start) · [Command reference](skill/SKILL.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Quick start](#quick-start) · [Command reference](docs/commands.md) · [Русский](README.ru.md)
 
 **New in 0.22.0** · [Hint about a free worker](docs/operations.md#choose-a-worker) · [Mark for stopped jobs](docs/operations.md#recover-from-interruptions) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
