@@ -88,19 +88,9 @@ fn scope(plan: &UpdatePlan) -> Result<String> {
 async fn require_idle(c: &Client<'_>, plan: &UpdatePlan) -> Result<()> {
     // The update command uses a direct monitor, even when the daemon is running.
     let readings = c.monitor.snapshot(Default::default()).await?;
+    let hosts = readings.into_iter().map(|r| r.host).collect::<Vec<_>>();
     ensure!(
-        !plan.scope.is_empty()
-            && readings.len() == plan.agents.len()
-            && plan.agents.iter().all(|a| {
-                readings.iter().any(|row| {
-                    row.host.name == a.name
-                        && row.host.ssh == a.target
-                        && row.host.reachable
-                        && row.host.transport == "ssh"
-                        && row.host.occupied_slots() == 0
-                        && row.host.exclusive_lock.is_none()
-                })
-            }),
+        plan.permits_background(&plan.scope, &hosts),
         "Update deferred. Verify that every worker is reachable and idle."
     );
     Ok(())
