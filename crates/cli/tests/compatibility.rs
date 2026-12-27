@@ -3290,6 +3290,63 @@ fn clean_names_the_workers_it_could_not_check() {
 }
 
 #[test]
+fn copies_work_with_the_rsync_of_macos_on_either_side() {
+    let p = Pool::new();
+    let src = p.root().join("dir");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("f"), "x").unwrap();
+    // The first client is the rsync of macOS 14. The second one is a new GNU rsync: for a
+    // pull it repeats the option to the worker, where the rsync of macOS rejects it.
+    for (version, pushes) in [
+        ("2.6.9  protocol version 29", 0),
+        ("3.4.1  protocol version 32", 1),
+    ] {
+        let log = p.root().join("rsync.log");
+        let _ = fs::remove_file(&log);
+        let shim = p.root().join("bin/local-rsync");
+        executable(
+            &shim,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'rsync  version {version}'; exit 0; fi\n\
+                echo \"$*\" >> '{}'\nfor a in \"$@\"; do shift\n\
+                case \"$a\" in --skip-compress=*) ;; *) set -- \"$@\" \"$a\" ;; esac; done\n\
+                exec rsync \"$@\"\n",
+                log.display()
+            ),
+        );
+        let run = |args: &[&str]| {
+            let mut c = p.cmd(CLI);
+            let o = c
+                .env("FLEET_RSYNC", &shim)
+                .arg("--json")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{version} {args:?} {o:?}");
+            serde_json::from_slice::<Value>(&o.stdout).unwrap()
+        };
+        let calls = || {
+            let text = fs::read_to_string(&log).unwrap_or_default();
+            let _ = fs::remove_file(&log);
+            let with = text
+                .lines()
+                .filter(|l| l.contains("--skip-compress="))
+                .count();
+            (text.lines().count(), with)
+        };
+        run(&["sync", "dir", "w1"]);
+        assert_eq!(calls(), (1, pushes), "{version}");
+        let id = p.launch("echo report > \"$FLEET_OUT/report.txt\"");
+        p.raw(&["wait", "w1", &id], 0);
+        let to = p.root().join(format!("pulled-{pushes}"));
+        let pulled = run(&["pull", "w1", &id, "--to", to.to_str().unwrap()]);
+        assert_eq!(calls(), (1, 0), "{version}");
+        let report = Path::new(pulled["dest"].as_str().unwrap()).join("report.txt");
+        assert_eq!(fs::read_to_string(report).unwrap(), "report\n");
+    }
+}
+
+#[test]
 fn managed_toolchain_requires_a_named_host_and_preserves_a_custom_config() {
     let p = Pool::new();
     let bin = p.worker().join(".local/bin");

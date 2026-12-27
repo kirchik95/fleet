@@ -1,5 +1,5 @@
 //! Download only manifest entries. Publish a directory only after verifying every file.
-use super::{hex, nul_list, rsync};
+use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
 use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
@@ -139,7 +139,7 @@ pub async fn pull(
         let staging = tempfile::tempdir_in(&parent)?;
         let dir = staging.path();
         if !items.is_empty() {
-            let mut cmd = rsync(c, h).await?;
+            let mut cmd = rsync(c, h, Direction::Pull).await?;
             cmd.args([
                 "--files-from=-",
                 "--from0",

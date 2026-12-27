@@ -39,6 +39,7 @@ const GNU_SKIP_COMPRESS: &str =
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RsyncFlavor {
     OpenRsync,
+    /// Version 3 or later. macOS 14 ships 2.6.9, which rejects newer options.
     Gnu,
     Unknown,
 }
@@ -47,7 +48,12 @@ fn parse_rsync_flavor(version_output: &str) -> RsyncFlavor {
     let lower = version_output.to_ascii_lowercase();
     if lower.contains("openrsync") {
         RsyncFlavor::OpenRsync
-    } else if lower.contains("rsync") && lower.contains("protocol version") {
+    } else if lower.contains("protocol version")
+        && lower
+            .split_once("version")
+            .and_then(|(_, rest)| rest.trim_start().split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|major| major >= 3)
+    {
         RsyncFlavor::Gnu
     } else {
         RsyncFlavor::Unknown
@@ -114,7 +120,13 @@ fn destination(s: &str) -> Result<()> {
     );
     Ok(())
 }
-async fn rsync(c: &Client<'_>, h: &HostConfig) -> Result<Command> {
+#[derive(Clone, Copy, PartialEq)]
+enum Direction {
+    Push,
+    Pull,
+}
+
+async fn rsync(c: &Client<'_>, h: &HostConfig, direction: Direction) -> Result<Command> {
     validate_ssh_target(&h.ssh)?;
     ensure!(!h.ssh.contains(['/', ':', '\'', '"']), "Invalid rsync host");
     let ssh = c
@@ -134,10 +146,12 @@ async fn rsync(c: &Client<'_>, h: &HostConfig) -> Result<Command> {
         RsyncFlavor::OpenRsync => {
             cmd.arg("-a");
         }
-        RsyncFlavor::Gnu => {
+        RsyncFlavor::Gnu if direction == Direction::Push => {
             cmd.args(["-az", &format!("--skip-compress={GNU_SKIP_COMPRESS}")]);
         }
-        RsyncFlavor::Unknown => {
+        // For a pull rsync repeats --skip-compress to the worker, and the rsync of macOS
+        // rejects it there. The worker then uses the list that is built into its rsync.
+        RsyncFlavor::Gnu | RsyncFlavor::Unknown => {
             cmd.arg("-az");
         }
     }
@@ -868,7 +882,7 @@ impl CopyPlan {
             delta_count = delta_transfer.len() + delta_delete.len();
             base_commit_matched = base.commit == commit;
             if !delta_transfer.is_empty() {
-                let mut cmd = rsync(c, h).await?;
+                let mut cmd = rsync(c, h, Direction::Push).await?;
                 cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
                     .arg(format!("{}/", source.display()))
                     .arg(&dest);
@@ -882,7 +896,7 @@ impl CopyPlan {
             }
         }
         if !used_base {
-            let mut cmd = rsync(c, h).await?;
+            let mut cmd = rsync(c, h, Direction::Push).await?;
             cmd.arg("--stats");
             let input = if self.git {
                 cmd.args(["--files-from=-", "--from0"]);
@@ -1046,6 +1060,15 @@ mod tests {
             parse_rsync_flavor("rsync version 2.0.0\n"),
             RsyncFlavor::Unknown
         );
+        for (version, flavor) in [
+            ("2.6.9  protocol version 29", RsyncFlavor::Unknown),
+            ("3.0.0  protocol version 30", RsyncFlavor::Gnu),
+            ("v3.4.1  protocol version 32", RsyncFlavor::Unknown),
+            ("10.0.0  protocol version 40", RsyncFlavor::Gnu),
+        ] {
+            let text = format!("rsync  version {version}\n");
+            assert_eq!(parse_rsync_flavor(&text), flavor, "{version}");
+        }
         assert_eq!(parse_rsync_flavor(""), RsyncFlavor::Unknown);
     }
 
