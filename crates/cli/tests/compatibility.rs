@@ -5294,3 +5294,49 @@ fn isolated_sync_checks_local_conversions_before_reusing_a_base() {
     fs::write(attrs, "one/active -text\n").unwrap();
     assert!(r.sync(all), "an unconverted file still permits a cache hit");
 }
+
+#[test]
+fn both_command_references_name_every_command_and_every_option_of_a_run() {
+    let p = Pool::new();
+    let help = |args: &[&str]| {
+        let output = p.cmd(CLI).args(args).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let main = help(&["--help"]);
+    let commands = main.split("Commands:\n").nth(1).unwrap();
+    let commands: Vec<_> = commands
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|name| *name != "help")
+        .collect();
+    assert!(commands.contains(&"run") && commands.contains(&"container"));
+    // Programs that only a changed setup needs are in the help.
+    let rare = ["--rex-bin", "--mutagen-bin", "--help"];
+    let run = help(&["run", "--help"]);
+    let options: Vec<_> = run
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .split([' ', ','])
+                .find(|w| w.starts_with("--"))
+        })
+        .filter(|option| !rare.contains(option))
+        .collect();
+    assert!(options.contains(&"--sync") && options.contains(&"--wait-lock"));
+    for (file, text) in [
+        ("commands.md", include_str!("../../../docs/commands.md")),
+        (
+            "commands.ru.md",
+            include_str!("../../../docs/commands.ru.md"),
+        ),
+    ] {
+        for name in &commands {
+            assert!(text.contains(&format!("`fleet {name}")), "{file}: {name}");
+        }
+        for option in &options {
+            let named = [format!("`{option}`"), format!("`{option} ")];
+            assert!(named.iter().any(|n| text.contains(n)), "{file}: {option}");
+        }
+    }
+}

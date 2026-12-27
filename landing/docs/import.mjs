@@ -75,6 +75,13 @@ async function rewrite(text, pattern, change) {
   return parts.join('') + text.slice(end);
 }
 
+/// Keep a short option such as `--fast-single` on one line in the first column of a table.
+function whole(text) {
+  const escape = code => code.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+  return text.replace(/^\| [^|\n]*`[^|\n]* \|/gm, cell =>
+    cell.replace(/`(-[^`]{1,24})`/g, (_, code) => `<code class="whole">${escape(code)}</code>`));
+}
+
 async function convert(file, source, title) {
   let text = source.replace(/^---\n[\s\S]*?\n---\n/, '');
   const heading = /^# (.+)\n/m.exec(text);
@@ -89,6 +96,7 @@ async function convert(file, source, title) {
   );
   text = await rewrite(text, /!\[(?<alt>[^\]]*)\]\((?<path>[^)\s]+)\)/, m => image(file, m.path, m.alt));
   text = await rewrite(text, /\]\((?<target>[^)\s]+)\)/, async m => `](${await link(file, m.target)})`);
+  text = whole(text);
   // A page that starts with a screenshot loads it at once. The others wait until they are close.
   text = text.replace(/^((?:(?!\n## )[\s\S])*?<img[^>]*) loading="lazy">(<img[^>]*) loading="lazy">/, '$1>$2>');
   const data = { title: title ?? heading[1], editUrl: `${repository}/edit/main/${file}` };

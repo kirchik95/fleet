@@ -1,6 +1,6 @@
 # Как установить агент Fleet на рабочую машину
 
-[English](worker-agent.md) · [Мониторинг](monitoring.ru.md) · [Работа с задачами](operations.md)
+[English](worker-agent.md) · [Мониторинг](monitoring.ru.md) · [Работа с задачами](operations.ru.md)
 
 Fleet может запускать задачи, проверять файлы и опрашивать машину по SSH без агента.
 Установите `fleet-agent`, чтобы контролировать задачи на Rust и передавать данные нескольким клиентам.

@@ -70,8 +70,8 @@ fleet -------------> crates/cli -> сценарии на рабочей маши
 ## Перед передачей результата
 
 GitHub Actions повторяет эти проверки для каждого PR и для `main`. Дождитесь результата и прочитайте журнал упавшей проверки.
-Сверьте команды с [английским](README.md) и [русским](README.ru.md) описаниями. Обновите [навык](skill/SKILL.md), если изменился CLI.
+Сверьте команды с [английским](README.md) и [русским](README.ru.md) описаниями. Опишите новую команду или параметр `fleet run` в обоих справочниках: [commands.md](docs/commands.md) и [commands.ru.md](docs/commands.ru.md). Обновите [навык](skill/SKILL.md), если изменился CLI.
 При смене версии проверьте `Cargo.toml`, `Cargo.lock`, `Packaging/Info.plist` и [инструкцию по переходу](MIGRATION.md).
 Укажите результаты проверок и оставшиеся ограничения. Отделяйте сборку от установки на компьютер пользователя и публикации в GitHub.
 
-[Сборка и тесты](docs/development.md) · [Работа с задачами](docs/operations.md) · [Мониторинг](docs/monitoring.ru.md) · [Агент](docs/worker-agent.ru.md)
+[Сборка и тесты](docs/development.md) · [Работа с задачами](docs/operations.ru.md) · [Мониторинг](docs/monitoring.ru.md) · [Агент](docs/worker-agent.ru.md)

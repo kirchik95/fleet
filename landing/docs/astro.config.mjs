@@ -12,7 +12,7 @@ export default defineConfig({
   image: { service: passthroughImageService() },
   integrations: [
     starlight({
-      title: { en: 'Fleet documentation', ru: 'Документация Fleet' },
+      title: 'Fleet',
       defaultLocale: 'root',
       locales: { root: { label: 'English', lang: 'en' }, ru: { label: 'Русский', lang: 'ru' } },
       social: [{ icon: 'github', label: 'GitHub', href: repository }],

@@ -9,17 +9,18 @@ export const groups = [
     label: ['Start', 'Начало'],
     pages: [
       { slug: 'index', files: ['README.md', 'README.ru.md'], label: ['Quick start', 'Быстрый старт'], title: ['Fleet documentation', 'Документация Fleet'] },
-      { slug: 'commands', files: ['skill/SKILL.md'], label: ['Commands', 'Команды'], title: ['Commands and rules for agents'] },
+      { slug: 'commands', files: ['docs/commands.md', 'docs/commands.ru.md'], label: ['Commands', 'Команды'] },
       { slug: 'upgrade', files: ['landing/docs/src/upgrade.md', 'MIGRATION.md'], label: ['Upgrade', 'Переход на новую версию'] },
     ],
   },
   {
     label: ['Use Fleet', 'Работа с Fleet'],
     pages: [
-      { slug: 'operations', files: ['docs/operations.md'], label: ['Running jobs', 'Запуск задач'] },
+      { slug: 'operations', files: ['docs/operations.md', 'docs/operations.ru.md'], label: ['Running jobs', 'Запуск задач'] },
       { slug: 'fleet-settings', files: ['docs/fleet-settings.md', 'docs/fleet-settings.ru.md'], label: ['Mac app', 'Приложение для Mac'] },
       { slug: 'monitoring', files: ['docs/monitoring.md', 'docs/monitoring.ru.md'], label: ['Monitoring', 'Мониторинг'] },
       { slug: 'infrastructure', files: ['docs/infrastructure.md', 'docs/infrastructure.ru.md'], label: ['AI agents and workers', 'ИИ-агенты и машины'] },
+      { slug: 'agent-guide', files: ['skill/SKILL.md'], label: ['Rules for AI agents', 'Правила для ИИ-агентов'], title: ['Rules for AI agents'] },
       { slug: 'worker-agent', files: ['docs/worker-agent.md', 'docs/worker-agent.ru.md'], label: ['Worker agent', 'Агент на машине'] },
     ],
   },
