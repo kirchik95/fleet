@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.21.1](https://github.com/kirchik95/fleet/releases/tag/v0.21.1) · 2026-12-27
+
+### Job history in local time and safer locks on workers
+
+- The app shows the end of a job in the time zone of the Mac. Before, the job history showed UTC.
+- Two jobs that start at the same moment no longer share one Yarn cache or build the same image twice. Before, this could happen on workers whose `mkdir` reports success to both, such as Ubuntu 26.04 with uutils. The exclusive lock has the same protection.
+- `fleet agent status` no longer fails with `Connection reset by peer` when the agent ends at the same moment.
+- Arrows on the map end at the machine that runs a job. Before, the line went on after the arrow.
+- The footer of the cleanup window follows the rounded corners of the window.
+
+[Compare with v0.21.0](https://github.com/kirchik95/fleet/compare/v0.21.0...v0.21.1) · [#42](https://github.com/kirchik95/fleet/pull/42) · [#43](https://github.com/kirchik95/fleet/pull/43) · [#44](https://github.com/kirchik95/fleet/pull/44) · [#45](https://github.com/kirchik95/fleet/pull/45)
+
 ## [v0.21.0](https://github.com/kirchik95/fleet/releases/tag/v0.21.0) · 2026-12-26
 
 ### Jobs end with their command, clearer refusals and machine highlight
