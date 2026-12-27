@@ -42,6 +42,13 @@ jobs:
         run: |
           shellcheck --version | sed -n 2p
           bash Packaging/shellcheck.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: landing/docs/package-lock.json
+      - name: Build the website, validate the changelog and check the links of the documentation
+        run: bash landing/build.sh
 
   linux:
     name: CLI and core on Linux
@@ -87,5 +94,3 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo test --locked -p fleet-app --features screenshots gestures
-      - name: Build the landing page and validate the changelog
-        run: bash landing/build.sh

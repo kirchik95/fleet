@@ -1,0 +1,25 @@
+/* Fonts and colours of the home page. See ../../fleet.css. */
+@font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url("../../fonts/inter-latin.woff2") format("woff2") }
+@font-face { font-family: "Inter"; font-weight: 100 900; font-display: swap; src: url("../../fonts/inter-cyrillic.woff2") format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116 }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url("../../fonts/ibm-plex-mono-latin.woff2") format("woff2") }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-display: swap; src: url("../../fonts/ibm-plex-mono-cyrillic.woff2") format("woff2"); unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116 }
+
+:root {
+  --sl-font: "Inter";
+  --sl-font-mono: "IBM Plex Mono";
+  --sl-color-accent-low: #33220a;
+  --sl-color-accent: #a54e00;
+  --sl-color-accent-high: #ffb43c;
+}
+:root[data-theme="light"] {
+  --sl-color-accent-low: #ffe9c7;
+  --sl-color-accent: #a54e00;
+  --sl-color-accent-high: #6b3300;
+}
+
+/* Keep words whole. A wide table scrolls. Two screenshots fit side by side. */
+.sl-markdown-content :is(td, th) { overflow-wrap: normal }
+.sl-markdown-content td img { width: 20.5rem; max-width: none }
+
+/* The menu cuts "Русский" at its own width. */
+starlight-lang-select label { --sl-select-width: 7.75em !important }

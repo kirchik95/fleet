@@ -61,6 +61,7 @@ FILENAME == "index.html" {
         sub(/src="fleet.svg"/,"src=\"../fleet.svg\"")
         if (/<a [^>]*href="#/) sub(/href="#/,"data-home href=\"../#")
         sub(/href="changelog\/"/,"aria-current=\"page\" href=\"#top\"")
+        sub(/href="docs\/"/,"href=\"../docs/\"")
         header = header $0 "\n"
     }
     if (/<\/header>/) capture=0
