@@ -2241,6 +2241,44 @@ exit 1
 }
 
 #[test]
+fn the_shared_setting_turns_rex_off_for_every_command() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","rex":"w1"}]));
+    let calls = p.root().join("rex.log");
+    executable(
+        &p.root().join("bin/rex"),
+        &format!("#!/bin/sh\necho \"$*\" >> '{}'\nexit 1\n", calls.display()),
+    );
+    let used = || {
+        let used = calls.exists();
+        let _ = fs::remove_file(&calls);
+        used
+    };
+    let run = |extra: &[&str]| {
+        let args = [&["run", "--host", "w1", "--bg"], extra, &["--", "true"]].concat();
+        let job = p.ok(&args);
+        p.raw(&["wait", "w1", job["job_id"].as_str().unwrap()], 0);
+        assert_eq!(job["launched_via"], "nohup", "{job}");
+        used()
+    };
+    let settings = p.root().join("settings.json");
+    // Without the file and with a damaged one everything stays as it was.
+    assert!(run(&[]) && !run(&["--no-rex"]));
+    fs::write(&settings, "{").unwrap();
+    assert!(run(&[]));
+    fs::write(&settings, r#"{"rex":false}"#).unwrap();
+    assert!(!run(&[]));
+    p.raw(&["status", "w1", "--direct"], 0);
+    assert!(!used());
+    // A program named in the command still wins.
+    let rex = p.root().join("bin/rex");
+    assert!(run(&["--rex-bin", rex.to_str().unwrap()]));
+    fs::write(&settings, r#"{"rex":true}"#).unwrap();
+    p.raw(&["status", "w1", "--direct"], 0);
+    assert!(used());
+}
+
+#[test]
 fn gc_names_the_real_place_of_a_failed_removal() {
     let p = Pool::new();
     let stuck = [

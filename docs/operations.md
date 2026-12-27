@@ -199,7 +199,7 @@ local tree -> sync -> worker slot -> process group -> result manifest
                                     log + FLEET_OUT      wait / pull
 ```
 
-1. Start a job. Single quotes let the worker expand `$FLEET_OUT`. With `--bg`, Fleet can use a configured Rex tab. Pass `--no-rex` to run detached without a tab.
+1. Start a job. Single quotes let the worker expand `$FLEET_OUT`. With `--bg`, Fleet can use a configured Rex tab. Pass `--no-rex` to run detached without a tab, or [turn off Rex](fleet-settings.md#turn-off-rex) for every job.
 
    ```sh
    fleet run --host auto --sync --isolated --bg --no-rex --json -- \

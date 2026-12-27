@@ -281,6 +281,11 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     if hosts.is_empty() {
         bail!("hosts.json must contain at least one machine");
     }
+    replace_file(path, hosts)
+}
+
+/// Readers see the old or the new file and never a part of it.
+pub(crate) fn replace_file<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     reject_linked_catalog(path)?;
     if let Some(parent) = path.parent()
         && !parent.exists()
@@ -294,7 +299,8 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
         }
     }
 
-    let mut json = serde_json::to_string_pretty(hosts).context("Serialize hosts.json")?;
+    let mut json = serde_json::to_string_pretty(data)
+        .with_context(|| format!("Serialize {}", path.display()))?;
     json.push('\n');
 
     let tmp_name = format!(

@@ -170,6 +170,11 @@ impl FleetController {
         self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
         self.editor.probe_result = None;
         self.editor.error = None;
+        if !self.client.is_demo() {
+            // The file can change outside the app.
+            let on = fleet_core::settings::rex(self.client.catalog());
+            self.set_rex(on, cx);
+        }
         self.reload_host_configs(cx);
         if tab == HostsTab::Notifications {
             self.refresh_notification_permission(cx);

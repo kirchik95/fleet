@@ -96,6 +96,8 @@ pub struct FleetController {
 
     pub dock_tab: DockTab,
     pub show_protected_containers: bool,
+    /// Shared with the commands. Turned off, neither opens nor reads Rex tabs.
+    pub(crate) rex: bool,
 
     pub(crate) log: logs::LogSession,
 
@@ -138,6 +140,7 @@ impl FleetController {
                 serde_json::from_str(&fleet_macos::defaults::machine_icons()).unwrap_or_default()
             },
             icon_picker: None,
+            rex: fleet_core::settings::rex(client.catalog()),
             client,
             status_bar,
             hosts: Vec::new(),
@@ -236,6 +239,27 @@ impl FleetController {
         self.refresh_selected_log(cx);
         if tab != DockTab::LiveLog {
             self.refresh_status(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_rex(&mut self, cx: &mut Context<Self>) {
+        let on = !self.rex;
+        if !self.client.is_demo()
+            && let Err(e) = fleet_core::settings::save_rex(self.client.catalog(), on)
+        {
+            self.editor.error = Some(format!("{e:#}"));
+            cx.notify();
+            return;
+        }
+        self.editor.error = None;
+        self.set_rex(on, cx);
+    }
+
+    fn set_rex(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.rex = on;
+        if !on && self.dock_tab == DockTab::RexTabs {
+            self.set_dock_tab(DockTab::LiveLog, cx);
         }
         cx.notify();
     }

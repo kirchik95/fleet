@@ -15,6 +15,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     let ssh = setting("FLEET_SSH").unwrap_or_else(|| "ssh".to_owned());
     let rsync = setting("FLEET_RSYNC").unwrap_or_else(|| default_rsync(&path));
     let caller = caller();
+    let rex = fleet_core::settings::rex(&catalog);
     cli = cli
         .name("fleet")
         .subcommand(crate::daemon::command())
@@ -107,8 +108,8 @@ pub fn configure(mut cli: Command) -> Result<Command> {
                     .help("Caller for --mine when no session is available"),
             )
         });
-    for (key, tool) in [("rex-bin", "rex"), ("mutagen-bin", "mutagen")] {
-        if let Some(bin) = executable(&path, tool) {
+    for (key, tool, wanted) in [("rex-bin", "rex", rex), ("mutagen-bin", "mutagen", true)] {
+        if let Some(bin) = executable(&path, tool).filter(|_| wanted) {
             cli = cli.mut_arg(key, |a| {
                 a.default_value(bin.into_os_string())
                     .hide_default_value(true)

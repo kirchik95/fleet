@@ -205,6 +205,38 @@ fn the_map_zooms_around_the_pointer_and_returns_to_fit(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn turning_rex_off_leaves_its_panel_and_writes_nothing_in_the_demo(cx: &mut TestAppContext) {
+    use crate::controller::DockTab;
+    let (bench, cx) = Bench::new("rex", cx);
+    bench
+        .view
+        .update(cx, |v, cx| v.set_dashboard(Dashboard::Machines, cx));
+    bench.ctrl.update(cx, |c, cx| {
+        assert!(c.rex);
+        c.set_dock_tab(DockTab::RexTabs, cx);
+        c.toggle_rex(cx);
+        assert!(!c.rex);
+        assert_eq!(c.dock_tab, DockTab::LiveLog);
+    });
+    // Every view draws without the controls of Rex.
+    cx.run_until_parked();
+    for open in [HostsTab::List, HostsTab::Add] {
+        bench.ctrl.update(cx, |c, cx| c.open_hosts_modal(open, cx));
+        cx.run_until_parked();
+        assert!(!bench.ctrl.read_with(cx, |c, _| c.rex));
+    }
+    bench
+        .ctrl
+        .update(cx, |c, cx| c.open_run_task_modal(None, cx));
+    cx.run_until_parked();
+    bench.ctrl.update(cx, |c, cx| {
+        c.toggle_rex(cx);
+        assert!(c.rex);
+    });
+    assert!(!bench.dir.join("settings.json").exists());
+}
+
+#[gpui_kit::test]
 fn renaming_from_the_settings_updates_every_view_and_keeps_the_worker_name(
     cx: &mut TestAppContext,
 ) {

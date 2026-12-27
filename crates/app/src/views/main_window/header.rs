@@ -15,6 +15,7 @@ impl MainWindowView {
         lang: Language,
         theme: &FleetTheme,
         compact: bool,
+        show_rex: bool,
     ) -> Div {
         let ctrl_rex = self.controller.clone();
         let cpu = host.display_cpu_pct();
@@ -237,23 +238,26 @@ impl MainWindowView {
                             el.on_click(move |_, _, _| fleet_macos::open_ssh_in_terminal(&ssh))
                         }),
                     )
-                    .child(
-                        design::button("detail-open-rex", Action::Secondary, theme)
-                            .h(px(34.))
-                            .child(if connect {
-                                L10n::pick(lang, "↗  Открыть Rex", "↗  Open Rex")
-                            } else {
-                                L10n::pick(lang, "Вкладки Rex", "Rex tabs")
-                            })
-                            .on_click(move |_, _, cx| {
-                                if connect {
-                                    fleet_macos::open_rex_for_host(rex.as_deref(), &rex_ssh);
+                    .when(show_rex, |el| {
+                        el.child(
+                            design::button("detail-open-rex", Action::Secondary, theme)
+                                .h(px(34.))
+                                .child(if connect {
+                                    L10n::pick(lang, "↗  Открыть Rex", "↗  Open Rex")
                                 } else {
-                                    ctrl_rex
-                                        .update(cx, |c, cx| c.set_dock_tab(DockTab::RexTabs, cx));
-                                }
-                            }),
-                    ),
+                                    L10n::pick(lang, "Вкладки Rex", "Rex tabs")
+                                })
+                                .on_click(move |_, _, cx| {
+                                    if connect {
+                                        fleet_macos::open_rex_for_host(rex.as_deref(), &rex_ssh);
+                                    } else {
+                                        ctrl_rex.update(cx, |c, cx| {
+                                            c.set_dock_tab(DockTab::RexTabs, cx)
+                                        });
+                                    }
+                                }),
+                        )
+                    }),
             )
             .child(
                 div()
