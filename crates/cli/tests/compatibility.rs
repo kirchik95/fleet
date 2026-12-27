@@ -111,6 +111,11 @@ impl Pool {
             .unwrap()
             .into()
     }
+    /// Wait until the runner records its process group.
+    fn started(&self, id: &str) {
+        let group = self.state().join(format!("jobs/{id}.pgid"));
+        eventually(|| group.is_file().then_some(()));
+    }
     /// Hold each new runner after it claims its start marker and before it publishes its PID.
     /// A runner that outlives its test sees that its home is gone and ends.
     fn hold_runners(&self) {
@@ -1241,8 +1246,7 @@ fn a_result_tells_a_stop_from_a_command_that_ended_by_itself() {
 fn kill_accepts_a_runner_that_ends_during_the_check() {
     let p = Pool::new();
     let id = p.launch("sleep 60");
-    let group = p.state().join(format!("jobs/{id}.pgid"));
-    eventually(|| group.is_file().then_some(()));
+    p.started(&id);
     let bin = p.worker().join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     // The runner is alive before this check and gone after it.
@@ -2613,7 +2617,7 @@ fn a_job_keeps_its_slot_and_locks_while_its_command_outlives_the_runner() {
             let head = ["run", "--host", "w1", "--bg", "--no-rex"];
             let launch = p.ok(&[&head[..], args].concat());
             let id = launch["job_id"].as_str().unwrap().to_owned();
-            eventually(|| jobs.join(format!("{id}.pgid")).is_file().then_some(()));
+            p.started(&id);
             let job = fs::read(jobs.join(format!("{id}.json"))).unwrap();
             let job: Value = serde_json::from_slice(&job).unwrap();
             let runner = job["pid"].as_i64().unwrap().to_string();
@@ -2699,12 +2703,7 @@ fn named_locks_block_only_matching_jobs_and_release_on_kill_or_failure() {
         ]);
         let id = launch["job_id"].as_str().unwrap();
         assert_eq!(launch["locks"], json!(["db", "port-8080"]));
-        eventually(|| {
-            p.state()
-                .join(format!("jobs/{id}.pgid"))
-                .is_file()
-                .then_some(())
-        });
+        p.started(id);
         let status = p.ok(&["status", "w1", "--direct", "--compact", "--no-rex"]);
         assert_eq!(status["hosts"][0]["jobs"][0]["locks"], launch["locks"]);
         assert_eq!(status["hosts"][0]["slots"], "1/2");
@@ -3085,12 +3084,7 @@ fn check_simultaneous_lock_requests(p: &Pool) {
         }
         panic!("Expected one admission, got {ids:?} with jobs {jobs}");
     }
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{}.pgid", ids[0]))
-            .is_file()
-            .then_some(())
-    });
+    p.started(&ids[0]);
     assert_eq!(p.ok(&["pick", "--lock", "db"])["host"], "w2");
     assert_eq!(p.ok(&["run", "--lock", "db", "--", "true"])["host"], "w2");
     p.ok(&["kill", "w1", &ids[0]]);
@@ -4356,12 +4350,7 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
     assert_eq!(result["stage"], "run");
     let id = p.launch("sleep 8");
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{id}.pgid"))
-            .is_file()
-            .then_some(())
-    });
+    p.started(&id);
     let blocked = p.get(
         &["run", "--host", "w1", "--exclusive", "--", "touch repeated"],
         75,
@@ -5199,12 +5188,7 @@ fn pinned_host_checks_admission_before_syncing_and_cleans_orphan_on_race() {
         "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 40",
     ]);
     let holder_id = holder["job_id"].as_str().unwrap();
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{holder_id}.pgid"))
-            .is_file()
-            .then_some(())
-    });
+    p.started(holder_id);
     let spy_log = p.root().join("rsync-called.log");
     let spy_rsync = p.root().join("spy-rsync");
     executable(
