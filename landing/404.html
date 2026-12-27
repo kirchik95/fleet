@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found — Fleet</title>
+  <meta name="robots" content="noindex">
+  <!-- GitHub Pages shows this file at any address under /fleet/, so its links start from the root. -->
+  <link rel="icon" href="/fleet/fleet.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/fleet/fleet.css">
+  <style>
+    main { padding-block: clamp(48px, 9vw, 120px) }
+    main p { margin: 1.4rem 0 2rem; font-size: 1.125rem; line-height: 1.5; color: var(--quiet) }
+    main ul { display: flex; flex-wrap: wrap; gap: 0 2rem; padding: 0; margin: 0; list-style: none }
+  </style>
+</head>
+<body>
+  <header><div class="wrap navigation"><a class="brand" href="/fleet/"><img src="/fleet/fleet.svg" alt="" width="30" height="30">Fleet</a></div></header>
+  <main class="wrap">
+    <h1 data-ru="Страница не найдена">Page not found</h1>
+    <p data-ru="Возможно, она переехала. Начните с одной из этих страниц.">It may have moved. Start from one of these pages.</p>
+    <ul>
+      <li><a class="line" href="/fleet/" data-ru-href="/fleet/?lang=ru" data-ru="Главная">Home</a></li>
+      <li><a class="line" href="/fleet/docs/" data-ru-href="/fleet/docs/ru/" data-ru="Быстрый старт">Quick start</a></li>
+      <li><a class="line" href="/fleet/docs/commands/" data-ru-href="/fleet/docs/ru/commands/" data-ru="Команды">Commands</a></li>
+      <li><a class="line" href="/fleet/changelog/" data-ru-href="/fleet/changelog/?lang=ru" data-ru="Изменения">Changelog</a></li>
+    </ul>
+  </main>
+  <script>
+    if (/\/ru(\/|$)|[?&]lang=ru/.test(location.pathname + location.search)) {
+      document.documentElement.lang = 'ru';
+      document.title = 'Страница не найдена — Fleet';
+      for (const el of document.querySelectorAll('[data-ru]')) el.textContent = el.dataset.ru;
+      for (const el of document.querySelectorAll('[data-ru-href]')) el.href = el.dataset.ruHref;
+    }
+  </script>
+</body>
+</html>

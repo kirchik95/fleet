@@ -2,7 +2,7 @@
 
 **Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Quick start](#quick-start) · [Command reference](docs/commands.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Quick start](docs/quick-start.md) · [Command reference](docs/commands.md) · [Русский](README.ru.md)
 
 **New in 0.22.0** · [Hint about a free worker](docs/operations.md#choose-a-worker) · [Mark for stopped jobs](docs/operations.md#recover-from-interruptions) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
@@ -28,43 +28,22 @@ The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agen
 
 On Fleet 0.8.0 through 0.21.1, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
-1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live.
-
-   The app needs macOS 14 or later. Workers need non-interactive SSH, a POSIX shell, Bash and either `sha256sum` or `shasum`. Install rsync on both ends for file transfers.
-
-   **Build from source.** Install stable Rust and run the commands below.
-
-   ```sh
-   git clone https://github.com/kirchik95/fleet.git
-   cd fleet
-   ./install.sh
-   ```
-
-   On macOS, use `./install.sh --app --skill` to include the app and agent instructions. Quit Fleet Next Live first. The installer preserves existing settings and custom skills.
-
-2. **Choose workers.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. Match each `ssh` value to a working SSH alias. Set `max_jobs` to the number of tasks that may run together. See [the sample catalog](hosts.example.json).
+1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live. The installer preserves existing settings and custom skills.
+2. **Add a worker.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. The worker needs SSH access without a password prompt.
 
    ```json
-   [
-     {
-       "name": "builder",
-       "ssh": "linux-box",
-       "os": "linux",
-       "arch": "x86_64",
-       "max_jobs": 2,
-       "capabilities": ["linux", "docker"],
-       "protected_containers": ["dev-postgres"]
-     }
-   ]
+   [{ "name": "builder", "ssh": "linux-box", "os": "linux", "max_jobs": 2, "capabilities": ["linux", "docker"] }]
    ```
 
-3. **Check the connection.** Run the last command inside a project that has Rust tests. Review its plan before removing `--dry-run`.
+3. **Run a command.** Start the last one in a project directory.
 
    ```sh
    fleet status --direct
-   fleet doctor
-   fleet run --host auto --sync --isolated --dry-run -- cargo test
+   fleet run -- uname -sm
+   fleet run --sync -- cargo test
    ```
+
+[The full guide](docs/quick-start.md) has the commands for each system, the requirements and the build from source. [Sample catalog](hosts.example.json)
 
 ## Parallel jobs
 

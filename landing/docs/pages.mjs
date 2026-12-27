@@ -8,7 +8,8 @@ export const groups = [
   {
     label: ['Start', 'Начало'],
     pages: [
-      { slug: 'index', files: ['README.md', 'README.ru.md'], label: ['Quick start', 'Быстрый старт'], title: ['Fleet documentation', 'Документация Fleet'] },
+      { slug: 'index', files: ['docs/quick-start.md', 'docs/quick-start.ru.md'], label: ['Quick start', 'Быстрый старт'] },
+      { slug: 'overview', files: ['README.md', 'README.ru.md'], label: ['Overview', 'Обзор'], title: ['Overview', 'Обзор'] },
       { slug: 'commands', files: ['docs/commands.md', 'docs/commands.ru.md'], label: ['Commands', 'Команды'] },
       { slug: 'upgrade', files: ['landing/docs/src/upgrade.md', 'MIGRATION.md'], label: ['Upgrade', 'Переход на новую версию'] },
     ],

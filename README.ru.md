@@ -2,7 +2,7 @@
 
 **С ноутбука запустите сборку на ПК с Linux, а тесты — на Mac mini.** Fleet объединяет ваши компьютеры по SSH. Выберите машину сами или поручите выбор Fleet. Пока другие машины выполняют задачи, продолжайте работу на ноутбуке.
 
-[Попробовать демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Скачать Fleet 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Быстрый старт](#быстрый-старт) · [Команды](docs/commands.ru.md) · [English](README.md)
+[Попробовать демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Скачать Fleet 0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · [Быстрый старт](docs/quick-start.ru.md) · [Команды](docs/commands.ru.md) · [English](README.md)
 
 **Новое в 0.22.0** · [Подсказка о свободной машине и отметка об остановке](CHANGELOG.ru.md) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
@@ -28,43 +28,22 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
 
 Если у вас версия с 0.8.0 по 0.21.1, откройте «Настройки → Обновления». Для перехода с 0.7.0 или более ранней версии используйте архив. [Как обновить Fleet](MIGRATION.md)
 
-1. **Установите Fleet.** Сверьте контрольную сумму архива с `SHA256SUMS`. Распакуйте архив. На macOS закройте Fleet Next Live. В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live.
-
-   Приложение работает на macOS 14 и новее. Рабочим машинам нужны SSH без интерактивного входа, оболочка POSIX, Bash и команда `sha256sum` или `shasum`. Для передачи файлов установите rsync на обе машины.
-
-   **Сборка из исходного кода.** Установите стабильную версию Rust. Затем выполните команды ниже.
-
-   ```sh
-   git clone https://github.com/kirchik95/fleet.git
-   cd fleet
-   ./install.sh
-   ```
-
-   Чтобы установить приложение и навык на macOS, закройте Fleet Next Live. Затем выполните `./install.sh --app --skill`. Установщик сохраняет ваши настройки и изменения в навыке.
-
-2. **Добавьте машины.** Откройте «Настройки → Машины» или отредактируйте `~/.config/fleet/hosts.json`. В поле `ssh` укажите имя машины из настроек SSH. В поле `max_jobs` задайте число одновременных задач. [Пример списка машин](hosts.example.json)
+1. **Установите Fleet.** Сверьте контрольную сумму архива с `SHA256SUMS`. Распакуйте архив. На macOS закройте Fleet Next Live. В корне распакованного каталога выполните `./install.sh --from-dist --skill`. На macOS добавьте `--app`, чтобы установить Fleet Next Live. Установщик сохраняет ваши настройки и изменения в навыке.
+2. **Добавьте рабочую машину.** Откройте «Настройки → Машины» или отредактируйте `~/.config/fleet/hosts.json`. Машине нужен вход по SSH без запроса пароля.
 
    ```json
-   [
-     {
-       "name": "builder",
-       "ssh": "linux-box",
-       "os": "linux",
-       "arch": "x86_64",
-       "max_jobs": 2,
-       "capabilities": ["linux", "docker"],
-       "protected_containers": ["dev-postgres"]
-     }
-   ]
+   [{ "name": "builder", "ssh": "linux-box", "os": "linux", "max_jobs": 2, "capabilities": ["linux", "docker"] }]
    ```
 
-3. **Проверьте подключение.** Выполните последнюю команду в проекте с тестами на Rust. Проверьте план запуска. Затем повторите команду без `--dry-run`.
+3. **Запустите команду.** Последнюю команду выполните в каталоге проекта.
 
    ```sh
    fleet status --direct
-   fleet doctor
-   fleet run --host auto --sync --isolated --dry-run -- cargo test
+   fleet run -- uname -sm
+   fleet run --sync -- cargo test
    ```
+
+В [подробной инструкции](docs/quick-start.ru.md) есть команды для каждой системы, требования и сборка из исходного кода. [Пример списка машин](hosts.example.json)
 
 ## Параллельные задачи
 

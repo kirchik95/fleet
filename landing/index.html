@@ -4,7 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Fleet — builds and tests on your own machines</title>
-  <meta name="description" content="Run builds and tests on your Linux and macOS workers over SSH. Manage jobs in the Mac app or from the terminal.">
+  <meta name="description" content="Run builds and tests, yours and those of your AI agents, on your own Linux and macOS computers over SSH. Manage jobs in the Mac app or from the terminal.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Fleet">
+  <meta property="og:title" content="Fleet — builds and tests on your own machines">
+  <meta property="og:description" content="Run builds and tests, yours and those of your AI agents, on your own Linux and macOS computers over SSH. Manage jobs in the Mac app or from the terminal.">
+  <meta property="og:url" content="https://kirchik95.github.io/fleet/">
+  <meta property="og:image" content="https://kirchik95.github.io/fleet/social.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Code on Mac. Build on Linux. A laptop, a Linux PC and a Mac mini connected over SSH.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="alternate" hreflang="en" href="https://kirchik95.github.io/fleet/">
+  <link rel="alternate" hreflang="ru" href="https://kirchik95.github.io/fleet/?lang=ru">
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -56,8 +68,8 @@
     <div class="wrap intro">
       <div class="pitch">
         <h1><span data-ru="Код на Mac.">Code on Mac.</span><br><span data-ru="Сборка на">Build on</span> <em>Linux.</em></h1>
-        <p class="desktop" data-ru="Fleet выберет свободную машину и отправит ей проект по SSH. Сборка продолжится, даже если ноутбук уснёт.">Fleet picks an available machine and sends your project over SSH. Your build keeps running even when your laptop sleeps.</p>
-        <p class="mobile" data-ru="Fleet отправит проект на свободную машину по SSH. Сборка продолжится, даже если ноутбук уснёт.">Fleet sends your project to a free machine over SSH. Your build keeps running even when your laptop sleeps.</p>
+        <p class="desktop" data-ru="Вы и ваши ИИ-агенты запускаете сборки и тесты на других своих компьютерах. Fleet выберет свободную машину, скопирует проект по SSH и продолжит задачу, даже если ноутбук уснёт.">You and your AI agents run builds and tests on your other computers. Fleet picks a free machine, copies the project over SSH and keeps the job running even when your laptop sleeps.</p>
+        <p class="mobile" data-ru="Вы и ваши ИИ-агенты запускаете сборки и тесты на других своих компьютерах. Задача продолжится, даже если ноутбук уснёт.">You and your AI agents run builds and tests on your other computers. Jobs keep running even when your laptop sleeps.</p>
         <div class="actions">
           <a class="button primary" href="#demo" id="start-demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-ru="Запустить демо">Run demo</span></a>
           <a class="desktop jump" href="#quick-start"><span data-ru="Быстрый старт">Quick start</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
@@ -97,13 +109,13 @@
       <div class="sample-heading">
         <h2 id="sample-title"><svg aria-hidden="true"><use href="#prompt"/></svg><span data-ru="Команда для терминала">Terminal command</span></h2>
         <div role="group" class="sample-tabs" aria-labelledby="sample-title">
-          <button type="button" data-sample="build" aria-pressed="true" data-ru="Сборка">Build</button>
-          <button type="button" data-sample="test" aria-pressed="false" data-ru="Тесты">Tests</button>
+          <button type="button" data-sample="test" aria-pressed="true" data-ru="Тесты">Tests</button>
+          <button type="button" data-sample="build" aria-pressed="false" data-ru="Сборка">Build</button>
           <button type="button" data-sample="docker" aria-pressed="false">Docker</button>
         </div>
       </div>
       <div class="snippet">
-        <code id="sample-command" aria-live="polite">fleet run <span>--host auto --need linux --sync --</span> <b>cargo build --release</b></code>
+        <code id="sample-command" aria-live="polite">fleet run <span>--sync --</span> <b>cargo test</b></code>
         <button type="button" class="copy" data-copy="sample-command"><svg aria-hidden="true"><use href="#copy"/></svg><span data-ru="Скопировать">Copy</span></button>
       </div>
     </section>
@@ -199,7 +211,7 @@
       </div>
       <div class="showcase">
         <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
-        <img loading="lazy" id="screen" width="3480" height="2400" src="screens/en/main-light.png?v=0.22.0" alt="Worker load and test logs. This screenshot uses demo data.">
+        <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.22.0" alt="Worker load and test logs. This screenshot uses demo data.">
       </div>
       <p class="caption" id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</p>
       <dialog id="gallery-zoom" aria-labelledby="gallery-title">

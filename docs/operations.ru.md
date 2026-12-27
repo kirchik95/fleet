@@ -1,6 +1,6 @@
 # Запуск задач с Fleet
 
-[Быстрый старт](../README.ru.md#быстрый-старт) · [Команды](commands.ru.md) · [Мониторинг](monitoring.ru.md) · [English](operations.md)
+[Быстрый старт](quick-start.ru.md) · [Команды](commands.ru.md) · [Мониторинг](monitoring.ru.md) · [English](operations.md)
 
 О названиях задач и управлении машинами читайте на странице [«ИИ-агенты и машины»](infrastructure.ru.md). Если на компьютерах стоят разные версии Fleet, проверьте новую команду через `fleet --help`.
 

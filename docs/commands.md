@@ -1,6 +1,6 @@
 # Commands
 
-[Quick start](../README.md#quick-start) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
+[Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
 Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 

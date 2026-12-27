@@ -15,6 +15,12 @@ export default defineConfig({
       title: 'Fleet',
       defaultLocale: 'root',
       locales: { root: { label: 'English', lang: 'en' }, ru: { label: 'Русский', lang: 'ru' } },
+      head: Object.entries({
+        'og:image': 'https://kirchik95.github.io/fleet/social.png',
+        'og:image:width': '1200',
+        'og:image:height': '630',
+        'og:image:alt': 'Code on Mac. Build on Linux. A laptop, a Linux PC and a Mac mini connected over SSH.',
+      }).map(([property, content]) => ({ tag: 'meta', attrs: { property, content } })),
       social: [{ icon: 'github', label: 'GitHub', href: repository }],
       customCss: ['./src/docs.css'],
       components: { SiteTitle: './src/SiteTitle.astro' },

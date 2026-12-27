@@ -1,6 +1,6 @@
 # Команды
 
-[Быстрый старт](../README.ru.md#быстрый-старт) · [Запуск задач](operations.ru.md) · [Мониторинг](monitoring.ru.md) · [English](commands.md)
+[Быстрый старт](quick-start.ru.md) · [Запуск задач](operations.ru.md) · [Мониторинг](monitoring.ru.md) · [English](commands.md)
 
 Все параметры вашей версии показывает `fleet COMMAND --help`. Вместо `HOST` подставьте имя из `fleet hosts`, вместо `JOB_ID` — идентификатор из ответа `fleet run`.
 
