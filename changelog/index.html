@@ -8,9 +8,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.21.1">
-  <link rel="stylesheet" href="changelog.css?v=0.21.1">
-  <script defer src="changelog.js?v=0.21.1"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.22.0">
+  <link rel="stylesheet" href="changelog.css?v=0.22.0">
+  <script defer src="changelog.js?v=0.22.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,7 +36,7 @@
         <a data-home href="../#app" data-ru="Приложение">App</a>
         <a class="mobile" data-home href="../#install" data-ru="Установка">Install</a>
         <a aria-current="page" href="#top" data-changes data-ru="Изменения">Changelog</a>
-        <a href="https://github.com/kirchik95/fleet/blob/v0.21.1/README.md" data-doc="README" class="docs-link" data-ru="Документация">Docs</a>
+        <a href="https://github.com/kirchik95/fleet/blob/v0.22.0/README.md" data-doc="README" class="docs-link" data-ru="Документация">Docs</a>
       </nav>
       <a class="button secondary" data-home href="../#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-ru="Скачать Fleet">Download Fleet</span></a>
       <div class="tools">
@@ -62,6 +62,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.21.1">v0.21.1</option>
 <option value="v0.21.0">v0.21.0</option>
 <option value="v0.20.0">v0.20.0</option>
 <option value="v0.19.0">v0.19.0</option>
@@ -90,10 +91,21 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.21.1">
+    <div id="entries" data-latest="0.22.0">
+<article id="v0.22.0" class="release" aria-labelledby="title-v0.22.0">
+<div class="stamp"><a href="#v0.22.0">v0.22.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-27">2026-12-27</time></div>
+<div class="notes"><h2 id="title-v0.22.0"><span lang="ru">Подсказка о свободной машине и отметка об остановке задачи</span><span lang="en">Hint about a free worker and a mark for stopped jobs</span></h2><ul>
+<li><span lang="ru">Если вы назвали занятую машину, а равная ей свободна, Fleet назовёт свободную и предложит <code>--host auto</code>. С <code>--json</code> текст приходит в поле <code>hint</code>. Сам Fleet задачу не переносит.</span><span lang="en">If you name a busy worker and an equal one is free, Fleet names the free worker and suggests <code>--host auto</code>. With <code>--json</code> the text is in the <code>hint</code> field. Fleet does not move the job itself.</span></li>
+<li><span lang="ru">В результате задачи видно, что её остановили через <code>fleet kill</code> или Ctrl-C: <code>"stopped": true</code> в JSON и <code>(stopped by fleet kill)</code> в тексте. Отметка остаётся в истории машины. Раньше код <code>137</code> был одинаковым для остановки и для команды, которую завершила система.</span><span lang="en">The result of a job says if <code>fleet kill</code> or Ctrl-C ended it: <code>"stopped": true</code> in JSON and <code>(stopped by fleet kill)</code> in the text. The history of the worker keeps the mark. Before, exit code <code>137</code> looked the same for a stop and for a command that the system killed.</span></li>
+<li><span lang="ru">Инструкция для агентов объясняет оба поля. Если подходит любой Mac, она советует <code>--need macos</code> вместо имени машины.</span><span lang="en">The guide for agents explains both fields and asks for <code>--need macos</code> instead of a worker name when any Mac will do.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.22.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.21.1...v0.22.0"><span lang="ru">Сравнить с v0.21.1</span><span lang="en">Compare with v0.21.1</span></a>
+</div></div>
+</article>
 <article id="v0.21.1" class="release" aria-labelledby="title-v0.21.1">
 <div class="stamp"><a href="#v0.21.1">v0.21.1</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-27">2026-12-27</time></div>
 <div class="notes"><h2 id="title-v0.21.1"><span lang="ru">История по местному времени и надёжные блокировки на машинах</span><span lang="en">Job history in local time and safer locks on workers</span></h2><ul>
 <li><span lang="ru">Приложение показывает время завершения задачи в часовом поясе Mac. Раньше в истории было время UTC.</span><span lang="en">The app shows the end of a job in the time zone of the Mac. Before, the job history showed UTC.</span></li>
@@ -295,7 +307,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/en/menu-bar-popover-light.png?v=0.21.1" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../screens/en/menu-bar-popover-light.png?v=0.22.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
