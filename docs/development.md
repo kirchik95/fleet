@@ -63,7 +63,22 @@ The worker scripts in [crates/cli/src/worker](../crates/cli/src/worker) are frag
 bash Packaging/shellcheck.sh
 ```
 
-[GitHub Actions](../.github/workflows/ci.yml) runs the checks on every pull request and on `main`: formatting and ShellCheck, Clippy and tests of the CLI and the core on Linux, and Clippy and tests of the whole workspace on macOS. The workflow pins the Rust version. Change it together with the Rust version on the workers. The workflow does not build or publish a release.
+[GitHub Actions](../.github/workflows/ci.yml) runs these checks on every pull request and on `main`: formatting, ShellCheck, the website, and Clippy and tests of the CLI and the core on Linux. The workflow pins the Rust version. Change it together with the Rust version on the workers. The workflow does not build or publish a release.
+
+GitHub checks macOS only on request, because its Mac runners often have a long queue. Run the macOS checks on your own Mac or on a Mac worker before you merge:
+
+```sh
+fleet run --host auto --need macos --sync --isolated --timeout 1200 -- \
+  'cargo clippy --locked --workspace --all-targets -- -D warnings &&
+   cargo test --locked --workspace &&
+   cargo test --locked -p fleet-app --features screenshots gestures'
+```
+
+Read a change from another author before you run it on your machine. For a check on a clean Mac, for example before a release, start the workflow by hand. It takes a branch or a tag of this repository:
+
+```sh
+gh workflow run ci.yml --ref BRANCH
+```
 
 The project profile [.fleet.json](../.fleet.json) turns on `cache`, so isolated copies on a worker [reuse compiled dependencies](operations.md#compiled-cargo-dependencies). Pass `--no-profile` for a build from scratch.
 
