@@ -2,6 +2,16 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · 2026-12-27
+
+### Hint about a free worker and a mark for stopped jobs
+
+- If you name a busy worker and an equal one is free, Fleet names the free worker and suggests `--host auto`. With `--json` the text is in the `hint` field. Fleet does not move the job itself.
+- The result of a job says if `fleet kill` or Ctrl-C ended it: `"stopped": true` in JSON and `(stopped by fleet kill)` in the text. The history of the worker keeps the mark. Before, exit code `137` looked the same for a stop and for a command that the system killed.
+- The guide for agents explains both fields and asks for `--need macos` instead of a worker name when any Mac will do.
+
+[Compare with v0.21.1](https://github.com/kirchik95/fleet/compare/v0.21.1...v0.22.0) · [#46](https://github.com/kirchik95/fleet/pull/46) · [#47](https://github.com/kirchik95/fleet/pull/47)
+
 ## [v0.21.1](https://github.com/kirchik95/fleet/releases/tag/v0.21.1) · 2026-12-27
 
 ### Job history in local time and safer locks on workers

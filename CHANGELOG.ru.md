@@ -2,6 +2,16 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · 2026-12-27
+
+### Подсказка о свободной машине и отметка об остановке задачи
+
+- Если вы назвали занятую машину, а равная ей свободна, Fleet назовёт свободную и предложит `--host auto`. С `--json` текст приходит в поле `hint`. Сам Fleet задачу не переносит.
+- В результате задачи видно, что её остановили через `fleet kill` или Ctrl-C: `"stopped": true` в JSON и `(stopped by fleet kill)` в тексте. Отметка остаётся в истории машины. Раньше код `137` был одинаковым для остановки и для команды, которую завершила система.
+- Инструкция для агентов объясняет оба поля. Если подходит любой Mac, она советует `--need macos` вместо имени машины.
+
+[Сравнить с v0.21.1](https://github.com/kirchik95/fleet/compare/v0.21.1...v0.22.0) · [#46](https://github.com/kirchik95/fleet/pull/46) · [#47](https://github.com/kirchik95/fleet/pull/47)
+
 ## [v0.21.1](https://github.com/kirchik95/fleet/releases/tag/v0.21.1) · 2026-12-27
 
 ### История по местному времени и надёжные блокировки на машинах
