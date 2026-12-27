@@ -222,15 +222,6 @@ pub struct HostProbeInfo {
     pub suggested_max_jobs: u32,
 }
 
-/// Fleet Next has its own catalog, regardless of inherited production variables.
-pub fn hosts_config_path() -> PathBuf {
-    crate::next::next_config_dir().join("hosts.json")
-}
-
-pub fn load_host_configs() -> Result<Vec<HostConfig>> {
-    load_host_configs_from(&hosts_config_path())
-}
-
 pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
     Ok(read_catalog(path)?.1)
 }
@@ -378,10 +369,6 @@ pub fn update_policy(path: &Path, original: &HostConfig, next: &HostConfig) -> R
     write_catalog(path, &raw)
 }
 
-pub fn add_host_config(new_host: HostConfig) -> Result<Vec<HostConfig>> {
-    add_host_config_to(&hosts_config_path(), new_host)
-}
-
 pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostConfig>> {
     let _guard = edit_lock(path)?;
     host.name = host.name.trim().to_string();
@@ -458,10 +445,6 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     hosts.push(host);
     write_catalog(path, &rows)?;
     Ok(hosts)
-}
-
-pub fn remove_host_config(name: &str) -> Result<Vec<HostConfig>> {
-    remove_host_config_from(&hosts_config_path(), name)
 }
 
 pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig>> {
