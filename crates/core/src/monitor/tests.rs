@@ -24,13 +24,14 @@ fn reservations_and_exclusive_locks_are_not_free_capacity() {
     let mut row=probe("===META===\nCORES=8\nMemTotal: 10485760\nMemAvailable: 5242880\nDISK=80000000 0 70000000 10%\n===JOBS===\nSTARTING_COUNT=1").unwrap();
     assert_eq!(row.host.state, HostState::Light);
     assert_eq!(row.host.occupied_slots(), 1);
+    assert_eq!(row.host.slots_label(), "1/2");
     let req = Requirements {
         exclusive: true,
         ..Default::default()
     };
     assert!(req.pick([&row.host]).is_err());
     assert!(Requirements::default().pick([&row.host]).is_ok());
-    row.host.starting_jobs = 2;
+    row.host.jobs.push(crate::FleetJob::default());
     assert!(Requirements::default().pick([&row.host]).is_err());
     let locked = probe("===META===\n===JOBS===\nEXCL_LOCK={\"pending\":true}").unwrap();
     assert_eq!(locked.host.state, HostState::Exclusive);

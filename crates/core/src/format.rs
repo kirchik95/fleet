@@ -216,18 +216,6 @@ mod tests {
     }
 
     #[test]
-    fn reservations_and_exclusive_match_worker_admission() {
-        let mut h = sample_host("m", "M", HostState::Light);
-        h.max_jobs = 2;
-        h.starting_jobs = 1;
-        assert_eq!(h.slots_label(), "1/2");
-        assert!(pick_auto_host_preview_for(&[h.clone()], false, true).is_none());
-        assert!(pick_auto_host_preview(&[h.clone()], false).is_some());
-        h.jobs.push(FleetJob::default());
-        assert!(pick_auto_host_preview(&[h], false).is_none());
-    }
-
-    #[test]
     fn compact_cmd_shortens_home_paths() {
         assert_eq!(
             compact_cmd("bash /home/alice/work/app/run.sh"),
