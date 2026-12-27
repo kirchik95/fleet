@@ -1,4 +1,5 @@
 //! Build a plan once. Only retry a submission after an explicit worker refusal.
+mod hint;
 mod join;
 mod metrics;
 mod rex;
@@ -587,14 +588,24 @@ async fn run_tracked(
                 let pinned = (!auto)
                     .then(|| obs.host.as_ref().map(|h| h.name.clone()))
                     .flatten();
-                obs.pause_with(&mut waiter, c, remaining, pinned.as_deref(), &why)
-                    .await;
+                obs.pause_with(
+                    &mut waiter,
+                    c,
+                    &plan.req,
+                    remaining,
+                    pinned.as_deref(),
+                    &why,
+                )
+                .await;
                 continue;
             }
             Err(e) => {
                 // One busy worker is enough: it can become free, so the caller may retry.
                 if !skip.is_empty() || obs.admission_busy() {
                     c.code = 75;
+                }
+                if !auto {
+                    obs.suggest(c, &plan.req).await;
                 }
                 return Err(e);
             }
@@ -685,7 +696,7 @@ async fn run_tracked(
             if waited.elapsed() < limit {
                 let remaining = limit.saturating_sub(waited.elapsed());
                 let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
-                obs.pause_with(&mut waiter, c, remaining, Some(&h.name), &why)
+                obs.pause_with(&mut waiter, c, &plan.req, remaining, Some(&h.name), &why)
                     .await;
                 continue;
             }
@@ -693,6 +704,7 @@ async fn run_tracked(
                 let _ = transfer::cleanup_isolated(c, &h, &remote).await;
             }
             c.code = 75;
+            obs.suggest(c, &plan.req).await;
             bail!("{stderr}")
         }
         let Some(home) = home else {
@@ -711,6 +723,7 @@ async fn run_tracked(
         }
         if a.get_flag("bg") {
             let mut answer = background_answer(&h, &id, home, &meta);
+            add_hint(c, &mut answer);
             if rex::requested(c, &h) {
                 rex::launch(c, &h, &id, &mut answer).await?;
             }
@@ -735,6 +748,13 @@ async fn run_tracked(
             out,
         )
         .await;
+    }
+}
+
+/// JSON callers see no line on stderr, so the answer carries the advice, also after a wait.
+fn add_hint(c: &Client<'_>, answer: &mut Value) {
+    if let Some(hint) = c.extra.get("hint") {
+        answer["hint"] = hint.clone();
     }
 }
 
@@ -790,7 +810,8 @@ async fn follow(
     out: Writer<'_>,
 ) -> Result<u8> {
     c.stage = "wait";
-    c.extra = json!({"host":h.name,"job_id":id});
+    c.extra["host"] = json!(h.name);
+    c.extra["job_id"] = json!(id);
     let quiet = c.json || c.a.get_flag("quiet");
     // Install the handlers before the first line. A caller may interrupt as soon as it reads it.
     let mut int = signal(SignalKind::interrupt())?;
@@ -829,6 +850,7 @@ async fn follow(
         let data = transfer::pull(c, h, id, dest, 500, false).await?;
         result["pulled"] = data["dest"].clone();
     }
+    add_hint(c, &mut result);
     if c.json {
         writeln!(out, "{result}")?;
     } else if let Some(tail) = result["tail"].as_str().filter(|s| !s.is_empty()) {

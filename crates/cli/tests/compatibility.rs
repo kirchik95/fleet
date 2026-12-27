@@ -2540,6 +2540,138 @@ fn wait_lock_names_the_reason_once_and_keeps_json_output_clean() {
 }
 
 #[test]
+fn a_busy_named_worker_points_to_an_equal_free_one() {
+    let p = Pool::new();
+    let host = |name: &str, os: &str, capabilities: &[&str]| {
+        json!({"name":name,"ssh":name,"os":os,"arch":"arm64","max_jobs":1,
+            "min_free_disk_gb":0.001,"capabilities":capabilities})
+    };
+    let w1 = host("w1", "macos", &["macos", "pg"]);
+    let w2 = host("w2", "macos", &["pg", "macos", "docker"]);
+    p.catalog(json!([w1, w2]));
+    let start = |host: &str, command: &str| {
+        let job = p.ok(&["run", "--host", host, "--bg", "--no-rex", "--", command]);
+        job["job_id"].as_str().unwrap().to_owned()
+    };
+    let holder = start("w1", "sleep 60");
+    let run = ["run", "--host", "w1", "--", "true"];
+    let hint = "w2 was free when w1 refused this job. Use --host auto unless the job needs w1";
+
+    let reply = p.get(&run, 75);
+    assert_eq!(reply["hint"], hint, "{reply}");
+    assert_eq!(reply["status"], "busy");
+    let stderr = |args: &[&str]| {
+        String::from_utf8_lossy(&p.cmd(CLI).args(args).output().unwrap().stderr).into_owned()
+    };
+    let text = stderr(&run);
+    assert!(text.contains(&format!("fleet: {hint}\n")), "{text}");
+    let wait = |extra: &'static str| {
+        [
+            "run",
+            "--host",
+            "w1",
+            "--wait-lock",
+            "2",
+            extra,
+            "--",
+            "true",
+        ]
+    };
+    let text = stderr(&wait("--no-rex"));
+    assert_eq!(text.matches(hint).count(), 1, "{text}");
+    assert!(!stderr(&wait("--quiet")).contains("was free"));
+
+    // The other worker cannot take the job, or it is not equal to the named one.
+    let reserved = start("w2", "sleep 60");
+    assert!(p.get(&run, 75).get("hint").is_none());
+    p.ok(&["kill", "w2", &reserved]);
+    let mut closed = w2.clone();
+    closed["fleet_policy"] = json!({"mode":"drain"});
+    let mut offline = w2.clone();
+    offline["ssh"] = json!("gone");
+    for other in [
+        closed,
+        offline,
+        host("w2", "macos", &["macos", "docker"]),
+        host("w2", "linux", &["macos", "pg"]),
+    ] {
+        p.catalog(json!([w1, other]));
+        assert!(p.get(&run, 75).get("hint").is_none(), "{other}");
+    }
+    p.catalog(json!([w1, w2]));
+    assert!(
+        p.get(&["run", "--host", "w1", "--need", "gpu", "--", "true"], 75)
+            .get("hint")
+            .is_none()
+    );
+
+    // With several platforms in the catalog `auto` needs the platform of the named worker.
+    p.catalog(json!([w1, w2, host("w3", "linux", &["linux", "pg"])]));
+    let reply = p.get(&run, 75);
+    let advice = reply["hint"].as_str().unwrap();
+    assert!(
+        advice.contains(" Use --host auto --need macos unless "),
+        "{advice}"
+    );
+
+    // The launch waited and then ran on the named worker. Its answer keeps the advice.
+    let log = p.root().join("ssh.log");
+    let ssh = p.root().join("logged-ssh");
+    executable(
+        &ssh,
+        &format!(
+            "#!/bin/sh\necho \"$*\" | grep -oE '(^| )w[12] ' | head -1 >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            p.root().join("ssh").display()
+        ),
+    );
+    for background in [false, true] {
+        let mut args = vec![
+            "--json",
+            "run",
+            "--host",
+            "w1",
+            "--wait-lock",
+            "30",
+            "--no-rex",
+        ];
+        if background {
+            args.push("--bg");
+        }
+        let id = if background {
+            start("w1", "sleep 60")
+        } else {
+            holder.clone()
+        };
+        let _ = fs::remove_file(&log);
+        let waiting = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &ssh)
+            .args(args)
+            .args(["--", "true"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A second attempt on w1 follows the look at w2.
+        eventually(|| {
+            let calls = fs::read_to_string(&log).ok()?;
+            calls.split_once("w2")?.1.contains("w1").then_some(())
+        });
+        p.ok(&["kill", "w1", &id]);
+        let out = waiting.wait_with_output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(out.stderr.is_empty(), "{out:?}");
+        let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(answer["host"], "w1");
+        assert_eq!(answer["hint"], advice, "{answer}");
+        if background {
+            p.ok(&["wait", "w1", answer["job_id"].as_str().unwrap()]);
+        }
+    }
+}
+
+#[test]
 fn wait_lock_does_not_wait_for_an_unknown_worker() {
     let p = Pool::new();
     let started = Instant::now();
