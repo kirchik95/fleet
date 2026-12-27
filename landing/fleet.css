@@ -357,8 +357,16 @@ pre { margin-block: 1.4rem .8rem }
 #notice { margin-top: 1rem; font-size: .9rem }
 .package .button { width: fit-content }
 .install-code { margin-block: 1.4rem; background: var(--paper); border-radius: 9px; padding: .48rem .5rem .48rem 1rem }
-.install-code code { font-size: .93rem }
-#installer span { white-space: nowrap }
+/* The command stays on one line. A narrow screen scrolls it under the faded edge. */
+.install-code code {
+  font-size: .8125rem;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-right: 1.5rem;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 1.5rem), transparent);
+}
+.get { max-width: 36.5rem; margin: 26px 0 -14px }
 footer { gap: 1.5rem; font-size: .94rem; border-top: 1px solid var(--muted); justify-content: flex-end; padding-block: 1.2rem }
 footer .brand { margin-right: auto; font-size: 1.35rem }
 #feedback:not(:empty) { position: fixed; bottom: 1.8rem; left: 50%; transform: translateX(-50%); background: #17191c; color: #fff; padding: .85rem 1rem; border-radius: 9px; font-size: .94rem; width: max-content; max-width: 90vw; z-index: 4 }
@@ -433,7 +441,7 @@ footer .brand { margin-right: auto; font-size: 1.35rem }
   .split { grid-template-columns: 100%; gap: 2rem; padding-block: 3.6rem }
   .smalltitle { display: none }
   .toolbar { gap: .25rem }
-  .install-code code { font-size: .85rem }
+  .get { margin: 20px 0 -6px }
   .detail h2 { max-width: 16em }
   #terminal { padding-block: 2.5rem; gap: 1.3rem }
   .terminal { display: flex; flex-direction: column }

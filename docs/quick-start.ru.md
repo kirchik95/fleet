@@ -20,7 +20,27 @@ ssh -o BatchMode=yes linux-box uname -s
 
 ## 2. Установите Fleet
 
-Команды скачают архив, проверят его и запустят установщик. Если проверка не пройдёт, установка не начнётся.
+```sh
+curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
+```
+
+Скрипт скачает архив для вашей системы, сверит его с `SHA256SUMS` и установит Fleet в домашнюю папку. Пароль не нужен. Если контрольная сумма не совпадёт, установка не начнётся. [Текст скрипта](../landing/install.sh)
+
+- **macOS 14 или новее, Apple Silicon.** Скрипт установит команду `fleet`, приложение Fleet Next Live и [правила для ИИ-агентов](../skill/SKILL.md). Apple приложение не нотариализовала.
+- **Linux x86-64 с glibc 2.39 или новее, например Ubuntu 24.04.** Скрипт установит команду `fleet` и правила для ИИ-агентов.
+
+Чтобы установить только команду, отключите остальные части.
+
+```sh
+curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill
+```
+
+Проверьте установку командой `fleet --version`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
+
+<details>
+<summary>Установка вручную</summary>
+
+Скачайте архив, проверьте его и запустите установщик. Параметры `--app` и `--skill` необязательны.
 
 **macOS 14 или новее, Apple Silicon**
 
@@ -44,9 +64,7 @@ sha256sum --ignore-missing -c SHA256SUMS &&
   ./install.sh --from-dist --skill
 ```
 
-Параметр `--app` устанавливает приложение Fleet Next Live для Mac. Apple его не нотариализовала. Параметр `--skill` устанавливает [правила для ИИ-агентов](../skill/SKILL.md). Оба параметра необязательны.
-
-Проверьте установку командой `fleet --version`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
+</details>
 
 <details>
 <summary>Сборка из исходного кода</summary>

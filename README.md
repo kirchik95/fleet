@@ -28,7 +28,12 @@ The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agen
 
 On Fleet 0.8.0 through 0.21.1, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
-1. **Install Fleet.** Check the archive against `SHA256SUMS` and unpack it. On macOS, quit Fleet Next Live. Run `./install.sh --from-dist --skill` in the archive’s top directory. Add `--app` on macOS to install Fleet Next Live. The installer preserves existing settings and custom skills.
+1. **Install Fleet.** The [script](landing/install.sh) downloads the archive for your system, checks its SHA-256 and installs Fleet in your home folder. It preserves existing settings and custom skills.
+
+   ```sh
+   curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
+   ```
+
 2. **Add a worker.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. The worker needs SSH access without a password prompt.
 
    ```json
