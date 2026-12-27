@@ -4,7 +4,7 @@ const byId = id => document.getElementById(id);
 const query = new URL(location.href);
 const releases = [...document.querySelectorAll('article.release')];
 const latest = 'v' + byId('entries').dataset.latest;
-const translations = [...document.querySelectorAll('[data-en]')].map(el => [el, el.textContent]);
+const translations = [...document.querySelectorAll('[data-ru]')].map(el => [el, el.textContent]);
 const repository = 'https://github.com/kirchik95/fleet';
 const language = byId('language');
 const since = byId('since');
@@ -40,7 +40,7 @@ function translate() {
   document.querySelector('meta[name=description]').content = en
     ? 'Read the release history of Fleet for macOS and Linux. Compare versions and download any release.'
     : 'Что изменилось в каждом выпуске Fleet для macOS и Linux. Сравните версии и скачайте нужную сборку.';
-  translations.forEach(([element, ru]) => { element.textContent = en ? element.dataset.en : ru; });
+  translations.forEach(([element, text]) => { element.textContent = en ? text : element.dataset.ru; });
   language.setAttribute('aria-label', en ? 'Language' : 'Язык');
   byId('menu').setAttribute('aria-label', en ? 'Menu' : 'Меню');
   document.querySelectorAll('[data-home]').forEach(a => {
@@ -75,7 +75,7 @@ document.addEventListener('keydown', event => {
     byId('menu').focus();
   }
 });
-language.value = query.searchParams.get('lang') === 'en' ? 'en' : 'ru';
+language.value = query.searchParams.get('lang') === 'ru' ? 'ru' : 'en';
 const start = query.searchParams.get('since');
 if ([...since.options].some(option => option.value === start)) since.value = start;
 language.onchange = () => { translate(); updateLocation(); };

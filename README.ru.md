@@ -2,7 +2,7 @@
 
 **С ноутбука запустите сборку на ПК с Linux, а тесты — на Mac mini.** Fleet объединяет ваши компьютеры по SSH. Выберите машину сами или поручите выбор Fleet. Пока другие машины выполняют задачи, продолжайте работу на ноутбуке.
 
-[Попробовать демо](https://kirchik95.github.io/fleet/#demo) · [Скачать Fleet 0.21.0](https://github.com/kirchik95/fleet/releases/tag/v0.21.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
+[Попробовать демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Скачать Fleet 0.21.0](https://github.com/kirchik95/fleet/releases/tag/v0.21.0) · [Быстрый старт](#быстрый-старт) · [Команды](skill/SKILL.md) · [English](README.md)
 
 **Новое в 0.21.0** · [Завершение задач и коды возврата](MIGRATION.md#переход-с-0200) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
