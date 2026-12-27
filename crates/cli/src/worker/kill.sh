@@ -9,6 +9,7 @@ RESF="$STATE/results/$JOB_ID.json"
 OUTD="$STATE/out/$JOB_ID"
 EXCL="$STATE/exclusive.lock"
 HIST="$STATE/history.jsonl"
+STOPF="$STATE/jobs/$JOB_ID.stopped"
 
 FOUND=0
 [ -f "$SF" ] && FOUND=1
@@ -50,6 +51,16 @@ if [ -n "$JPID" ] && kill -0 "$JPID" 2>/dev/null; then
     # A runner that has just ended leaves nothing to signal.
     *) if kill -0 "$JPID" 2>/dev/null; then echo "Stale job PID" >&2; exit 2; fi ;;
   esac
+fi
+# Say who ended the job before the first signal: the runner writes the result, and a waiting
+# client reads it at once. A command that has already ended, or that is gone without a result,
+# was not stopped here. An empty PID means that the job is still starting.
+STOP_JSON=""
+if [ ! -f "$RESF" ] && [ ! -f "$STATE/logs/$JOB_ID.rc" ] &&
+   { [ -z "$JPID" ] || kill -0 "$JPID" 2>/dev/null ||
+     { [ -n "$CPGID" ] && kill -0 "-$CPGID" 2>/dev/null; }; }; then
+  STOP_JSON=',"stopped":true'
+  : > "$STOPF" 2>/dev/null || true
 fi
 DOCKER_REMOVED=0
 if command -v docker >/dev/null 2>&1; then
@@ -114,18 +125,19 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   if [ ! -f "$RESF" ]; then
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
     (umask 077
-     printf '%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s","artifacts":[]}\n' \
-       "$SNAP_PRE" "$END_TS" "$DUR" "$RESF" > "$RESF.tmp.$$" &&
+     printf '%s%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s","artifacts":[]}\n' \
+       "$SNAP_PRE" "$STOP_JSON" "$END_TS" "$DUR" "$RESF" > "$RESF.tmp.$$" &&
        mv -f "$RESF.tmp.$$" "$RESF") || true
   fi
   if ! grep -Fq "\"$JOB_ID\"" "$HIST" 2>/dev/null; then
     # A runner can end between its result and its history line. Keep the code of that result.
     END_RC="$(sed -n 's/.*"exit_code"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$RESF" 2>/dev/null | head -n 1)"
+    grep -Fq '"stopped":true' "$RESF" 2>/dev/null || STOP_JSON=""
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
-    printf '%s,"finished_at":%s,"duration_s":%s,"exit_code":%s}\n' "$SNAP_PRE" "$END_TS" "$DUR" "${END_RC:-137}" >> "$HIST"
+    printf '%s%s,"finished_at":%s,"duration_s":%s,"exit_code":%s}\n' "$SNAP_PRE" "$STOP_JSON" "$END_TS" "$DUR" "${END_RC:-137}" >> "$HIST"
   fi
 fi
 rm -f "$END_GUARD" "$END_MINE" 2>/dev/null || true
 
-rm -f "$JF" "$PF" "$SF" "$RF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
+rm -f "$JF" "$PF" "$SF" "$RF" "$STOPF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
 echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"

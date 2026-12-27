@@ -25,6 +25,7 @@ RC_FILE="$LDIR/$JOB_ID.rc"
 RUNNER_FILE="$LDIR/$JOB_ID.run.sh"
 SETUP_MARK="$JDIR/$JOB_ID.setupfail"
 SETUP_DONE="$JDIR/$JOB_ID.setupdone"
+STOP_MARK="$JDIR/$JOB_ID.stopped"
 EXCL_REQ=@@excl_flag@@
 FORCE=@@force_flag@@
 TIMEOUT_S=@@limit_s@@
@@ -164,6 +165,12 @@ cleanup() {
     FAILED_STAGE="setup"
     STAGE_JSON=',"failed_stage":"setup"'
     rm -f "$SETUP_MARK" 2>/dev/null || true
+  fi
+  # `fleet kill` leaves this mark before its first signal. The exit code alone does not tell
+  # a stop from a command that the system killed.
+  if [ -f "$STOP_MARK" ]; then
+    STAGE_JSON="$STAGE_JSON,\"stopped\":true"
+    rm -f "$STOP_MARK" 2>/dev/null || true
   fi
   END_TS="$(date +%s)"
   DUR=$((END_TS - START_TS))

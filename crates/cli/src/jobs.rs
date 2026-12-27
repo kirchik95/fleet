@@ -72,7 +72,7 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                     .unwrap_or_default();
                 let state = j["exit_code"]
                     .as_i64()
-                    .map(|rc| format!("exit={rc}"))
+                    .map(|rc| format!("exit={rc}{}", stopped(j)))
                     .unwrap_or("running".into());
                 writeln!(
                     out,
@@ -359,7 +359,7 @@ pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result
             let info = if result["status"] == "timeout" {
                 format!("Timeout waiting for {id} on {} (still running)", h.name)
             } else {
-                format!("Finished {id} on {}: exit={rc}", h.name)
+                format!("Finished {id} on {}: exit={rc}{}", h.name, stopped(&result))
             };
             c.emit(out, &result, info)?;
             if !c.json
@@ -373,6 +373,15 @@ pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result
     }
     Ok(0)
 }
+/// `fleet kill` or Ctrl-C ended the job. Workers with an older agent do not report it.
+pub fn stopped(job: &Value) -> &'static str {
+    if job["stopped"] == true {
+        " (stopped by fleet kill)"
+    } else {
+        ""
+    }
+}
+
 pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> Result<Value> {
     let rc = job["exit_code"]
         .as_u64()
@@ -399,7 +408,7 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
     if rc == 124 && limit > 0 && ran.is_none_or(|ran| ran >= limit) {
         data["timed_out"] = true.into();
     }
-    for key in ["commit", "dirty"] {
+    for key in ["commit", "dirty", "stopped"] {
         if let Some(v) = job.get(key) {
             data[key] = v.clone();
         }

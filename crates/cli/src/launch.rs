@@ -857,7 +857,7 @@ async fn follow(
         writeln!(out, "{tail}")?;
     }
     if !quiet {
-        eprintln!("[fleet] {id} exit={rc}");
+        eprintln!("[fleet] {id} exit={rc}{}", jobs::stopped(&result));
         if result["stage"] == "setup" {
             eprintln!("fleet: `setup` command failed");
         }

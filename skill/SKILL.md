@@ -178,6 +178,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - Exit code `75` with `"status": "busy"` means the worker refused admission. With `--host auto` it means that no worker could take the job and at least one was only busy. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
 - `"hint"` in an answer of `fleet run` means that you named a busy worker while an equal one was free. Follow it in the next launches, unless the job needs that worker.
 - Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
+- `"stopped": true`: `fleet kill` or Ctrl-C ended the job, maybe from another session. Do not look for an error in the command. Exit code `137` without this field means another cause, for example low memory on the worker. A worker with an older agent leaves the field out. `fleet agent status <host> --json` shows its version.
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
 
 ### Updating a customized guide
