@@ -104,7 +104,8 @@ pub async fn pull(
     };
     ensure!(
         manifest["artifact_error"] != true,
-        "Worker failed to hash artifacts"
+        "Worker failed to hash artifacts. The files are still on {} in ~/.local/state/fleet/out/{id}",
+        h.name
     );
     ensure!(manifest["id"] == id, "Unexpected manifest ID");
     let items: Vec<Artifact> =

@@ -919,6 +919,97 @@ fn verified_pull_ignores_links_preserves_conflicts_and_can_recover_manifest() {
 }
 
 #[test]
+fn pull_after_a_stop_does_not_hide_the_files_of_the_job() {
+    let p = Pool::new();
+    for (cmd, code) in [
+        (
+            "echo report > \"$FLEET_OUT/report.txt\"; echo ready; sleep 30",
+            1,
+        ),
+        ("mkdir \"$FLEET_OUT/empty\"; echo ready; sleep 30", 0),
+    ] {
+        let id = p.launch(cmd);
+        let log = p.state().join(format!("logs/{id}.log"));
+        eventually(|| {
+            fs::read_to_string(&log)
+                .ok()?
+                .contains("ready")
+                .then_some(())
+        });
+        // End the runner first: only the stop is left to write the result.
+        let index = fs::read_to_string(p.state().join(format!("jobs/{id}.json"))).unwrap();
+        let pid = serde_json::from_str::<Value>(&index).unwrap()["pid"].to_string();
+        assert!(
+            Command::new("kill")
+                .args(["-STOP", &pid])
+                .status()
+                .unwrap()
+                .success()
+        );
+        p.ok(&["kill", "w1", &id]);
+        let answer = p.get(&["pull", "w1", &id], code);
+        if code == 1 {
+            let place = format!("w1 in ~/.local/state/fleet/out/{id}");
+            assert!(
+                answer["error"].as_str().unwrap().contains(&place),
+                "{answer}"
+            );
+            assert!(p.state().join("out").join(&id).join("report.txt").exists());
+        }
+        assert_eq!(p.get(&["wait", "w1", &id], 137)["stopped"], true);
+    }
+}
+
+#[test]
+fn a_failed_download_keeps_the_code_of_a_stop_and_never_looks_like_success() {
+    let p = Pool::new();
+    for (trap, code) in [("", None), ("trap 'exit 0' TERM; ", Some(1))] {
+        let cmd =
+            format!("{trap}echo x > \"$FLEET_OUT/f\"; echo ready; while :; do sleep 0.1; done");
+        let mut c = p.cmd(CLI);
+        c.env("FLEET_RSYNC", "/usr/bin/false").args([
+            "--json", "run", "--host", "w1", "--no-rex", "--pull", "out", "--", &cmd,
+        ]);
+        let child = c
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let id = eventually(|| {
+            let jobs = fs::read_dir(p.state().join("jobs")).ok()?;
+            jobs.filter_map(|e| e.unwrap().file_name().into_string().ok())
+                .find_map(|name| name.strip_suffix(".json").map(str::to_owned))
+        });
+        let log = p.state().join(format!("logs/{id}.log"));
+        eventually(|| {
+            fs::read_to_string(&log)
+                .ok()?
+                .contains("ready")
+                .then_some(())
+        });
+        p.ok(&["kill", "w1", &id]);
+        let o = child.wait_with_output().unwrap();
+        let answer: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(answer["pulled"].is_null(), "{answer}");
+        match code {
+            Some(code) => {
+                assert_eq!(
+                    (o.status.code(), &answer["stage"]),
+                    (Some(code), &json!("pull"))
+                );
+            }
+            None => {
+                assert_eq!(answer["stopped"], true, "{answer}");
+                assert_eq!(o.status.code().map(i64::from), answer["exit_code"].as_i64());
+                assert_ne!(o.status.code(), Some(0));
+                assert!(!o.stderr.is_empty());
+            }
+        }
+        eventually(|| (!p.state().join(format!("jobs/{id}.json")).exists()).then_some(()));
+    }
+}
+
+#[test]
 fn timeout_waiting_is_distinct_from_cancellation() {
     let p = Pool::new();
     p.start();

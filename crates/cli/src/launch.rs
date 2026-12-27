@@ -847,8 +847,12 @@ async fn follow(
     }
     if let Some(dest) = c.a.get_one::<String>("pull") {
         c.stage = "pull";
-        let data = transfer::pull(c, h, id, dest, 500, false).await?;
-        result["pulled"] = data["dest"].clone();
+        match transfer::pull(c, h, id, dest, 500, false).await {
+            Ok(data) => result["pulled"] = data["dest"].clone(),
+            // Keep the exit code of the stop. The files of a stopped job can be incomplete.
+            Err(e) if result["stopped"] == true && rc != 0 => eprintln!("fleet: {e}"),
+            Err(e) => return Err(e),
+        }
     }
     add_hint(c, &mut result);
     if c.json {
