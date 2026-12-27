@@ -228,10 +228,15 @@ pub fn extend(base: Command) -> Command {
         .arg(opt("branch"))
         .arg(opt("caller")),
     )
-    .subcommand(flags(
-        launch("exec", "Run an untracked foreground command"),
-        &["stdin"],
-    ))
+    .subcommand(
+        flags(
+            launch("exec", "Run an untracked foreground command"),
+            &["stdin"],
+        )
+        .mut_arg("exclusive", |a| {
+            a.help("With --host auto, choose a worker without jobs. Reserves nothing")
+        }),
+    )
     .subcommand(
         flags(
             hosts(Command::new("clean").about("Audit containers, storage and sync issues")),

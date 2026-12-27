@@ -3049,6 +3049,29 @@ fn exclusive_job_blocks_admission_and_auto_uses_second_worker() {
 }
 
 #[test]
+fn exec_says_that_it_reserves_nothing() {
+    let p = Pool::new();
+    let run = |extra: &[&str]| {
+        let o = p.raw(
+            &[
+                &["exec", "--host", "w1"],
+                extra,
+                &["--", "echo ran; exit 3"],
+            ]
+            .concat(),
+            3,
+        );
+        (
+            String::from_utf8(o.stdout).unwrap(),
+            String::from_utf8(o.stderr).unwrap(),
+        )
+    };
+    let (out, err) = run(&["--exclusive"]);
+    assert!(err.contains("`fleet run --exclusive`"), "{err}");
+    assert_eq!((out, String::new()), run(&[]));
+}
+
+#[test]
 fn auto_reports_busy_while_a_suitable_worker_only_has_no_room() {
     let p = Pool::new();
     let w1 = json!({"name":"w1","ssh":"w1","max_jobs":1,"min_free_disk_gb":0.001});
