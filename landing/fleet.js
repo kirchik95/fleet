@@ -228,9 +228,6 @@ function updateInstaller() {
   $('package-info').textContent = mac
     ? t('Приложение Fleet Next Live, CLI и навык для ИИ-агентов.', 'Fleet Next Live, the CLI and the AI agent skill.')
     : t('CLI и навык для ИИ-агентов. Графический интерфейс доступен на Mac.', 'CLI and AI agent skill. The desktop app runs on macOS.');
-  const options = document.createElement('span');
-  options.textContent = mac ? '--app --skill' : '--skill';
-  $('installer').replaceChildren('./install.sh --from-dist ', options);
   const file = 'fleet-' + version + (mac ? '-macos-arm64.zip' : '-linux-x86_64.tar.gz');
   $('archive').href = root + '/releases/download/v' + version + '/' + file;
   $('archive').querySelector('span').textContent = 'Fleet ' + version + (mac ? ' · ZIP' : ' · TAR.GZ');
@@ -242,14 +239,12 @@ function updateInstaller() {
 }
 
 function setupInstructions() {
-  const release = root + '/releases/tag/v' + version;
   const guide = 'https://kirchik95.github.io/fleet/docs/' + t('ru/', '');
   return t(
     `Настрой Fleet на этом компьютере и запусти первую задачу на моей второй машине.
-Скачай Fleet из ${release}
 Следуй инструкции ${guide}
 
-1. Проверь, установлен ли Fleet. Сохрани настройки и не понижай версию. Для новой установки определи ОС и архитектуру. Скачай подходящий архив и SHA256SUMS. Сверь SHA-256 до распаковки. При несовпадении остановись. В распакованной папке выполни ./install.sh --from-dist --skill. На Mac добавь --app. Проверь fleet --version.
+1. Проверь, установлен ли Fleet. Сохрани настройки и не понижай версию. Для новой установки выполни curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh. Скрипт сам выберет архив, сверит SHA-256 и установит Fleet в домашнюю папку. Если он остановился, покажи причину. Проверь fleet --version.
 
 2. Спроси у меня SSH-псевдоним или user@host рабочей машины, если я его не указал. Проверь вход по SSH без запроса пароля. Если нужна моя помощь, объясни следующий шаг. Не проси присылать пароли или закрытые ключи. Проверь наличие rsync на обеих машинах. Добавь только выбранную машину в ~/.config/fleet/hosts.json без дубликатов. В новом файле замени примеры. Сохрани существующие машины.
 
@@ -259,10 +254,9 @@ fleet run --host NAME --no-profile -- uname -s
 
 Покажи имя машины, вывод и код завершения. Если запуск не удался, укажи причину и предложи решение.`,
     `Set up Fleet on this computer and run the first job on my other machine.
-Use the release at ${release}
 Follow the guide at ${guide}
 
-1. Check whether Fleet is installed. Preserve existing settings and never downgrade. For a new installation, detect the OS and architecture. Download the matching archive and SHA256SUMS from the release above. Verify SHA-256 before extracting. Stop on a mismatch. Run ./install.sh --from-dist --skill in the extracted folder. Add --app on macOS. Check fleet --version.
+1. Check whether Fleet is installed. Preserve existing settings and never downgrade. For a new installation, run curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh. The script picks the archive, verifies SHA-256 and installs Fleet in the home folder. If it stops, show me the reason. Check fleet --version.
 
 2. Ask me for the worker's SSH alias or user@host if I haven't supplied it. Check that SSH works without an interactive password prompt. If you need my help, explain the next step. Never ask me to send passwords or private keys. Check for rsync on both machines. Add only the chosen worker to ~/.config/fleet/hosts.json without duplicates. Replace example entries on a fresh install and preserve existing workers.
 

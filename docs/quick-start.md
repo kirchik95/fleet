@@ -20,7 +20,27 @@ Both computers need rsync. The worker also needs Bash and either `sha256sum` or 
 
 ## 2. Install Fleet
 
-The commands download the archive, check it and start the installer. If the check fails, nothing is installed.
+```sh
+curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
+```
+
+The script downloads the archive for your system, compares it with `SHA256SUMS` and installs Fleet in your home folder. It needs no password. If the checksum is wrong, nothing is installed. [Read the script](../landing/install.sh)
+
+- **macOS 14 or later, Apple Silicon.** You get the `fleet` command, the Mac app Fleet Next Live and [the rules for AI agents](../skill/SKILL.md). Apple has not notarized the app.
+- **Linux x86-64 with glibc 2.39 or later, for example Ubuntu 24.04.** You get the `fleet` command and the rules for AI agents.
+
+To install only the command, leave out the other parts.
+
+```sh
+curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill
+```
+
+Check the result with `fleet --version`. If the shell does not find `fleet`, add `~/.local/bin` to `PATH`.
+
+<details>
+<summary>Install by hand</summary>
+
+Download the archive, check it and start the installer. You can leave out `--app` and `--skill`.
 
 **macOS 14 or later, Apple Silicon**
 
@@ -44,9 +64,7 @@ sha256sum --ignore-missing -c SHA256SUMS &&
   ./install.sh --from-dist --skill
 ```
 
-`--app` installs the Mac app Fleet Next Live. Apple has not notarized it. `--skill` installs [the rules for AI agents](../skill/SKILL.md). You can leave out both.
-
-Check the result with `fleet --version`. If the shell does not find `fleet`, add `~/.local/bin` to `PATH`.
+</details>
 
 <details>
 <summary>Build from source</summary>

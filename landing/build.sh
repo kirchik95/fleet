@@ -6,13 +6,14 @@ out=../dist/landing
 version=$(awk -F '"' '/^version = "/ { print $2; exit }' ../Cargo.toml)
 grep -Fq "const version = '$version';" fleet.js
 grep -Fq "fleet.css?v=$version" index.html
+grep -Fxq "  latest=$version" install.sh
 grep -Fq "/v$version/fleet-$version-macos-arm64.zip" ../docs/quick-start.md
 grep -Fq "/v$version/fleet-$version-macos-arm64.zip" ../docs/quick-start.ru.md
 if [[ ! -x docs/node_modules/.bin/astro || docs/package-lock.json -nt docs/node_modules/.package-lock.json ]]; then
   (cd docs && npm ci --ignore-scripts --no-audit --no-fund)
 fi
 mkdir -p "$out/changelog" "$out/fonts"
-cp index.html 404.html social.png fleet.svg machines.svg fleet.css fleet.js "$out/"
+cp index.html 404.html install.sh social.png fleet.svg machines.svg fleet.css fleet.js "$out/"
 awk -v version="$version" -f changelog.awk ../CHANGELOG.ru.md ../CHANGELOG.md index.html changelog.html > "$out/changelog/index.html"
 cp changelog.css changelog.js "$out/changelog/"
 cp fonts/*.woff2 fonts/*-OFL.txt "$out/fonts/"
