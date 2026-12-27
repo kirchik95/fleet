@@ -53,7 +53,7 @@ impl Sample {
         Self {
             key: key(&h.name, &h.ssh),
             cpu: h.cpu_pct,
-            ram: (h.ram_total_gb > 0.).then(|| 100. * h.ram_used_gb / h.ram_total_gb),
+            ram: (h.ram_total_gb > 0.).then_some(100. * h.ram_used_gb / h.ram_total_gb),
             disk: (h.disk_total_gb > 0.).then_some(h.disk_used_pct as f64),
             idle: !reserved && h.occupied_slots() == 0,
             full: reserved || h.occupied_slots() >= h.effective_max_jobs() as usize,
