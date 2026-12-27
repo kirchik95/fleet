@@ -41,11 +41,7 @@ impl Machine {
             display_name: c.display_name.clone(),
             short_name: c.short_name.clone(),
             primary: c.primary,
-            overflow_priority: if self.original.get("overflow_priority").is_none() {
-                5
-            } else {
-                c.overflow_priority
-            },
+            overflow_priority: c.overflow_priority,
             ssh: c.ssh.clone(),
             rex: (!c.rex.is_empty()).then(|| c.rex.clone()),
             os: c.os.clone(),

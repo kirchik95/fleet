@@ -22,7 +22,7 @@ fn default_min_free_disk_gb() -> f64 {
 }
 
 fn default_overflow_priority() -> u32 {
-    10
+    5
 }
 
 /// The keys of a catalog entry that Fleet reads, as `hosts.json` spells them.
@@ -284,20 +284,24 @@ fn write_catalog<T: Serialize>(path: &Path, hosts: &[T]) -> Result<()> {
     replace_file(path, hosts)
 }
 
+/// A new directory is private. The mode of an existing one belongs to the user.
+fn create_parent(path: &Path) -> Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let mut builder = fs::DirBuilder::new();
+        builder
+            .mode(0o700)
+            .recursive(true)
+            .create(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+    Ok(())
+}
+
 /// Readers see the old or the new file and never a part of it.
 pub(crate) fn replace_file<T: Serialize + ?Sized>(path: &Path, data: &T) -> Result<()> {
     reject_linked_catalog(path)?;
-    if let Some(parent) = path.parent()
-        && !parent.exists()
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Failed to create {}", parent.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-    }
+    create_parent(path)?;
 
     let mut json = serde_json::to_string_pretty(data)
         .with_context(|| format!("Serialize {}", path.display()))?;
@@ -331,9 +335,7 @@ pub(crate) fn replace_file<T: Serialize + ?Sized>(path: &Path, data: &T) -> Resu
 /// Serialize read-modify-write across the app and separate CLI invocations.
 fn edit_lock(path: &Path) -> Result<fs::File> {
     reject_linked_catalog(path)?;
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
+    create_parent(path)?;
     let file = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -423,30 +425,6 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     if host.short_name.is_empty() {
         host.short_name = derive_short_name(&host.name);
     }
-    if host.os.is_empty() {
-        host.os = "linux".to_string();
-    }
-    let is_linux = host.os == "linux";
-    if host.arch.is_empty() {
-        host.arch = if is_linux {
-            "x86_64".to_string()
-        } else {
-            "arm64".to_string()
-        };
-    }
-    if host.max_jobs == 0 {
-        host.max_jobs = if is_linux { 4 } else { 2 };
-    }
-    if host.busy_cpu_pct <= 0.0 {
-        host.busy_cpu_pct = if is_linux { 700.0 } else { 400.0 };
-    }
-    if host.min_free_ram_gb <= 0.0 {
-        host.min_free_ram_gb = if is_linux { 4.0 } else { 2.5 };
-    }
-    if host.min_free_disk_gb <= 0.0 {
-        host.min_free_disk_gb = 15.0;
-    }
-
     let mut seen_caps = HashSet::new();
     host.capabilities = host
         .capabilities
@@ -465,18 +443,15 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
                 existing.primary = false;
             }
         }
-        if host.overflow_priority == 0 {
-            host.overflow_priority = 10;
-        }
-    } else if host.overflow_priority == 0 {
-        let next_prio = hosts
+        host.overflow_priority = 10;
+    } else {
+        host.overflow_priority = hosts
             .iter()
             .filter(|h| !h.primary)
             .map(|h| h.overflow_priority)
             .max()
             .unwrap_or(0)
             + 1;
-        host.overflow_priority = next_prio;
     }
 
     rows.push(serde_json::to_value(&host)?);
@@ -1072,6 +1047,25 @@ mod tests {
         // Last remaining host cannot be removed
         assert!(remove_host_config_from(&path, "homepc").is_err());
 
+        let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_new_catalog_is_private_and_ranks_a_worker_after_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_config_path("private");
+        let host = |name: &str| HostConfig {
+            name: name.into(),
+            ..Default::default()
+        };
+        add_host_config_to(&path, host("w1")).unwrap();
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(path.parent().unwrap()), 0o700);
+        // The monitor gives this worker the default rank, and the next one follows it.
+        fs::write(&path, r#"[{"name":"w1"}]"#).unwrap();
+        let hosts = add_host_config_to(&path, host("w2")).unwrap();
+        let ranks: Vec<_> = hosts.iter().map(|h| h.overflow_priority).collect();
+        assert_eq!(ranks, [5, 6]);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 

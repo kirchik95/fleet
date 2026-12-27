@@ -3,7 +3,7 @@ use super::protocol::{
     MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame, wire,
 };
 use super::{Event, WorkerStatus};
-use crate::hosts_config::validate_ssh_target;
+use crate::hosts_config::{HostConfig, validate_ssh_target};
 use crate::monitor::{Machine, parse};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, timeout_at};
 
 pub(super) struct Feed {
-    pub ssh: String,
+    pub config: HostConfig,
     latest: watch::Receiver<Sample>,
     task: JoinHandle<()>,
 }
@@ -75,7 +75,7 @@ impl Feed {
         events: broadcast::Sender<Event>,
         recorder: mpsc::Sender<super::statistics::Sample>,
     ) -> Self {
-        let ssh = machine.config.ssh.clone();
+        let config = machine.config.clone();
         let (tx, latest) = watch::channel(Sample::default());
         let task = tokio::spawn(async move {
             let mut delay = 1;
@@ -100,7 +100,11 @@ impl Feed {
                 delay = (delay * 2).min(60);
             }
         });
-        Self { ssh, latest, task }
+        Self {
+            config,
+            latest,
+            task,
+        }
     }
 
     pub fn snapshot(&self) -> Option<String> {

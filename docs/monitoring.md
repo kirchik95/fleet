@@ -76,7 +76,7 @@ Automatic selection, slot admission, job control, log following, transfers and c
 
 Since 0.6.0, the daemon also reports `saved_bytes`, the cumulative difference between original and compressed incoming bytes. All counters exclude rsync and separate SSH commands.
 
-Since 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon resets them.
+Since 0.5.0, `fleet daemon status --json` reports `rpc`, `rpc_requests`, `rx_bytes` and `tx_bytes` for each worker. The counters include stream frames and heartbeats before SSH encryption. They persist across reconnects for the same catalog entry. Restarting the daemon or editing the entry resets them.
 
 `jobs`, `logs`, `wait` and manifest lookups use the relay on demand. A stream failure causes direct SSH fallback. The CLI sends a launch only over its own SSH invocation. [Protocol, limits and benchmarks](agent-protocol.md)
 

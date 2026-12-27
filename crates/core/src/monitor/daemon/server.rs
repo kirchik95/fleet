@@ -42,7 +42,7 @@ impl Registry {
         self.workers.retain(|name, feed| {
             machines
                 .iter()
-                .any(|m| &m.config.name == name && m.config.ssh == feed.ssh)
+                .any(|m| &m.config.name == name && m.config == feed.config)
         });
         let changed = self.workers.len() != old_count || self.workers.len() != machines.len();
         for machine in machines {
@@ -179,7 +179,7 @@ async fn respond(
                 .unwrap()
                 .workers
                 .get(&name)
-                .filter(|feed| feed.ssh == ssh)
+                .filter(|feed| feed.config.ssh == ssh)
                 .and_then(Feed::snapshot);
             send(&mut socket, &raw).await
         }
@@ -189,7 +189,7 @@ async fn respond(
                 .unwrap()
                 .workers
                 .get(&name)
-                .is_some_and(|feed| feed.ssh == ssh && feed.supports_stage());
+                .is_some_and(|feed| feed.config.ssh == ssh && feed.supports_stage());
             send(&mut socket, &supported).await
         }
         Request::Read { name, ssh, query } => {
@@ -200,7 +200,7 @@ async fn respond(
                 .unwrap()
                 .workers
                 .get(&name)
-                .filter(|feed| feed.ssh == ssh)
+                .filter(|feed| feed.config.ssh == ssh)
                 .and_then(|feed| feed.request(query));
             let result = match reply {
                 Some(rx) => timeout(Duration::from_secs(2), rx)
@@ -243,5 +243,31 @@ async fn respond(
                 send(&mut socket, &event).await?;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reload_follows_an_edited_worker() {
+        let (updates, mut events) = broadcast::channel(8);
+        let (recorder, _samples) = mpsc::channel(8);
+        let mut registry = Registry::default();
+        let mut reload = |slots: u32| {
+            let original = serde_json::json!({"name":"w1","ssh":"w1","max_jobs":slots});
+            let config = serde_json::from_value(original.clone()).unwrap();
+            let machines = vec![Machine { config, original }];
+            registry.reload(Ok(machines), Path::new("false"), &updates, &recorder);
+            registry.workers["w1"].config.max_jobs
+        };
+        assert_eq!(reload(1), 1);
+        assert!(events.try_recv().is_ok());
+        // The same catalog keeps the connection. A new limit applies to the next sample.
+        assert_eq!(reload(1), 1);
+        assert!(events.try_recv().is_err());
+        assert_eq!(reload(4), 4);
+        assert!(events.try_recv().is_ok());
     }
 }
