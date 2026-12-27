@@ -67,7 +67,10 @@ impl FleetController {
                 ctrl.busy_action = false;
                 match result {
                     Ok(resp) => {
-                        ctrl.active_modal = ActiveModal::None;
+                        // A copy can take long. Leave a sheet that was opened in the meantime.
+                        if ctrl.active_modal == ActiveModal::RunTask {
+                            ctrl.active_modal = ActiveModal::None;
+                        }
                         ctrl.reset_log();
                         if !resp.host.is_empty() {
                             ctrl.selected_host = resp.host.clone();

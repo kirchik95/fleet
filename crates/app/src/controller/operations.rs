@@ -38,6 +38,8 @@ pub(crate) struct Updates {
     pub scope: String,
     pub confirm_scope: bool,
     pub error: Option<String>,
+    /// What a run in the background has to tell. The next check does not clear it.
+    pub notice: Option<String>,
     pub confirm: bool,
     pub include_agents: bool,
     pub detailed: bool,
@@ -271,6 +273,7 @@ impl FleetController {
                 return;
             }
             u.scope = plan.scope.clone();
+            u.notice = None;
         } else {
             u.scope.clear();
         }
@@ -322,7 +325,7 @@ impl FleetController {
                                 "Состав машин изменился. Для установки в фоне нужно новое подтверждение.",
                                 "Worker list changed. Approve automatic installation again.",
                             );
-                            c.updates.error = Some(warning.into());
+                            c.updates.notice = Some(warning.into());
                         }
                         if !agents && plan.available && c.updates.auto {
                             c.set_toast(
@@ -382,6 +385,7 @@ impl FleetController {
         self.updates.confirm = false;
         self.updates.applying = true;
         self.updates.error = None;
+        self.updates.notice = None;
         self.updates.result = None;
         let client = self.client.clone();
         let task = self
@@ -414,7 +418,12 @@ impl FleetController {
                     }
                     Err(e) => {
                         c.updates.plan = None;
-                        c.updates.error = Some(e.to_string());
+                        let target = if background {
+                            &mut c.updates.notice
+                        } else {
+                            &mut c.updates.error
+                        };
+                        *target = Some(e.to_string());
                     }
                 }
                 cx.notify();

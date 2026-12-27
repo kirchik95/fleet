@@ -401,16 +401,7 @@ impl FleetClient {
             .context("Failed to execute `fleet kill`")?;
 
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            bail!(
-                "fleet kill failed: {}",
-                if !err.trim().is_empty() {
-                    err.trim()
-                } else {
-                    stdout.trim()
-                }
-            );
+            bail!("fleet kill failed: {}", launch::reason(&out));
         }
         Ok(())
     }
@@ -450,6 +441,23 @@ impl FleetClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_command_gives_its_reason_and_not_its_json() {
+        use std::os::unix::process::ExitStatusExt;
+        let reply = |stdout: &str, stderr: &str| {
+            launch::reason(&std::process::Output {
+                status: std::process::ExitStatus::from_raw(256),
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+            })
+        };
+        let json = r#"{"error":"The job is not running","ok":false}"#;
+        assert_eq!(reply(json, ""), "The job is not running");
+        assert_eq!(reply(json, "fleet: a warning"), "The job is not running");
+        assert_eq!(reply("", " ssh failed \n"), "ssh failed");
+        assert_eq!(reply("plain text", ""), "plain text");
+    }
     use tokio::io::{AsyncBufReadExt, BufReader};
 
     fn request(cwd: &str, sync: Option<&str>) -> RunTaskRequest {

@@ -378,8 +378,8 @@ pub(in crate::views::hosts_sheet) fn updates(
             ),
         ));
     }
-    if let Some(e) = &u.error {
-        body = body.child(warning(t, e));
+    for text in u.notice.iter().chain(&u.error) {
+        body = body.child(warning(t, text));
     }
     if let Some(plan) = &u.plan
         && u.detailed

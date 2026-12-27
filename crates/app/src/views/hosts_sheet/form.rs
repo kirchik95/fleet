@@ -18,6 +18,8 @@ pub struct AddHostFormState {
     pub max_jobs: u32,
     pub primary: bool,
     pub caps_manually_edited: bool,
+    /// The fields hold what a probe found on the machine in `ssh_input`.
+    probed: bool,
 }
 
 impl AddHostFormState {
@@ -50,18 +52,31 @@ impl AddHostFormState {
             max_jobs: 4,
             primary: false,
             caps_manually_edited: false,
+            probed: false,
         }
     }
 
-    pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
+    fn reset_machine(&mut self, window: &mut Window, cx: &mut App) {
         self.os = "linux".to_string();
         self.arch = "x86_64".to_string();
         self.docker.clear();
+        self.max_jobs = 4;
+        self.caps_manually_edited = false;
+        self.forget_hardware();
+        self.caps_input
+            .update(cx, |state, cx| state.set_value("linux, x86_64", window, cx));
+    }
+
+    /// The form does not show these values, so nobody can correct them for another machine.
+    pub fn forget_hardware(&mut self) {
         self.cpu_model.clear();
         self.ram_total_gb = 0.0;
-        self.max_jobs = 4;
+        self.probed = false;
+    }
+
+    pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
+        self.reset_machine(window, cx);
         self.primary = false;
-        self.caps_manually_edited = false;
 
         for input in [
             &self.ssh_input,
@@ -72,11 +87,12 @@ impl AddHostFormState {
         ] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
-        self.caps_input
-            .update(cx, |state, cx| state.set_value("linux, x86_64", window, cx));
     }
 
     pub fn select_ssh_alias(&mut self, alias: &str, window: &mut Window, cx: &mut App) {
+        if self.probed && self.ssh_input.read(cx).value().trim() != alias {
+            self.reset_machine(window, cx);
+        }
         let name = derive_name_from_ssh(alias);
         let short = derive_short_name(&name);
         self.ssh_input.update(cx, |state, cx| {
@@ -96,6 +112,7 @@ impl AddHostFormState {
         self.ram_total_gb = info.ram_total_gb;
         self.max_jobs = info.suggested_max_jobs;
         self.caps_manually_edited = false;
+        self.probed = true;
 
         let caps_text = info.capabilities.join(", ");
         self.caps_input
@@ -250,6 +267,7 @@ pub fn subscribe_add_host_inputs<V: 'static>(
     window: &mut Window,
     cx: &mut Context<V>,
     controller: &Entity<FleetController>,
+    on_ssh_edit: fn(&mut V, &mut Context<V>),
     on_caps_edit: fn(&mut V, &mut Context<V>),
     on_submit: fn(&mut V, &mut Window, &mut Context<V>),
 ) -> Vec<Subscription> {
@@ -261,7 +279,7 @@ pub fn subscribe_add_host_inputs<V: 'static>(
         move |this, _, event: &InputEvent, window, cx| match event {
             InputEvent::Change => {
                 probe_owner.update(cx, |c, cx| c.clear_host_probe(cx));
-                cx.notify();
+                on_ssh_edit(this, cx);
             }
             InputEvent::PressEnter { .. } => on_submit(this, window, cx),
             _ => {}
