@@ -5140,21 +5140,10 @@ fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
         &p.root().join("ssh"),
         "#!/bin/sh\necho 'rsync=rsync version 3.2.7'\n",
     );
-    let real_rsync = [
-        "opt/homebrew/bin/rsync",
-        "usr/local/bin/rsync",
-        "usr/bin/rsync",
-    ]
-    .into_iter()
-    .map(|s| format!("/{s}"))
-    .find(|s| Path::new(s).is_file())
-    .unwrap_or_else(|| "rsync".into());
     let fake_open = p.root().join("fake-openrsync");
     executable(
         &fake_open,
-        &format!(
-            "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf 'openrsync: protocol version 29\\nrsync version 2.6.9 compatible\\n'\n  exit 0\nfi\nexec {real_rsync} \"$@\"\n"
-        ),
+        "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'openrsync: protocol version 29\\nrsync version 2.6.9 compatible\\n'\n  exit 0\nfi\nexec rsync \"$@\"\n",
     );
     let report = p.ok(&["--rsync-bin", fake_open.to_str().unwrap(), "doctor"]);
     let local = &report["client"]["rsync"];
@@ -5297,14 +5286,6 @@ fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
     // Dirty one tracked file before the cold seed so it is omitted from the base mirror.
     fs::write(repo.join("dirty_at_seed.txt"), "dirty-seed\n").unwrap();
 
-    let real_rsync = [
-        "/opt/homebrew/bin/rsync",
-        "/usr/local/bin/rsync",
-        "/usr/bin/rsync",
-    ]
-    .into_iter()
-    .find(|s| Path::new(s).is_file())
-    .unwrap_or("rsync");
     let count_log = p.root().join("rsync-files.log");
     let spy_rsync = p.root().join("spy-rsync");
     executable(
@@ -5313,7 +5294,7 @@ fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
             r#"#!/bin/sh
 set -eu
 if [ "${{1:-}}" = "--version" ]; then
-  exec {real_rsync} --version
+  exec rsync --version
 fi
 for arg in "$@"; do
   if [ "$arg" = "--files-from=-" ]; then
@@ -5321,13 +5302,13 @@ for arg in "$@"; do
     cat > "$tmp"
     cnt=$(tr -cd '\0' < "$tmp" | wc -c | tr -d ' ')
     echo "$cnt" >> '{}'
-    {real_rsync} "$@" < "$tmp"
+    rsync "$@" < "$tmp"
     rc=$?
     rm -f "$tmp"
     exit $rc
   fi
 done
-exec {real_rsync} "$@"
+exec rsync "$@"
 "#,
             count_log.display()
         ),
