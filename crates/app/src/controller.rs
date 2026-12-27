@@ -286,6 +286,10 @@ impl FleetController {
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
         if self.active_modal != ActiveModal::None {
             self.editor.generation = self.editor.generation.wrapping_add(1);
+            if self.active_modal == ActiveModal::ManageHosts && self.editor.tab == HostsTab::Updates
+            {
+                self.updates.notice = None;
+            }
             self.active_modal = ActiveModal::None;
             self.icon_picker = None;
             self.health.confirm = false;

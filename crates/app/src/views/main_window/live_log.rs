@@ -86,10 +86,52 @@ fn visible_tail(text: &str) -> &str {
     }
 }
 
+/// Test summaries name their errors even if there are none, for example `0 failed`.
 fn is_error_line(line: &str) -> bool {
     let bytes = line.as_bytes();
-    bytes.windows(5).any(|s| s.eq_ignore_ascii_case(b"error"))
-        || bytes.windows(4).any(|s| s.eq_ignore_ascii_case(b"fail"))
+    ["error", "fail"].iter().any(|word| {
+        bytes
+            .windows(word.len())
+            .enumerate()
+            .any(|(at, s)| s.eq_ignore_ascii_case(word.as_bytes()) && reports_error(bytes, at))
+    })
+}
+
+fn reports_error(line: &[u8], at: usize) -> bool {
+    let (before, word) = line.split_at(at);
+    // The word is the end of a name such as `thiserror`. `TypeError` still counts.
+    if word[0].is_ascii_lowercase() && before.last().is_some_and(u8::is_ascii_lowercase) {
+        return false;
+    }
+    let before = before.trim_ascii_end();
+    let from = before
+        .iter()
+        .rposition(|b| !b.is_ascii_alphanumeric() && *b != b'.')
+        .map_or(0, |i| i + 1);
+    let quantity = &before[from..];
+    // `Attempt 0 failed` names an attempt. `12 passed; 0 failed` counts.
+    let numbered = word.len() >= 6
+        && word[..6].eq_ignore_ascii_case(b"failed")
+        && before[..from]
+            .trim_ascii_end()
+            .last()
+            .is_some_and(u8::is_ascii_alphanumeric);
+    if quantity == b"0" && !numbered
+        || quantity.eq_ignore_ascii_case(b"no")
+        || quantity.eq_ignore_ascii_case(b"without")
+    {
+        return false;
+    }
+    // `Failures: 0` and `errors=0`.
+    let end = word.iter().position(|b| !b.is_ascii_alphabetic());
+    let count = match end.map(|i| &word[i..]) {
+        Some([b':' | b'=', rest @ ..]) => rest.trim_ascii_start(),
+        _ => return true,
+    };
+    let digits = count.iter().take_while(|b| b.is_ascii_digit()).count();
+    // Only a summary: `error: 0 matches` is the text of an error.
+    let ends = matches!(count.get(digits), None | Some(b',' | b';' | b')'));
+    !(ends && digits > 0 && count[..digits].iter().all(|b| *b == b'0'))
 }
 
 #[cfg(test)]
@@ -111,5 +153,40 @@ mod tests {
         assert!(is_error_line("Ошибки: eRRoR 1"));
         assert!(is_error_line("tests FAILED"));
         assert!(!is_error_line("выполнено"));
+    }
+
+    #[test]
+    fn a_count_of_zero_is_not_an_error() {
+        for line in [
+            "test result: ok. 12 passed; 0 failed; 0 ignored",
+            "120 examples, 0 failures",
+            "Tests run: 12, Failures: 0, Errors: 0, Skipped: 0",
+            "errors=0",
+            "Tests: 0 failed, 12 passed",
+            "ok | 12 passed | 0 failed (3s)",
+            "Found 0 errors.",
+            "No errors found",
+            "finished without errors",
+            "Compiling thiserror v2.0",
+        ] {
+            assert!(!is_error_line(line), "{line}");
+        }
+        for line in [
+            "test result: FAILED. 11 passed; 1 failed; 0 ignored",
+            "120 examples, 10 failures",
+            "Tests run: 12, Failures: 1, Errors: 0",
+            "Failures: 0.5% of requests",
+            "0 warnings, 1 error",
+            "error: 0 matches for the pattern",
+            "TypeError: x is not a function",
+            "java.lang.AssertionError",
+            "exit code 2, build failed",
+            "Attempt 0 failed: timeout",
+            "shard 0 failed",
+            "error",
+            "error:",
+        ] {
+            assert!(is_error_line(line), "{line}");
+        }
     }
 }

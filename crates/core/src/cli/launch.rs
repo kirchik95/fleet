@@ -4,6 +4,21 @@ use serde::de::DeserializeOwned;
 
 const CHOSEN_HOST: &str = "<selected-host>";
 
+/// Why a command failed. With `--json` the command writes the reason to stdout.
+pub(super) fn reason(out: &std::process::Output) -> String {
+    let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
+    if let Some(error) = json.as_ref().and_then(|v| v["error"].as_str()) {
+        return error.to_owned();
+    }
+    let text = |bytes| String::from_utf8_lossy(bytes).trim().to_owned();
+    let detail = text(&out.stderr);
+    if detail.is_empty() {
+        text(&out.stdout)
+    } else {
+        detail
+    }
+}
+
 /// The preview and execution share the same argument vectors. A separate pick is
 /// needed only when sync has an explicit destination outside the default worktree.
 struct LaunchPlan {
@@ -163,13 +178,7 @@ impl FleetClient {
             .await
             .with_context(|| format!("Cannot start fleet {action}"))?;
         if !out.status.success() {
-            let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
-            let detail = String::from_utf8_lossy(&out.stderr);
-            let msg = json
-                .as_ref()
-                .and_then(|v| v["error"].as_str())
-                .unwrap_or(detail.trim());
-            bail!("fleet {action} failed ({}): {msg}", out.status);
+            bail!("fleet {action} failed ({}): {}", out.status, reason(&out));
         }
         serde_json::from_slice(&out.stdout)
             .with_context(|| format!("Invalid response from fleet {action}"))

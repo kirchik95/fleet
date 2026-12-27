@@ -113,6 +113,7 @@ impl MainWindowView {
             window,
             cx,
             &controller,
+            Self::on_host_ssh_edited,
             Self::on_host_caps_edited,
             Self::submit_add_host_form,
         ));
@@ -200,6 +201,11 @@ impl MainWindowView {
         let req = self.run_form.build_request(cx);
         self.controller
             .update(cx, |ctrl, cx| ctrl.submit_run_task(req, cx));
+    }
+
+    fn on_host_ssh_edited(&mut self, cx: &mut Context<Self>) {
+        self.add_host_form.forget_hardware();
+        cx.notify();
     }
 
     fn on_host_caps_edited(&mut self, cx: &mut Context<Self>) {

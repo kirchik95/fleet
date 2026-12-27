@@ -1,10 +1,10 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 use super::{Dashboard, MainWindowView};
-use crate::controller::{FleetController, HostsTab};
-use fleet_core::{FleetClient, HostStatus, monitor::Monitor};
+use crate::controller::{ActiveModal, FleetController, HostsTab};
+use fleet_core::{FleetClient, HostProbeInfo, HostStatus, RunTaskRequest, monitor::Monitor};
 use gpui_kit::{
-    AppContext, Entity, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta,
+    AppContext, Entity, Focusable, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta,
     ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use std::path::PathBuf;
@@ -36,7 +36,7 @@ impl Bench {
         std::fs::write(dir.join("hosts.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
         let client = FleetClient::configured(
             Monitor::demo_at(dir.clone()),
-            "/usr/bin/false".into(),
+            dir.join("fleet"),
             String::new(),
             vec![],
         );
@@ -247,4 +247,143 @@ fn renaming_from_the_settings_updates_every_view_and_keeps_the_worker_name(
         assert_eq!(c.editor.renaming.as_deref(), Some("c"))
     });
     assert!(bench.saved()[2].get("display_name").is_none());
+}
+
+#[gpui_kit::test]
+fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let (bench, cx) = Bench::new("launch", cx);
+    // The launch waits for the file `go`, like a long copy of a project.
+    let script = bench.dir.join("fleet");
+    let text = "#!/bin/sh\ncd \"${0%/*}\" || exit 1\nwhile [ ! -f go ]; do sleep 0.02; done\n\
+        echo '{\"ok\":true,\"host\":\"b\",\"job_id\":\"1\"}'\n";
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for other in [None, Some(HostsTab::Add)] {
+        let _ = std::fs::remove_file(bench.dir.join("go"));
+        bench.ctrl.update(cx, |c, cx| {
+            c.open_run_task_modal(None, cx);
+            let req = RunTaskRequest {
+                host: "b".into(),
+                cmd: "true".into(),
+                label: String::new(),
+                cwd: String::new(),
+                bg: true,
+                exclusive: false,
+                locks: vec![],
+                fast_single: false,
+                sync_local_dir: None,
+            };
+            c.submit_run_task(req, cx);
+            assert!(c.busy_action);
+            if let Some(tab) = other {
+                c.close_modal(cx);
+                c.open_hosts_modal(tab, cx);
+            }
+        });
+        std::fs::write(bench.dir.join("go"), "").unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while bench.ctrl.read_with(cx, |c, _| c.busy_action) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        bench.ctrl.read_with(cx, |c, _| {
+            assert_eq!(c.selected_host, "b", "{:?}", c.toast);
+            let sheet = other.map_or(ActiveModal::None, |_| ActiveModal::ManageHosts);
+            assert_eq!(c.active_modal, sheet);
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_probe_of_one_machine_does_not_describe_another(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("probe", cx);
+    let found = HostProbeInfo {
+        os: "macos".into(),
+        arch: "arm64".into(),
+        cpu_model: "Apple M4".into(),
+        ram_total_gb: 64.0,
+        docker: "colima".into(),
+        capabilities: vec!["macos".into(), "heavy-ram".into()],
+        suggested_max_jobs: 2,
+        cores: 10,
+        has_rsync: true,
+    };
+    let view = bench.view.clone();
+    let config =
+        |cx: &mut VisualTestContext| view.read_with(cx, |v, cx| v.add_host_form.build_config(cx));
+    let pick = |name: &str, cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| {
+            v.add_host_form.select_ssh_alias(name, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    let probe = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |v, window, cx| {
+            v.add_host_form.apply_probe(&found, window, cx)
+        });
+        cx.run_until_parked();
+    };
+    pick("studio", cx);
+    probe(cx);
+    let studio = config(cx);
+    assert_eq!(
+        (studio.cpu_model.as_str(), studio.max_jobs),
+        ("Apple M4", 2)
+    );
+    // The same machine again keeps its values.
+    pick("studio", cx);
+    assert_eq!(config(cx).cpu_model, "Apple M4");
+    pick("tower", cx);
+    let tower = config(cx);
+    assert_eq!((tower.ssh.as_str(), tower.os.as_str()), ("tower", "linux"));
+    assert_eq!((tower.cpu_model.as_str(), tower.docker.as_str()), ("", ""));
+    assert_eq!((tower.max_jobs, tower.capabilities.len()), (4, 2));
+    assert!(!tower.capabilities.contains(&"heavy-ram".to_owned()));
+
+    // After an edit of the address only the values that the form does not show go.
+    bench
+        .ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::Add, cx));
+    cx.run_until_parked();
+    pick("studio", cx);
+    probe(cx);
+    view.update_in(cx, |v, window, cx| {
+        let focus = v.add_host_form.ssh_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("tower");
+    cx.run_until_parked();
+    let typed = config(cx);
+    assert_eq!(
+        (typed.ssh.as_str(), typed.docker.as_str()),
+        ("tower", "colima")
+    );
+    assert_eq!(typed.cpu_model, "");
+}
+
+#[gpui_kit::test]
+fn a_notice_about_updates_stays_until_its_tab_was_open(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("notice", cx);
+    bench.ctrl.update(cx, |c, cx| {
+        // The settings remember their last tab.
+        c.open_hosts_modal(HostsTab::Updates, cx);
+        c.close_modal(cx);
+        c.updates.notice = Some("Approve again".into());
+        c.open_run_task_modal(None, cx);
+        c.close_modal(cx);
+        c.open_hosts_modal(HostsTab::List, cx);
+        c.close_modal(cx);
+        assert!(c.updates.notice.is_some());
+        c.open_hosts_modal(HostsTab::Updates, cx);
+        assert!(c.updates.notice.is_some());
+    });
+    cx.run_until_parked();
+    bench.ctrl.update(cx, |c, cx| {
+        c.close_modal(cx);
+        assert!(c.updates.notice.is_none());
+    });
 }
