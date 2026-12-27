@@ -206,9 +206,13 @@ mod tests {
         ok_pc.jobs.push(FleetJob::default());
         assert_eq!(ok_pc.slots_label(), "1/5");
 
-        let hosts = vec![full_w3, low_disk_w1, ok_pc];
+        let mut hosts = vec![full_w3, low_disk_w1, ok_pc];
         let winner = pick_auto_host_preview(&hosts, true).expect("winner");
         assert_eq!(winner.name, "linux-box");
+        // Zero is a valid explicit limit.
+        hosts[1].min_free_disk_gb = 0.0;
+        let winner = pick_auto_host_preview(&hosts, true).expect("winner");
+        assert_eq!(winner.name, "worker-1");
     }
 
     #[test]
@@ -221,21 +225,6 @@ mod tests {
         assert!(pick_auto_host_preview(&[h.clone()], false).is_some());
         h.jobs.push(FleetJob::default());
         assert!(pick_auto_host_preview(&[h], false).is_none());
-    }
-
-    #[test]
-    fn missing_disk_limit_is_distinct_from_zero() {
-        let missing: HostStatus = serde_json::from_str("{}").unwrap();
-        let zero: HostStatus =
-            serde_json::from_str(r#"{"min_free_disk_gb":0,"overflow_priority":0}"#).unwrap();
-        assert_eq!(
-            (missing.min_free_disk_gb, missing.overflow_priority),
-            (15.0, 5)
-        );
-        assert_eq!(
-            (zero.effective_min_free_disk_gb(), zero.overflow_priority),
-            (0.0, 0)
-        );
     }
 
     #[test]

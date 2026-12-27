@@ -57,7 +57,6 @@ pub struct HostStatus {
     pub display_name: String,
     pub short_name: String,
     pub primary: bool,
-    #[serde(default = "default_priority")]
     pub overflow_priority: u32,
     pub ssh: String,
     pub rex: Option<String>,
@@ -83,7 +82,6 @@ pub struct HostStatus {
     pub max_jobs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_blocked: Option<String>,
-    #[serde(default = "default_disk_limit")]
     pub min_free_disk_gb: f64,
     pub exclusive_lock: Option<serde_json::Value>,
     pub jobs: Vec<FleetJob>,
@@ -100,13 +98,6 @@ pub struct HostStatus {
     pub active_procs: Vec<ActiveProc>,
     pub rex_blocks: Vec<RexBlock>,
     pub state: HostState,
-}
-
-fn default_priority() -> u32 {
-    5
-}
-fn default_disk_limit() -> f64 {
-    15.0
 }
 
 impl HostStatus {
