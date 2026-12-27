@@ -1,4 +1,4 @@
-use super::controls::{close_button, modal_backdrop, modal_card, stale_banner};
+use super::controls::{CARD_RADIUS, close_button, modal_backdrop, modal_card, stale_banner};
 use super::design::{self, Action};
 use crate::assets::icons;
 use crate::controller::FleetController;
@@ -710,6 +710,8 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
     };
     let selected = ctrl.cleanup.selected.clone();
     design::footer(theme)
+        // The card clips its content to a rectangle, so a colored footer rounds its own corners.
+        .rounded_b(px(CARD_RADIUS - 1.))
         .when(!confirm, |el| el.bg(theme.sidebar_bg))
         .when(confirm, |el| el.border_color(theme.surface))
         .child(

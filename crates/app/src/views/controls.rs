@@ -28,6 +28,8 @@ pub(super) fn modal_backdrop(
         })
 }
 
+pub(super) const CARD_RADIUS: f32 = 16.;
+
 pub(super) fn modal_card(
     id: &'static str,
     width: f32,
@@ -41,7 +43,7 @@ pub(super) fn modal_card(
         .max_w_full()
         .min_h_0()
         .max_h(px(height))
-        .rounded(px(16.))
+        .rounded(px(CARD_RADIUS))
         .shadow_lg()
         .bg(theme.surface)
         .border_1()
