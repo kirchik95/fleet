@@ -38,12 +38,15 @@ fl_finish() {
   fl_mark "$1"
   exit 0
 }
-if [ "$W_STREAM" = "1" ] && [ "${W_START_TAIL:-0}" -gt 0 ] && [ -f "$LF" ]; then
-  W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
-  if [ -n "$W_SIZE" ] && [ "$W_SIZE" -gt 0 ]; then
-    head -c "$W_SIZE" "$LF" | tail -n "$W_START_TAIL"
-    W_OFF="$W_SIZE"
+if [ "$W_STREAM" = "1" ] && [ "${W_START_TAIL:-0}" -gt 0 ]; then
+  # Say where the output begins before the first byte. After a lost connection the client
+  # adds the bytes that it got and continues from there.
+  W_SIZE="$([ ! -f "$LF" ] || wc -c < "$LF" 2>/dev/null | tr -d ' ')"
+  if [ "${W_SIZE:-0}" -gt 0 ]; then
+    W_LAST="$(head -c "$W_SIZE" "$LF" | tail -n "$W_START_TAIL" | wc -c | tr -d ' ')"
+    W_OFF=$((W_SIZE - W_LAST))
   fi
+  fl_mark "FROM $W_OFF"
 fi
 while :; do
   W_NOW="$(date +%s)"

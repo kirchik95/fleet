@@ -348,6 +348,10 @@ impl Watcher {
                 .stderr(Stdio::piped())
                 .spawn()?;
             let mut stdout = child.stdout.take().unwrap();
+            let mut stderr = child.stderr.take().unwrap();
+            // Both outlive a window that the watchdog stops.
+            let mut control = Vec::new();
+            let mut received = 0;
             let receive = async {
                 let mut tail = Vec::new();
                 if self.stream {
@@ -360,6 +364,7 @@ impl Watcher {
                         // One SSH window may end while the job is mid-line.
                         self.emit_chunk(out, &buf[..count], false)?;
                         self.offset += count as u64;
+                        received += count as u64;
                     }
                 } else {
                     stdout.read_to_end(&mut tail).await?;
@@ -370,24 +375,34 @@ impl Watcher {
                         .to_owned(),
                 )
             };
-            let control = async { Ok::<_, anyhow::Error>(child.wait_with_output().await?) };
+            let finish = async {
+                stderr.read_to_end(&mut control).await?;
+                Ok::<_, anyhow::Error>(child.wait().await?)
+            };
             let reply = timeout(Duration::from_secs(chunk + 12), async {
-                tokio::try_join!(receive, control)
+                tokio::try_join!(receive, finish)
             })
             .await;
-            let (tail, stderr) = match reply {
-                Ok(r) => {
-                    let (tail, output) = r?;
-                    (tail, text(&output.stderr))
-                }
-                Err(_) => ("".into(), "SSH watchdog timed out".into()),
+            let (tail, stopped) = match reply {
+                Ok(r) => (r?.0, false),
+                Err(_) => (String::new(), true),
             };
-            let mut running = None;
-            for frame in stderr
+            let control = text(&control);
+            let (frames, mut errors): (Vec<_>, Vec<_>) = control
                 .lines()
-                .filter_map(|line| line.strip_prefix("__FLEET__ "))
-            {
-                if let Some(raw) = frame.strip_prefix("DONE ") {
+                .partition(|line| line.starts_with("__FLEET__ "));
+            if stopped {
+                errors.push("SSH watchdog timed out");
+            }
+            let mut running = None;
+            for frame in frames.iter().filter_map(|l| l.strip_prefix("__FLEET__ ")) {
+                if let Some(raw) = frame.strip_prefix("FROM ") {
+                    self.offset = raw.parse::<u64>()? + received;
+                    self.start_tail = 0;
+                } else if stopped {
+                    // The end of the output can be missing. Read it again before its result.
+                    break;
+                } else if let Some(raw) = frame.strip_prefix("DONE ") {
                     self.emit_chunk(out, &[], true)?;
                     return jobs::summary(
                         &h.name,
@@ -428,8 +443,9 @@ impl Watcher {
                 }
                 ensure!(
                     retries <= 4 && (self.limit == 0 || start.elapsed().as_secs() < self.limit),
-                    "Lost connection to {}: {stderr}",
-                    h.name
+                    "Lost connection to {}: {}",
+                    h.name,
+                    errors.join("\n")
                 );
                 sleep(Duration::from_secs(retries)).await;
             }
