@@ -700,6 +700,29 @@ fn mixed_workers_explicit_probes_and_observer_replacement() {
 }
 
 #[test]
+fn every_command_that_stops_the_daemon_at_the_same_time_succeeds() {
+    let p = Pool::new();
+    for _ in 0..5 {
+        p.ok(&["daemon", "start"]);
+        let stops: Vec<_> = (0..6)
+            .map(|_| {
+                let mut c = p.cmd(CLI);
+                c.args(["--json", "daemon", "stop"]);
+                c.stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for stop in stops {
+            let o = stop.wait_with_output().unwrap();
+            assert!(o.status.success(), "{o:?}");
+        }
+        assert_eq!(p.ok(&["daemon", "status"])["running"], false);
+    }
+}
+
+#[test]
 fn two_clients_share_the_worker_and_disconnect_independently() {
     let p = Pool::new();
     let first = p.start();
