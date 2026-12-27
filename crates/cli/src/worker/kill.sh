@@ -124,9 +124,14 @@ if [ -n "$JOB_SNAPSHOT" ]; then
   DUR=$((END_TS - ST_TS))
   if [ ! -f "$RESF" ]; then
     SNAP_PRE="$(printf '%s' "$JOB_SNAPSHOT" | sed 's/}$//')"
+    # The runner ended before it could list its files. Do not report an empty list for them.
+    ARTIFACT_JSON=',"artifacts":[]'
+    if [ -n "$(find "$OUTD" -type f 2>/dev/null | head -n 1)" ]; then
+      ARTIFACT_JSON=',"artifact_error":true,"artifacts":[]'
+    fi
     (umask 077
-     printf '%s%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s","artifacts":[]}\n' \
-       "$SNAP_PRE" "$STOP_JSON" "$END_TS" "$DUR" "$RESF" > "$RESF.tmp.$$" &&
+     printf '%s%s,"schema_version":1,"finished_at":%s,"duration_s":%s,"exit_code":137,"result":"%s"%s}\n' \
+       "$SNAP_PRE" "$STOP_JSON" "$END_TS" "$DUR" "$RESF" "$ARTIFACT_JSON" > "$RESF.tmp.$$" &&
        mv -f "$RESF.tmp.$$" "$RESF") || true
   fi
   if ! grep -Fq "\"$JOB_ID\"" "$HIST" 2>/dev/null; then
