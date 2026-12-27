@@ -432,7 +432,7 @@ async fn choose(
         if !catalog.is_empty()
             && catalog
                 .iter()
-                .all(|m| !req.missing_capabilities(&m.config).is_empty())
+                .all(|m| !req.missing_capabilities(&m.config.capabilities).is_empty())
         {
             return Err(anyhow::Error::new(Unsatisfiable(reason)));
         }

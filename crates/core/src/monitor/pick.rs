@@ -50,7 +50,7 @@ impl Requirements {
         if let Some(reason) = config.fleet_policy.blocked() {
             return Some(format!("policy: {reason}"));
         }
-        let missing = self.missing_capabilities(config);
+        let missing = self.missing_capabilities(&config.capabilities);
         if !missing.is_empty() {
             return Some(format!("missing {}", missing.join(",")));
         }
@@ -58,15 +58,10 @@ impl Requirements {
     }
 
     /// Capabilities come from the catalog only, so waiting for a slot or a lock never adds one.
-    pub fn missing_capabilities(&self, config: &HostConfig) -> Vec<String> {
+    pub fn missing_capabilities(&self, offered: &[String]) -> Vec<String> {
         self.normalized_needs()
             .into_iter()
-            .filter(|n| {
-                !config
-                    .capabilities
-                    .iter()
-                    .any(|c| c.eq_ignore_ascii_case(n))
-            })
+            .filter(|n| !offered.iter().any(|c| c.eq_ignore_ascii_case(n)))
             .collect()
     }
 
@@ -123,11 +118,7 @@ impl Requirements {
         }
         // A worker without the requested platform cannot be freed by waiting for a lock.
         let has = |cap: &str| h.capabilities.iter().any(|c| c.eq_ignore_ascii_case(cap));
-        let missing: Vec<_> = needs
-            .iter()
-            .filter(|n| !has(n))
-            .map(String::as_str)
-            .collect();
+        let missing = self.missing_capabilities(&h.capabilities);
         if !missing.is_empty() {
             return Err(format!("missing {}", missing.join(",")));
         }
