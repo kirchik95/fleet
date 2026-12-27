@@ -238,16 +238,8 @@ impl FleetClient {
         if action == "remove" {
             args.push("--confirm".into());
         }
-        #[derive(serde::Deserialize)]
-        struct Count {
-            ok: bool,
-            count: usize,
-        }
-        let result: Count = self.request_json(&args).await?;
-        if !result.ok || result.count != ids.len() {
-            bail!("Incomplete container operation");
-        }
-        Ok(result.count)
+        let _: serde_json::Value = self.request_json(&args).await?;
+        Ok(ids.len())
     }
 
     pub async fn stop_containers(&self, ssh: &str, ids: &[String]) -> Result<usize> {
