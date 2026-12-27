@@ -916,38 +916,32 @@ mod tests {
         assert_eq!(host.misspelled_keys(), [("max_job", "max_jobs")]);
     }
 
-    fn temp_config_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "fleet-hosts-config-test-{}-{}",
-            std::process::id(),
-            tag
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        dir.join("hosts.json")
+    fn temp_config() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+        (dir, path)
     }
 
     #[test]
     fn refuses_linked_catalog_and_staging_file_without_touching_target() {
-        let path = temp_config_path("links");
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir).unwrap();
-        let other = dir.join("other");
+        let (dir, path) = temp_config();
+        let other = dir.path().join("other");
         fs::write(&other, "[]").unwrap();
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(load_host_configs_from(&path).is_err());
         assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
         fs::remove_file(&path).unwrap();
-        let temp = dir.join(format!(".hosts.json.tmp.{}", std::process::id()));
+        let temp = dir
+            .path()
+            .join(format!(".hosts.json.tmp.{}", std::process::id()));
         std::os::unix::fs::symlink(&other, &temp).unwrap();
         assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
         assert_eq!(fs::read_to_string(other).unwrap(), "[]");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn add_and_remove_hosts_preserves_extra_fields_and_blocks_last_removal() {
-        let path = temp_config_path("crud");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         fs::write(
             &path,
             r#"[
@@ -1012,14 +1006,13 @@ mod tests {
 
         // Last remaining host cannot be removed
         assert!(remove_host_config_from(&path, "homepc").is_err());
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn a_new_catalog_is_private_and_ranks_a_worker_after_the_others() {
         use std::os::unix::fs::PermissionsExt;
-        let path = temp_config_path("private");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/hosts.json");
         let host = |name: &str| HostConfig {
             name: name.into(),
             ..Default::default()
@@ -1032,13 +1025,11 @@ mod tests {
         let hosts = add_host_config_to(&path, host("w2")).unwrap();
         let ranks: Vec<_> = hosts.iter().map(|h| h.overflow_priority).collect();
         assert_eq!(ranks, [5, 6]);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn unrelated_catalog_edits_preserve_absent_fields() {
-        let path = temp_config_path("sparse");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([{"name":"old", "custom":{"a":1}, "min_free_disk_gb":0}]);
         fs::write(&path, initial.to_string()).unwrap();
         add_host_config_to(
@@ -1053,13 +1044,11 @@ mod tests {
         let updated: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(initial, updated);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn labels_keep_worker_names_and_never_become_ambiguous() {
-        let path = temp_config_path("rename");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([
             {"name":"mac1", "short_name":"M1", "aliases":["mini1"], "custom":1},
             {"name":"mac2", "short_name":"M2", "rex":"Mac mini 2"}
@@ -1102,13 +1091,11 @@ mod tests {
             rename_host_config_to(&path, "mac1", reset, "").unwrap();
             assert_eq!(raw(), initial);
         }
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn a_new_worker_never_shares_a_name_with_another_one() {
-        let path = temp_config_path("spelling");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([
             {"name":"mac1", "ssh":"mac1.local", "rex":"Studio", "aliases":["mini1"]}
         ]);
@@ -1135,13 +1122,11 @@ mod tests {
         assert_eq!(kept, initial);
         // Two workers may share a connection while their names differ.
         add_host_config_to(&path, worker("mac2", "mac1.local", "")).unwrap();
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn reordering_moves_whole_entries_and_keeps_unknown_ones() {
-        let path = temp_config_path("order");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let row = |name: &str| serde_json::json!({"name":name, "custom":name});
         let write = |names: &[&str]| {
             let rows: Vec<_> = names.iter().map(|n| row(n)).collect();
@@ -1167,7 +1152,6 @@ mod tests {
         let before = fs::read_to_string(&path).unwrap();
         order(&["c", "d", "a"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1246,7 +1230,8 @@ Host gpu-box
 
     #[test]
     fn generated_host_round_trips_through_the_worker_catalog() {
-        let path = temp_config_path("cli-compat");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/hosts.json");
         add_host_config_to(
             &path,
             HostConfig {
@@ -1266,7 +1251,5 @@ Host gpu-box
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "gpu-box");
         assert_eq!(hosts[0].short_name, "GPU");
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }
