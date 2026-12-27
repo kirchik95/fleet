@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.22.0">
-  <link rel="stylesheet" href="changelog.css?v=0.22.0">
-  <script defer src="changelog.js?v=0.22.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.23.0">
+  <link rel="stylesheet" href="changelog.css?v=0.23.0">
+  <script defer src="changelog.js?v=0.23.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.22.0">v0.22.0</option>
 <option value="v0.21.1">v0.21.1</option>
 <option value="v0.21.0">v0.21.0</option>
 <option value="v0.20.0">v0.20.0</option>
@@ -103,10 +104,26 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.22.0">
+    <div id="entries" data-latest="0.23.0">
+<article id="v0.23.0" class="release" aria-labelledby="title-v0.23.0">
+<div class="stamp"><a href="#v0.23.0">v0.23.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-27">2026-12-27</time></div>
+<div class="notes"><h2 id="title-v0.23.0"><span lang="ru">Отключение Rex, исправления копирования, очистки и журналов</span><span lang="en">Switch for Rex and fixes for copies, cleanup and logs</span></h2><ul>
+<li><span lang="ru">В «Настройки → Машины» появился переключатель «Интеграция с Rex». Если его выключить, <code>fleet run --bg</code> не открывает сеансы и вкладки Rex, в том числе для задач от агентов. По умолчанию интеграция включена.</span><span lang="en">**Settings → Machines** has the switch **Rex integration**. When it is off, <code>fleet run --bg</code> opens no Rex sessions or tabs, also for jobs that agents start. The switch is on by default.</span></li>
+<li><span lang="ru"><code>sync</code>, <code>run --sync</code> и <code>pull</code> работают с rsync из macOS 14. <code>pull</code> с Mac работает и тогда, когда на вашем компьютере установлен новый GNU rsync.</span><span lang="en"><code>sync</code>, <code>run --sync</code> and <code>pull</code> work with the rsync of macOS 14. <code>pull</code> from a Mac worker also works if your computer has a new GNU rsync.</span></li>
+<li><span lang="ru"><code>fleet gc</code> сохраняет свежую копию старой папки и копию запущенной задачи, которая работает в другом каталоге. Метка прерванного запуска больше не мешает очистке.</span><span lang="en"><code>fleet gc</code> keeps a fresh copy of an old directory and the copy of a running job that works in another directory. A start marker left by an interrupted launch no longer blocks the cleanup.</span></li>
+<li><span lang="ru"><code>fleet pull</code> сообщает об ошибке, если остановленная задача оставила файлы, а их список неизвестен. Команда показывает, где лежат файлы. Раньше она сообщала об успехе и 0 файлов.</span><span lang="en"><code>fleet pull</code> reports an error if a stopped job left files that Fleet could not list, and names their place. Before, it reported success with 0 files.</span></li>
+<li><span lang="ru">Поиск задачи без имени машины перечисляет машины, которые не ответили. Раньше казалось, что задачи не существует.</span><span lang="en">A search for a job without a worker name lists the workers that did not answer. Before, the job looked as if it did not exist.</span></li>
+<li><span lang="ru"><code>fleet logs -f</code> продолжает вывод после обрыва связи и не повторяет строки.</span><span lang="en"><code>fleet logs -f</code> continues after a lost connection without repeated lines.</span></li>
+<li><span lang="ru"><code>fleet exec --exclusive</code> предупреждает, что не резервирует машину.</span><span lang="en"><code>fleet exec --exclusive</code> warns that it does not reserve the worker.</span></li>
+<li><span lang="ru">В приложении завершённый запуск больше не закрывает чужое окно. Форма новой машины не сохраняет данные предыдущей. Сообщения об обновлениях не исчезают. Журнал не выделяет <code>0 failed</code> как ошибку, а при неудачной остановке видна причина.</span><span lang="en">In the app, a finished launch no longer closes another sheet, the form for a new machine forgets the values of the previous one, and messages about updates stay visible. The log does not mark <code>0 failed</code> as an error, and a failed stop shows its reason.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.23.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.22.0...v0.23.0"><span lang="ru">Сравнить с v0.22.0</span><span lang="en">Compare with v0.22.0</span></a>
+</div></div>
+</article>
 <article id="v0.22.0" class="release" aria-labelledby="title-v0.22.0">
 <div class="stamp"><a href="#v0.22.0">v0.22.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-27">2026-12-27</time></div>
 <div class="notes"><h2 id="title-v0.22.0"><span lang="ru">Подсказка о свободной машине и отметка об остановке задачи</span><span lang="en">Hint about a free worker and a mark for stopped jobs</span></h2><ul>
 <li><span lang="ru">Если вы назвали занятую машину, а равная ей свободна, Fleet назовёт свободную и предложит <code>--host auto</code>. С <code>--json</code> текст приходит в поле <code>hint</code>. Сам Fleet задачу не переносит.</span><span lang="en">If you name a busy worker and an equal one is free, Fleet names the free worker and suggests <code>--host auto</code>. With <code>--json</code> the text is in the <code>hint</code> field. Fleet does not move the job itself.</span></li>
@@ -319,7 +336,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.22.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.23.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
