@@ -3351,6 +3351,50 @@ fn doctor_compares_catalog_labels_with_the_worker_and_keeps_the_catalog() {
 }
 
 #[test]
+fn a_search_by_id_names_the_workers_that_did_not_answer() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1"},{"name":"w2"}]));
+    let id = p.launch("sleep 30");
+    let absent = p.get(
+        &["wait", "20990101-000000-gone-00000000", "--timeout", "2"],
+        1,
+    );
+    assert!(
+        absent["error"]
+            .as_str()
+            .unwrap()
+            .ends_with("not found on any host"),
+        "{absent}"
+    );
+    // Without the record of the launch only a search can find the worker.
+    fs::remove_dir_all(p.root().join("state")).unwrap();
+    let half = p.root().join("half");
+    executable(
+        &half,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in *\" w1 \"*) echo 'ssh: timed out' >&2; exit 255;; esac\n\
+            exec '{}' \"$@\"\n",
+            p.root().join("ssh").display()
+        ),
+    );
+    let o = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &half)
+        .args(["--json", "wait", &id, "--timeout", "2"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    let silent: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let error = silent["error"].as_str().unwrap();
+    assert!(
+        error.contains("No answer from w1,") && !error.contains("any host"),
+        "{error}"
+    );
+    // The other worker still finds its job without a host in the command.
+    p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
 fn clean_names_the_workers_it_could_not_check() {
     let p = Pool::new();
     assert_eq!(p.ok(&["clean"])["unchecked"], json!([]));

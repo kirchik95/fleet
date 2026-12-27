@@ -200,6 +200,12 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
         r#"S="$HOME/.local/state/fleet"
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
+    // A worker without an answer is not a worker without the job.
+    enum Answer {
+        Found(Box<HostConfig>),
+        Absent,
+        Silent(String),
+    }
     let mut pending = JoinSet::new();
     for h in c.hosts(&[])? {
         let cmd = c.ssh(&h, &script)?;
@@ -210,26 +216,46 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
                 && let Some(ReadReply::Exists { found }) =
                     endpoint.read(&h, ReadQuery::Exists { id }).await
             {
-                return found.then_some(h);
+                return if found {
+                    Answer::Found(h.into())
+                } else {
+                    Answer::Absent
+                };
             }
-            capture(cmd, None, 6)
-                .await
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|_| h)
+            // The script ends with 0 or 1. ssh itself ends with 255.
+            match capture(cmd, None, 6).await.map(|o| o.status.code()) {
+                Ok(Some(0)) => Answer::Found(h.into()),
+                Ok(Some(1)) => Answer::Absent,
+                _ => Answer::Silent(h.name),
+            }
         });
     }
     let mut found = None;
+    let mut silent = Vec::new();
     while let Some(res) = pending.join_next().await {
-        if let Some(h) = res? {
-            ensure!(
-                found.is_none(),
-                "Multiple workers know this ID. Specify a host."
-            );
-            found = Some(h);
+        match res? {
+            Answer::Found(h) => {
+                ensure!(
+                    found.is_none(),
+                    "Multiple workers know this ID. Specify a host."
+                );
+                found = Some(*h);
+            }
+            Answer::Absent => {}
+            Answer::Silent(name) => silent.push(name),
         }
     }
-    found.with_context(|| format!("Job {id} not found on any host"))
+    silent.sort();
+    found.with_context(|| {
+        if silent.is_empty() {
+            format!("Job {id} not found on any host")
+        } else {
+            format!(
+                "Job {id} not found. No answer from {}, the job can be there",
+                silent.join(", ")
+            )
+        }
+    })
 }
 
 async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Option<String>)> {
