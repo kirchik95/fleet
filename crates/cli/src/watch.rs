@@ -119,19 +119,12 @@ fn emit(out: Writer<'_>, data: &[u8], filter: Option<&Regex>) -> Result<()> {
 }
 
 fn emit_until(out: Writer<'_>, data: &[u8], filter: Option<&Regex>, until: bool) -> Result<()> {
-    let mut wrote = false;
     match filter {
-        None => {
-            if !data.is_empty() {
-                out.write_all(data)?;
-                wrote = true;
-            }
-        }
+        None => out.write_all(data)?,
         Some(re) => {
             for line in data.split_inclusive(|&b| b == b'\n') {
                 if line_matches(re, line)? {
                     out.write_all(line)?;
-                    wrote = true;
                     if until {
                         if !line.ends_with(b"\n") {
                             out.write_all(b"\n")?;
@@ -143,9 +136,7 @@ fn emit_until(out: Writer<'_>, data: &[u8], filter: Option<&Regex>, until: bool)
             }
         }
     }
-    if wrote {
-        out.flush()?;
-    }
+    out.flush()?;
     Ok(())
 }
 
