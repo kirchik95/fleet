@@ -1,5 +1,6 @@
 //! Use one transfer plan for previews, standalone sync and tracked commands.
 mod artifacts;
+pub(crate) use crate::stage::hex;
 use crate::{
     args,
     client::*,
@@ -16,17 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::process::Command;
-
-pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let bytes = bytes.as_ref();
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
 
 const BASE_MIN_FILES: usize = 256;
 // The worker removes these paths from the base one by one. A tree with a few hundred
