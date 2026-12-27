@@ -8,8 +8,6 @@ use fleet_core::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
-use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::{
@@ -84,36 +82,6 @@ pub async fn logs(c: &Client<'_>, h: &HostConfig, id: &str, out: Writer<'_>) -> 
     Ok(0)
 }
 
-const MAX_PENDING_LINE: usize = 64 * 1024;
-
-// Consume the only handle. The map can outlive it without keeping a writer open.
-fn map_line(file: File) -> std::io::Result<memmap2::Mmap> {
-    // SAFETY: Both callers use anonymous tempfile() files. No cloned handles
-    // exist and all writes have completed before creating this read-only map.
-    unsafe { memmap2::Mmap::map(&file) }
-}
-
-fn line_matches(re: &Regex, line: &[u8]) -> Result<bool> {
-    let line = line.strip_suffix(b"\n").unwrap_or(line);
-    if line.len() <= MAX_PENDING_LINE {
-        return Ok(re.is_match(&String::from_utf8_lossy(line)));
-    }
-    if let Ok(text) = std::str::from_utf8(line) {
-        return Ok(re.is_match(text));
-    }
-    // Preserve lossy matching for binary logs without allocating the whole
-    // decoded string. Output always uses the original bytes.
-    let mut decoded = BufWriter::new(tempfile::tempfile()?);
-    for chunk in line.utf8_chunks() {
-        decoded.write_all(chunk.valid().as_bytes())?;
-        if !chunk.invalid().is_empty() {
-            decoded.write_all("\u{fffd}".as_bytes())?;
-        }
-    }
-    let text = map_line(decoded.into_inner()?)?;
-    Ok(re.is_match(std::str::from_utf8(&text)?))
-}
-
 fn emit(out: Writer<'_>, data: &[u8], filter: Option<&Regex>) -> Result<()> {
     emit_until(out, data, filter, false)
 }
@@ -123,7 +91,8 @@ fn emit_until(out: Writer<'_>, data: &[u8], filter: Option<&Regex>, until: bool)
         None => out.write_all(data)?,
         Some(re) => {
             for line in data.split_inclusive(|&b| b == b'\n') {
-                if line_matches(re, line)? {
+                let text = String::from_utf8_lossy(line.strip_suffix(b"\n").unwrap_or(line));
+                if re.is_match(&text) {
                     out.write_all(line)?;
                     if until {
                         if !line.ends_with(b"\n") {
@@ -173,48 +142,26 @@ struct Watcher {
     tail: u64,
     limit: u64,
     filter: Option<Regex>,
+    /// Regex anchors and matches can span any number of chunks, so an unfinished line has
+    /// no size limit.
     pending_line: Vec<u8>,
-    spilled: Option<(File, u64)>,
     verbose: bool,
     until: bool,
 }
 impl Watcher {
-    fn append_pending(&mut self, bytes: &[u8]) -> Result<()> {
-        if self.spilled.is_none() {
-            if self.pending_line.len().saturating_add(bytes.len()) <= MAX_PENDING_LINE {
-                self.pending_line.extend_from_slice(bytes);
-                return Ok(());
-            }
-            // Regex anchors and matches can span any number of chunks. Spill
-            // long unfinished lines instead of treating a size limit as EOF.
-            let mut file = tempfile::tempfile()?;
-            file.write_all(&self.pending_line)?;
-            self.spilled = Some((file, self.pending_line.len() as u64));
-            self.pending_line.clear();
-        }
-        let (file, len) = self.spilled.as_mut().unwrap();
-        file.write_all(bytes)?;
-        *len += bytes.len() as u64;
-        Ok(())
-    }
-
     fn emit_chunk(&mut self, out: Writer<'_>, mut bytes: &[u8], eof: bool) -> Result<()> {
         if self.filter.is_none() {
             return emit(out, bytes, None);
         }
-        if self.spilled.is_some() || !self.pending_line.is_empty() {
-            let end = match memchr::memchr(b'\n', bytes) {
-                Some(index) => index + 1,
-                None if eof => bytes.len(),
-                None => return self.append_pending(bytes),
-            };
-            self.append_pending(&bytes[..end])?;
-            if let Some((file, _)) = self.spilled.take() {
-                emit_until(out, &map_line(file)?, self.filter.as_ref(), self.until)?;
-            } else {
-                emit_until(out, &self.pending_line, self.filter.as_ref(), self.until)?;
-                self.pending_line.clear();
+        if !self.pending_line.is_empty() {
+            let newline = memchr::memchr(b'\n', bytes);
+            let end = newline.map_or(bytes.len(), |i| i + 1);
+            self.pending_line.extend_from_slice(&bytes[..end]);
+            if newline.is_none() && !eof {
+                return Ok(());
             }
+            let line = std::mem::take(&mut self.pending_line);
+            emit_until(out, &line, self.filter.as_ref(), self.until)?;
             bytes = &bytes[end..];
         }
         if eof {
@@ -222,15 +169,12 @@ impl Watcher {
         }
         let end = memchr::memrchr(b'\n', bytes).map_or(0, |i| i + 1);
         emit_until(out, &bytes[..end], self.filter.as_ref(), self.until)?;
-        self.append_pending(&bytes[end..])
+        self.pending_line.extend_from_slice(&bytes[end..]);
+        Ok(())
     }
 
     fn rollback_pending(&mut self) {
-        let pending = self
-            .spilled
-            .take()
-            .map_or(self.pending_line.len() as u64, |(_, len)| len);
-        self.offset = self.offset.saturating_sub(pending);
+        self.offset = self.offset.saturating_sub(self.pending_line.len() as u64);
         self.pending_line.clear();
     }
 
@@ -449,6 +393,8 @@ impl Watcher {
 mod tests {
     use super::*;
 
+    const CHUNK: usize = 64 * 1024;
+
     #[test]
     fn regression_filtered_log_preserves_long_lines_and_offsets() {
         let mut w = Watcher {
@@ -456,7 +402,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = Vec::new();
-        let mut prefix = vec![b'a'; MAX_PENDING_LINE - 2];
+        let mut prefix = vec![b'a'; CHUNK - 2];
         prefix.extend_from_slice(b"ER");
         for chunk in prefix.chunks(8192) {
             w.emit_chunk(&mut out, chunk, false).unwrap();
@@ -466,11 +412,10 @@ mod tests {
         assert!(out.starts_with(&prefix) && out.ends_with(b"ROR\n"));
 
         out.clear();
-        let mut long = vec![b'a'; 2 * MAX_PENDING_LINE];
+        let mut long = vec![b'a'; 2 * CHUNK];
         long.extend_from_slice(b"ERROR");
         w.emit_chunk(&mut out, &long, false).unwrap();
         assert!(out.is_empty(), "a partial line must wait for EOF");
-        assert!(w.pending_line.len() <= MAX_PENDING_LINE);
         w.offset = 37 + long.len() as u64;
         w.rollback_pending();
         assert_eq!(w.offset, 37);
@@ -482,7 +427,7 @@ mod tests {
         // A non-UTF8 line matches its lossy representation, but prints verbatim.
         out.clear();
         w.filter = Some(Regex::new(r"^a+\x{FFFD}ERROR$").unwrap());
-        long[MAX_PENDING_LINE * 2 - 1] = 0xff;
+        long[CHUNK * 2 - 1] = 0xff;
         w.emit_chunk(&mut out, &long, false).unwrap();
         w.emit_chunk(&mut out, b"", true).unwrap();
         assert_eq!(out.len(), long.len());
