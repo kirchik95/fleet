@@ -270,6 +270,27 @@ impl Artwork {
         )
     }
 
+    /// The distance from the centre of the drawing to its visible edge in this direction,
+    /// as a share of the side.
+    pub fn reach(
+        &self,
+        ctrl: &crate::controller::FleetController,
+        host: &HostStatus,
+        direction: (f32, f32),
+    ) -> f32 {
+        let id = ctrl
+            .machine_icons
+            .get(&host.name)
+            .map_or("auto", String::as_str);
+        let (kind, yellow) = IconKind::resolve(id, host.is_linux_tower(), &host.cpu_model);
+        let image = self.get(kind, yellow);
+        let size = image.size(0);
+        let size = (size.width.0 as usize, size.height.0 as usize);
+        image
+            .as_bytes(0)
+            .map_or(0., |pixels| reach(pixels, size, direction))
+    }
+
     pub fn device_icon(
         &self,
         id: &str,
@@ -286,9 +307,39 @@ impl Artwork {
     }
 }
 
+/// Every pixel has four bytes. The last one is the opacity.
+fn reach(pixels: &[u8], (width, height): (usize, usize), (dx, dy): (f32, f32)) -> f32 {
+    let side = width.max(height);
+    let solid = |distance: &usize| {
+        let x = width as f32 / 2. + dx * *distance as f32;
+        let y = height as f32 / 2. + dy * *distance as f32;
+        let inside = x >= 0. && y >= 0. && (x as usize) < width && (y as usize) < height;
+        inside && pixels[(y as usize * width + x as usize) * 4 + 3] > 127
+    };
+    // Look from the outside, because a drawing can have gaps.
+    let edge = (0..side).rev().find(solid).unwrap_or(0);
+    edge as f32 / side as f32
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{IconKind, MACHINE_ICONS, SIDE};
+    use super::{IconKind, MACHINE_ICONS, SIDE, reach};
+
+    #[test]
+    fn the_edge_of_a_drawing_depends_on_the_direction() {
+        // Ten by six pixels. Columns 2 to 8 are solid, with a gap at column 6.
+        let size = (10, 6);
+        let mut pixels = vec![0; size.0 * size.1 * 4];
+        for y in 0..size.1 {
+            for x in [2, 3, 4, 5, 7, 8] {
+                pixels[(y * size.0 + x) * 4 + 3] = 255;
+            }
+        }
+        assert_eq!(reach(&pixels, size, (-1., 0.)), 0.3);
+        assert_eq!(reach(&pixels, size, (1., 0.)), 0.3);
+        assert_eq!(reach(&pixels, size, (0., 1.)), 0.2);
+        assert_eq!(reach(&vec![0; pixels.len()], size, (1., 0.)), 0.);
+    }
 
     #[test]
     fn icon_resolution_matches_explicit_ids_and_hardware_defaults() {
