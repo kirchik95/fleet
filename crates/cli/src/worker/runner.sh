@@ -94,7 +94,10 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
       fi
     done
   fi
-  if ! mkdir "$EXCL" 2>/dev/null; then
+  # The hard link chooses the owner: with some versions of mkdir two callers can both
+  # create one directory.
+  if ! { mkdir "$EXCL" 2>/dev/null && ln "$CLAIM" "$EXCL/claim" 2>/dev/null &&
+         [ "$CLAIM" -ef "$EXCL/claim" ]; }; then
     if [ "$FORCE" != "1" ]; then
       echo "FLEET_LOCKED: could not acquire exclusive lock" >&2
       abort_start
