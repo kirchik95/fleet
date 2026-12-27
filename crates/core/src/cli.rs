@@ -495,12 +495,14 @@ mod tests {
 
     #[test]
     fn preview_without_rex_still_runs_detached() {
-        let mut req = request("", None);
+        let mut req = request("~/work/app", None);
         req.bg = false;
         req.label = "two words".into();
         let preview = req.cli_preview();
         assert!(preview.contains("--bg --json --no-rex"));
         assert!(preview.contains("--label 'two words'"));
+        assert!(preview.contains("--fast-single"));
+        assert!(preview.contains("--cwd '~/work/app' -- 'bundle exec rspec'"));
     }
 
     #[test]
