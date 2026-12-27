@@ -2,11 +2,11 @@
 
 const $ = id => document.getElementById(id);
 const $$ = selector => [...document.querySelectorAll(selector)];
-const defaults = new Map($$('[data-en]').map(el => [el, el.textContent]));
+const defaults = new Map($$('[data-ru]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
 const version = '0.21.0';
-let english = url.searchParams.get('lang') === 'en';
+let english = url.searchParams.get('lang') !== 'ru';
 let view = 'main';
 let light = true;
 let task = 'test';
@@ -289,7 +289,7 @@ function updateLanguage() {
   document.querySelector('meta[name=description]').content = t(
     'Fleet запускает сборки и тесты на ваших компьютерах с Linux и macOS через SSH. Управляйте задачами из приложения для Mac или терминала.',
     'Run builds and tests on your Linux and macOS workers over SSH. Manage jobs in the Mac app or from the terminal.');
-  for (const [el, ru] of defaults) el.textContent = t(ru, el.dataset.en);
+  for (const [el, en] of defaults) el.textContent = t(el.dataset.ru, en);
   for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
   for (const el of $$('[data-doc]')) el.href = root + '/blob/v' + version + '/' + el.dataset.doc + t('.ru.md','.md');
   $('agent-prompt').textContent = setupInstructions();
