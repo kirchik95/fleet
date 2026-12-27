@@ -123,11 +123,7 @@ if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
       printf 'BASE\t%s\t%s\n' "${KB:-0}" "$bdir"
     elif [ "$GC_APPLY" = "1" ] && [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
       cur="$(sed -n 's/^DIR=//p' "$bmeta" | head -n 1)"
-      find "$bdir" -mindepth 1 -maxdepth 1 -type d -name 'g-*' -mmin +10 2>/dev/null | while IFS= read -r old; do
-        [ "${old##*/}" != "$cur" ] || continue
-        [ ! -L "$old" ] || continue
-        rm -rf -- "$old" 2>/dev/null || true
-      done
+      find "$bdir" -mindepth 1 -maxdepth 1 -type d -name 'g-*' ! -name "$cur" -mmin +10 -exec rm -rf -- {} + 2>/dev/null || true
     fi
   done
 fi
