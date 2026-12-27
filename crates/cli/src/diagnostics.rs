@@ -161,7 +161,10 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
              Disk {space} GiB free · rsync local {} remote {} · Docker {}",
             d.ssh_ms.unwrap_or_default(),
             d.platform.as_deref().unwrap_or("?"),
-            d.agent.as_deref().unwrap_or("missing"),
+            d.agent
+                .as_deref()
+                .or(d.agent_error.as_deref())
+                .unwrap_or("missing"),
             d.agent_running,
             d.daemon.as_deref().unwrap_or("off"),
             d.connected,
@@ -169,6 +172,9 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             d.remote_rsync,
             d.docker.as_deref().unwrap_or("not configured"),
         ));
+    }
+    if let Some(e) = &d.channel_error {
+        text.push_str(&format!("\nChannel error: {e}"));
     }
     c.emit(out, &data, text)?;
     Ok(0)

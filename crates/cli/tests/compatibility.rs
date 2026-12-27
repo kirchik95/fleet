@@ -3696,6 +3696,19 @@ esac
     let status = ["toolchain", "status", "--file", "tools.toml"];
     assert_eq!(p.get(&status, 1)["hosts"][0]["config"], "missing");
     p.get(&["toolchain", "apply", "--file", "tools.toml"], 2);
+    let text = |args: &[&str]| String::from_utf8(p.raw(args, 1).stdout).unwrap();
+    p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"lost","ssh":"lost"}]));
+    let report = text(&status);
+    assert!(report.contains("w1  config missing"), "{report}");
+    assert!(report.contains("lost  unavailable: "), "{report}");
+    let block = p.worker().join("installed");
+    fs::create_dir_all(block.join("config.toml/file")).unwrap();
+    let report = text(&["toolchain", "apply", "w1", "--file", "tools.toml"]);
+    assert!(
+        report.starts_with("w1  install failed with code 1, job "),
+        "{report}"
+    );
+    fs::remove_dir_all(block).unwrap();
     let apply = ["toolchain", "apply", "w1", "--file", "tools.toml"];
     assert_eq!(p.ok(&apply)["hosts"][0]["status"]["in_sync"], true);
     assert_eq!(
@@ -4798,6 +4811,12 @@ fn diagnostics_and_statistics_are_observations_until_confirmed() {
     );
     assert!(!p.state().exists());
     p.get(&["diagnose", "w1", "--start-docker-at", "wrong"], 1);
+    let agent = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    fs::create_dir_all(agent.parent().unwrap()).unwrap();
+    executable(&agent, "#!/bin/sh\nexit 1\n");
+    let text = String::from_utf8(p.raw(&["diagnose", "w1"], 0).stdout).unwrap();
+    assert!(text.contains("Agent Invalid agent status"), "{text}");
+    fs::remove_file(agent).unwrap();
     p.start();
     p.ok(&["daemon", "start"]);
     p.online();
