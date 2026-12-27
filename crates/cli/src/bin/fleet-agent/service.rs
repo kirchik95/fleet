@@ -61,21 +61,27 @@ impl Agent {
         }
         self.check()?;
         timeout(Duration::from_secs(2), async {
-            let mut socket = match UnixStream::connect(&self.socket).await {
-                Ok(s) => s,
-                Err(e)
-                    if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
-                {
-                    return Ok(None);
+            loop {
+                let socket = match UnixStream::connect(&self.socket).await {
+                    Ok(s) => s,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                        ) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                if let Some(response) = exchange(socket, op).await? {
+                    let info: Value = serde_json::from_slice(&response)?;
+                    ensure!(info["protocol"] == PROTOCOL, "Incompatible worker agent");
+                    return Ok(Some(info));
                 }
-                Err(e) => return Err(e.into()),
-            };
-            socket.write_u8(op).await?;
-            let mut response = Vec::new();
-            socket.take(4096).read_to_end(&mut response).await?;
-            let info: Value = serde_json::from_slice(&response)?;
-            ensure!(info["protocol"] == PROTOCOL, "Incompatible worker agent");
-            Ok(Some(info))
+                // An ending agent removes its socket first, so the next attempt finds nobody.
+                sleep(Duration::from_millis(20)).await;
+            }
         })
         .await
         .context("Agent did not respond")?
@@ -221,6 +227,25 @@ impl Drop for SocketGuard<'_> {
     }
 }
 
+/// `None` means that the agent closed the connection without an answer. It does so when it
+/// ends after the connection, or when it has too many clients.
+async fn exchange(mut socket: UnixStream, op: u8) -> Result<Option<Vec<u8>>> {
+    let mut response = Vec::new();
+    let result = async {
+        socket.write_u8(op).await?;
+        socket.take(4096).read_to_end(&mut response).await
+    }
+    .await;
+    match result {
+        Ok(0) => Ok(None),
+        Ok(_) => Ok(Some(response)),
+        Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+            Ok(None)
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+
 async fn respond(
     mut socket: UnixStream,
     frames: watch::Sender<monitor::Frame>,
@@ -255,4 +280,46 @@ async fn respond(
         _ => bail!("Unknown agent operation"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ask an agent that closes the first connection without an answer.
+    async fn ask(ends: bool) -> Option<Value> {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("agent");
+        let agent = Agent {
+            socket: dir.join("v1.sock"),
+            enabled: dir.join("enabled"),
+            dir,
+        };
+        agent.prepare().unwrap();
+        let listener = UnixListener::bind(&agent.socket).unwrap();
+        let guard = agent.socket.clone();
+        let server = tokio::spawn(async move {
+            let (first, _) = listener.accept().await.unwrap();
+            // Linux reports a reset for a request that nobody read, macOS an end of file.
+            first.readable().await.unwrap();
+            if ends {
+                fs::remove_file(guard).unwrap();
+                return;
+            }
+            drop(first);
+            let (mut next, _) = listener.accept().await.unwrap();
+            assert_eq!(next.read_u8().await.unwrap(), STATUS);
+            let info = json!({"running":true,"protocol":PROTOCOL});
+            next.write_all(info.to_string().as_bytes()).await.unwrap();
+        });
+        let info = agent.request(STATUS).await.unwrap();
+        server.await.unwrap();
+        info
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_an_ending_agent_closes_means_no_agent() {
+        assert_eq!(ask(true).await, None);
+        assert_eq!(ask(false).await.unwrap()["running"], true);
+    }
 }
