@@ -17,6 +17,7 @@ path = "src/live.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 fleet-core = { path = "../core" }
 fleet-macos = { path = "../macos" }
 gpui-kit.workspace = true

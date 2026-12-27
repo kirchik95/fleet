@@ -9,6 +9,7 @@ use crate::views::{
     duration,
     reservation::{self, exclusive},
 };
+use chrono::TimeZone;
 use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
@@ -22,17 +23,17 @@ fn title(project: &str, label: &str) -> String {
     }
 }
 
-fn history_time(job: &HistoryJob, lang: Language, now: i64) -> String {
-    let end = job.finished_at;
-    if end <= 0 {
+fn history_time(job: &HistoryJob, lang: Language, now: i64, zone: &impl TimeZone) -> String {
+    let local = |at| zone.timestamp_opt(at, 0).single().map(|t| t.naive_local());
+    let (Some(end), Some(now)) = (local(job.finished_at), local(now)) else {
         return duration(lang, job.duration_s);
-    }
-    let day = match now / 86_400 - end / 86_400 {
+    };
+    let day = match (now.date() - end.date()).num_days() {
         0 => L10n::pick(lang, "Сегодня", "Today"),
         1 => L10n::pick(lang, "Вчера", "Yesterday"),
         _ => return duration(lang, job.duration_s),
     };
-    format!("{day}, {:02}:{:02} UTC", end / 3600 % 24, end / 60 % 60)
+    format!("{day}, {}", end.format("%H:%M"))
 }
 
 fn busy(h: &HostStatus) -> bool {
@@ -741,7 +742,7 @@ impl MainWindowView {
                             .text_size(px(12.))
                             .text_color(theme.text_secondary)
                             .flex_shrink_0()
-                            .child(history_time(job, lang, now)),
+                            .child(history_time(job, lang, now, &chrono::Local)),
                     )
                     .on_click(move |_, _, cx| {
                         open.update(cx, |c, cx| c.inspect_job_log(host.clone(), id.clone(), cx))
@@ -987,7 +988,8 @@ pub(super) fn node_for_test(count: usize, index: usize) -> ((f32, f32), (f32, f3
 #[cfg(test)]
 mod tests {
     // A glob import would replace the standard test attribute with the one of GPUI.
-    use super::{Layout, MIN_SCALE, zoomed_offset};
+    use super::{Layout, MIN_SCALE, duration, history_time, zoomed_offset};
+    use fleet_core::{HistoryJob, Language};
 
     #[test]
     fn all_nodes_fit_the_stage_without_overlap() {
@@ -1008,6 +1010,28 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn history_shows_the_day_and_time_of_the_local_zone() {
+        let zone = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        // 09:00 on 27 December 2026 in this zone.
+        let now = 1_798_354_800;
+        let show = |finished_at| {
+            let job = HistoryJob {
+                finished_at,
+                duration_s: 96,
+                ..Default::default()
+            };
+            history_time(&job, Language::En, now, &zone)
+        };
+        assert_eq!(show(now), "Today, 09:00");
+        // In UTC this job ended on the day before.
+        assert_eq!(show(now - 8 * 3600 - 1800), "Today, 00:30");
+        assert_eq!(show(now - 9 * 3600 - 60), "Yesterday, 23:59");
+        let long = duration(Language::En, 96);
+        assert_eq!(show(now - 34 * 3600), long);
+        assert_eq!(show(0), long);
     }
 
     #[test]
