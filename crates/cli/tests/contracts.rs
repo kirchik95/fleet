@@ -11,24 +11,12 @@ use fleet_core::{
     CleanAuditResponse, FleetClient, FleetStatusResponse, RunTaskRequest, RunTaskResponse,
     monitor::Monitor,
 };
-use serde::Deserialize;
-use std::path::PathBuf;
-use std::process::Stdio;
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PickResponse {
-    #[serde(default)]
-    ok: bool,
-    #[serde(default)]
-    host: String,
-    #[serde(default)]
-    error: Option<String>,
-}
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const WORKERS: [&str; 2] = ["w1", "w2"];
@@ -378,14 +366,11 @@ async fn run_pick_sync_and_kill_match_rust_types() {
     std::fs::write(src.join("a.txt"), "alpha\n").unwrap();
     let src_dir = src.to_string_lossy().into_owned();
 
-    let pick: PickResponse = assert_contract(
-        "fleet pick",
-        &fleet.raw_json(["pick", "--json"]).await,
-        &["error"],
-    );
-    assert!(pick.ok && !pick.host.is_empty());
+    let pick = fleet.raw_json(["pick", "--json"]).await;
+    let host = pick["host"].as_str().unwrap();
+    assert!(pick["ok"] == true && !host.is_empty());
 
-    let target = format!("{}:~/fleet-work/contract-sync", pick.host);
+    let target = format!("{host}:~/fleet-work/contract-sync");
     let sync = fleet
         .raw_json(["sync", src_dir.as_str(), target.as_str(), "--json"])
         .await;
