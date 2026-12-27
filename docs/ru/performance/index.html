@@ -1,0 +1,501 @@
+<!DOCTYPE html><html lang="ru" dir="ltr" data-theme="dark" data-has-toc data-has-sidebar data-astro-cid-g5ptsecz><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/><title>Performance | Документация Fleet</title><link rel="canonical" href="https://kirchik95.github.io/fleet/docs/ru/performance/"/><link rel="alternate" hreflang="en" href="https://kirchik95.github.io/fleet/docs/performance/"/><link rel="alternate" hreflang="ru" href="https://kirchik95.github.io/fleet/docs/ru/performance/"/><link rel="alternate" hreflang="x-default" href="https://kirchik95.github.io/fleet/docs/performance/"/><link rel="sitemap" href="/fleet/docs/sitemap-index.xml"/><link rel="shortcut icon" href="/fleet/docs/favicon.svg" type="image/svg+xml"/><meta name="generator" content="Astro v7.5.3"/><meta name="generator" content="Starlight v0.43.4"/><meta property="og:title" content="Performance"/><meta property="og:type" content="article"/><meta property="og:url" content="https://kirchik95.github.io/fleet/docs/ru/performance/"/><meta property="og:locale" content="ru"/><meta property="og:site_name" content="Документация Fleet"/><meta name="twitter:card" content="summary_large_image"/><script>
+	(() => {
+		const storedTheme =
+			typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
+		const theme =
+			storedTheme ||
+			(window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+		document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+	})();
+</script><link rel="stylesheet" href="/fleet/docs/_astro/print.C9eyqPGL.css" media="print"><link rel="stylesheet" href="/fleet/docs/_astro/index.lupgEN58.css"><script type="module" src="/fleet/docs/_astro/page.Bqi_3Aqh.js"></script></head><body data-astro-cid-g5ptsecz><a class="sl-skip-link" href="#_top" data-astro-cid-qb7clj6f>Перейти к содержимому</a><div class="page sl-flex" data-astro-cid-yntsjkba><header class="header" data-astro-cid-yntsjkba><div class="header" data-astro-cid-by6fddyj><div class="title-wrapper sl-flex" data-astro-cid-by6fddyj><div class="brand" data-astro-cid-lp2ugr43><a href="/fleet/?lang=ru" translate="no" data-astro-cid-lp2ugr43><svg viewBox="0 0 31 31" width="26" height="26" aria-hidden="true" data-astro-cid-lp2ugr43><rect width="14" height="14" rx="3" fill="currentColor" data-astro-cid-lp2ugr43></rect><rect x="17" width="14" height="14" rx="3" fill="#FFB43C" data-astro-cid-lp2ugr43></rect><rect y="17" width="14" height="14" rx="3" fill="#7C858F" data-astro-cid-lp2ugr43></rect><rect x="17" y="17" width="14" height="14" rx="3" fill="#7C858F" data-astro-cid-lp2ugr43></rect></svg>Fleet</a><a class="section" href="/fleet/docs/ru" data-astro-cid-lp2ugr43>Документация</a></div></div><div class="sl-flex print:hidden" data-astro-cid-by6fddyj><site-search data-translations="{&quot;placeholder&quot;:&quot;Поиск&quot;,&quot;clear_search&quot;:&quot;Очистить&quot;,&quot;load_more&quot;:&quot;Показать ещё&quot;,&quot;search_label&quot;:&quot;Поиск по документации&quot;,&quot;filters_label&quot;:&quot;Фильтры&quot;,&quot;zero_results&quot;:&quot;По запросу «[SEARCH_TERM]» ничего не найдено&quot;,&quot;many_results&quot;:&quot;Результатов по запросу «[SEARCH_TERM]»: [COUNT]&quot;,&quot;one_result&quot;:&quot;Результатов по запросу «[SEARCH_TERM]»: [COUNT]&quot;,&quot;alt_search&quot;:&quot;По запросу «[SEARCH_TERM]» ничего не найдено. Показаны результаты для «[DIFFERENT_TERM]»&quot;,&quot;search_suggestion&quot;:&quot;По запросу «[SEARCH_TERM]» ничего не найдено. Попробуйте другой запрос:&quot;,&quot;searching&quot;:&quot;Поиск «[SEARCH_TERM]»...&quot;}" data-astro-cid-b5kgnn7o="true"><button data-open-modal disabled aria-label="Поиск" aria-keyshortcuts="Control+K" data-astro-cid-b5kgnn7o><svg data-astro-cid-b5kgnn7o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.71 20.29 18 16.61A9 9 0 1 0 16.61 18l3.68 3.68a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.39ZM11 18a7 7 0 1 1 0-14 7 7 0 0 1 0 14Z"/></svg><span class="sl-hidden md:sl-block" aria-hidden="true" data-astro-cid-b5kgnn7o>Поиск</span><kbd class="sl-hidden md:sl-flex" style="display: none" data-astro-cid-b5kgnn7o><kbd data-astro-cid-b5kgnn7o>Ctrl</kbd><kbd data-astro-cid-b5kgnn7o>K</kbd></kbd></button><dialog style="padding: 0" aria-label="Поиск" data-astro-cid-b5kgnn7o><div class="dialog-frame sl-flex" data-astro-cid-b5kgnn7o><button data-close-modal class="sl-flex md:sl-hidden" data-astro-cid-b5kgnn7o>Отменить</button><div class="search-container" data-astro-cid-b5kgnn7o><div id="starlight__search" data-astro-cid-b5kgnn7o></div></div></div></dialog></site-search><script>
+	(() => {
+		const openBtn = document.querySelector('button[data-open-modal]');
+		const shortcut = openBtn?.querySelector('kbd');
+		if (!openBtn || !(shortcut instanceof HTMLElement)) return;
+		const platformKey = shortcut.querySelector('kbd');
+		if (platformKey && /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform)) {
+			platformKey.textContent = '⌘';
+			openBtn.setAttribute('aria-keyshortcuts', 'Meta+K');
+		}
+		shortcut.style.display = '';
+	})();
+</script><script type="module" src="/fleet/docs/_astro/Search.astro_astro_type_script_index_0_lang.CiZZ0S9K.js"></script></div><div class="sl-hidden md:sl-flex print:hidden right-group" data-astro-cid-by6fddyj><div class="sl-flex social-icons" data-astro-cid-by6fddyj><a href="https://github.com/kirchik95/fleet" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Выберите тему</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Тёмная</option><option value="light" data-astro-cid-2z5xp7gb>Светлая</option><option value="auto" selected data-astro-cid-2z5xp7gb>Авто</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><script type="module">var e=`starlight-theme`,t=e=>e===`auto`||e===`dark`||e===`light`?e:`auto`,n=()=>t(typeof localStorage<`u`&&localStorage.getItem(e)),r=()=>matchMedia(`(prefers-color-scheme: light)`).matches?`light`:`dark`;function i(t){document.querySelectorAll(`starlight-theme-select select`).forEach(e=>{e.value=t}),document.documentElement.dataset.theme=t===`auto`?r():t,function(t){typeof localStorage<`u`&&localStorage.setItem(e,t===`light`||t===`dark`?t:``)}(t)}matchMedia(`(prefers-color-scheme: light)`).addEventListener(`change`,()=>{n()===`auto`&&i(`auto`)});var a=class extends HTMLElement{constructor(){super(),i(n()),this.querySelector(`select`)?.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&i(t(e.currentTarget.value))})}};customElements.define(`starlight-theme-select`,a);</script><starlight-lang-select><label style="--sl-select-width: 7em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Выберите язык</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path fill-rule="evenodd" d="M8.516 3a.94.94 0 0 0-.941.94v1.15H2.94a.94.94 0 1 0 0 1.882h7.362a7.422 7.422 0 0 1-1.787 3.958 7.42 7.42 0 0 1-1.422-2.425.94.94 0 1 0-1.774.627 9.303 9.303 0 0 0 1.785 3.043 7.422 7.422 0 0 1-4.164 1.278.94.94 0 1 0 0 1.881 9.303 9.303 0 0 0 5.575-1.855 9.303 9.303 0 0 0 4.11 1.74l-.763 1.525a.968.968 0 0 0-.016.034l-1.385 2.77a.94.94 0 1 0 1.683.841l1.133-2.267h5.806l1.134 2.267a.94.94 0 0 0 1.683-.841l-1.385-2.769a.95.95 0 0 0-.018-.036l-3.476-6.951a.94.94 0 0 0-1.682 0l-1.82 3.639a7.423 7.423 0 0 1-3.593-1.256 9.303 9.303 0 0 0 2.27-5.203h1.894a.94.94 0 0 0 0-1.881H9.456V3.94A.94.94 0 0 0 8.516 3Zm6.426 11.794a1.068 1.068 0 0 1-.02.039l-.703 1.407h3.924l-1.962-3.924-1.24 2.478Z" clip-rule="evenodd"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="/fleet/docs/performance/" data-astro-cid-2z5xp7gb>English</option><option value="/fleet/docs/ru/performance/" selected data-astro-cid-2z5xp7gb>Русский</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-lang-select><script type="module">var e=class extends HTMLElement{constructor(){super();let e=this.querySelector(`select`);e&&(e.addEventListener(`change`,e=>{e.currentTarget instanceof HTMLSelectElement&&(window.location.pathname=e.currentTarget.value)}),window.addEventListener(`pageshow`,t=>{if(!t.persisted)return;let n=e.querySelector(`option[selected]`)?.index;n!==e.selectedIndex&&(e.selectedIndex=n??0)}))}};customElements.define(`starlight-lang-select`,e);</script></div></div></header><nav class="sidebar print:hidden" aria-label="Основное" data-astro-cid-yntsjkba><button popovertarget="starlight__sidebar" class="sl-menu-button sl-flex md:sl-hidden print:hidden" data-astro-cid-r2osgdlg><svg class="open-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M3 8h18a1 1 0 1 0 0-2H3a1 1 0 0 0 0 2Zm18 8H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Zm0-5H3a1 1 0 0 0 0 2h18a1 1 0 0 0 0-2Z"/></svg><svg class="close-menu" data-astro-cid-r2osgdlg="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="m13.41 12 6.3-6.29a1.004 1.004 0 1 0-1.42-1.42L12 10.59l-6.29-6.3a1.004 1.004 0 0 0-1.42 1.42l6.3 6.29-6.3 6.29a1 1 0 0 0 0 1.42.998.998 0 0 0 1.42 0l6.29-6.3 6.29 6.3a.999.999 0 0 0 1.42 0 1 1 0 0 0 0-1.42L13.41 12Z"/></svg><span class="sr-only" data-astro-cid-r2osgdlg>Меню</span></button><script type="module">var e=class extends HTMLElement{constructor(){super();let e=matchMedia(`(min-width: 50em)`),t=()=>{this.popover=e.matches?null:`auto`};t(),e.addEventListener(`change`,()=>t()),this.addEventListener(`toggle`,({newState:e})=>this.trapFocus(e===`open`))}trapFocus(e){document.querySelectorAll(`.main-frame, .sl-skip-link`).forEach(t=>{t.toggleAttribute(`inert`,e)})}};customElements.define(`sl-sidebar-pane`,e);</script><sl-sidebar-pane popover id="starlight__sidebar" class="sidebar-pane" data-astro-cid-yntsjkba="true"><div class="sidebar-content sl-flex" data-astro-cid-yntsjkba><sl-sidebar-state-persist data-hash="0nn7mh3" data-astro-cid-ipdry5cl="true"><script aria-hidden="true">
+		(() => {
+			try {
+				if (!matchMedia('(min-width: 50em)').matches) return;
+				/** @type {HTMLElement | null} */
+				const target = document.querySelector('sl-sidebar-state-persist');
+				const state = JSON.parse(sessionStorage.getItem('sl-sidebar-state') || '0');
+				if (!target || !state || target.dataset.hash !== state.hash) return;
+				window._starlightScrollRestore = state.scroll;
+				customElements.define(
+					'sl-sidebar-restore',
+					class SidebarRestore extends HTMLElement {
+						connectedCallback() {
+							try {
+								const idx = parseInt(this.dataset.index || '');
+								const details = this.closest('details');
+								if (details && typeof state.open[idx] === 'boolean') details.open = state.open[idx];
+							} catch {}
+						}
+					}
+				);
+			} catch {}
+		})();
+	</script><ul class="top-level" data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Начало</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="0"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Быстрый старт</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/commands/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Команды</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/upgrade/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Переход на новую версию</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Работа с Fleet</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="1"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/operations/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Запуск задач</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/fleet-settings/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Приложение для Mac</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/monitoring/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Мониторинг</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/infrastructure/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>ИИ-агенты и машины</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/worker-agent/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Агент на машине</span></a></li></ul></details></li><li data-astro-cid-rmhv4bp6><details open data-astro-cid-rmhv4bp6><summary data-astro-cid-rmhv4bp6><span class="group-label" data-astro-cid-rmhv4bp6><span class="large" data-astro-cid-rmhv4bp6>Устройство Fleet</span></span><svg class="caret" data-astro-cid-rmhv4bp6="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.25rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></summary><sl-sidebar-restore data-index="2"></sl-sidebar-restore><ul data-astro-cid-rmhv4bp6><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/agent-protocol/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Протокол агента</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/performance/" aria-current="page" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Производительность</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/development/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Разработка</span></a></li><li data-astro-cid-rmhv4bp6><a href="/fleet/docs/ru/design-system/" data-astro-cid-rmhv4bp6><span data-astro-cid-rmhv4bp6>Интерфейс</span></a></li></ul></details></li></ul><script aria-hidden="true">
+		(() => {
+			const scroller = document.getElementById('starlight__sidebar');
+			if (!window._starlightScrollRestore || !scroller) return;
+			scroller.scrollTop = window._starlightScrollRestore;
+			delete window._starlightScrollRestore;
+		})();
+	</script></sl-sidebar-state-persist><div class="md:sl-hidden"><div class="mobile-preferences sl-flex" data-astro-cid-p4azlveh><div class="social-icons" data-astro-cid-p4azlveh><a href="https://github.com/kirchik95/fleet" rel="me" class="sl-flex" data-astro-cid-n2mnl6yq><span class="sr-only" data-astro-cid-n2mnl6yq>GitHub</span><svg data-astro-cid-n2mnl6yq="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M12 .3a12 12 0 0 0-3.8 23.38c.6.12.83-.26.83-.57L9 21.07c-3.34.72-4.04-1.61-4.04-1.61-.55-1.39-1.34-1.76-1.34-1.76-1.08-.74.09-.73.09-.73 1.2.09 1.83 1.24 1.83 1.24 1.08 1.83 2.81 1.3 3.5 1 .1-.78.42-1.31.76-1.61-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.14-.3-.54-1.52.1-3.18 0 0 1-.32 3.3 1.23a11.5 11.5 0 0 1 6 0c2.28-1.55 3.29-1.23 3.29-1.23.64 1.66.24 2.88.12 3.18a4.65 4.65 0 0 1 1.23 3.22c0 4.61-2.8 5.63-5.48 5.92.42.36.81 1.1.81 2.22l-.01 3.29c0 .31.2.69.82.57A12 12 0 0 0 12 .3Z"/></svg></a></div><starlight-theme-select data-astro-cid-smhvfpqh="true"><label style="--sl-select-width: 6.25em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Выберите тему</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg class="sl-theme-icon-dark" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21.64 13a1 1 0 0 0-1.05-.14 8.049 8.049 0 0 1-3.37.73 8.15 8.15 0 0 1-8.14-8.1 8.59 8.59 0 0 1 .25-2A1 1 0 0 0 8 2.36a10.14 10.14 0 1 0 14 11.69 1 1 0 0 0-.36-1.05Zm-9.5 6.69A8.14 8.14 0 0 1 7.08 5.22v.27a10.15 10.15 0 0 0 10.14 10.14 9.784 9.784 0 0 0 2.1-.22 8.11 8.11 0 0 1-7.18 4.32v-.04Z"/></svg><svg class="sl-theme-icon-light" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M5 12a1 1 0 0 0-1-1H3a1 1 0 0 0 0 2h1a1 1 0 0 0 1-1Zm.64 5-.71.71a1 1 0 0 0 0 1.41 1 1 0 0 0 1.41 0l.71-.71A1 1 0 0 0 5.64 17ZM12 5a1 1 0 0 0 1-1V3a1 1 0 0 0-2 0v1a1 1 0 0 0 1 1Zm5.66 2.34a1 1 0 0 0 .7-.29l.71-.71a1 1 0 1 0-1.41-1.41l-.66.71a1 1 0 0 0 0 1.41 1 1 0 0 0 .66.29Zm-12-.29a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.71-.71a1.004 1.004 0 1 0-1.43 1.41l.73.71ZM21 11h-1a1 1 0 0 0 0 2h1a1 1 0 0 0 0-2Zm-2.64 6A1 1 0 0 0 17 18.36l.71.71a1 1 0 0 0 1.41 0 1 1 0 0 0 0-1.41l-.76-.66ZM12 6.5a5.5 5.5 0 1 0 5.5 5.5A5.51 5.51 0 0 0 12 6.5Zm0 9a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Zm0 3.5a1 1 0 0 0-1 1v1a1 1 0 0 0 2 0v-1a1 1 0 0 0-1-1Z"/></svg><svg class="sl-theme-icon-auto" data-astro-cid-smhvfpqh="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M21 14h-1V7a3 3 0 0 0-3-3H7a3 3 0 0 0-3 3v7H3a1 1 0 0 0-1 1v2a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-2a1 1 0 0 0-1-1ZM6 7a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v7H6V7Zm14 10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-1h16v1Z"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="dark" data-astro-cid-2z5xp7gb>Тёмная</option><option value="light" data-astro-cid-2z5xp7gb>Светлая</option><option value="auto" selected data-astro-cid-2z5xp7gb>Авто</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-theme-select><script>(() => {
+		const theme = (typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme'));
+		if (theme) document.querySelectorAll('starlight-theme-select select').forEach((s) => { s.value = theme; });
+	})();</script><starlight-lang-select><label style="--sl-select-width: 7em" data-astro-cid-2z5xp7gb><span class="sr-only" data-astro-cid-2z5xp7gb>Выберите язык</span><span class="icon label-icon" data-astro-cid-2z5xp7gb><svg data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path fill-rule="evenodd" d="M8.516 3a.94.94 0 0 0-.941.94v1.15H2.94a.94.94 0 1 0 0 1.882h7.362a7.422 7.422 0 0 1-1.787 3.958 7.42 7.42 0 0 1-1.422-2.425.94.94 0 1 0-1.774.627 9.303 9.303 0 0 0 1.785 3.043 7.422 7.422 0 0 1-4.164 1.278.94.94 0 1 0 0 1.881 9.303 9.303 0 0 0 5.575-1.855 9.303 9.303 0 0 0 4.11 1.74l-.763 1.525a.968.968 0 0 0-.016.034l-1.385 2.77a.94.94 0 1 0 1.683.841l1.133-2.267h5.806l1.134 2.267a.94.94 0 0 0 1.683-.841l-1.385-2.769a.95.95 0 0 0-.018-.036l-3.476-6.951a.94.94 0 0 0-1.682 0l-1.82 3.639a7.423 7.423 0 0 1-3.593-1.256 9.303 9.303 0 0 0 2.27-5.203h1.894a.94.94 0 0 0 0-1.881H9.456V3.94A.94.94 0 0 0 8.516 3Zm6.426 11.794a1.068 1.068 0 0 1-.02.039l-.703 1.407h3.924l-1.962-3.924-1.24 2.478Z" clip-rule="evenodd"/></svg></span><select autocomplete="off" data-astro-cid-2z5xp7gb><option value="/fleet/docs/performance/" data-astro-cid-2z5xp7gb>English</option><option value="/fleet/docs/ru/performance/" selected data-astro-cid-2z5xp7gb>Русский</option></select><svg class="icon caret" data-astro-cid-2z5xp7gb="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1em;" data-astro-cid-hkc32dio><path d="M17 9.17a1 1 0 0 0-1.41 0L12 12.71 8.46 9.17a1 1 0 1 0-1.41 1.42l4.24 4.24a1.002 1.002 0 0 0 1.42 0L17 10.59a1.002 1.002 0 0 0 0-1.42Z"/></svg></label></starlight-lang-select></div></div></div></sl-sidebar-pane></nav><div class="main-frame" data-astro-cid-yntsjkba><script type="module">var e=document.getElementById(`starlight__sidebar`),t=e?.querySelector(`sl-sidebar-state-persist`),n=`sl-sidebar-state`,r=()=>{let r=[],i=t?.dataset.hash||``;try{let e=sessionStorage.getItem(n),t=JSON.parse(e||`{}`);Array.isArray(t.open)&&t.hash===i&&(r=t.open)}catch{}return{hash:i,open:r,scroll:e?.scrollTop||0}},i=e=>{try{sessionStorage.setItem(n,JSON.stringify(e))}catch{}},a=()=>i(r()),o=(e,t)=>{let n=r();n.open[t]=e,i(n)};t?.addEventListener(`click`,e=>{if(!(e.target instanceof Element))return;let t=e.target.closest(`summary`)?.closest(`details`);if(!t)return;let n=t.querySelector(`sl-sidebar-restore`),r=parseInt(n?.dataset.index||``);isNaN(r)||o(!t.open,r)}),addEventListener(`visibilitychange`,()=>{document.visibilityState===`hidden`&&a()});</script><div class="lg:sl-flex" data-astro-cid-lrzkfocr><aside class="right-sidebar-container print:hidden" data-astro-cid-lrzkfocr><div class="right-sidebar" data-astro-cid-lrzkfocr><div class="lg:sl-hidden" data-astro-cid-qok35upx><mobile-starlight-toc data-min-h="2" data-max-h="3" data-astro-cid-66cqc7ze="true"><nav aria-labelledby="starlight__on-this-page--mobile" data-astro-cid-66cqc7ze><details id="starlight__mobile-toc" data-astro-cid-66cqc7ze><summary id="starlight__on-this-page--mobile" class="sl-flex" data-astro-cid-66cqc7ze><span class="toggle sl-flex" data-astro-cid-66cqc7ze>На этой странице<svg class="caret" data-astro-cid-66cqc7ze="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1rem;" data-astro-cid-hkc32dio><path d="m14.83 11.29-4.24-4.24a1 1 0 1 0-1.42 1.41L12.71 12l-3.54 3.54a1 1 0 0 0 0 1.41 1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.24-4.24a1.002 1.002 0 0 0 0-1.42Z"/></svg></span><span class="display-current" data-astro-cid-66cqc7ze></span></summary><div class="dropdown" data-astro-cid-66cqc7ze><ul class="isMobile" style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Обзор</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ssh-log-reads-after-060" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>SSH log reads after 0.6.0</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ssh-log-reads-and-sync-after-050" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>SSH log reads and sync after 0.5.0</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#cost-and-variability" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Cost and variability</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#test-conditions" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Test conditions</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#fleet-040-and-050" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Fleet 0.4.0 and 0.5.0</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#macos-arm64--linux-x86_64--ssh" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>macOS arm64 → Linux x86_64 · SSH</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#local-transport--локальный-транспорт" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Local transport / Локальный транспорт</span></a><ul class="isMobile" style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#linux-x86_64" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Linux x86_64</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#macos-arm64" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>macOS arm64</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memory--память" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Memory / Память</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#limits--ограничения" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Limits / Ограничения</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#earlier-local-zlib-experiment" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Earlier local zlib experiment</span></a></li></ul></div></details></nav></mobile-starlight-toc><script type="module" src="/fleet/docs/_astro/MobileTableOfContents.astro_astro_type_script_index_0_lang.Dzdv2VBQ.js"></script></div><div class="right-sidebar-panel sl-hidden lg:sl-block" data-astro-cid-qok35upx><div class="sl-container" data-astro-cid-qok35upx><starlight-toc data-min-h="2" data-max-h="3"><nav aria-labelledby="starlight__on-this-page"><h2 id="starlight__on-this-page">На этой странице</h2><ul style="--depth: 0;" data-astro-cid-jugkfwgx><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#_top" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Обзор</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ssh-log-reads-after-060" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>SSH log reads after 0.6.0</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#ssh-log-reads-and-sync-after-050" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>SSH log reads and sync after 0.5.0</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#cost-and-variability" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Cost and variability</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#test-conditions" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Test conditions</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#fleet-040-and-050" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Fleet 0.4.0 and 0.5.0</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#macos-arm64--linux-x86_64--ssh" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>macOS arm64 → Linux x86_64 · SSH</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#local-transport--локальный-транспорт" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Local transport / Локальный транспорт</span></a><ul style="--depth: 1;" data-astro-cid-jugkfwgx><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#linux-x86_64" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>Linux x86_64</span></a></li><li style="--depth: 1;" data-astro-cid-jugkfwgx><a href="#macos-arm64" style="--depth: 1;" data-astro-cid-jugkfwgx><span style="--depth: 1;" data-astro-cid-jugkfwgx>macOS arm64</span></a></li></ul></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#memory--память" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Memory / Память</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#limits--ограничения" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Limits / Ограничения</span></a></li><li style="--depth: 0;" data-astro-cid-jugkfwgx><a href="#earlier-local-zlib-experiment" style="--depth: 0;" data-astro-cid-jugkfwgx><span style="--depth: 0;" data-astro-cid-jugkfwgx>Earlier local zlib experiment</span></a></li></ul></nav></starlight-toc><script type="module" src="/fleet/docs/_astro/TableOfContents.astro_astro_type_script_index_0_lang.BpJaGz7G.js"></script></div></div></div></aside><div class="main-pane" data-astro-cid-lrzkfocr><main data-pagefind-body lang="en" dir="ltr" data-astro-cid-g5ptsecz><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><h1 id="_top" data-astro-cid-bebwqqxs>Performance</h1><p class="sl-flex" data-astro-cid-gsljcgkv><svg data-astro-cid-gsljcgkv="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-color: var(--sl-color-orange-high);--sl-icon-size: 1.5em;" data-astro-cid-hkc32dio><path d="M12 16a1 1 0 1 0 0 2 1 1 0 0 0 0-2Zm10.67 1.47-8.05-14a3 3 0 0 0-5.24 0l-8 14A3 3 0 0 0 3.94 22h16.12a3 3 0 0 0 2.61-4.53Zm-1.73 2a1 1 0 0 1-.88.51H3.94a1 1 0 0 1-.88-.51 1 1 0 0 1 0-1l8-14a1 1 0 0 1 1.78 0l8.05 14a1 1 0 0 1 .05 1.02v-.02ZM12 8a1 1 0 0 0-1 1v4a1 1 0 0 0 2 0V9a1 1 0 0 0-1-1Z"/></svg><span data-astro-cid-gsljcgkv>Этой страницы пока нет на русском. Показан английский текст.</span></p></div></div><div class="content-panel" data-astro-cid-a7po4psb><div class="sl-container" data-astro-cid-a7po4psb><div class="sl-markdown-content"><div class="sl-heading-wrapper level-h2"><h2 id="ssh-log-reads-after-060">SSH log reads after 0.6.0</h2><a class="sl-anchor-link" href="#ssh-log-reads-after-060"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “SSH log reads after 0.6.0”</span></a></div>
+<p><a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/ssh-log-tails.json">Paired SSH results</a> compare 0.6.0 with the <a href="/fleet/docs/agent-protocol/#binary-log-replies-after-060">binary log reply</a> in the candidate for 0.7.0.
+Each arrow goes from 0.6.0 to the candidate. CPU time covers the worker’s <code dir="auto">fleet-agent stream 1</code> process across the entire block. Latencies cover individual CLI calls on the Mac. The stream counters include framing and any monitor updates. They exclude SSH transport overhead.</p>
+<table>
+<thead>
+<tr>
+<th>Worker</th>
+<th>Read pattern</th>
+<th style="text-align: right">Reads per build</th>
+<th style="text-align: right">Worker CPU, ms</th>
+<th style="text-align: right">Median, ms</th>
+<th style="text-align: right">95th percentile, ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux x86-64</td>
+<td>Unchanged</td>
+<td style="text-align: right">1,000</td>
+<td style="text-align: right">1,900 → 340</td>
+<td style="text-align: right">13.009 → 11.389</td>
+<td style="text-align: right">17.505 → 15.604</td>
+</tr>
+<tr>
+<td>macOS arm64</td>
+<td>Unchanged</td>
+<td style="text-align: right">1,000</td>
+<td style="text-align: right">1,180 → 290</td>
+<td style="text-align: right">14.830 → 14.272</td>
+<td style="text-align: right">24.466 → 22.693</td>
+</tr>
+<tr>
+<td>Linux x86-64</td>
+<td>Growing</td>
+<td style="text-align: right">160</td>
+<td style="text-align: right">240 → 150</td>
+<td style="text-align: right">13.373 → 12.582</td>
+<td style="text-align: right">16.927 → 16.779</td>
+</tr>
+<tr>
+<td>macOS arm64</td>
+<td>Growing</td>
+<td style="text-align: right">160</td>
+<td style="text-align: right">100 → 50</td>
+<td style="text-align: right">16.240 → 16.119</td>
+<td style="text-align: right">21.702 → 22.208</td>
+</tr>
+<tr>
+<td>Linux x86-64</td>
+<td>Last eight lines</td>
+<td style="text-align: right">240</td>
+<td style="text-align: right">40 → 50</td>
+<td style="text-align: right">8.296 → 8.461</td>
+<td style="text-align: right">12.370 → 11.794</td>
+</tr>
+<tr>
+<td>macOS arm64</td>
+<td>Last eight lines</td>
+<td style="text-align: right">240</td>
+<td style="text-align: right">40 → 40</td>
+<td style="text-align: right">11.467 → 11.632</td>
+<td style="text-align: right">17.179 → 17.040</td>
+</tr>
+</tbody>
+</table>
+<p>The client warmed each connection, alternated which build ran first and checked every reply against the expected bytes. The first block requested the same 1,024 lines (102,200 bytes). The next block appended one line before each pair and requested up to 1,300 lines. The final block requested eight lines from the original file. Each worker used isolated homes. Both mixed-version combinations also passed eight reads per worker. Stopping the test agent restored direct SSH. Restarting it during a job preserved the output and exit code.</p>
+<p>For unchanged logs, incoming stream bytes fell about 21.7% on both workers. The Mac’s 95th percentile rose by 0.506 ms for growing logs. Very short reads kept the same format and showed no consistent speedup. These are measurements from one run per worker. CPU samples have 10 ms resolution.</p>
+<p>Клиент на Mac чередовал порядок запросов к двум сборкам. Он сверял каждый ответ с ожидаемыми байтами.
+За 1000 чтений одного журнала процессорное время агента снизилось на 82% в Linux и на 75% в macOS.
+Объём входящих данных сократился примерно на 22% на обеих машинах.
+При росте журнала агент тратил на 38% меньше процессорного времени в Linux и на 50% меньше в macOS.
+Для растущего журнала на Mac 95-й процентиль задержки вырос с 21,702 до 22,208 мс.
+Короткие запросы не показали устойчивого ускорения. Результаты относятся к этому набору данных и этим двум машинам.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="ssh-log-reads-and-sync-after-050">SSH log reads and sync after 0.5.0</h2><a class="sl-anchor-link" href="#ssh-log-reads-and-sync-after-050"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “SSH log reads and sync after 0.5.0”</span></a></div>
+<p>Клиент на Mac по очереди проверял две версии на одном компьютере с Linux и на одном Mac mini.
+Версия <code dir="auto">0.5.0</code> служила базой для каждого сравнения. Рабочие установки не менялись.
+Сборка <code dir="auto">bfd8def</code> читает каждый фрагмент журнала один раз. Для больших сообщений она использует LZ4.</p>
+<p>The <a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/ssh-eaec496.json">first comparison</a> used zlib for all eligible responses in <code dir="auto">eaec496</code>.
+The client read a 102,200-byte log in 100 pairs per worker.
+Median latency rose from 12.262 to 16.305 ms on Linux and from 16.038 to 16.998 ms on macOS.
+The <a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/ssh-adaptive.json">follow-up data</a> compare <code dir="auto">0.5.0</code> with <code dir="auto">bfd8def</code> over SSH. Each arrow starts at the baseline measured in that run.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th style="text-align: right">Pairs per worker</th>
+<th style="text-align: right">Linux x86_64, ms</th>
+<th style="text-align: right">macOS arm64, ms</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Full log, p50</td>
+<td style="text-align: right">1,000</td>
+<td style="text-align: right">11.966 → 11.930</td>
+<td style="text-align: right">14.028 → 13.397</td>
+</tr>
+<tr>
+<td>Full log, p95</td>
+<td style="text-align: right">1,000</td>
+<td style="text-align: right">16.369 → 15.894</td>
+<td style="text-align: right">23.616 → 23.889</td>
+</tr>
+<tr>
+<td>Last 8 lines, p50</td>
+<td style="text-align: right">240</td>
+<td style="text-align: right">8.321 → 8.343</td>
+<td style="text-align: right">10.172 → 10.189</td>
+</tr>
+<tr>
+<td>Growing log, p50</td>
+<td style="text-align: right">24</td>
+<td style="text-align: right">12.418 → 12.166</td>
+<td style="text-align: right">14.170 → 13.473</td>
+</tr>
+<tr>
+<td>Unchanged Git sync, p50</td>
+<td style="text-align: right">10</td>
+<td style="text-align: right">181.197 → 144.053</td>
+<td style="text-align: right">213.412 → 158.425</td>
+</tr>
+<tr>
+<td>One file changed, same paths, p50</td>
+<td style="text-align: right">4</td>
+<td style="text-align: right">198.140 → 141.957</td>
+<td style="text-align: right">220.617 → 154.177</td>
+</tr>
+<tr>
+<td>Pull and verify a 4 MiB file, p50</td>
+<td style="text-align: right">10</td>
+<td style="text-align: right">160.498 → 154.262</td>
+<td style="text-align: right">161.981 → 164.428</td>
+</tr>
+</tbody>
+</table>
+<p>Демон получил на 50,5% меньше байтов в серии с полным журналом. Счётчики учитывают заголовки сообщений и фоновые обновления.
+Они исключают служебный трафик SSH и передачу файлов через <code dir="auto">rsync</code>.
+Время повторной синхронизации сократилось на 20,5% в Linux и на 25,8% в macOS. При неизменном списке файлов Fleet пропускает один вызов SSH.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="cost-and-variability">Cost and variability</h3><a class="sl-anchor-link" href="#cost-and-variability"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Cost and variability”</span></a></div>
+<p>На Linux процесс <code dir="auto">fleet-agent stream</code> затратил 1790 мс процессорного времени на 1000 чтений. В версии <code dir="auto">0.5.0</code> он затратил 1090 мс.
+На macOS он израсходовал 1150 мс против 890 мс. Разница за одно чтение составила 0,70 и 0,26 мс соответственно.
+В первой сборке с zlib дополнительные затраты достигали 4,50 мс на Linux и 1,60 мс на macOS.
+На Mac mini время ответа в 95-м процентиле выросло на 0,273 мс. Короткие запросы к журналу почти не изменились.</p>
+<p>The table pools the 300-pair main series and a separate 700-pair repeat for the full log. Percentiles use the nearest rank of all samples.
+In the first series, p95 rose from 17.036 to 18.391 ms on Linux and from 33.320 to 38.113 ms on macOS.
+In the repeat, p95 fell from 15.926 to 15.299 ms on Linux and from 18.089 to 17.568 ms on macOS.
+Network variability limits conclusions about slow responses. Few transfers were timed. The data do not establish a general change in file throughput.</p>
+<div class="sl-heading-wrapper level-h3"><h3 id="test-conditions">Test conditions</h3><a class="sl-anchor-link" href="#test-conditions"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Test conditions”</span></a></div>
+<p>Each CLI and daemon pair ran in its own directory on the client Mac. An exclusive Fleet job isolated the two agent homes on each worker.
+The client selected the remote test home through <code dir="auto">fleet exec --stdin</code>.
+Each read had a warm-up. The client alternated the order of the versions in successive pairs.
+Elapsed times include CLI startup. CPU counters cover the worker relay and the local daemon separately. They exclude the CLI, SSH, rsync and other processes.
+The log contained 1,024 synthetic test lines with a varying case number, digest and duration. The growing-log test appended a line before each pair.
+The Git fixture contained 162 files, including a 4 MiB binary. Each pull used a fresh destination and verified SHA-256.</p>
+<p>Все ответы совпали с ожидаемыми данными. За время замеров соединения не прерывались.
+На каждой платформе старый клиент прочитал журнал у нового агента, а новый клиент — у старого.
+В отдельном тесте клиент перешёл на прямое соединение SSH после остановки тестового агента.
+После перезапуска агента клиент восстановил общее соединение. Задача завершилась с кодом 0. Журнал и файл результата сохранились.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="fleet-040-and-050">Fleet 0.4.0 and 0.5.0</h2><a class="sl-anchor-link" href="#fleet-040-and-050"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Fleet 0.4.0 and 0.5.0”</span></a></div>
+<p>Мы сравнили 0.4.0 и 0.5.0 на одинаковых тестовых задачах. Обе версии использовали включённый мониторинг.
+CLI читает задачи, журналы и результаты через открытое соединение. Для запуска по-прежнему нужен отдельный вызов SSH.</p>
+<p>We compared release binaries on the same fixtures with monitoring enabled in both versions. All times include CLI startup. <code dir="auto">p50</code> is the median and <code dir="auto">p95</code> the 95th percentile. Lower values mean less time. Arrows show 0.4.0 → 0.5.0.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="macos-arm64--linux-x86_64--ssh">macOS arm64 → Linux x86_64 · SSH</h2><a class="sl-anchor-link" href="#macos-arm64--linux-x86_64--ssh"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “macOS arm64 → Linux x86_64 · SSH”</span></a></div>
+<p>Клиент на Mac по очереди запускал обе версии на одной машине Linux. Для каждой команды мы меняли порядок версий в каждой паре. Таблица показывает медиану и 95-й процентиль задержки в миллисекундах за 31 пару. Время включает запуск CLI и вспомогательной команды <code dir="auto">fleet exec</code>.</p>
+<p>The macOS controller exercised two isolated worker homes in one reserved Linux job. Both daemons stayed connected. Each SSH invocation ran through the same <code dir="auto">fleet exec --stdin</code> adapter to select the test home. The order alternated within each pair after a warm-up. Session setup cost varies with the network and SSH connection sharing.</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th style="text-align: right">0.4.0 p50 / p95, ms</th>
+<th style="text-align: right">0.5.0 p50 / p95, ms</th>
+<th style="text-align: right">SSH calls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">status</code></td>
+<td style="text-align: right">3.46 / 5.35</td>
+<td style="text-align: right">3.46 / 5.78</td>
+<td style="text-align: right">0 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">jobs</code></td>
+<td style="text-align: right">550.76 / 652.37</td>
+<td style="text-align: right">10.95 / 21.16</td>
+<td style="text-align: right">31 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">logs</code></td>
+<td style="text-align: right">474.39 / 524.86</td>
+<td style="text-align: right">8.33 / 13.24</td>
+<td style="text-align: right">31 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">wait</code></td>
+<td style="text-align: right">490.07 / 585.56</td>
+<td style="text-align: right">8.97 / 16.85</td>
+<td style="text-align: right">31 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">pull</code></td>
+<td style="text-align: right">478.81 / 655.17</td>
+<td style="text-align: right">8.92 / 12.98</td>
+<td style="text-align: right">31 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">run</code></td>
+<td style="text-align: right">976.06 / 1161.08</td>
+<td style="text-align: right">594.07 / 683.61</td>
+<td style="text-align: right">62 → 31</td>
+</tr>
+</tbody>
+</table>
+<p>В парной серии CLI вызвал SSH 31 раз вместо 186. Для <code dir="auto">run</code> медиана снизилась с 976 до 594 мс.
+В первой серии из семи последовательных замеров медиана <code dir="auto">run</code> составила 101 мс в версии 0.4.0 и 165 мс в версии 0.5.0.
+Время подключения заметно менялось между сериями. Эти цифры относятся к тестовой сети.
+Для <code dir="auto">pull</code> тест измерял получение списка файлов без передачи содержимого.</p>
+<p>The seven-run pilot used separate sequential batches. Its <code dir="auto">run</code> median increased from 101 to 165 ms. In the 31 alternating pairs it fell from 976 to 594 ms. New SSH invocations were much slower in the paired series. These numbers include the adapter and the test network. They do not predict the duration of a real build or file transfer.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="local-transport--локальный-транспорт">Local transport / Локальный транспорт</h2><a class="sl-anchor-link" href="#local-transport--локальный-транспорт"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Local transport / Локальный транспорт”</span></a></div>
+<p>The <a href="https://github.com/kirchik95/fleet/blob/main/crates/cli/examples/agent_bench.rs">Rust benchmark</a> ran the real CLI, daemon, relay and worker agent in private homes. Both versions ran on the same host for each OS. One warm-up preceded 35 measurements per command. The transport runs the remote shell locally and counts bytes and invocations. It removes network latency and SSH authentication from this comparison.</p>
+<p>Тест передавал команды локально. Он измерял объём данных до шифрования SSH.
+В таблицах указано суммарное время процессора для CLI и его дочерних процессов за 35 повторов.
+Сюда входят локальная имитация SSH и её дочерние процессы. Фоновые процессы работают отдельно.
+Тест явно указывает имя машины. При автоматическом выборе Fleet дополнительно опрашивает машины.</p>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th>Workload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">status</code></td>
+<td>A recent monitoring snapshot from one worker</td>
+</tr>
+<tr>
+<td><code dir="auto">jobs</code></td>
+<td>Three rows from a 12-row history with no active jobs</td>
+</tr>
+<tr>
+<td><code dir="auto">logs</code></td>
+<td>Last 20 lines of a 4096-line file</td>
+</tr>
+<tr>
+<td><code dir="auto">wait</code></td>
+<td>Result of an already finished job</td>
+</tr>
+<tr>
+<td><code dir="auto">pull</code></td>
+<td>Empty artifact manifest. No file transfer.</td>
+</tr>
+<tr>
+<td><code dir="auto">run</code></td>
+<td>Foreground <code dir="auto">true</code> with an explicit worker, no profile, sync or Rex</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h3"><h3 id="linux-x86_64">Linux x86_64</h3><a class="sl-anchor-link" href="#linux-x86_64"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Linux x86_64”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th style="text-align: right">0.4.0 p50 / p95, ms</th>
+<th style="text-align: right">0.5.0 p50 / p95, ms</th>
+<th style="text-align: right">CPU, ms</th>
+<th style="text-align: right">Bytes</th>
+<th style="text-align: right">SSH calls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">status</code></td>
+<td style="text-align: right">4.76 / 5.65</td>
+<td style="text-align: right">7.43 / 7.67</td>
+<td style="text-align: right">156 → 212</td>
+<td style="text-align: right">0 → 0</td>
+<td style="text-align: right">0 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">jobs</code></td>
+<td style="text-align: right">75.55 / 97.33</td>
+<td style="text-align: right">7.77 / 7.96</td>
+<td style="text-align: right">3083 → 224</td>
+<td style="text-align: right">444073 → 17834</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">logs</code></td>
+<td style="text-align: right">19.50 / 19.95</td>
+<td style="text-align: right">6.80 / 7.02</td>
+<td style="text-align: right">647 → 200</td>
+<td style="text-align: right">5635 → 8435</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">wait</code></td>
+<td style="text-align: right">41.77 / 49.26</td>
+<td style="text-align: right">6.93 / 7.16</td>
+<td style="text-align: right">1299 → 201</td>
+<td style="text-align: right">124040 → 17028</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">pull</code></td>
+<td style="text-align: right">19.50 / 19.96</td>
+<td style="text-align: right">6.99 / 7.26</td>
+<td style="text-align: right">719 → 206</td>
+<td style="text-align: right">64120 → 7980</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">run</code></td>
+<td style="text-align: right">154.17 / 221.43</td>
+<td style="text-align: right">137.83 / 248.56</td>
+<td style="text-align: right">3665 → 2432</td>
+<td style="text-align: right">782868 → 194784</td>
+<td style="text-align: right">70 → 35</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td style="text-align: right"></td>
+<td style="text-align: right"></td>
+<td style="text-align: right">9569 → 3474</td>
+<td style="text-align: right">1420736 → 246061</td>
+<td style="text-align: right">210 → 35</td>
+</tr>
+</tbody>
+</table>
+<div class="sl-heading-wrapper level-h3"><h3 id="macos-arm64">macOS arm64</h3><a class="sl-anchor-link" href="#macos-arm64"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “macOS arm64”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Command</th>
+<th style="text-align: right">0.4.0 p50 / p95, ms</th>
+<th style="text-align: right">0.5.0 p50 / p95, ms</th>
+<th style="text-align: right">CPU, ms</th>
+<th style="text-align: right">Bytes</th>
+<th style="text-align: right">SSH calls</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code dir="auto">status</code></td>
+<td style="text-align: right">4.00 / 4.31</td>
+<td style="text-align: right">3.99 / 4.10</td>
+<td style="text-align: right">111 → 109</td>
+<td style="text-align: right">0 → 0</td>
+<td style="text-align: right">0 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">jobs</code></td>
+<td style="text-align: right">73.31 / 74.71</td>
+<td style="text-align: right">3.19 / 3.55</td>
+<td style="text-align: right">2462 → 81</td>
+<td style="text-align: right">644204 → 17834</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">logs</code></td>
+<td style="text-align: right">9.78 / 9.95</td>
+<td style="text-align: right">3.09 / 3.19</td>
+<td style="text-align: right">254 → 78</td>
+<td style="text-align: right">5635 → 8435</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">wait</code></td>
+<td style="text-align: right">16.70 / 17.47</td>
+<td style="text-align: right">3.11 / 3.41</td>
+<td style="text-align: right">425 → 78</td>
+<td style="text-align: right">124040 → 17028</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">pull</code></td>
+<td style="text-align: right">10.63 / 11.27</td>
+<td style="text-align: right">3.09 / 3.21</td>
+<td style="text-align: right">275 → 78</td>
+<td style="text-align: right">64120 → 7980</td>
+<td style="text-align: right">35 → 0</td>
+</tr>
+<tr>
+<td><code dir="auto">run</code></td>
+<td style="text-align: right">123.95 / 127.61</td>
+<td style="text-align: right">90.42 / 123.73</td>
+<td style="text-align: right">1751 → 1233</td>
+<td style="text-align: right">777366 → 179539</td>
+<td style="text-align: right">70 → 35</td>
+</tr>
+<tr>
+<td><strong>Total</strong></td>
+<td style="text-align: right"></td>
+<td style="text-align: right"></td>
+<td style="text-align: right">5277 → 1657</td>
+<td style="text-align: right">1615365 → 230816</td>
+<td style="text-align: right">210 → 35</td>
+</tr>
+</tbody>
+</table>
+<p>The benchmark uses <code dir="auto">getrusage(RUSAGE_CHILDREN)</code> to measure CPU time for the CLI and its child processes. With the local transport this includes one-shot shells and their helpers. It excludes long-lived background processes. The payload includes command strings and bytes on stdin, stdout and stderr, including any overlapping monitoring updates. SSH setup, encryption and packet headers are excluded. The SSH column counts new invocations after warm-up. It does not imply a new TCP handshake for every call.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="memory--память">Memory / Память</h2><a class="sl-anchor-link" href="#memory--память"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Memory / Память”</span></a></div>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th style="text-align: right">Daemon, KiB</th>
+<th style="text-align: right">Worker agent, KiB</th>
+<th style="text-align: right">SSH relay, KiB</th>
+<th style="text-align: right">Sum, KiB</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux x86_64</td>
+<td style="text-align: right">7316 → 7136</td>
+<td style="text-align: right">3580 → 3792</td>
+<td style="text-align: right">3540 → 3808</td>
+<td style="text-align: right">14436 → 14736</td>
+</tr>
+<tr>
+<td>macOS arm64</td>
+<td style="text-align: right">10160 → 10192</td>
+<td style="text-align: right">2912 → 3008</td>
+<td style="text-align: right">2464 → 3104</td>
+<td style="text-align: right">15536 → 16304</td>
+</tr>
+</tbody>
+</table>
+<p>Resident set size (RSS) was sampled once per process after the run. The sum can count shared pages more than once. Peak memory and private memory were outside the measurement.</p>
+<div class="sl-heading-wrapper level-h2"><h2 id="limits--ограничения">Limits / Ограничения</h2><a class="sl-anchor-link" href="#limits--ограничения"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Limits / Ограничения”</span></a></div>
+<p>На Linux в этом прогоне выросли медиана <code dir="auto">status</code> и задержка <code dir="auto">run</code> на 95-м процентиле.
+Для короткого журнала служебные поля и кодирование Base64 увеличили объём данных со 161 до 241 байта за вызов.
+Сумма показателей памяти выросла на 300 КиБ в Linux и на 768 КиБ в macOS. Нагрузка и состав процессов влияют на результаты.</p>
+<p>A separate run of 100 iterations per command on each OS completed without a stream reconnect. The 0.4.0 CLI with the new agent and the new CLI with the 0.4.0 agent also completed every workload. Both mixed pairs reused monitoring and kept direct SSH for job reads.</p>
+<p><a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/0.5.0.json">Measured data</a></p>
+<div class="sl-heading-wrapper level-h2"><h2 id="earlier-local-zlib-experiment">Earlier local zlib experiment</h2><a class="sl-anchor-link" href="#earlier-local-zlib-experiment"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Earlier local zlib experiment”</span></a></div>
+<p>The <a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/stream-compression.json">development run</a> used the same Linux local transport with monitoring enabled. Each command ran once to warm up and 30 times for measurement. The source still has the 0.5.0 version string. The public 0.5.0 release lacks this compression feature.</p>
+<p>The daemon received 77,884 bytes and reported 61,289 bytes saved. Adding the two counters gives 139,173 bytes for the same frames in plain JSON. This is a 44.0% reduction for that incoming stream, including background snapshots and warm-ups. It does not measure TCP traffic, rsync, elapsed build time or net CPU cost. Reproduce with <a href="/fleet/docs/agent-protocol/#measure-a-change">agent_bench</a> and 30 runs. The mix of processes on the worker affects the result.</p>
+<p>В <a href="https://github.com/kirchik95/fleet/blob/main/docs/benchmarks/stream-compression.json">тесте на Linux</a> демон получил 77 884 байта. Те же сообщения без сжатия занимают 139 173 байта.
+Экономия составила 44% для входящего потока демона. Тест использовал локальную имитацию SSH и 30 повторов каждой команды.
+Замер не учитывает передачу файлов через rsync, сетевые расходы SSH и время сборки проекта.
+The tested Rust sources in <code dir="auto">eaec496</code> and <code dir="auto">bfd8def</code> match the release branch at <code dir="auto">eab24d8</code> and <code dir="auto">c14200b</code>, respectively.</p>
+</div><footer class="sl-flex" data-astro-cid-ddtxxk7k><div class="meta sl-flex" data-astro-cid-ddtxxk7k><a href="https://github.com/kirchik95/fleet/edit/main/docs/performance.md" class="sl-flex print:hidden" data-astro-cid-qlekgd3o><svg data-astro-cid-qlekgd3o="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.2em;" data-astro-cid-hkc32dio><path d="M22 7.24a1 1 0 0 0-.29-.71l-4.24-4.24a1 1 0 0 0-1.1-.22 1 1 0 0 0-.32.22l-2.83 2.83L2.29 16.05a1 1 0 0 0-.29.71V21a1 1 0 0 0 1 1h4.24a1 1 0 0 0 .76-.29l10.87-10.93L21.71 8c.1-.1.17-.2.22-.33a1 1 0 0 0 0-.24v-.14l.07-.05ZM6.83 20H4v-2.83l9.93-9.93 2.83 2.83L6.83 20ZM18.17 8.66l-2.83-2.83 1.42-1.41 2.82 2.82-1.41 1.42Z"/></svg>Редактировать страницу</a></div><div class="pagination-links print:hidden" dir="ltr" data-astro-cid-b5raizh3><a href="/fleet/docs/ru/agent-protocol/" rel="prev" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17 11H9.41l3.3-3.29a1.004 1.004 0 1 0-1.42-1.42l-5 5a1 1 0 0 0-.21.33 1 1 0 0 0 0 .76 1 1 0 0 0 .21.33l5 5a1.002 1.002 0 0 0 1.639-.325 1 1 0 0 0-.219-1.095L9.41 13H17a1 1 0 0 0 0-2Z"/></svg><span data-astro-cid-b5raizh3>Предыдущая<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Протокол агента</span></span></a><a href="/fleet/docs/ru/development/" rel="next" data-astro-cid-b5raizh3><svg data-astro-cid-b5raizh3="true" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style="--sl-icon-size: 1.5rem;" data-astro-cid-hkc32dio><path d="M17.92 11.62a1.001 1.001 0 0 0-.21-.33l-5-5a1.003 1.003 0 1 0-1.42 1.42l3.3 3.29H7a1 1 0 0 0 0 2h7.59l-3.3 3.29a1.002 1.002 0 0 0 .325 1.639 1 1 0 0 0 1.095-.219l5-5a1 1 0 0 0 .21-.33 1 1 0 0 0 0-.76Z"/></svg><span data-astro-cid-b5raizh3>Следующая<br data-astro-cid-b5raizh3><span class="link-title" data-astro-cid-b5raizh3>Разработка</span></span></a></div></footer></div></div></main></div></div></div></div></body></html>

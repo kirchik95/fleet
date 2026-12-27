@@ -291,7 +291,7 @@ function updateLanguage() {
     'Run builds and tests on your Linux and macOS workers over SSH. Manage jobs in the Mac app or from the terminal.');
   for (const [el, en] of defaults) el.textContent = t(el.dataset.ru, en);
   for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
-  for (const el of $$('[data-doc]')) el.href = root + '/blob/v' + version + '/' + el.dataset.doc + t('.ru.md','.md');
+  for (const el of $$('[data-doc]')) el.href = 'docs/' + t('ru/','') + el.dataset.doc;
   $('agent-prompt').textContent = setupInstructions();
   for (const button of $$('[data-copy]:not([data-copy="agent-prompt"])')) {
     button.setAttribute('aria-label', t('Скопировать команду','Copy command'));
