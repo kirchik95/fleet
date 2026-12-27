@@ -120,7 +120,8 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         include_str!("worker/gc.sh")
     );
     let mut rows = vec![];
-    for (host, r) in batch(c, &names, &script, 120).await? {
+    // A worker measures and removes one copy after another. A shorter limit would stop it halfway.
+    for (host, r) in batch(c, &names, &script, 900).await? {
         let mut row = json!({"host":host,"reachable":r.is_ok(),"error":null,"logs":0,"results":0,
             "out_dirs":0,"work_dirs":[],"images":0,"history_lines":0,"freed_mb":0.0,"failed":[]});
         let mut total = 0u64;

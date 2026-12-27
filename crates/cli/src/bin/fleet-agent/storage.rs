@@ -261,6 +261,21 @@ impl Store {
         Ok((item.name, bytes))
     }
 
+    /// Drop the receipt of a copy that is gone. `fleet gc` and a second cleanup also remove
+    /// copies, so the receipt can be gone too.
+    fn forget(&self, receipt: &Path) {
+        let name = fs::read(receipt)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
+            .map(|item| item.name);
+        if let Some(name) = name
+            && let Err(e) = self.work.join(name).symlink_metadata()
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            let _ = fs::remove_file(receipt);
+        }
+    }
+
     /// Remove copies older than `limit`, the oldest first. While the disk lacks `missing`
     /// bytes, younger copies go too.
     fn sweep(&self, limit: Duration, mut missing: u64) -> Result<Value> {
@@ -272,6 +287,7 @@ impl Store {
                 break;
             }
             let Ok((name, size)) = self.candidate(&receipt) else {
+                self.forget(&receipt);
                 continue;
             };
             // A launch waits only five seconds for the lock, so do the slow removal without it.
@@ -283,7 +299,7 @@ impl Store {
             }
             // A container can leave files of another user. rm removes all the others.
             if Command::new("rm").arg("-rf").arg(old).status()?.success() {
-                fs::remove_file(receipt)?;
+                self.forget(&receipt);
                 copies += 1;
                 bytes += size;
                 missing = missing.saturating_sub(size);
@@ -422,6 +438,13 @@ mod tests {
         fs::rename(&work, s.work.join("previous")).unwrap();
         fs::create_dir(&work).unwrap();
         assert!(s.candidate(&receipt).is_err());
+        // Another directory has the name now. Its receipt goes only after the directory.
+        touch(&receipt, DAY * 2);
+        s.sweep(DAY, 0).unwrap();
+        assert!(receipt.exists() && work.exists());
+        fs::remove_dir(&work).unwrap();
+        assert_eq!(s.sweep(DAY, 0).unwrap()["removed"], 0);
+        assert!(!receipt.exists());
         assert!(!isolated("../escape-123456-abcd"));
         assert!(!isolated("shared-copy"));
     }
