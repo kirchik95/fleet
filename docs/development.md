@@ -157,4 +157,21 @@ The compatibility suite executes the single-line `fleet run` preview in the inst
 
 Keep [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.ru.md](../CHANGELOG.ru.md) in sync. Add the newest entry first using a linked version heading, ISO release date, title, bullets and a comparison link. The static page uses matching bullets in both files. Use plain text or inline code in each bullet. The build rejects mismatched dates, versions or bullet counts.
 
-Run `bash landing/build.sh` to build the bilingual site, the changelog and 18 full-resolution images into `dist/landing`. The pages open in English. Add `?lang=ru` to a link to open them in Russian. Preview the output under `/fleet/` and `/fleet/changelog/`. Check the version filter after reloading the page. Return to the home page and check both languages, both themes and the zoom dialog. Keep the release number in the download links and asset URLs in sync with GitHub Releases. GitHub Pages serves the root of the separate `gh-pages` branch. Publish the contents of `dist/landing` there and keep `.nojekyll`.
+Run `bash landing/build.sh` to build the bilingual site, the changelog and 18 full-resolution images into `dist/landing`. The pages open in English. Add `?lang=ru` to a link to open them in Russian. Preview the output under `/fleet/`, `/fleet/changelog/` and `/fleet/docs/`. Check the version filter after reloading the page. Return to the home page and check both languages, both themes and the zoom dialog. Keep the release number in the download links and asset URLs in sync with GitHub Releases. GitHub Pages serves the root of the separate `gh-pages` branch. Publish the contents of `dist/landing` there and keep `.nojekyll`.
+
+### Documentation on the website
+
+The build also turns the Markdown files of the repository into the [documentation](https://kirchik95.github.io/fleet/docs/). It needs Node 22.23.4 or later. [Starlight](https://starlight.astro.build) adds the menu, the search and the language switch.
+
+```text
+README, docs/, skill/SKILL.md, MIGRATION.md
+  -> import.mjs  (links, WebP screenshots)
+  -> astro build (pages, search)
+  -> check.mjs   (links and anchors)
+  -> dist/landing/docs
+```
+
+1. Edit the Markdown files in place. Git ignores the generated pages.
+2. To add a page, add its files and labels to [pages.mjs](../landing/docs/pages.mjs). A page without a Russian file shows the English text with a notice.
+3. Run `npm run dev` in `landing/docs` to preview a change. Run it again after you edit a Markdown file outside that directory.
+4. Run `bash landing/build.sh`. It fails on a broken link, a missing screenshot or a missing section.

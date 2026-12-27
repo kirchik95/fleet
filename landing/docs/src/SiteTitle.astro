@@ -1,0 +1,26 @@
+---
+// The mark leads to the home page of Fleet, the second link to the start of the documentation.
+const ru = Astro.currentLocale === 'ru';
+const { siteTitleHref } = Astro.locals.starlightRoute;
+const home = import.meta.env.BASE_URL.replace(/docs\/?$/, '');
+---
+
+<div class="brand">
+  <a href={`${home}?lang=${ru ? 'ru' : 'en'}`} translate="no">
+    <svg viewBox="0 0 31 31" width="26" height="26" aria-hidden="true">
+      <rect width="14" height="14" rx="3" fill="currentColor" />
+      <rect x="17" width="14" height="14" rx="3" fill="#FFB43C" />
+      <rect y="17" width="14" height="14" rx="3" fill="#7C858F" />
+      <rect x="17" y="17" width="14" height="14" rx="3" fill="#7C858F" />
+    </svg>Fleet
+  </a>
+  <a class="section" href={siteTitleHref}>{ru ? 'Документация' : 'Docs'}</a>
+</div>
+
+<style>
+  .brand, a { display: flex; align-items: center }
+  .brand { gap: .75rem }
+  a { gap: .5rem; color: var(--sl-color-white); font-size: 1.5rem; font-weight: 700; letter-spacing: -.052em; text-decoration: none }
+  .section { padding-inline-start: .75rem; border-inline-start: 1px solid var(--sl-color-gray-5); color: var(--sl-color-gray-2); font-size: 1rem; font-weight: 470; letter-spacing: -.015em }
+  a:hover { color: var(--sl-color-text-accent) }
+</style>

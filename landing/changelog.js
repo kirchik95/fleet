@@ -47,7 +47,7 @@ function translate() {
     a.href = '../?lang=' + lang + a.hash;
   });
   const ext = en ? '.md' : '.ru.md';
-  document.querySelector('[data-doc]').href = repository + '/blob/' + latest + '/README' + ext;
+  document.querySelector('[data-doc]').href = '../docs/' + (en ? '' : 'ru/');
   document.querySelector('.source').href = repository + '/blob/main/CHANGELOG' + ext;
   const image = byId('menu-shot');
   image.src = '../screens/' + lang + '/menu-bar-popover-light.png?v=' + latest.slice(1);
