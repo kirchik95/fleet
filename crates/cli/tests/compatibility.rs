@@ -98,6 +98,39 @@ impl Pool {
         assert!(out.status.success(), "{out:?}");
         serde_json::from_slice(&out.stdout).unwrap()
     }
+    /// Stands in for Docker on both workers. A file per tag is the image store.
+    /// The runner searches this directory first, ahead of a real Docker on the test machine.
+    fn fake_docker(&self) {
+        for worker in ["w1", "w2"] {
+            let bin = self
+                .root()
+                .join("workers")
+                .join(worker)
+                .join(".local/share/mise/shims");
+            fs::create_dir_all(&bin).unwrap();
+            executable(
+                &bin.join("docker"),
+                r#"#!/bin/sh
+store="$HOME/docker-images"
+mkdir -p "$store"
+case "$1 $2" in
+  "image inspect")
+    for last; do :; done
+    test -f "$store/$last" || exit 1
+    case "$*" in *Size*) echo 2048000 ;; esac ;;
+  "image rm") rm "$store/$3" ;;
+  "build -f")
+    test -f "$3" || exit 9
+    for last; do :; done
+    test -f "$last/Gemfile" && test -f "$last/lib/a.rb" && test ! -e "$last/secret" || exit 8
+    echo build >> "$HOME/builds"
+    : > "$store/$5" ;;
+  *) exit 7 ;;
+esac
+"#,
+            );
+        }
+    }
     fn install(&self) {
         let s = self.ok(&["agent", "install", "w1", "--binary", AGENT]);
         assert_eq!(s["installed_version"], env!("CARGO_PKG_VERSION"));
@@ -1389,37 +1422,7 @@ fn profile_images_build_once_per_input_set_and_gc_removes_them() {
         {"name":"w1","ssh":"w1","max_jobs":2,"capabilities":["linux"]},
         {"name":"w2","ssh":"w2","max_jobs":2,"capabilities":["linux","docker"]}
     ]));
-    // Stands in for Docker on both workers. A file per tag is the image store.
-    // The runner searches this directory first, ahead of a real Docker on the test machine.
-    for worker in ["w1", "w2"] {
-        let bin = p
-            .root()
-            .join("workers")
-            .join(worker)
-            .join(".local/share/mise/shims");
-        fs::create_dir_all(&bin).unwrap();
-        executable(
-            &bin.join("docker"),
-            r#"#!/bin/sh
-store="$HOME/docker-images"
-mkdir -p "$store"
-case "$1 $2" in
-  "image inspect")
-    for last; do :; done
-    test -f "$store/$last" || exit 1
-    case "$*" in *Size*) echo 2048000 ;; esac ;;
-  "image rm") rm "$store/$3" ;;
-  "build -f")
-    test -f "$3" || exit 9
-    for last; do :; done
-    test -f "$last/Gemfile" && test -f "$last/lib/a.rb" && test ! -e "$last/secret" || exit 8
-    echo build >> "$HOME/builds"
-    : > "$store/$5" ;;
-  *) exit 7 ;;
-esac
-"#,
-        );
-    }
+    p.fake_docker();
     let dir = p.root().join("project");
     fs::create_dir_all(dir.join("lib")).unwrap();
     for (file, text) in [
@@ -1606,38 +1609,19 @@ fn auto_selection_prefers_the_worker_that_holds_the_images() {
             "overflow_priority":priority,"min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000})
     };
     p.catalog(json!([worker("w1", 1), worker("w2", 20)]));
-    for name in ["w1", "w2"] {
-        let bin = p
-            .root()
-            .join("workers")
-            .join(name)
-            .join(".local/share/mise/shims");
-        fs::create_dir_all(&bin).unwrap();
-        executable(
-            &bin.join("docker"),
-            r#"#!/bin/sh
-store="$HOME/docker-images"
-mkdir -p "$store"
-case "$1 $2" in
-  "image inspect") for last; do :; done; test -f "$store/$last" ;;
-  "build -f") echo build >> "$HOME/builds"; : > "$store/$5" ;;
-  *) exit 7 ;;
-esac
-"#,
-        );
-    }
+    p.fake_docker();
     let dir = p.root().join("project");
     fs::create_dir_all(dir.join("lib")).unwrap();
     for (file, text) in [
         ("Dockerfile", "FROM scratch"),
-        ("lock", "one"),
-        ("lib/a", "a"),
+        ("Gemfile", "one"),
+        ("lib/a.rb", "a"),
     ] {
         fs::write(dir.join(file), text).unwrap();
     }
     fs::write(
         dir.join(".fleet.json"),
-        r#"{"images":[{"name":"app","inputs":["lock","lib"]}]}"#,
+        r#"{"images":[{"name":"app","inputs":["Gemfile","lib"]}]}"#,
     )
     .unwrap();
     let run = |host: &'static str, dry: bool| {
@@ -1676,7 +1660,7 @@ esac
     assert_eq!(again["host"], "w2");
     assert_eq!((builds("w1"), builds("w2")), (0, 1));
     // Changed inputs need a new image everywhere, so the tie rule applies again.
-    fs::write(dir.join("lib/a"), "b").unwrap();
+    fs::write(dir.join("lib/a.rb"), "b").unwrap();
     let plan = run("auto", true);
     assert_eq!(plan["host"], "w1", "{plan}");
     assert!(!plan["pick_reason"].as_str().unwrap().contains("images"));
