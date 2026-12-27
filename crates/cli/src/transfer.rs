@@ -940,6 +940,16 @@ impl CopyPlan {
         {
             let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }
+        // The copy took the time of its source directory. `fleet gc` needs the age of the copy.
+        // Only the top directory changes: builds compare the times below it.
+        let aged = |dir: &Path| {
+            let changed = std::fs::metadata(dir).and_then(|m| m.modified());
+            changed.is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() > 3600))
+        };
+        if self.isolated && !dry && !self.git && aged(&source) {
+            let touch = format!("touch {} 2>/dev/null || true", quote(&absolute));
+            let _ = c.remote(h, &touch, 10).await;
+        }
         // A matching list skips the prune call. Rsync still runs its normal file checks.
         let pruned =
             if let Some(index) = index.as_ref().filter(|i| !i.matches(index_sha.as_deref())) {

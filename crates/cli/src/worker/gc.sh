@@ -18,6 +18,9 @@ ACTIVE_CWDS=""
 STARTING=0
 for f in "$STATE/jobs"/*.starting; do
   [ -f "$f" ] || continue
+  # A launch claims its marker within seconds. An old one is left over from a restart of
+  # the worker or from a Rex tab that never ran the command.
+  [ -z "$(find "$f" -maxdepth 0 -mmin +10 2>/dev/null)" ] || continue
   ACTIVE_IDS="$ACTIVE_IDS$(basename "$f" .starting) "
   STARTING=1
 done
@@ -25,12 +28,17 @@ if [ -d "$STATE/jobs" ]; then
   for f in "$STATE/jobs"/*.json; do
     [ -f "$f" ] || continue
     JPID="$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$f" | head -n 1)"
-    if fl_job_alive "$JPID" "$(basename "$f" .json)"; then
-      ACTIVE_IDS="$ACTIVE_IDS$(basename "$f" .json) "
+    JID="$(basename "$f" .json)"
+    if fl_job_alive "$JPID" "$JID"; then
+      ACTIVE_IDS="$ACTIVE_IDS$JID "
+      # The job can start outside its copy with --cwd and still use $FLEET_WORK_DIR.
       JCWD="$(sed -n 's/.*"cwd"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" | head -n 1)"
-      case "$JCWD" in "~") JCWD="$HOME" ;; "~/"*) JCWD="$HOME/${JCWD#"~/"}" ;; esac
-      ACTIVE_CWDS="$ACTIVE_CWDS
-$JCWD"
+      JWORK="$(sed -n 's/^WORK_DIR=//p' "$STATE/logs/$JID.run.sh" 2>/dev/null | head -n 1 | tr -d "'")"
+      for JPATH in "$JCWD" "$JWORK"; do
+        case "$JPATH" in "") continue ;; "~") JPATH="$HOME" ;; "~/"*) JPATH="$HOME/${JPATH#"~/"}" ;; esac
+        ACTIVE_CWDS="$ACTIVE_CWDS
+$JPATH"
+      done
     fi
   done
 fi
