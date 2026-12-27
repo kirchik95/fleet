@@ -9,7 +9,7 @@
 
 use fleet_core::{
     CleanAuditResponse, FleetClient, FleetStatusResponse, RunTaskRequest, RunTaskResponse,
-    cli::CLEAN_AUDIT_ARGS, monitor::Monitor,
+    monitor::Monitor,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -356,24 +356,18 @@ async fn status_output_matches_rust_types() {
 #[tokio::test]
 async fn clean_audit_output_matches_rust_types() {
     let fleet = FakeFleet::new();
-    let cli = fleet.raw_json(CLEAN_AUDIT_ARGS).await;
+    let cli = fleet.raw_json(["clean", "--json", "--timeout", "6"]).await;
     for pointer in ["/stale_containers", "/disk_warnings", "/mutagen_issues"] {
         assert_non_empty("fleet clean", &cli, pointer);
     }
     let parsed: CleanAuditResponse = assert_contract("fleet clean", &cli, &[]);
     assert!(parsed.ok);
     assert!(!parsed.stale_containers[0].suggested_cmd.is_empty());
-
-    let audit = fleet
-        .client
-        .fetch_clean_audit()
-        .await
-        .expect("fetch_clean_audit");
-    assert_eq!(audit.disk_warnings.len(), 1);
-    assert_eq!(audit.disk_warnings[0].host, "w2");
+    assert_eq!(parsed.disk_warnings.len(), 1);
+    assert_eq!(parsed.disk_warnings[0].host, "w2");
     let issues = fleet.client.fetch_mutagen_issues().await.unwrap();
     assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].name, audit.mutagen_issues[0].name);
+    assert_eq!(issues[0].name, parsed.mutagen_issues[0].name);
 }
 
 #[tokio::test]
@@ -440,7 +434,15 @@ async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
         assert_eq!(host.transport, "simulation");
         assert!(host.reachable && host.cores > 0 && host.effective_disk_total_gb() > 0.0);
     }
-    assert!(client.fetch_clean_audit().await.unwrap().ok);
+    let clean = client
+        .fleet_cmd()
+        .args(["clean", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(clean.status.success());
+    let audit: CleanAuditResponse = serde_json::from_slice(&clean.stdout).unwrap();
+    assert!(audit.ok);
     let job = client
         .run_task(&task("demo-mac", "echo test"))
         .await

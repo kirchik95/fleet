@@ -1,7 +1,5 @@
 use crate::hosts_config::{HostProbeInfo, parse_new_host_probe, validate_ssh_target};
-use crate::models::{
-    CleanAuditResponse, FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue,
-};
+use crate::models::{FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue};
 use crate::monitor::{Monitor, Query, timestamp};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -169,9 +167,6 @@ pub fn parse_mutagen_issues(text: &str) -> Vec<MutagenIssue> {
     sessions
 }
 
-/// Arguments of the `fleet clean` audit. Contract tests run the same list.
-pub const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
-
 impl FleetClient {
     pub fn discover() -> Self {
         Self {
@@ -338,10 +333,6 @@ impl FleetClient {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     }
 
-    pub async fn fetch_clean_audit(&self) -> Result<CleanAuditResponse> {
-        self.audit(&CLEAN_AUDIT_ARGS).await
-    }
-
     pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
         // The simulator has no Mutagen sessions. Avoid launching a process on a timer.
         if self.monitor.is_demo() {
@@ -354,23 +345,6 @@ impl FleetClient {
         };
         let text = self.read_tool(&bin, &["sync", "list"]).await?;
         Ok(parse_mutagen_issues(&text))
-    }
-
-    async fn audit(&self, args: &[&str]) -> Result<CleanAuditResponse> {
-        let out = self
-            .fleet_cmd()
-            .args(args)
-            .output()
-            .await
-            .context("Failed to execute `fleet clean --json`")?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("fleet clean failed: {}", err.trim());
-        }
-        let parsed: CleanAuditResponse =
-            serde_json::from_slice(&out.stdout).context("Invalid JSON from `fleet clean`")?;
-        Ok(parsed)
     }
 
     pub async fn kill_job(&self, host: &str, job_id: &str) -> Result<()> {
