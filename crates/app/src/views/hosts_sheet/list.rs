@@ -2,7 +2,7 @@ use super::RenameFormState;
 use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::FleetTheme;
-use crate::views::controls::{movable, render_input_field};
+use crate::views::controls::{movable, render_input_field, render_toggle_row};
 use crate::views::main_window::art::MACHINE_ICONS;
 use crate::views::{
     Artwork,
@@ -192,6 +192,37 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
         "The list, the map, the menu and commands share one order. Use the arrows or drag a machine to change it."),theme))
         .child(design::hint(L10n::pick(lang,"Fleet удалит запись из hosts.json и сбросит иконку на этом Mac. Задачи и файлы останутся на машине.",
         "Removing a machine clears its entry in hosts.json and resets its icon on this Mac. Jobs and files stay on the machine."),theme))
+        .child(rex_toggle(controller, ctrl, theme))
+}
+
+/// The commands read the same choice, so jobs of other agents follow it too.
+fn rex_toggle(
+    controller: &Entity<FleetController>,
+    ctrl: &FleetController,
+    theme: &FleetTheme,
+) -> Stateful<Div> {
+    let lang = ctrl.language;
+    let owner = controller.clone();
+    render_toggle_row(
+        "settings-rex",
+        L10n::pick(lang, "Интеграция с Rex", "Rex integration"),
+        if ctrl.rex {
+            L10n::pick(
+                lang,
+                "Для фоновых задач приложения и CLI Fleet открывает вкладки Rex.",
+                "Fleet opens Rex tabs for background jobs of the app and the CLI.",
+            )
+        } else {
+            L10n::pick(
+                lang,
+                "Fleet не открывает сеансы и вкладки Rex. Журналы доступны в приложении и CLI.",
+                "Fleet opens no Rex sessions or tabs. Logs stay in the app and the CLI.",
+            )
+        },
+        ctrl.rex,
+        theme,
+        move |_, _, cx| owner.update(cx, |c, cx| c.toggle_rex(cx)),
+    )
 }
 
 fn rename_form<V: 'static>(

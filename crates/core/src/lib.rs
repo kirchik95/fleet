@@ -5,6 +5,7 @@ pub mod l10n;
 pub mod models;
 pub mod monitor;
 pub mod policy;
+pub mod settings;
 pub mod workers;
 
 pub use cli::{FleetClient, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix};

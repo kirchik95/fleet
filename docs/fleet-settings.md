@@ -74,6 +74,17 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
 
+### Turn off Rex
+
+If the Rex terminal is installed on this Mac, `fleet run --bg` opens a session named `fleet` on the worker and a tab for each job. The tabs only show the output. Jobs, logs and results do not need them.
+
+1. Open **Settings → Machines**.
+2. Turn off **Rex integration** below the list of machines.
+
+New background jobs then start over SSH. The window hides **Rex Tabs**, **Open Rex** and **Use Rex in background**. The CLI follows the same choice, including the jobs that agents start. Fleet leaves the sessions that are already open. Close them in Rex after their jobs finish.
+
+Fleet saves the choice in `settings.json` next to `hosts.json`. On a computer without the app, create `~/.config/fleet/settings.json` with `{"rex": false}`. To skip Rex for one job, use `--no-rex`.
+
 Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.21.1, use [Updates](#update-fleet) to install 0.22.0. From 0.7.0 or earlier, install the [0.22.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker

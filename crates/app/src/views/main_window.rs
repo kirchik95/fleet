@@ -287,7 +287,7 @@ impl MainWindowView {
             .bg(theme.surface)
             .flex()
             .flex_col()
-            .child(self.render_host_header(host, lang, theme, compact))
+            .child(self.render_host_header(host, lang, theme, compact, ctrl.rex))
             .child(self.render_active_job_section(host, lang, theme, ctrl))
             .child(self.render_processes_docker_section(host, lang, theme, cx))
             .child(self.render_bottom_dock(host, lang, theme, cx))

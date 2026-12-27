@@ -313,9 +313,7 @@ impl FleetController {
                 .any(|h| !h.jobs.is_empty() || h.starting_jobs > 0);
         let interval = if active { ACTIVE_SECONDS } else { IDLE_SECONDS };
         if !self.is_polling && due(self.monitor.last_status, interval) {
-            let include_rex = self.dock_tab == DockTab::RexTabs
-                && self.dock_shown()
-                && due(self.monitor.last_rex, REX_SECONDS);
+            let include_rex = self.rex_visible() && due(self.monitor.last_rex, REX_SECONDS);
             let deferred = self.monitor.retries.deferred(Instant::now());
             self.refresh_status_opts(!include_rex, deferred, false, cx);
         }
@@ -333,8 +331,11 @@ impl FleetController {
                 self.monitor.retries.deferred_except(Instant::now(), &hosts)
             }
         };
-        let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
-        self.refresh_status_opts(!rex_visible, deferred, false, cx);
+        self.refresh_status_opts(!self.rex_visible(), deferred, false, cx);
+    }
+
+    fn rex_visible(&self) -> bool {
+        self.rex && self.dock_shown() && self.dock_tab == DockTab::RexTabs
     }
 
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
@@ -342,8 +343,7 @@ impl FleetController {
             // Coalesce explicit requests. Timer ticks never add extra work.
             self.monitor.queued = QueuedPoll::Explicit;
         } else {
-            let rex_visible = self.dock_shown() && self.dock_tab == DockTab::RexTabs;
-            self.refresh_status_opts(!rex_visible, Vec::new(), true, cx);
+            self.refresh_status_opts(!self.rex_visible(), Vec::new(), true, cx);
         }
     }
 

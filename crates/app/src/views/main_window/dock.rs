@@ -250,20 +250,23 @@ impl MainWindowView {
                                         .update(cx, |c, cx| c.set_dock_tab(DockTab::History, cx));
                                 },
                             ))
-                            .child(render_dock_tab(
-                                "dock-tab-rex",
-                                &format!(
-                                    "{} ({rex_len})",
-                                    L10n::pick(lang, "Вкладки Rex", "Rex Tabs")
-                                ),
-                                active_tab == DockTab::RexTabs,
-                                false,
-                                theme,
-                                move |_, _, cx| {
-                                    ctrl_tab_rex
-                                        .update(cx, |c, cx| c.set_dock_tab(DockTab::RexTabs, cx));
-                                },
-                            )),
+                            .when(ctrl.rex, |el| {
+                                el.child(render_dock_tab(
+                                    "dock-tab-rex",
+                                    &format!(
+                                        "{} ({rex_len})",
+                                        L10n::pick(lang, "Вкладки Rex", "Rex Tabs")
+                                    ),
+                                    active_tab == DockTab::RexTabs,
+                                    false,
+                                    theme,
+                                    move |_, _, cx| {
+                                        ctrl_tab_rex.update(cx, |c, cx| {
+                                            c.set_dock_tab(DockTab::RexTabs, cx)
+                                        });
+                                    },
+                                ))
+                            }),
                     )
                     .child(
                         div()

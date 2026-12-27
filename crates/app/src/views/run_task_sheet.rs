@@ -718,38 +718,35 @@ fn run_options<V: 'static>(
             cb.on_toggle_sync,
         ),
     ];
-    div()
-        .flex()
-        .flex_shrink_0()
-        .gap(px(14.))
-        .children(
-            options
-                .into_iter()
-                .map(|(id, title, detail, checked, toggle)| {
-                    div()
-                        .id(id)
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .cursor_pointer()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .child(design::switch(checked, theme))
-                                .child(design::label(title, theme)),
-                        )
-                        .child(
-                            design::hint(detail, theme)
-                                .text_size(px(11.))
-                                .line_height(px(14.)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
-                }),
-        )
+    div().flex().flex_shrink_0().gap(px(14.)).children(
+        options
+            .into_iter()
+            .filter(|(id, ..)| ctrl.rex || *id != "toggle-bg-rex")
+            .map(|(id, title, detail, checked, toggle)| {
+                div()
+                    .id(id)
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(design::switch(checked, theme))
+                            .child(design::label(title, theme)),
+                    )
+                    .child(
+                        design::hint(detail, theme)
+                            .text_size(px(11.))
+                            .line_height(px(14.)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+            }),
+    )
 }
 
 #[cfg(test)]

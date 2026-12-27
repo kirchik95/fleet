@@ -103,7 +103,7 @@ fleet wait <host> <job_id> --timeout 600 --json
 ```
 
 - If `fleet wait` exits with `124` and `"status": "timeout"`, the job is still running. Repeat the same wait command. If `"timed_out": true`, the job itself reached its time limit and stopped.
-- For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker.
+- For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker. The user can turn Rex off for every job in the app or with `{"rex": false}` in `~/.config/fleet/settings.json`. Leave that file to the user.
 - Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
 - Wait for a line such as a server's ready message with `fleet logs <host> <job_id> --until 'Listening on' --timeout 120`. Do not poll with `sleep`. Exit code 0 means the line was found, 1 means the job ended first, and 124 means the time ran out.
 - If `run --json` fails with `"unconfirmed":true`, the job may be running. Check it with `fleet wait <host> <job_id>` from the same answer before you start it again.
