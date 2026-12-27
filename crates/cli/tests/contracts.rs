@@ -17,7 +17,6 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const WORKERS: [&str; 2] = ["w1", "w2"];
 
@@ -76,22 +75,15 @@ fn write_exec(path: &Path, body: &str) {
 
 /// Two fake workers and a `FleetClient` that talks to them. Drop stops jobs and removes files.
 struct FakeFleet {
+    _dir: tempfile::TempDir,
     root: PathBuf,
     client: FleetClient,
 }
 
 impl FakeFleet {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "fleet-contract-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
 
         for w in WORKERS {
             write_exec(&root.join("workers").join(w).join(".fake/ps"), FAKE_PS);
@@ -141,7 +133,11 @@ impl FakeFleet {
                 ("NO_COLOR".into(), "1".into()),
             ],
         );
-        Self { root, client }
+        Self {
+            _dir: dir,
+            root,
+            client,
+        }
     }
 
     /// Runs `fleet` with `args` and returns its stdout as JSON. Fails on a non-zero exit code.
@@ -187,7 +183,6 @@ impl Drop for FakeFleet {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
