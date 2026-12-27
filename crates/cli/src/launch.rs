@@ -685,32 +685,25 @@ async fn run_tracked(
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
         if result.status.code() == Some(75) && home.is_none() {
             obs.blocked(&stderr);
-            let discard_isolated = |copies: &mut HashMap<String, Value>| {
-                if !a.get_flag("keep") && copies.get(&key).is_some_and(|v| v["isolated"] == true) {
-                    copies
-                        .remove(&key)
-                        .and_then(|v| v["remote"].as_str().map(str::to_owned))
-                } else {
-                    None
-                }
-            };
-            if auto {
-                if let Some(remote) = discard_isolated(&mut copies) {
-                    let _ = transfer::cleanup_isolated(c, &h, &remote).await;
-                }
-                refusals.push(format!("{}: {}", h.name, metrics::refusal(&stderr)));
-                skip.insert(h.name);
-                continue;
-            }
-            if waited.elapsed() < limit {
+            let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
+            // A named worker keeps its copy for the next attempt.
+            if !auto && waited.elapsed() < limit {
                 let remaining = limit.saturating_sub(waited.elapsed());
-                let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
                 obs.pause_with(&mut waiter, c, &plan.req, remaining, Some(&h.name), &why)
                     .await;
                 continue;
             }
-            if let Some(remote) = discard_isolated(&mut copies) {
-                let _ = transfer::cleanup_isolated(c, &h, &remote).await;
+            if !a.get_flag("keep")
+                && copy["isolated"] == true
+                && let Some(copy) = copies.remove(&key)
+                && let Some(remote) = copy["remote"].as_str()
+            {
+                let _ = transfer::cleanup_isolated(c, &h, remote).await;
+            }
+            if auto {
+                refusals.push(why);
+                skip.insert(h.name);
+                continue;
             }
             c.code = 75;
             obs.suggest(c, &plan.req).await;
