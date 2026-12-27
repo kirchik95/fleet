@@ -106,18 +106,6 @@ async fn require_idle(c: &Client<'_>, plan: &UpdatePlan) -> Result<()> {
     Ok(())
 }
 
-fn emit(
-    c: &Client<'_>,
-    out: Writer<'_>,
-    value: &impl serde::Serialize,
-    message: String,
-) -> Result<u8> {
-    let mut data = serde_json::to_value(value)?;
-    data["ok"] = true.into();
-    c.emit(out, &data, message)?;
-    Ok(0)
-}
-
 fn save(state: &Path, result: &UpdateResult) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(state)?;
     serde_json::to_writer(file.as_file_mut(), result)?;
@@ -186,7 +174,10 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                     .unwrap_or("not installed")
             ));
         }
-        return emit(c, out, &plan, text);
+        let mut data = serde_json::to_value(&plan)?;
+        data["ok"] = true.into();
+        c.emit(out, &data, text)?;
+        return Ok(0);
     }
     let mut result = initial_result(&plan);
     if !plan.available && changes == 0 {
