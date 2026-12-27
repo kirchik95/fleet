@@ -515,14 +515,6 @@ fn dashboard_controls_only_the_selected_agent() {
     let p = Pool::new();
     let root = p.root();
     p.catalog(json!([{"name":"w2","ssh":"w2","custom":"keep"}]));
-    // The form probes before persisting a worker. That probe invokes SSH directly.
-    executable(
-        &root.join("ssh"),
-        &include_str!("fixtures/ssh.sh").replace(
-            "#!/bin/sh",
-            "#!/bin/sh\nexport FLEET_FAKE_ROOT=\"$(dirname \"$0\")/workers\"",
-        ),
-    );
     let cli = root.join("Test App/Resources/cli");
     let agents = cli.join("agents");
     fs::create_dir_all(&agents).unwrap();

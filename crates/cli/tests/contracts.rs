@@ -52,18 +52,12 @@ echo 'Conflicts: 2'
 "#;
 
 fn fake_ssh_script() -> String {
-    include_str!("fixtures/ssh.sh")
-        .replace(
-            "#!/bin/sh",
-            r#"#!/bin/sh
-export FLEET_FAKE_ROOT="$(dirname "$0")/workers""#,
-        )
-        .replace(
-            r#"exec /bin/sh -c "$*""#,
-            r#"export PATH="$HOME/.fake:$PATH"
+    include_str!("fixtures/ssh.sh").replace(
+        r#"exec /bin/sh -c "$*""#,
+        r#"export PATH="$HOME/.fake:$PATH"
 cmd=$(printf '%s' "$*" | sed 's#/opt/homebrew/bin:/usr/local/bin:#$HOME/.fake:&#g')
 exec /bin/sh -c "$cmd""#,
-        )
+    )
 }
 
 fn write_exec(path: &Path, body: &str) {
@@ -127,7 +121,6 @@ impl FakeFleet {
                 ("HOME".into(), s(root.clone())),
                 ("FLEET_CONFIG".into(), s(root.join("hosts.json"))),
                 ("FLEET_SSH".into(), s(root.join("fake-ssh"))),
-                ("FLEET_FAKE_ROOT".into(), s(root.join("workers"))),
                 ("FLEET_STATE_DIR".into(), s(root.join("client-state"))),
                 ("FLEET_SESSION".into(), "contract".into()),
                 ("NO_COLOR".into(), "1".into()),
