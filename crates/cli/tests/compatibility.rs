@@ -3629,6 +3629,103 @@ fn clean_names_the_workers_it_could_not_check() {
     );
     let text = String::from_utf8(p.raw(&["clean"], 0).stdout).unwrap();
     assert!(text.starts_with("unchecked 2\n"), "{text}");
+
+    // An error of the local Mutagen does not stop the audit of the workers.
+    executable(
+        &p.root().join("bin/mutagen"),
+        "#!/bin/sh\necho 'no daemon' >&2\nexit 1\n",
+    );
+    let audit = p.ok(&["clean"]);
+    let row = &audit["unchecked"][0];
+    assert_eq!(
+        (&row["host"], &row["scope"]),
+        (&json!(null), &json!("mutagen"))
+    );
+    assert!(
+        row["error"].as_str().unwrap().contains("no daemon"),
+        "{row}"
+    );
+    assert_eq!(audit["unchecked"].as_array().unwrap().len(), 3);
+    p.get(&["clean", "--mutagen-only"], 1);
+}
+
+#[test]
+fn a_dry_run_lists_deletions_apart_from_copies() {
+    let p = Pool::new();
+    let src = p.root().join("dir");
+    let target = p.worker().join("fleet-work/dir");
+    for dir in [src.join("sub"), target.join("old")] {
+        fs::create_dir_all(dir).unwrap();
+    }
+    for file in ["new", "sub/a|b", "deleting me"] {
+        fs::write(src.join(file), "x").unwrap();
+    }
+    for file in ["extra", "old/file"] {
+        fs::write(target.join(file), "x").unwrap();
+    }
+    let sync = ["sync", "dir", "w1", "--dry-run", "--force"];
+    let list = |plan: &Value, key: &str| {
+        let mut names: Vec<String> = serde_json::from_value(plan[key].clone()).unwrap();
+        names.sort();
+        assert_eq!(plan[format!("{key}_count")], names.len(), "{plan}");
+        names
+    };
+    let plan = p.ok(&sync);
+    assert_eq!(list(&plan, "files"), ["deleting me", "new", "sub/a|b"]);
+    assert!(plan.get("delete").is_none(), "{plan}");
+    let plan = p.ok(&[&sync[..], &["--delete"]].concat());
+    assert_eq!(list(&plan, "files"), ["deleting me", "new", "sub/a|b"]);
+    assert_eq!(list(&plan, "delete"), ["extra", "old/file"]);
+    let text = p.raw(&[&sync[..], &["--delete"]].concat(), 0).stdout;
+    let text = String::from_utf8(text).unwrap();
+    assert!(
+        text.contains("to copy:   3 file(s)") && text.contains("to delete: 2 file(s)"),
+        "{text}"
+    );
+    assert!(target.join("extra").exists() && !target.join("new").exists());
+}
+
+#[test]
+fn pull_accepts_every_worker_name_that_is_a_safe_directory() {
+    let p = Pool::new();
+    let name = "Mac mini №4";
+    p.catalog(json!([{"name":name,"ssh":"w1"}]));
+    let command = "echo done > \"$FLEET_OUT/report\"";
+    let run = p.ok(&[
+        "run", "--host", name, "--no-rex", "--pull", "out", "--", command,
+    ]);
+    let id = run["job_id"].as_str().unwrap();
+    let report = p.root().join("out").join(name).join(id).join("report");
+    assert_eq!(fs::read_to_string(report).unwrap(), "done\n");
+    for name in ["../w1", ".."] {
+        p.catalog(json!([{"name":name,"ssh":"w1"}]));
+        let failed = p.get(&["pull", name, id], 1);
+        assert_eq!(failed["error"], "Invalid destination host", "{failed}");
+    }
+}
+
+#[test]
+fn a_failed_pull_of_a_joined_job_is_not_an_invalid_launch() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--json", "run", "--host", "w1", "--sync", "repo"];
+        args.extend(["--isolated", "--no-rex", "--join"]);
+        args.extend(extra);
+        args.extend(["--", "sleep 3; echo done > \"$FLEET_OUT/report\""]);
+        let out = p.cmd(CLI).args(&args).output().unwrap();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+    assert_eq!(run(&["--bg"]).0, Some(0));
+    let (code, answer) = run(&["--pull", "/dev/null/out"]);
+    let answer: Value = serde_json::from_str(&answer).unwrap();
+    assert_eq!(
+        (code, &answer["stage"]),
+        (Some(1), &json!("pull")),
+        "{answer}"
+    );
+    let outcomes = &p.ok(&["stats"])["analytics"]["outcomes"];
+    assert_eq!(outcomes, &json!({"accepted":1}));
 }
 
 #[test]
@@ -5574,6 +5671,20 @@ fn logs_until_stops_at_the_first_matching_line() {
         p.raw(&["logs", "w1", &done, "--until", "only"], 0).stdout,
         b"only this\n"
     );
+}
+
+#[test]
+fn logs_until_uses_the_whole_time_limit_while_the_job_prints() {
+    let p = Pool::new();
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let id = p.launch("while sleep 0.05; do echo tick; done");
+    let started = Instant::now();
+    let logs = ["logs", "w1", &id, "--until", "never printed"];
+    p.raw(&[&logs[..], &["--timeout", "3"]].concat(), 124);
+    assert!(started.elapsed() >= Duration::from_secs(3), "{started:?}");
+    p.ok(&["kill", "w1", &id]);
 }
 
 #[test]

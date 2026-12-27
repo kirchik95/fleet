@@ -542,7 +542,11 @@ async fn run_tracked(
             Err(e) if e.is::<join::Stopped>() => {
                 eprintln!("fleet: joined job {id} was stopped. Starting a new one");
             }
-            done => return done,
+            done => {
+                // The launch was valid. A later error belongs to the job of another launch.
+                obs.accepted = true;
+                return done;
+            }
         }
     }
     let waited = Instant::now();
