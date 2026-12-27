@@ -3890,6 +3890,61 @@ fn jobs_names_the_workers_that_did_not_answer() {
 }
 
 #[test]
+fn a_followed_log_continues_after_a_drop_without_repeats() {
+    let p = Pool::new();
+    let log = |id: &str| p.state().join(format!("logs/{id}.log"));
+    // The first connection ends in the middle of its window, after it sent some output.
+    let follow = |id: &str, before_drop: &str| {
+        let flaky = p.root().join("flaky");
+        executable(
+            &flaky,
+            &format!(
+                "#!/bin/sh\nif [ ! -f '{0}/dropped' ]; then touch '{0}/dropped'; '{0}/ssh' \"$@\" & c=$!\n\
+                {before_drop}; sleep 2; kill $c; touch '{0}/workers/w1/go'; echo 'Broken pipe' >&2\n\
+                exit 255; fi\nexec '{0}/ssh' \"$@\"\n",
+                p.root().display()
+            ),
+        );
+        let args = ["logs", "w1", id, "-f"];
+        let o = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &flaky)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(0), "{o:?}");
+        fs::remove_file(p.root().join("dropped")).unwrap();
+        fs::remove_file(p.worker().join("go")).unwrap();
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let wait = "while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done; echo last";
+    let id = p.launch(&format!(
+        "for i in $(seq 1 3000); do echo \"line $i\"; done; {wait}"
+    ));
+    eventually(|| {
+        fs::read_to_string(log(&id))
+            .ok()?
+            .contains("line 3000\n")
+            .then_some(())
+    });
+    let text = follow(&id, ":");
+    let lines: Vec<_> = text.lines().collect();
+    let first: usize = lines[0].strip_prefix("line ").unwrap().parse().unwrap();
+    assert!(first > 2000, "{first}");
+    let mut expected: Vec<_> = (first..=3000).map(|i| format!("line {i}")).collect();
+    expected.push("last".into());
+    assert_eq!(lines, expected);
+
+    // The log appears only after the first connection began to wait for it.
+    let id = p.launch(wait);
+    eventually(|| fs::rename(log(&id), p.root().join("later")).ok());
+    let add = format!("sleep 1; printf 'one\\ntwo\\n' > '{0}'", log(&id).display());
+    let text = follow(&id, &add);
+    assert!(text.starts_with("one\ntwo\n"), "{text}");
+    assert_eq!(text.matches("one\n").count(), 1, "{text}");
+}
+
+#[test]
 fn watch_drains_binary_frames_and_recovers_on_a_lost_stream() {
     let p = Pool::new();
     p.start();
