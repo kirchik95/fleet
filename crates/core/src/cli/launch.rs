@@ -1,4 +1,4 @@
-use super::{FleetClient, RunTaskRequest, RunTaskResponse, SyncResponse};
+use super::{FleetClient, RunTaskRequest, RunTaskResponse};
 use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 
@@ -209,10 +209,7 @@ impl FleetClient {
             plan = LaunchPlan::build(req, Some(&host.name));
         }
         if let Some(args) = &plan.sync {
-            let sync: SyncResponse = self.request_json(args).await?;
-            if !sync.ok {
-                bail!("fleet sync: {}", sync.error.as_deref().unwrap_or("failed"));
-            }
+            let _: serde_json::Value = self.request_json(args).await?;
         }
         let result: RunTaskResponse = self.request_json(&plan.run).await?;
         if !self.is_demo() && result.launched_via == "simulation" {

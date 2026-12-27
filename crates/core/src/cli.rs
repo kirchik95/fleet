@@ -51,14 +51,6 @@ pub struct RunTaskResponse {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SyncResponse {
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    error: Option<String>,
-}
-
 /// Takes the longest valid UTF-8 prefix out of `buf`.
 /// A multi-byte character cut by a read boundary stays in `buf` for the next call.
 pub fn take_utf8_prefix(buf: &mut Vec<u8>) -> String {

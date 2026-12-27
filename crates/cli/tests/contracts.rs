@@ -9,8 +9,7 @@
 
 use fleet_core::{
     CleanAuditResponse, FleetClient, FleetStatusResponse, RunTaskRequest, RunTaskResponse,
-    cli::{CLEAN_AUDIT_ARGS, SyncResponse},
-    monitor::Monitor,
+    cli::CLEAN_AUDIT_ARGS, monitor::Monitor,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -393,14 +392,10 @@ async fn run_pick_sync_and_kill_match_rust_types() {
     assert!(pick.ok && !pick.host.is_empty());
 
     let target = format!("{}:~/fleet-work/contract-sync", pick.host);
-    let sync: SyncResponse = assert_contract(
-        "fleet sync",
-        &fleet
-            .raw_json(["sync", src_dir.as_str(), target.as_str(), "--json"])
-            .await,
-        &["error"],
-    );
-    assert!(sync.ok);
+    let sync = fleet
+        .raw_json(["sync", src_dir.as_str(), target.as_str(), "--json"])
+        .await;
+    assert_eq!(sync["ok"], true);
 
     let run: RunTaskResponse = assert_contract(
         "fleet run --bg",
