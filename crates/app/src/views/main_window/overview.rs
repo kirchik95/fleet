@@ -297,7 +297,9 @@ impl MainWindowView {
             .enumerate()
             .map(|(i, h)| {
                 let active = h.reachable && busy(h);
-                (layout.route(i), h.reachable, active)
+                let gap = if active { ARROW_GAP } else { 0. };
+                let route = layout.route(i, gap, |to| self.art.reach(ctrl, h, to));
+                (route, h.reachable, active)
             })
             .collect::<Vec<_>>();
         // Shared segments show the most important state.
@@ -312,7 +314,7 @@ impl MainWindowView {
             |_, _, _| {},
             move |bounds, _, window, _| {
                 let pos = |(x, y): (f32, f32)| bounds.origin + point(px(x * scale), px(y * scale));
-                let mut line = |points: &[(f32, f32)], color, width, dashed| {
+                let line = |window: &mut Window, points: &[(f32, f32)], color, width, dashed| {
                     let mut path = PathBuilder::stroke(px(width));
                     if dashed {
                         path = path.dash_array(&[px(4.), px(5.)]);
@@ -330,8 +332,14 @@ impl MainWindowView {
                         window.paint_path(path, color);
                     }
                 };
-                line(&cable, if working { amber } else { neutral }, 2.4, false);
-                for (route, online, active) in &links {
+                line(
+                    window,
+                    &cable,
+                    if working { amber } else { neutral },
+                    2.4,
+                    false,
+                );
+                for (points, online, active) in &links {
                     let color = if !online {
                         muted
                     } else if *active {
@@ -340,17 +348,25 @@ impl MainWindowView {
                         neutral
                     };
                     let weight = if *active { 2.4 } else { 1.5 };
-                    line(&route.points, color, weight, !online);
-                    if let Some(tip) = route.tip.filter(|_| *active) {
-                        let from = route.points[route.points.len() - 2];
+                    line(window, points, color, weight, !online);
+                    // An arrow shows where a job runs. One stroke joins both halves at the tip.
+                    if let [.., from, tip] = points[..]
+                        && *active
+                    {
                         let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
                         let len = dx.hypot(dy);
-                        for sign in [-1., 1.] {
-                            let end = (
+                        let wing = |sign: f32| {
+                            pos((
                                 tip.0 - (10. * dx + sign * 5. * dy) / len,
                                 tip.1 - (10. * dy - sign * 5. * dx) / len,
-                            );
-                            line(&[tip, end], color, weight, false);
+                            ))
+                        };
+                        let mut path = PathBuilder::stroke(px(weight));
+                        path.move_to(wing(-1.));
+                        path.line_to(pos(tip));
+                        path.line_to(wing(1.));
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, color);
                         }
                     }
                 }
@@ -843,6 +859,8 @@ impl MainWindowView {
 
 const MIN_SCALE: f32 = 0.55;
 const MAX_SCALE: f32 = 2.4;
+/// The space between the tip of an arrow and the drawing of a machine.
+const ARROW_GAP: f32 = 6.;
 
 fn map_width(window: Size<Pixels>) -> f32 {
     (f32::from(window.width) * 0.565).min(960.)
@@ -867,12 +885,6 @@ fn zoomed_offset(at: f32, offset: f32, pane: f32, stage: f32, old: f32, new: f32
     let on_stage = (at - offset - margin(old)) / old;
     let limit = (stage * new - pane).max(0.);
     (at - margin(new) - on_stage * new).clamp(-limit, 0.)
-}
-
-struct Route {
-    points: Vec<(f32, f32)>,
-    /// Shows where a job runs.
-    tip: Option<(f32, f32)>,
 }
 
 // Coordinates in stage units. Up to four machines surround the hub. Larger fleets use two
@@ -953,28 +965,25 @@ impl Layout {
         [(x, y + below), self.hub]
     }
 
-    fn route(&self, index: usize) -> Route {
+    /// The link from the hub to a machine. It ends before the visible edge of the drawing.
+    /// `reach` gives the distance from the centre of the drawing to that edge in a direction,
+    /// as a share of the side.
+    fn route(&self, index: usize, gap: f32, reach: impl Fn((f32, f32)) -> f32) -> Vec<(f32, f32)> {
         let (hub, node) = (self.hub, self.nodes[index]);
-        let Some((left, right)) = self.lanes else {
-            let (dx, dy) = (node.0 - hub.0, node.1 - hub.1);
-            return Route {
-                points: vec![hub, node],
-                tip: (dx > 150.).then_some((hub.0 + dx * 0.52, hub.1 + dy * 0.52)),
-            };
-        };
-        let lane = if node.0 < hub.0 { left } else { right };
-        // Stop behind the drawing. A machine without a link is translucent.
-        let side = (lane - node.0).signum();
-        let end = (node.0 + side * Self::NODE * 0.38, node.1);
-        let points = if (node.1 - hub.1).abs() < 1. {
-            vec![hub, end]
-        } else {
-            vec![hub, (lane, hub.1), (lane, node.1), end]
-        };
-        Route {
-            points,
-            tip: Some((node.0 + side * (Self::NODE / 2. + 8.), node.1)),
+        let mut points = vec![hub];
+        if let Some((left, right)) = self.lanes
+            && (node.1 - hub.1).abs() >= 1.
+        {
+            let lane = if node.0 < hub.0 { left } else { right };
+            points.extend([(lane, hub.1), (lane, node.1)]);
         }
+        let from = points[points.len() - 1];
+        let (dx, dy) = (from.0 - node.0, from.1 - node.1);
+        let len = dx.hypot(dy);
+        let to = (dx / len, dy / len);
+        let distance = reach(to) * self.node_side(index) + gap;
+        points.push((node.0 + to.0 * distance, node.1 + to.1 * distance));
+        points
     }
 }
 
@@ -999,8 +1008,17 @@ mod tests {
             for (i, &(x, y)) in stage.nodes.iter().enumerate() {
                 assert!(x >= 103. && x <= stage.size.0 - 101., "{count}: {x}");
                 assert!(y > 0. && y < stage.size.1);
-                let end = *stage.route(i).points.last().unwrap();
-                assert!((end.0 - x).abs() < stage.node_side(i) / 2. && end.1 == y);
+                // The link stops at the edge of the drawing, on the side of the previous point.
+                let route = stage.route(i, 6., |_| 0.4);
+                let [.., from, end] = route[..] else {
+                    panic!("{route:?}")
+                };
+                let length = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1);
+                let edge = stage.node_side(i) * 0.4 + 6.;
+                assert!((length(end, (x, y)) - edge).abs() < 0.01, "{route:?}");
+                assert!((length(from, end) + edge - length(from, (x, y))).abs() < 0.01);
+                // An arrow and a rounded corner fit into the visible part.
+                assert!(length(from, end) >= 30., "{count}: {route:?}");
                 if count > 4 {
                     // The picture, then the caption below it.
                     assert!(y >= 54. && y + 54. + 56. <= stage.size.1);
