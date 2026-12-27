@@ -117,7 +117,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 ## 3. Host Selection
 
-1. Leave the host on `auto` unless the task needs a specific machine.
+1. Leave the host on `auto` unless the task needs a specific machine. For macOS add `--need macos`, for Linux `--need linux`, do not name a worker for that.
 2. Add one `--need <cap>` for each hard constraint (for example `docker`, `heavy-ram`, `linux`, `macos`, `vpn`, `k8s`, `playwright`). Run `fleet hosts` to see every worker, its capabilities, and its protected services.
 3. Add `--fast-single` for quick single-threaded checks (linters, `tsc`, unit tests).
 4. Follow the reservation rules above. Pass `--wait-lock 300` to wait for capacity instead of failing. Never use `--force` to bypass a reservation.
@@ -176,6 +176,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
 - Exit code `75` with `"status": "busy"` means the worker refused admission. With `--host auto` it means that no worker could take the job and at least one was only busy. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
+- `"hint"` in an answer of `fleet run` means that you named a busy worker while an equal one was free. Follow it in the next launches, unless the job needs that worker.
 - Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
 - Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
 

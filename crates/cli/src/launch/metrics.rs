@@ -124,6 +124,7 @@ pub(super) struct Observation {
     pub timing: Launch,
     pub host: Option<HostConfig>,
     pub accepted: bool,
+    asked: bool,
 }
 
 impl Observation {
@@ -138,7 +139,8 @@ impl Observation {
     pub async fn pause_with(
         &mut self,
         waiter: &mut Waiter,
-        c: &Client<'_>,
+        c: &mut Client<'_>,
+        req: &Requirements,
         remaining: Duration,
         target_host: Option<&str>,
         why: &str,
@@ -151,7 +153,26 @@ impl Observation {
         {
             eprintln!("{line}");
         }
+        if target_host.is_some() {
+            self.suggest(c, req).await;
+        }
         self.timing.wait += waiter.pause(c, remaining, target_host).await;
+    }
+
+    /// The named worker is busy. Say once per launch if another one could start the job now.
+    pub async fn suggest(&mut self, c: &mut Client<'_>, req: &Requirements) {
+        let silent = !c.json && c.a.get_flag("quiet");
+        if silent || !self.admission_busy() || std::mem::replace(&mut self.asked, true) {
+            return;
+        }
+        if let Some(busy) = &self.host
+            && let Some(hint) = hint::free_worker(c, req, busy).await
+        {
+            if !c.json {
+                eprintln!("fleet: {hint}");
+            }
+            c.extra["hint"] = hint.into();
+        }
     }
 
     pub fn blocked(&mut self, message: &str) {
