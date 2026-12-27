@@ -6,7 +6,13 @@
 __fleet_yarn_lease() (
   mkdir -p "$1/yarn" && [ ! -L "$1/yarn" ] && cd "$1" || exit 1
   # Only the first job ever creates the lease of the main cache. Later jobs rename it.
-  if mkdir yarn.leased 2>/dev/null; then : > "yarn.lease-$$"; fi
+  # The hard link chooses that job: with some versions of mkdir two callers can both
+  # create one directory.
+  if mkdir yarn.leased 2>/dev/null && : > "yarn.leased/$$" &&
+    ln "yarn.leased/$$" yarn.leased/first 2>/dev/null &&
+    [ "yarn.leased/$$" -ef yarn.leased/first ]; then
+    : > "yarn.lease-$$"
+  fi
   dir=
   # The main cache comes first, so that the spare ones can expire.
   for lease in yarn.lease-* yarn-*.lease-*; do

@@ -27,7 +27,10 @@ __fleet_image() (
   if ! docker image inspect "$tag" >/dev/null 2>&1; then
     lock="$stamp.lock"
     waited=0
-    until mkdir "$lock" 2>/dev/null; do
+    # The hard link chooses the builder and publishes its PID: with some versions of mkdir
+    # two callers can both create one directory.
+    until mkdir "$lock" 2>/dev/null && { echo "$$" > "$lock/pid.$$"; } 2>/dev/null &&
+      ln "$lock/pid.$$" "$lock/pid" 2>/dev/null && [ "$lock/pid.$$" -ef "$lock/pid" ]; do
       owner=$(cat "$lock/pid" 2>/dev/null || true)
       case "$owner" in *[!0-9]*) owner="" ;; esac
       # Take over when the builder has exited, or never recorded itself.
@@ -41,7 +44,6 @@ __fleet_image() (
       sleep 2
       waited=$((waited + 2))
     done
-    echo "$$" > "$lock/pid"
     code=0
     if ! docker image inspect "$tag" >/dev/null 2>&1; then
       echo "fleet: building image $tag" >&2

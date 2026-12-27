@@ -327,6 +327,158 @@ mod tests {
         }
     }
 
+    /// With some versions of mkdir two callers can both create one directory.
+    /// The body stands in for such a program.
+    fn fake_mkdir(bin: &std::path::Path, body: &str) {
+        std::fs::create_dir_all(bin).unwrap();
+        let file = bin.join("mkdir");
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\nexit 0\n")).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+
+    #[test]
+    fn only_one_job_takes_the_main_yarn_cache() {
+        use std::io::{BufRead, BufReader};
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        fake_mkdir(&bin, "/bin/mkdir \"$@\" 2>/dev/null");
+        std::fs::write(home.path().join("yarn.lock"), "").unwrap();
+        // Each job holds its cache until its input ends.
+        let script = format!(
+            "{}\necho \"$YARN_CACHE_FOLDER\"\nread -r _\n",
+            include_str!("worker/yarn.sh")
+        );
+        let mut jobs = [0, 1].map(|_| {
+            let mut job = Command::new("/bin/sh")
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("FLEET_OUT", home.path().join(".local/state/fleet/out/job"))
+                .current_dir(home.path())
+                .args(["-c", &script])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut cache = String::new();
+            BufReader::new(job.stdout.take().unwrap())
+                .read_line(&mut cache)
+                .unwrap();
+            (job, cache)
+        });
+        for (job, _) in &mut jobs {
+            drop(job.stdin.take());
+            job.wait().unwrap();
+        }
+        assert!(jobs[0].1.ends_with("/fleet-cache/yarn\n"), "{jobs:?}");
+        assert_ne!(jobs[0].1, jobs[1].1);
+        assert!(jobs[1].1.contains("/fleet-cache/yarn-"), "{jobs:?}");
+    }
+
+    #[test]
+    fn only_one_job_builds_an_image() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        fake_mkdir(&bin, "/bin/mkdir \"$@\" 2>/dev/null");
+        let docker = bin.join("docker");
+        // A build lasts until the test allows it to finish.
+        let fake = r#"#!/bin/sh
+cd "$HOME" || exit 1
+case "$1" in
+  image) test -f built ;;
+  build) echo build >> builds; until [ -f go ]; do sleep 0.05; done; : > built ;;
+esac
+"#;
+        std::fs::write(&docker, fake).unwrap();
+        std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        std::fs::write(home.path().join("Dockerfile"), "FROM scratch\n").unwrap();
+        let script = format!(
+            "{}\n__fleet_image app Dockerfile",
+            include_str!("worker/image.sh")
+        );
+        let read = |name: &str| std::fs::read_to_string(home.path().join(name)).unwrap_or_default();
+        let start = |log: &str| {
+            Command::new("/bin/sh")
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("FLEET_OUT", home.path().join(".local/state/fleet/out/job"))
+                .current_dir(home.path())
+                .args(["-c", &script])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::fs::File::create(home.path().join(log)).unwrap())
+                .spawn()
+                .unwrap()
+        };
+        let until = |ready: &dyn Fn() -> bool| {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while !ready() && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let mut first = start("first");
+        until(&|| read("builds") == "build\n");
+        let mut second = start("second");
+        until(&|| read("second").contains("waiting") || read("builds") == "build\nbuild\n");
+        std::fs::write(home.path().join("go"), "").unwrap();
+        assert!(first.wait().unwrap().success(), "{}", read("first"));
+        assert!(second.wait().unwrap().success(), "{}", read("second"));
+        assert_eq!(read("builds"), "build\n", "{}", read("second"));
+        let images = home.path().join(".local/state/fleet/images");
+        assert_eq!(std::fs::read_dir(images).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_runner_does_not_take_the_exclusive_lock_of_another_job() {
+        for taken in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let state = home.path().join(".local/state/fleet");
+            let lock = state.join("exclusive.lock");
+            let stage = Stage {
+                meta: json!({"id": "a", "exclusive": true}),
+                command: "touch \"$HOME/ran\"".into(),
+                max_jobs: 4,
+                force: false,
+                detach: false,
+                work: String::new(),
+                remove: false,
+                cache: false,
+                timeout: 0,
+                env: BTreeMap::new(),
+            };
+            let sh = |args: &[&str]| {
+                Command::new("/bin/sh")
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .env("PATH", "/usr/bin:/bin")
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            assert!(sh(&["-c", &stage.render().unwrap()]).status.success());
+            // The reservation is gone, so the runner has to take the lock itself.
+            std::fs::remove_dir_all(&lock).unwrap();
+            if taken {
+                // Another runner creates the same directory at the same moment.
+                fake_mkdir(
+                    &home.path().join(".local/share/mise/shims"),
+                    r#"/bin/mkdir "$@" || exit
+case "$1" in *exclusive.lock) echo b > "$1/job_id"; echo b > "$1/claim" ;; esac"#,
+                );
+            }
+            let run = sh(&[state.join("logs/a.run.sh").to_str().unwrap()]);
+            assert_eq!(
+                run.status.code(),
+                Some(if taken { 75 } else { 0 }),
+                "{run:?}"
+            );
+            assert_eq!(home.path().join("ran").exists(), !taken);
+            let owner = std::fs::read_to_string(lock.join("job_id")).ok();
+            assert_eq!(owner.as_deref(), taken.then_some("b\n"));
+        }
+    }
+
     #[test]
     fn resource_names_are_unambiguous_shell_words() {
         validate_locks(&["db-2".into(), "0.redis_v1".into(), "x".repeat(64)]).unwrap();
