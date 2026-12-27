@@ -72,26 +72,15 @@ pub fn command() -> Command {
                 ),
         )
         .subcommand(
-            Command::new("pick")
-                .about("Choose a worker without starting a job")
-                .arg(crate::commands::resource_lock())
-                .arg(
-                    Arg::new("need")
-                        .long("need")
-                        .action(ArgAction::Append)
-                        .help("Required capability (repeatable)"),
-                )
-                .arg(
-                    Arg::new("min-ram-gb")
-                        .long("min-ram-gb")
-                        .value_parser(value_parser!(f64))
-                        .default_value("0"),
-                )
-                .arg(flag("fast-single", "Prefer high single-core performance"))
-                .arg(flag(
-                    "exclusive",
-                    "Require a worker with no active or starting jobs",
-                )),
+            crate::commands::selection(
+                Command::new("pick")
+                    .about("Choose a worker without starting a job")
+                    .arg(crate::commands::resource_lock()),
+            )
+            .mut_arg("need", |a| a.help("Required capability (repeatable)"))
+            .mut_arg("exclusive", |a| {
+                a.help("Require a worker with no active or starting jobs")
+            }),
         )
         .arg(path("state-dir", "Separate job index directory"))
         .arg(path("rsync-bin", "Explicit rsync executable"))

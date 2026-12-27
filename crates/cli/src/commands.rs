@@ -79,18 +79,22 @@ fn job(name: &'static str, help: &'static str) -> Command {
             .num_args(0..=if name == "pull" { 3 } else { 2 }),
     )
 }
-fn launch(name: &'static str, help: &'static str) -> Command {
+/// Requirements for a worker, shared by `pick` and the launch commands.
+pub(crate) fn selection(cmd: Command) -> Command {
+    let min_ram = opt("min-ram-gb")
+        .value_parser(value_parser!(f64))
+        .default_value("0");
     flags(
-        Command::new(name).about(help),
-        &["exclusive", "fast-single"],
+        cmd.arg(many("need")).arg(min_ram),
+        &["fast-single", "exclusive"],
     )
-    .arg(opt("host").default_value("auto"))
-    .arg(opt("cwd"))
-    .arg(many("need"))
-    .arg(
-        opt("min-ram-gb")
-            .value_parser(value_parser!(f64))
-            .default_value("0"),
+}
+fn launch(name: &'static str, help: &'static str) -> Command {
+    selection(
+        Command::new(name)
+            .about(help)
+            .arg(opt("host").default_value("auto"))
+            .arg(opt("cwd")),
     )
     .arg(number("timeout"))
     .arg(
