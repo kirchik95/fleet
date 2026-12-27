@@ -639,27 +639,27 @@ pub fn default_capabilities(os: &str, arch: &str, docker: &str, ram_total_gb: f6
     caps
 }
 
+/// Arguments of every `key` line in SSH config text.
+fn directive<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+    text.lines()
+        .filter_map(move |line| {
+            let mut words = line.split('#').next()?.split_whitespace();
+            words.next()?.eq_ignore_ascii_case(key).then_some(words)
+        })
+        .flatten()
+}
+
 /// Parses concrete (non-wildcard, non-negated) `Host` aliases from SSH config text.
 pub fn parse_ssh_config_aliases(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for raw_line in content.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        let mut parts = line.split_whitespace();
-        let Some(key) = parts.next() else {
-            continue;
-        };
-        if !key.eq_ignore_ascii_case("Host") {
+    for token in directive(content, "Host") {
+        if token.starts_with('!') || token.contains('*') || token.contains('?') {
             continue;
         }
-        for token in parts {
-            if token.starts_with('!') || token.contains('*') || token.contains('?') {
-                continue;
-            }
-            let lower = token.to_ascii_lowercase();
-            if seen.insert(lower) {
-                out.push(token.to_string());
-            }
+        let lower = token.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(token.to_string());
         }
     }
     out
@@ -703,30 +703,20 @@ pub(crate) fn live_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
     let mut aliases = parse_ssh_config_aliases(&main_text);
 
     // Also inspect simple `Include <path>` directives inside ~/.ssh/config.
-    for raw_line in main_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        let mut parts = line.split_whitespace();
-        if !parts
-            .next()
-            .is_some_and(|k| k.eq_ignore_ascii_case("Include"))
-        {
-            continue;
-        }
-        for pattern in parts {
-            let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
-                if let Some(rest) = pattern.strip_prefix("~/") {
-                    home.join(rest)
-                } else {
-                    PathBuf::from(pattern)
-                }
+    for pattern in directive(&main_text, "Include") {
+        let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
+            if let Some(rest) = pattern.strip_prefix("~/") {
+                home.join(rest)
             } else {
-                ssh_dir.join(pattern)
-            };
-            if resolved.is_file()
-                && let Ok(inc_text) = fs::read_to_string(&resolved)
-            {
-                aliases.extend(parse_ssh_config_aliases(&inc_text));
+                PathBuf::from(pattern)
             }
+        } else {
+            ssh_dir.join(pattern)
+        };
+        if resolved.is_file()
+            && let Ok(inc_text) = fs::read_to_string(&resolved)
+        {
+            aliases.extend(parse_ssh_config_aliases(&inc_text));
         }
     }
 
@@ -1208,6 +1198,11 @@ Host gpu-box
             parse_ssh_config_aliases(cfg),
             vec!["homepc", "mac1", "gpu-box"]
         );
+        let included = directive(
+            "include a ~/b # c\n#Include d\nHost e\n\tInclude f",
+            "Include",
+        );
+        assert_eq!(included.collect::<Vec<_>>(), ["a", "~/b", "f"]);
     }
 
     #[test]
