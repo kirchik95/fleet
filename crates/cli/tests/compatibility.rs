@@ -109,6 +109,41 @@ impl Pool {
             .unwrap()
             .into()
     }
+    /// Hold each new runner after it claims its start marker and before it publishes its PID.
+    /// A runner that outlives its test sees that its home is gone and ends.
+    fn hold_runners(&self) {
+        let shims = self.worker().join(".local/share/mise/shims");
+        fs::create_dir_all(&shims).unwrap();
+        executable(
+            &shims.join("mktemp"),
+            concat!(
+                "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
+                "  while [ -d \"$HOME\" ] && [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
+                "exec /usr/bin/mktemp \"$@\"\n"
+            ),
+        );
+    }
+    fn launch_held(&self, cmd: &str) -> String {
+        let home = self.worker();
+        let _ = fs::remove_file(home.join("claimed"));
+        let _ = fs::remove_file(home.join("go"));
+        let id = self.launch(cmd);
+        eventually(|| home.join("claimed").exists().then_some(()));
+        id
+    }
+    /// Let a held runner continue and wait until it ends.
+    fn release(&self, id: &str) {
+        fs::write(self.worker().join("go"), "").unwrap();
+        let script = format!("{id}.run.sh");
+        eventually(|| {
+            let list = self
+                .cmd("ps")
+                .args(["-axww", "-o", "command="])
+                .output()
+                .unwrap();
+            (!String::from_utf8_lossy(&list.stdout).contains(&script)).then_some(())
+        });
+    }
 }
 fn eventually<T>(mut action: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(14);
@@ -911,25 +946,8 @@ fn timeout_waiting_is_distinct_from_cancellation() {
 #[test]
 fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
     let p = Pool::new();
-    let home = p.worker();
-    let shims = home.join(".local/share/mise/shims");
-    fs::create_dir_all(&shims).unwrap();
-    // Hold the runner before it publishes its PID. Only `fleet kill` can then record the end.
-    executable(
-        &shims.join("mktemp"),
-        concat!(
-            "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
-            "  while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
-            "exec /usr/bin/mktemp \"$@\"\n"
-        ),
-    );
-    let held = || {
-        let _ = fs::remove_file(home.join("claimed"));
-        let _ = fs::remove_file(home.join("go"));
-        let id = p.launch("true");
-        eventually(|| home.join("claimed").exists().then_some(()));
-        id
-    };
+    // Only `fleet kill` can record the end of a runner without a published PID.
+    p.hold_runners();
     let recorded = |id: &str| -> Vec<Value> {
         let text = fs::read_to_string(p.state().join("history.jsonl")).unwrap_or_default();
         let lines = text.lines().filter(|line| line.contains(id));
@@ -938,7 +956,7 @@ fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
             .collect()
     };
     for _ in 0..4 {
-        let id = held();
+        let id = p.launch_held("true");
         let stops: Vec<_> = (0..2)
             .map(|_| {
                 let mut stop = p.cmd(CLI);
@@ -949,7 +967,7 @@ fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
         for mut stop in stops {
             stop.wait().unwrap();
         }
-        fs::write(home.join("go"), "").unwrap();
+        p.release(&id);
         let ends = recorded(&id);
         assert_eq!(ends.len(), 1, "{ends:?}");
         assert_eq!(ends[0]["exit_code"], 137);
@@ -958,7 +976,7 @@ fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
     }
 
     // A result without a history line: the stop restores the line with the code of the result.
-    let id = held();
+    let id = p.launch_held("true");
     let result = json!({"id":id,"exit_code":3,"schema_version":1,"artifacts":[]});
     fs::write(
         p.state().join(format!("results/{id}.json")),
@@ -966,16 +984,16 @@ fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
     )
     .unwrap();
     p.ok(&["kill", "w1", &id]);
-    fs::write(home.join("go"), "").unwrap();
+    p.release(&id);
     let ends = recorded(&id);
     assert_eq!(ends.len(), 1, "{ends:?}");
     assert_eq!(ends[0]["exit_code"], 3);
 
     // A guard that a cut-off stop left behind delays the next stop and does not block it.
-    let id = held();
+    let id = p.launch_held("true");
     fs::write(p.state().join(format!("jobs/{id}.ending")), "").unwrap();
     p.ok(&["kill", "w1", &id]);
-    fs::write(home.join("go"), "").unwrap();
+    p.release(&id);
     assert_eq!(recorded(&id).len(), 1);
     assert_eq!(p.get(&["wait", "w1", &id], 137)["status"], "finished");
     assert!(!p.state().join(format!("jobs/{id}.ending")).exists());
@@ -984,32 +1002,11 @@ fn two_stops_of_one_job_record_one_end_and_keep_an_existing_result() {
 #[test]
 fn kill_during_a_launch_keeps_the_command_from_running() {
     let p = Pool::new();
-    let home = p.worker();
-    let shims = home.join(".local/share/mise/shims");
-    fs::create_dir_all(&shims).unwrap();
-    // Hold the runner after it claims its start marker and before it publishes its PID.
-    executable(
-        &shims.join("mktemp"),
-        concat!(
-            "#!/bin/sh\ncase \"$1\" in */jobs/*)\n  touch \"$HOME/claimed\"\n",
-            "  while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done;;\nesac\n",
-            "exec /usr/bin/mktemp \"$@\"\n"
-        ),
-    );
-    let id = p.launch("touch \"$HOME/ran\"");
-    eventually(|| home.join("claimed").exists().then_some(()));
+    p.hold_runners();
+    let id = p.launch_held("touch \"$HOME/ran\"");
     p.ok(&["kill", "w1", &id]);
-    fs::write(home.join("go"), "").unwrap();
-    let script = format!("{id}.run.sh");
-    eventually(|| {
-        let list = p
-            .cmd("ps")
-            .args(["-axww", "-o", "command="])
-            .output()
-            .unwrap();
-        (!String::from_utf8_lossy(&list.stdout).contains(&script)).then_some(())
-    });
-    assert!(!home.join("ran").exists());
+    p.release(&id);
+    assert!(!p.worker().join("ran").exists());
     assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
     // A launch that waits for the job learns that it was stopped.
     let result = p.get(&["wait", "w1", &id], 137);
