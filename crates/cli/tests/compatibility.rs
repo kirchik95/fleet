@@ -87,6 +87,17 @@ impl Pool {
     fn ok(&self, args: &[&str]) -> Value {
         self.get(args, 0)
     }
+    fn isolated_sync(&self, repo: &Path, target: &str, rsync: &Path) -> Value {
+        let repo = repo.to_str().unwrap();
+        let out = self
+            .cmd(CLI)
+            .env("FLEET_RSYNC", rsync)
+            .args(["--json", "sync", repo, target, "--git", "--isolated"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
     fn install(&self) {
         let s = self.ok(&["agent", "install", "w1", "--binary", AGENT]);
         assert_eq!(s["installed_version"], env!("CARGO_PKG_VERSION"));
@@ -5337,23 +5348,7 @@ exec {real_rsync} "$@"
             count_log.display()
         ),
     );
-    let sync = || {
-        let out = p
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &spy_rsync)
-            .args([
-                "--json",
-                "sync",
-                repo.to_str().unwrap(),
-                "w1:~/fleet-work/bigrepo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    };
+    let sync = || p.isolated_sync(&repo, "w1:~/fleet-work/bigrepo", &spy_rsync);
 
     // 1. Cold seed sync transfers all 265 files and seeds the base mirror.
     let cold = sync();
@@ -5502,22 +5497,9 @@ impl SyncRepo {
 
     fn sync(&self, expected: &[&str]) -> bool {
         assert!(self.git(&["status", "--porcelain"]).is_empty());
-        let out = self
+        let result = self
             .pool
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &self.rsync)
-            .args([
-                "--json",
-                "sync",
-                self.repo.to_str().unwrap(),
-                "w1:~/fleet-work/repo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            .isolated_sync(&self.repo, "w1:~/fleet-work/repo", &self.rsync);
         let remote = Path::new(result["remote"].as_str().unwrap());
         for dir in ["one", "two"] {
             let path = Path::new(dir).join("active");
@@ -5548,22 +5530,9 @@ fn isolated_sync_builds_a_base_for_a_tree_with_many_untracked_files() {
         fs::write(r.repo.join("scratch").join(format!("f{i}")), "tmp").unwrap();
     }
     let sync = || {
-        let out = r
+        let result = r
             .pool
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &r.rsync)
-            .args([
-                "--json",
-                "sync",
-                r.repo.to_str().unwrap(),
-                "w1:~/fleet-work/repo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            .isolated_sync(&r.repo, "w1:~/fleet-work/repo", &r.rsync);
         let remote = Path::new(result["remote"].as_str().unwrap()).to_owned();
         assert!(remote.join("root255").is_file());
         assert_eq!(fs::read(remote.join("scratch/f299")).unwrap(), b"tmp");
