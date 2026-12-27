@@ -2,6 +2,21 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.23.0](https://github.com/kirchik95/fleet/releases/tag/v0.23.0) · 2026-12-27
+
+### Switch for Rex and fixes for copies, cleanup and logs
+
+- **Settings → Machines** has the switch **Rex integration**. When it is off, `fleet run --bg` opens no Rex sessions or tabs, also for jobs that agents start. The switch is on by default.
+- `sync`, `run --sync` and `pull` work with the rsync of macOS 14. `pull` from a Mac worker also works if your computer has a new GNU rsync.
+- `fleet gc` keeps a fresh copy of an old directory and the copy of a running job that works in another directory. A start marker left by an interrupted launch no longer blocks the cleanup.
+- `fleet pull` reports an error if a stopped job left files that Fleet could not list, and names their place. Before, it reported success with 0 files.
+- A search for a job without a worker name lists the workers that did not answer. Before, the job looked as if it did not exist.
+- `fleet logs -f` continues after a lost connection without repeated lines.
+- `fleet exec --exclusive` warns that it does not reserve the worker.
+- In the app, a finished launch no longer closes another sheet, the form for a new machine forgets the values of the previous one, and messages about updates stay visible. The log does not mark `0 failed` as an error, and a failed stop shows its reason.
+
+[Compare with v0.22.0](https://github.com/kirchik95/fleet/compare/v0.22.0...v0.23.0) · [#54](https://github.com/kirchik95/fleet/pull/54) · [#55](https://github.com/kirchik95/fleet/pull/55) · [#56](https://github.com/kirchik95/fleet/pull/56) · [#57](https://github.com/kirchik95/fleet/pull/57) · [#58](https://github.com/kirchik95/fleet/pull/58) · [#59](https://github.com/kirchik95/fleet/pull/59) · [#60](https://github.com/kirchik95/fleet/pull/60) · [#61](https://github.com/kirchik95/fleet/pull/61)
+
 ## [v0.22.0](https://github.com/kirchik95/fleet/releases/tag/v0.22.0) · 2026-12-27
 
 ### Hint about a free worker and a mark for stopped jobs
