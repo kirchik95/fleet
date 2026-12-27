@@ -2164,6 +2164,88 @@ fn dry_run_starts_no_job_and_gc_spares_starting_jobs() {
 }
 
 #[test]
+fn gc_uses_the_age_of_the_copy_and_not_of_its_source() {
+    let p = Pool::new();
+    let src = p.root().join("dir");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(src.join("f"), "x").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(21 * 86400);
+    for dir in [src.join("sub"), src.clone()] {
+        fs::File::open(dir).unwrap().set_modified(old).unwrap();
+    }
+    let copy = PathBuf::from(
+        p.ok(&["sync", "dir", "w1", "--isolated"])["remote"]
+            .as_str()
+            .unwrap(),
+    );
+    p.ok(&["gc", "w1", "--older-than", "7", "--apply"]);
+    assert!(copy.join("f").exists());
+    // Builds compare the times inside the copy.
+    let inside = fs::metadata(copy.join("sub")).unwrap().modified().unwrap();
+    assert!(inside < old + Duration::from_secs(2));
+    fs::File::open(&copy).unwrap().set_modified(old).unwrap();
+    p.ok(&["gc", "w1", "--older-than", "7", "--apply"]);
+    assert!(!copy.exists());
+}
+
+#[test]
+fn gc_keeps_the_copy_of_a_job_that_works_in_another_directory() {
+    let p = Pool::new();
+    fs::create_dir(p.root().join("dir")).unwrap();
+    fs::write(p.root().join("dir/f"), "x").unwrap();
+    let job = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--sync",
+        "dir",
+        "--isolated",
+        "--cwd",
+        "/tmp",
+        "--bg",
+        "--no-rex",
+        "--",
+        "while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done; cat \"$FLEET_WORK_DIR/f\"",
+    ]);
+    let id = job["job_id"].as_str().unwrap();
+    // The start marker also protects the copy. Wait until only the running job does.
+    let state = p.state();
+    eventually(|| {
+        let started = state.join(format!("jobs/{id}.json")).exists();
+        (started && !state.join(format!("jobs/{id}.starting")).exists()).then_some(())
+    });
+    p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    fs::write(p.worker().join("go"), "").unwrap();
+    let end = p.ok(&["wait", "w1", id]);
+    assert_eq!(
+        (&end["exit_code"], &end["tail"]),
+        (&json!(0), &json!("x")),
+        "{end}"
+    );
+}
+
+#[test]
+fn gc_ignores_a_start_marker_that_nobody_claimed() {
+    let p = Pool::new();
+    let copy = p.worker().join("fleet-work/old-010203-abcd");
+    let marker = p.state().join("jobs/gone.starting");
+    fs::create_dir_all(&copy).unwrap();
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "1700000000").unwrap();
+    p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert!(copy.exists());
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&marker)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
+    assert!(!copy.exists());
+}
+
+#[test]
 fn gc_counts_only_what_it_removed() {
     let p = Pool::new();
     let work = p.worker().join("fleet-work");

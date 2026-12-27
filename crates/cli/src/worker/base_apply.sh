@@ -47,4 +47,6 @@ while IFS= read -r rel; do
 done
 rmdir "$RDIR"
 mv "$TMP" "$RDIR"
+# The copy took the time of the base. `fleet gc` needs the age of the copy.
+touch "$RDIR" 2>/dev/null || true
 touch "$BASES/$BKEY.meta" 2>/dev/null || true
