@@ -20,14 +20,6 @@ pub fn format_duration_compact(seconds: u64) -> String {
     }
 }
 
-pub fn format_gb_short(gb: f64) -> String {
-    if gb >= 100.0 || (gb - gb.round()).abs() < 0.05 {
-        format!("{:.0}G", gb)
-    } else {
-        format!("{:.1}G", gb)
-    }
-}
-
 /// Replace `/home/<user>/` and `/Users/<user>/` with `~/` at the start of each word.
 pub fn compact_cmd(cmd: &str) -> String {
     let mut rest = cmd.trim();
