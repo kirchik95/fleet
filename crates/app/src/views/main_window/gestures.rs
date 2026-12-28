@@ -4,6 +4,7 @@ mod history;
 mod onboarding;
 mod palette;
 mod parallel;
+mod popover;
 mod queue;
 mod savings;
 mod templates;

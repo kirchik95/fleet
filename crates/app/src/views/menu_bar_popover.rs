@@ -1,15 +1,16 @@
 use super::controls::{can_stop_job, mode_badge, stale_banner, stop_job_if_current};
 use super::{
-    Artwork,
+    Artwork, decimal,
     design::{self, Action},
+    gib, number,
 };
+use crate::actions::{CloseModal, RefreshNow, ToggleAutoRefresh};
 use crate::assets::icons;
 use crate::controller::HostsTab;
 use crate::controller::{AppEvent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::reservation;
-use fleet_core::{FleetJob, HostStatus};
-use fleet_core::{L10n, Language, format_duration_compact};
+use fleet_core::{FleetJob, HostStatus, L10n, Language};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -28,6 +29,8 @@ impl MenuBarPopoverView {
         cx: &mut Context<Self>,
     ) -> Self {
         Artwork::shared(cx);
+        // A silent launch can show tooltips here before the main window ever opens.
+        FleetTheme::resolve(window, controller.read(cx).theme_preference).sync_kit_theme(cx);
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
@@ -144,13 +147,25 @@ fn warning(h: &HostStatus, l: Language) -> Option<String> {
     }
     if h.disk_free_gb < h.effective_min_free_disk_gb() {
         return Some(format!(
-            "{} {:.1} {}",
+            "{} {} {}",
             L10n::pick(l, "На диске осталось", "Disk space left"),
-            h.disk_free_gb,
-            L10n::pick(l, "ГБ", "GB")
+            decimal(l, h.disk_free_gb),
+            gib(l)
         ));
     }
     None
+}
+
+fn resources(host: &HostStatus, lang: Language) -> String {
+    let unit = gib(lang);
+    let ram = decimal(lang, host.ram_used_gb);
+    let disk = format!("{:.1}", host.disk_free_gb);
+    let free = number(lang, disk.trim_end_matches(".0"));
+    let label = L10n::pick(lang, "Своб.", "Free disk");
+    format!(
+        "RAM {ram}/{:.0} {unit} · {label} {free} {unit}",
+        host.ram_total_gb
+    )
 }
 
 fn label(t: &FleetTheme, value: impl Into<String>) -> Div {
@@ -192,12 +207,13 @@ impl Render for MenuBarPopoverView {
         let activity = Activity::collect(hosts, project);
         let (online, total) = ctrl.online_count();
         let free = ctrl.total_disk_free_gb();
-        let probe = ctrl.probe_ms as f64 / 1000.;
+        let unit = gib(l);
+        let probe = number(l, format_args!("{:.2}", ctrl.probe_ms as f64 / 1000.));
         let summary = match l {
             Language::Ru => {
-                format!("Свободно на дисках {free:.0} ГБ · Опрос {probe:.2} с").replace('.', ",")
+                format!("Свободно на дисках {free:.0} {unit} · Опрос {probe} с")
             }
-            Language::En => format!("{free:.0} GB free · Poll time {probe:.2}s"),
+            Language::En => format!("{free:.0} {unit} free · Poll time {probe} s"),
         };
         let refresh_hint = super::controls::refresh_hint(l, ctrl.auto_refresh);
         let refresh = self.controller.clone();
@@ -268,7 +284,7 @@ impl Render for MenuBarPopoverView {
                         }),
                 ),
         );
-        if activity.jobs == 0 {
+        if activity.jobs == 0 && activity.starting == 0 {
             body = body.child(div().px(px(16.)).py(px(10.)).child(label(
                 t,
                 L10n::pick(l, "Нет активных задач", "No active jobs"),
@@ -336,6 +352,14 @@ impl Render for MenuBarPopoverView {
         div()
             .id("menubar-popover-root")
             .track_focus(&self.focus_handle)
+            .on_action(|_: &CloseModal, window, _| window.remove_window())
+            .on_action(cx.listener(|this, _: &RefreshNow, _, cx| {
+                this.controller.update(cx, FleetController::refresh_status);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleAutoRefresh, _, cx| {
+                this.controller
+                    .update(cx, FleetController::toggle_auto_refresh);
+            }))
             .w_full()
             .h_full()
             .bg(t.surface)
@@ -378,6 +402,8 @@ impl Render for MenuBarPopoverView {
                     .child(
                         div()
                             .id("pop-lang-btn")
+                            .role(Role::Button)
+                            .aria_label(L10n::pick(l, "Сменить язык", "Switch language"))
                             .cursor_pointer()
                             .text_size(px(11.))
                             .text_color(t.text_secondary)
@@ -389,10 +415,23 @@ impl Render for MenuBarPopoverView {
                     .child(
                         div()
                             .id("pop-refresh-btn")
+                            .role(Role::Button)
+                            .aria_label(refresh_hint)
+                            .flex()
+                            .flex_shrink_0()
+                            .items_center()
+                            .gap(px(4.))
                             .p(px(4.))
                             .cursor_pointer()
                             .rounded(px(4.))
                             .hover(|s| s.bg(t.surface_hover))
+                            .when(!ctrl.auto_refresh, |btn| {
+                                btn.child(
+                                    label(t, L10n::pick(l, "Пауза", "Paused"))
+                                        .debug_selector(|| "pop-paused".into())
+                                        .text_color(t.amber.fg),
+                                )
+                            })
                             .child(svg().path(icons::REFRESH).size(px(15.)).text_color(
                                 if ctrl.is_polling || !ctrl.auto_refresh {
                                     t.amber.fg
@@ -433,6 +472,7 @@ impl Render for MenuBarPopoverView {
                     .child(
                         div()
                             .id("pop-settings")
+                            .flex_shrink_0()
                             .text_size(px(11.5))
                             .cursor_pointer()
                             .text_color(t.blue.fg)
@@ -445,6 +485,7 @@ impl Render for MenuBarPopoverView {
                     .child(
                         div()
                             .id("pop-quit")
+                            .flex_shrink_0()
                             .text_size(px(11.5))
                             .cursor_pointer()
                             .text_color(t.text_secondary)
@@ -480,8 +521,6 @@ impl MenuBarPopoverView {
         let blocked = L10n::admission_hint(l, h)
             .or_else(|| (!h.reachable).then(|| L10n::pick(l, "Нет связи", "Offline")));
         let reserved = blocked.is_none() && reservation::exclusive(h);
-        let unit = L10n::pick(l, "ГБ", "GB");
-        let free = L10n::pick(l, "Своб.", "Free disk");
         let slots = if h.reachable {
             format!("{}/{}", h.occupied_slots(), h.effective_max_jobs())
         } else {
@@ -521,6 +560,7 @@ impl MenuBarPopoverView {
         };
         div()
             .id(("pop-host-row", i))
+            .debug_selector(move || format!("pop-host-{i}"))
             .map(|el| reservation::with_hint(el, h, l))
             .flex()
             .flex_col()
@@ -560,18 +600,7 @@ impl MenuBarPopoverView {
                                     .flex_shrink_0(),
                             )
                         })
-                        .child(
-                            label(
-                                t,
-                                format!(
-                                    "RAM {:.1}/{:.0} {unit} · {free} {} {unit}",
-                                    h.ram_used_gb,
-                                    h.ram_total_gb,
-                                    format!("{:.1}", h.disk_free_gb).trim_end_matches(".0")
-                                ),
-                            )
-                            .text_size(px(11.)),
-                        ),
+                        .child(label(t, resources(h, l)).text_size(px(11.))),
                 )
             })
             .on_click(self.leave(move |c, cx| {
@@ -630,14 +659,21 @@ impl MenuBarPopoverView {
                     ))
                     .children(reservation::resources(("pop-resources", idx), job, l, t)),
             )
-            .child(label(t, format_duration_compact(job.elapsed_s)).font_family(MONO_FONT))
+            .child(label(t, L10n::duration(l, job.elapsed_s)).font_family(MONO_FONT))
             .child(
                 div()
                     .id(("pop-log-btn", idx))
+                    .role(Role::Button)
+                    .aria_label(format!(
+                        "{} · {title} · {} · {}",
+                        L10n::pick(l, "Открыть журнал", "Open log"),
+                        host.title(),
+                        job.id
+                    ))
                     .cursor_pointer()
                     .text_size(px(12.))
                     .text_color(t.blue.fg)
-                    .child(L10n::pick(l, "Лог", "Log"))
+                    .child(L10n::pick(l, "Журнал", "Log"))
                     .on_click(self.leave(move |c, cx| {
                         c.select_host(host_name.clone(), cx);
                         c.inspect_job_log(host_name.clone(), job_id.clone(), cx);
@@ -651,10 +687,19 @@ impl MenuBarPopoverView {
                     .text_color(if can_stop { t.orange.fg } else { t.text_muted })
                     .child(L10n::pick(l, "Стоп", "Stop"))
                     .when(can_stop, |button| {
-                        button.cursor_pointer().on_click(self.leave(move |c, cx| {
-                            stop_job_if_current(c, &key.0, &key.1, cx);
-                            c.request_open_main_window(cx)
-                        }))
+                        button
+                            .role(Role::Button)
+                            .aria_label(format!(
+                                "{} · {title} · {} · {}",
+                                L10n::pick(l, "Остановить задачу", "Stop job"),
+                                host.title(),
+                                job.id
+                            ))
+                            .cursor_pointer()
+                            .on_click(self.leave(move |c, cx| {
+                                stop_job_if_current(c, &key.0, &key.1, cx);
+                                c.request_open_main_window(cx)
+                            }))
                     }),
             )
     }
@@ -681,6 +726,8 @@ impl MenuBarPopoverView {
             )
             .child(
                 design::button("pop-clean-btn", Action::Secondary, t)
+                    .role(Role::Button)
+                    .aria_label(clean_hint.clone())
                     .px(px(7.))
                     .gap(px(4.))
                     .child(
@@ -706,6 +753,7 @@ impl MenuBarPopoverView {
             )
             .child(
                 design::button("pop-run-btn", Action::Primary, t)
+                    .debug_selector(|| "pop-run-btn".into())
                     .px(px(9.))
                     .child(
                         svg()
@@ -724,8 +772,39 @@ impl MenuBarPopoverView {
 
 #[cfg(test)]
 mod tests {
-    use super::{Activity, warning};
+    use super::{Activity, resources, warning};
     use fleet_core::{FleetJob, HostStatus, L10n, Language};
+
+    #[test]
+    fn menu_and_dashboard_use_the_same_units_and_decimal_separator() {
+        let mut host = HostStatus {
+            reachable: true,
+            ram_used_gb: 26.4,
+            ram_total_gb: 64.,
+            disk_free_gb: 7.5,
+            min_free_disk_gb: 8.,
+            ..Default::default()
+        };
+        assert_eq!(
+            resources(&host, Language::Ru),
+            "RAM 26,4/64 ГиБ · Своб. 7,5 ГиБ"
+        );
+        assert_eq!(
+            resources(&host, Language::En),
+            "RAM 26.4/64 GiB · Free disk 7.5 GiB"
+        );
+        assert_eq!(
+            warning(&host, Language::Ru).as_deref(),
+            Some("На диске осталось 7,5 ГиБ")
+        );
+        assert_eq!(
+            warning(&host, Language::En).as_deref(),
+            Some("Disk space left 7.5 GiB")
+        );
+        host.disk_free_gb = 100.;
+        assert!(resources(&host, Language::Ru).ends_with("100 ГиБ"));
+    }
+
     #[test]
     fn grouping_uses_complete_ids_and_keeps_unknown_origins() {
         let mut h = HostStatus::default();

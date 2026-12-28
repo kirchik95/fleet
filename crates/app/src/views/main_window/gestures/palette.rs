@@ -35,6 +35,39 @@ fn palette_filters_and_wraps_with_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn palette_preserves_search_and_selection_across_locale_theme_and_resize(cx: &mut TestAppContext) {
+    let (bench, cx) = setup("palette-appearance", cx);
+    keys(cx, "cmd-shift-p");
+    cx.simulate_input("run");
+    keys(cx, "down");
+    for (language, theme, width, height) in [
+        (Language::Ru, ThemePreference::Dark, 920., 620.),
+        (Language::En, ThemePreference::Light, 1160., 800.),
+        (Language::Ru, ThemePreference::Light, 920., 620.),
+        (Language::En, ThemePreference::Dark, 920., 620.),
+    ] {
+        // Emit the same view events without writing macOS preferences.
+        bench.ctrl.update(cx, |c, cx| {
+            c.language = language;
+            c.theme_preference = theme;
+            cx.emit(AppEvent::LanguageChanged);
+            cx.emit(AppEvent::ThemeChanged);
+            cx.notify();
+        });
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("command-Find").is_none());
+        let selected = cx.debug_bounds("command-Tests").unwrap();
+        assert!(selected.bottom() < px(height) && selected.right() < px(width));
+    }
+    keys(cx, "enter");
+    bench.ctrl.read_with(cx, |c, _| {
+        assert_eq!(c.active_modal, ActiveModal::ParallelTests);
+        assert!(!c.parallel.busy);
+    });
+}
+
+#[gpui_kit::test]
 fn palette_scroll_reaches_the_last_command_and_keeps_search_focus(cx: &mut TestAppContext) {
     let (bench, cx) = setup("palette-scroll", cx);
     keys(cx, "cmd-shift-p");

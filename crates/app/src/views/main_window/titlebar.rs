@@ -10,7 +10,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 impl MainWindowView {
-    fn view_switch(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+    fn view_switch(&self, theme: &FleetTheme, cx: &Context<Self>) -> Stateful<Div> {
         let lang = self.controller.read(cx).language;
         let modes = [
             (
@@ -21,6 +21,8 @@ impl MainWindowView {
             (Dashboard::Map, icons::MAP, L10n::pick(lang, "Схема", "Map")),
         ];
         div()
+            .id("dashboard-tabs")
+            .role(Role::TabList)
             .flex()
             .flex_shrink_0()
             .relative()
@@ -56,6 +58,9 @@ impl MainWindowView {
                         let on = self.dashboard == mode;
                         div()
                             .id(("view-mode", i))
+                            .role(Role::Tab)
+                            .aria_label(label)
+                            .aria_selected(on)
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -180,6 +185,8 @@ impl MainWindowView {
                     .gap(px(3.))
                     .child(
                         button("titlebar-refresh-btn")
+                            .role(Role::Button)
+                            .aria_label(refresh_tip)
                             .tooltip(move |window, cx| Tooltip::new(refresh_tip).build(window, cx))
                             .child(svg().path(icons::REFRESH).size(px(14.)).text_color(
                                 if ctrl.is_polling {
@@ -226,6 +233,8 @@ impl MainWindowView {
                     }))
                     .child(
                         button("titlebar-lang-btn")
+                            .role(Role::Button)
+                            .aria_label(L10n::pick(lang, "Сменить язык", "Switch language"))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(L10n::pick(
                                     lang,
@@ -241,6 +250,8 @@ impl MainWindowView {
                     )
                     .child(
                         button("titlebar-theme-btn")
+                            .role(Role::Button)
+                            .aria_label(L10n::pick(lang, "Сменить тему", "Switch theme"))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(L10n::pick(
                                     lang,
@@ -265,6 +276,8 @@ impl MainWindowView {
                     )
                     .child(
                         button("titlebar-settings")
+                            .role(Role::Button)
+                            .aria_label(L10n::pick(lang, "Настройки", "Settings"))
                             .tooltip(move |window, cx| {
                                 Tooltip::new(L10n::pick(lang, "Настройки · ⌘,", "Settings · ⌘,"))
                                     .build(window, cx)
