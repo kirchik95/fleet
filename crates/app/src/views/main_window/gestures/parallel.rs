@@ -131,3 +131,108 @@ fi
     click(cx, "titlebar-tests");
     assert!(cx.debug_bounds("parallel-new").is_some());
 }
+
+#[gpui_kit::test]
+fn parallel_retry_previews_only_failed_targets_and_keeps_other_results(cx: &mut TestAppContext) {
+    use fleet_core::{ParallelRequest, ParallelTarget};
+    let (bench, cx) = Bench::new("parallel-retry", cx);
+    let script = bench.dir.join("fleet");
+    fs::write(&script, r#"#!/bin/sh
+[ "$1 $2 $3" = "test --bg --json" ] || exit 2
+if [ "$4" = "--dry-run" ]; then
+  echo preview >> "$HOME/events"
+  echo '{"ok":true,"dry_run":true,"bg":true,"targets":[{"target":"orders","host":"a","ok":true}]}'
+elif [ ! -f "$HOME/refused" ]; then
+  echo refused > "$HOME/refused"
+  echo '{"ok":false,"stage":"select","error":"No jobs started"}'
+  exit 1
+else
+  echo launch >> "$HOME/events"
+  printf '%s\n' "$@" > "$HOME/args"
+  echo '{"ok":true,"bg":true,"targets":[{"target":"orders","host":"d","job_id":"retry-1","ok":true}]}'
+fi
+"#).unwrap();
+    configure(&bench, cx, script);
+    cx.run_until_parked();
+    click(cx, "titlebar-tests");
+    bench.ctrl.update(cx, |c, cx| {
+        c.parallel.rows = [
+            ("checkout", "a", ParallelState::Passed),
+            ("orders", "b", ParallelState::Failed(1)),
+            ("payments", "c", ParallelState::Unknown),
+        ]
+        .into_iter()
+        .map(|(name, host, state)| ParallelTarget {
+            target: name.into(),
+            host: host.into(),
+            job_id: Some(format!("old-{name}")),
+            error: None,
+            state,
+        })
+        .collect();
+        c.parallel.request = Some(ParallelRequest {
+            project: bench.dir.display().to_string(),
+            command: "cargo test --test".into(),
+            targets: c.parallel.rows.iter().map(|r| r.target.clone()).collect(),
+        });
+        cx.notify();
+    });
+    cx.simulate_resize(size(px(920.), px(620.)));
+    for lang in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = lang;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let button = cx.debug_bounds("parallel-retry").unwrap();
+            assert!(button.bottom() <= px(620.));
+            assert!(button.right() <= cx.debug_bounds("parallel-new").unwrap().origin.x);
+        }
+    }
+    click(cx, "parallel-retry");
+    settle(&bench, cx, |c| !c.parallel.busy);
+    bench.ctrl.read_with(cx, |c, _| {
+        let (request, _) = c.parallel.preview.as_ref().unwrap();
+        assert_eq!(request.targets, ["orders"]);
+    });
+    click(cx, "parallel-cancel");
+    assert_eq!(
+        fs::read_to_string(bench.dir.join("events")).unwrap(),
+        "preview\n"
+    );
+    click(cx, "parallel-retry");
+    settle(&bench, cx, |c| !c.parallel.busy);
+    click(cx, "parallel-launch");
+    settle(&bench, cx, |c| !c.parallel.busy);
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(c.parallel.error.is_some());
+        assert!(c.parallel.preview.is_none());
+        assert_eq!(c.parallel.rows[1].state, ParallelState::Failed(1));
+        assert_eq!(c.parallel.rows[1].job_id.as_deref(), Some("old-orders"));
+    });
+    click(cx, "parallel-retry");
+    settle(&bench, cx, |c| !c.parallel.busy);
+    click(cx, "parallel-launch");
+    bench.ctrl.update(cx, |c, cx| c.launch_parallel(cx));
+    settle(&bench, cx, |c| !c.parallel.busy);
+    assert_eq!(
+        fs::read_to_string(bench.dir.join("events")).unwrap(),
+        "preview\npreview\npreview\nlaunch\n"
+    );
+    assert_eq!(
+        fs::read_to_string(bench.dir.join("args")).unwrap(),
+        "test\n--bg\n--json\n--target=orders\n--\ncargo\ntest\n--test\n"
+    );
+    bench.ctrl.read_with(cx, |c, _| {
+        let rows = &c.parallel.rows;
+        assert_eq!(rows[0].state, ParallelState::Passed);
+        assert_eq!(rows[0].job_id.as_deref(), Some("old-checkout"));
+        assert_eq!(rows[1].host, "d");
+        assert_eq!(rows[1].job_id.as_deref(), Some("retry-1"));
+        assert_eq!(rows[2].job_id.as_deref(), Some("old-payments"));
+        assert_eq!(rows[2].state, ParallelState::Unknown);
+        assert!(c.parallel.retry_request().is_none());
+    });
+}
