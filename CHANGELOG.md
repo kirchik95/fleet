@@ -13,6 +13,8 @@
 * The optional `fleet mcp --project DIR` server gives AI agents read-only access to worker status, jobs and test results for one project. Log tails require `--logs`.
 * Statistics show wait, sync and execution times for successful jobs with `--sync`. Fleet counts attachments via `--join` separately. Use `--local-seconds` with a measured local runtime to estimate savings for one job.
 * Two experiments in `docs/experiments/` compare worker selection methods on synthetic data and measure how long Fleet’s tests take on one Mac and on two.
+* On slow SSH connections, Fleet keeps the exit code and requested log lines even if the full test log takes too long to download. A later file verification error no longer hides a timeout in older job reports.
+* Refreshing the machine list lets an ongoing project folder check finish. Stopped jobs no longer count toward time saved, even when the command exits with 0.
 
 ## [v0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · 2026-12-28
 
