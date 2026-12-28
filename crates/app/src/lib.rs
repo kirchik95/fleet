@@ -81,8 +81,9 @@ pub fn run(client: fleet_core::FleetClient) {
 
         controller.update(cx, |ctrl, cx| ctrl.start_polling(cx));
 
+        let ctrl_quit = controller.clone();
         cx.on_action(move |_: &Quit, cx| {
-            cx.quit();
+            ctrl_quit.update(cx, FleetController::request_quit);
         });
 
         let ctrl_main = controller.clone();

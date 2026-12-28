@@ -1,8 +1,9 @@
 use super::{AppEvent, DockTab, FleetController};
 use fleet_core::{
-    L10n, Language,
+    L10n, Language, ThemePreference,
     cli::{QueueDetails, QueueEnd, UnconfirmedLaunch},
 };
+use fleet_macos::PendingLaunches;
 use gpui_kit::Context;
 
 #[derive(Default)]
@@ -11,6 +12,7 @@ pub(crate) struct QueueState {
     pub(crate) error: Option<String>,
     pub(crate) cancelling: Option<String>,
     pub(crate) pending: usize,
+    pub(super) confirming_quit: bool,
     // Local failures outlive both a CLI refresh and the window that started the launch.
     pub(crate) failures: Vec<QueueFailure>,
     next_key: usize,
@@ -82,6 +84,46 @@ fn launch_error(error: &anyhow::Error, lang: Language) -> String {
 }
 
 impl FleetController {
+    pub(crate) fn request_quit(&mut self, cx: &mut Context<Self>) {
+        self.confirm_quit(fleet_macos::confirm_quit, cx, |_, confirmed, cx| {
+            if confirmed {
+                cx.quit();
+            }
+        });
+    }
+
+    pub(crate) fn confirm_quit(
+        &mut self,
+        show: impl FnOnce(Language, ThemePreference, PendingLaunches) -> bool + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        // The queue snapshot includes requests from terminals and other app instances.
+        // Only this controller's pending launches are tied to the current process.
+        let pending = PendingLaunches {
+            queued: self.queue_state.pending,
+            direct: self.map.launching(),
+        };
+        if self.queue_state.confirming_quit {
+            done(self, false, cx);
+        } else if pending.queued == 0 && !pending.direct {
+            done(self, true, cx);
+        } else {
+            self.queue_state.confirming_quit = true;
+            let language = self.language;
+            let theme = self.theme_preference;
+            // NSAlert runs its own event loop. Release GPUI's app and entity borrows first.
+            cx.spawn(async move |this, cx| {
+                let confirmed = show(language, theme, pending);
+                let _ = this.update(cx, |c, cx| {
+                    c.queue_state.confirming_quit = false;
+                    done(c, confirmed, cx);
+                });
+            })
+            .detach();
+        }
+    }
+
     pub(crate) fn report_launch_error(
         &mut self,
         target: Option<(String, String)>,

@@ -407,11 +407,8 @@ impl FleetController {
                         cx.notify();
                         return;
                     }
-                    c.updates.plan = None;
-                    match ready.confirm() {
-                        Ok(()) => cx.quit(),
-                        Err(e) => c.updates.error = Some(e.to_string()),
-                    }
+                    c.quit_for_update(move || ready.confirm(), cx);
+                    return;
                 }
                 Ok(UpdateOutcome::Installed(report)) => {
                     c.updates.result = Some(report);
@@ -432,5 +429,39 @@ impl FleetController {
             }
             cx.notify();
         });
+    }
+
+    pub(crate) fn quit_for_update(
+        &mut self,
+        handoff: impl FnOnce() -> anyhow::Result<()> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.queue_state.confirming_quit {
+            self.updates.error = Some(L10n::pick(
+                self.language,
+                "Fleet отменил обновление, потому что уже открыт диалог выхода. Закройте диалог и повторите обновление.",
+                "Fleet cancelled the update because a quit dialog was already open. Close the dialog and try again.",
+            ).into());
+            cx.notify();
+            return;
+        }
+        // The installer waits for our process to exit once we confirm.
+        // Declining the prompt drops the pipe before that handoff.
+        self.updates.applying = true;
+        self.confirm_quit(
+            fleet_macos::confirm_quit_for_update,
+            cx,
+            move |c, confirmed, cx| {
+                c.updates.applying = false;
+                if confirmed {
+                    c.updates.plan = None;
+                    match handoff() {
+                        Ok(()) => cx.quit(),
+                        Err(e) => c.updates.error = Some(e.to_string()),
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 }
