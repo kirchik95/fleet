@@ -135,7 +135,7 @@ impl MainWindowView {
         };
 
         let body = match active_tab {
-            DockTab::LiveLog => self.live_log.clone().into_any_element(),
+            DockTab::LiveLog => super::live_log::render(ctrl).into_any_element(),
             DockTab::History => {
                 if ctrl.history.is_empty() {
                     div()

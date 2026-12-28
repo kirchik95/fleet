@@ -1,7 +1,7 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 use super::{Dashboard, MainWindowView};
-use crate::controller::{ActiveModal, FleetController, HostsTab};
+use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use fleet_core::{FleetClient, HostProbeInfo, HostStatus, RunTaskRequest, monitor::Monitor};
 use gpui_kit::{
     AppContext, Entity, Focusable, Modifiers, MouseButton, PinchEvent, Pixels, Point, ScrollDelta,
@@ -582,4 +582,15 @@ fn an_opened_log_survives_a_failed_poll(cx: &mut TestAppContext) {
         c.refresh_selected_log(cx);
         assert!(!c.log.pinned && c.log.key.is_none());
     });
+}
+
+#[gpui_kit::test]
+fn new_log_output_redraws_the_window(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("log-output", cx);
+    let redrawn = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = redrawn.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&bench.view, move |_, _| seen.set(true)));
+    bench.ctrl.update(cx, |_, cx| cx.emit(AppEvent::LogUpdated));
+    cx.run_until_parked();
+    assert!(redrawn.get());
 }

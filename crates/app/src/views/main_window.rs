@@ -28,7 +28,6 @@ use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use live_log::LiveLog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dashboard {
@@ -41,7 +40,6 @@ pub struct MainWindowView {
     art: art::Artwork,
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
-    live_log: Entity<LiveLog>,
     machine_search: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
@@ -114,7 +112,6 @@ impl MainWindowView {
         let run_form = RunTaskFormState::new(window, cx);
         let add_host_form = AddHostFormState::new(window, cx);
         let rename_form = RenameFormState::new(window, cx);
-        let live_log = cx.new(|cx| LiveLog::new(controller.clone(), cx));
         let placeholder = filters::placeholder(controller.read(cx).language);
         let machine_search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -182,6 +179,8 @@ impl MainWindowView {
             &controller,
             window,
             |this, _, event: &AppEvent, window, cx| match event {
+                // The popover shows no log, so new output does not notify the controller.
+                AppEvent::LogUpdated => cx.notify(),
                 AppEvent::JobInspected | AppEvent::OpenMainWindow => {
                     this.set_dashboard(Dashboard::Machines, cx);
                 }
@@ -228,7 +227,6 @@ impl MainWindowView {
             art: art::Artwork::shared(cx),
             focus_handle,
             run_form,
-            live_log,
             machine_search,
             machine_filter: filters::MachineFilter::All,
             dock_height: None,
