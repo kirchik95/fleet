@@ -186,16 +186,6 @@ impl FleetController {
         )
     }
 
-    pub fn launch_blocked(&self, target: &str) -> Option<&'static str> {
-        if target == "auto" {
-            return None;
-        }
-        self.hosts
-            .iter()
-            .find(|h| h.name == target)
-            .and_then(|h| fleet_core::L10n::admission_hint(self.language, h))
-    }
-
     pub fn total_stale_containers(&self) -> usize {
         self.cleanup.audit.stale_containers.len()
     }
