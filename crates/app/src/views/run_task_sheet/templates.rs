@@ -30,7 +30,7 @@ impl RunTaskFormState {
         self.sync_before_run = item.sync_local_dir.is_some();
         self.capture_changes = false;
         self.queue_priority = None;
-        self.show_reasons = false;
+        self.reasons = None;
         for (input, value) in [
             (&self.label_input, item.name),
             (&self.cmd_input, item.command.unwrap_or_default()),

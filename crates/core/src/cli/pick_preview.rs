@@ -1,0 +1,358 @@
+//! A deliberately narrow view of the launcher's selection. Never forward the dry-run
+//! command, project settings, SSH errors or human-readable CLI output to this panel.
+use super::{FleetClient, RunTaskRequest};
+use crate::{
+    HostStatus, L10n, Language,
+    monitor::{PickRejection, Requirements},
+};
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasuredPick {
+    Standard,
+    Faster {
+        standard_host: String,
+        standard_s: u64,
+        selected_s: u64,
+    },
+}
+
+impl MeasuredPick {
+    pub fn message(&self, lang: Language) -> String {
+        match self {
+            Self::Standard => L10n::pick(
+                lang,
+                "Fleet сохранил обычный выбор. Сопоставимых запусков мало или у других машин нет явного преимущества.",
+                "Fleet kept the standard choice. There were too few comparable runs or no clear advantage.",
+            )
+            .into(),
+            Self::Faster {
+                standard_s,
+                selected_s,
+                ..
+            } => match lang {
+                Language::Ru => format!(
+                    "История изменила выбор. Медиана трёх запусков — {selected_s} с против {standard_s} с без ожидания и копирования."
+                ),
+                Language::En => format!(
+                    "Run history changed the choice. Median of three runs each — {selected_s}s vs {standard_s}s, excluding wait and sync."
+                ),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickOutcome {
+    Eligible {
+        score: f64,
+        group: usize,
+        used: usize,
+        max: u32,
+        load: f64,
+        cores: u32,
+        affinity: bool,
+        images_ready: bool,
+    },
+    Rejected(PickRejection),
+    Ambiguous,
+    MissingRequirements,
+    ResourceBusy,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PickCandidate {
+    pub host: String,
+    pub outcome: PickOutcome,
+}
+
+impl PickCandidate {
+    pub fn rejected(name: &str, why: PickRejection) -> Self {
+        // Resource and capability names may come from a private project profile.
+        let outcome = match why {
+            PickRejection::Resource(_) => PickOutcome::ResourceBusy,
+            PickRejection::Missing(_) => PickOutcome::MissingRequirements,
+            other => PickOutcome::Rejected(other),
+        };
+        Self {
+            host: name.into(),
+            outcome,
+        }
+    }
+
+    pub fn evaluate(req: &Requirements, host: &HostStatus) -> Self {
+        match req.evaluate(host) {
+            Err(reason) => Self::rejected(&host.name, reason),
+            Ok(score) => Self {
+                host: host.name.clone(),
+                outcome: PickOutcome::Eligible {
+                    score,
+                    group: req.group_priority(&host.capabilities).unwrap_or_default(),
+                    used: host.occupied_slots(),
+                    max: host.effective_max_jobs(),
+                    load: host.load1(),
+                    cores: host.cores.max(1),
+                    affinity: host.affinity,
+                    images_ready: host.images_ready,
+                },
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PickDetails {
+    pub candidates: Vec<PickCandidate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub measured: Option<MeasuredPick>,
+}
+
+#[derive(Debug)]
+pub struct PickPreview {
+    pub host: Option<String>,
+    pub details: Option<PickDetails>,
+}
+
+// Existing catalogs may use spaces or non-ASCII names. Reject paths and control
+// characters here. The app also checks exact membership in its worker list.
+fn valid_preview_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && !name.starts_with('-')
+        && !name.contains(['/', '\\', '\u{2028}', '\u{2029}'])
+        && !name.chars().any(char::is_control)
+}
+
+impl PickPreview {
+    fn decode(bytes: &[u8], success: bool, demo: bool) -> Result<Self> {
+        let data: serde_json::Value = serde_json::from_slice(bytes)?;
+        ensure!(
+            data["dry_run"] == true && data["ok"] == success,
+            "Invalid dry run"
+        );
+        let host = if success {
+            ensure!((data["simulated"] == true) == demo, "Unexpected CLI mode");
+            let name = data["host"].as_str().unwrap_or_default();
+            ensure!(valid_preview_name(name), "Invalid worker name");
+            Some(name.to_owned())
+        } else {
+            ensure!(data["stage"] == "select", "Dry run failed");
+            None
+        };
+        // Older versions only supply host. Unknown fields in a newer explanation
+        // must never turn a valid worker choice into an error.
+        let details = serde_json::from_value::<PickDetails>(data["pick_details"].clone())
+            .ok()
+            .filter(|details| {
+                let mut names = std::collections::HashSet::new();
+                !details.candidates.is_empty()
+                    && details
+                        .candidates
+                        .iter()
+                        .all(|row| valid_preview_name(&row.host) && names.insert(&row.host))
+                    && match &details.measured {
+                        Some(MeasuredPick::Faster { standard_host, .. }) => {
+                            names.contains(standard_host)
+                        }
+                        _ => true,
+                    }
+                    && match &host {
+                        Some(name) => details.candidates.iter().any(|row| {
+                            row.host == *name && matches!(row.outcome, PickOutcome::Eligible { .. })
+                        }),
+                        None => details
+                            .candidates
+                            .iter()
+                            .all(|row| !matches!(row.outcome, PickOutcome::Eligible { .. })),
+                    }
+            });
+        ensure!(success || details.is_some(), "No selection report");
+        Ok(Self { host, details })
+    }
+}
+
+impl FleetClient {
+    pub async fn explain_task(&self, req: &RunTaskRequest) -> Result<PickPreview> {
+        let args = self.dry_run_args(req)?;
+        let output = tokio::time::timeout(
+            Duration::from_secs(60),
+            self.fleet_cmd().kill_on_drop(true).args(args).output(),
+        )
+        .await??;
+        PickPreview::decode(&output.stdout, output.status.success(), self.is_demo())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::monitor::Monitor;
+    use serde_json::json;
+
+    #[test]
+    fn standard_choice_does_not_claim_a_comparison_was_possible() {
+        let standard = MeasuredPick::Standard;
+        let ru = standard.message(Language::Ru);
+        assert!(
+            ru.contains("Сопоставимых запусков мало") && ru.contains("нет явного преимущества")
+        );
+        let en = standard.message(Language::En);
+        assert!(en.contains("too few comparable runs") && en.contains("no clear advantage"));
+    }
+
+    #[test]
+    fn names_from_existing_catalogs_keep_the_choice_and_alternative_reasons() {
+        let mut data = json!({
+            "ok":true, "dry_run":true, "host":"Mac mini",
+            "pick_details":{"candidates":[
+                {"host":"Mac mini","outcome":{"eligible":{
+                    "score":1.0, "group":0, "used":0, "max":2, "load":0.5,
+                    "cores":8, "affinity":false, "images_ready":false
+                }}},
+                {"host":"Сборка 2","outcome":{"rejected":"reserved"}}
+            ]}
+        });
+        let decode =
+            |row: &serde_json::Value| PickPreview::decode(row.to_string().as_bytes(), true, false);
+        let preview = decode(&data).unwrap();
+        assert_eq!(preview.host.as_deref(), Some("Mac mini"));
+        let details = preview.details.unwrap();
+        assert_eq!(details.candidates[1].host, "Сборка 2");
+        assert!(matches!(
+            details.candidates[1].outcome,
+            PickOutcome::Rejected(PickRejection::Reserved)
+        ));
+        data["pick_details"]["measured"] = json!({"faster":{
+            "standard_host":"not listed", "standard_s":50, "selected_s":24
+        }});
+        assert!(decode(&data).unwrap().details.is_none());
+        data["pick_details"]["measured"] = serde_json::Value::Null;
+        for unsafe_name in [
+            "",
+            "  ",
+            "a\nb",
+            "a\u{2028}b",
+            "a\0b",
+            "/private",
+            "C:\\private",
+            "--option",
+        ] {
+            data["pick_details"]["candidates"][1]["host"] = unsafe_name.into();
+            assert!(decode(&data).unwrap().details.is_none());
+            data["host"] = unsafe_name.into();
+            assert!(decode(&data).is_err());
+            data["host"] = "Mac mini".into();
+        }
+        data["pick_details"] = serde_json::Value::Null;
+        assert_eq!(decode(&data).unwrap().host.as_deref(), Some("Mac mini"));
+    }
+
+    #[test]
+    fn preview_keeps_every_launch_argument_but_never_performs_a_separate_sync() {
+        let client = FleetClient::configured(
+            Monitor::read_only("hosts.json".into(), "unused-ssh".into(), None),
+            "unused-fleet".into(),
+            String::new(),
+            Vec::new(),
+        );
+        let mut req = RunTaskRequest {
+            host: "auto".into(),
+            groups: vec!["local".into(), "reserve".into()],
+            label: "Test".into(),
+            cwd: String::new(),
+            cmd: "--".into(),
+            bg: false,
+            exclusive: false,
+            locks: vec!["port-8000".into()],
+            sync_local_dir: Some("/project".into()),
+            capture_changes: true,
+            queue_priority: Some("high".into()),
+        };
+        let args = client.dry_run_args(&req).unwrap();
+        assert_eq!(
+            args,
+            [
+                "run",
+                "--dry-run",
+                "--host",
+                "auto",
+                "--sync",
+                "/project",
+                "--isolated",
+                "--capture-changes",
+                "--caller",
+                "fleet-next",
+                "--bg",
+                "--json",
+                "--no-rex",
+                "--group",
+                "local",
+                "--fallback-group",
+                "reserve",
+                "--lock",
+                "port-8000",
+                "--queue",
+                "--priority",
+                "high",
+                "--fast-single",
+                "--label",
+                "Test",
+                "--",
+                "--",
+            ]
+        );
+        req.queue_priority = None;
+        req.capture_changes = false;
+        req.cwd = "~/other".into();
+        assert!(client.dry_run_args(&req).is_err());
+        req.sync_local_dir = None;
+        req.host = "named".into();
+        assert!(client.dry_run_args(&req).is_err());
+    }
+
+    #[test]
+    fn only_a_valid_dry_run_can_supply_the_advisory_worker() {
+        let mut data = json!({
+            "ok":true, "dry_run":true, "host":"one", "cmd":"secret", "cwd":"/private",
+            "pick_reason":"opaque private message", "setup":"secret", "error":"secret"
+        });
+        let decode =
+            |row: &serde_json::Value| PickPreview::decode(row.to_string().as_bytes(), true, false);
+        for details in [
+            serde_json::Value::Null,
+            json!({"candidates":[{"host":"one", "outcome":"unknown"}]}),
+            json!({"candidates":[{"host":"one", "outcome":"resource_busy"}]}),
+        ] {
+            data["pick_details"] = details;
+            let preview = decode(&data).unwrap();
+            assert_eq!(preview.host.as_deref(), Some("one"));
+            assert!(preview.details.is_none());
+            assert!(!format!("{preview:?}").contains("secret"));
+        }
+        data["host"] = "/private".into();
+        assert!(decode(&data).is_err());
+        data["host"] = "one".into();
+        data["dry_run"] = false.into();
+        assert!(decode(&data).is_err());
+    }
+
+    #[test]
+    fn selection_failure_keeps_only_safe_constraints() {
+        let rows = [
+            PickCandidate::rejected("a", PickRejection::Resource("private".into())),
+            PickCandidate::rejected("b", PickRejection::Missing(vec!["private".into()])),
+        ];
+        let mut data = json!({"ok":false, "dry_run":true, "stage":"select", "error":"private",
+            "pick_details":{"candidates":rows}});
+        let result = PickPreview::decode(data.to_string().as_bytes(), false, false).unwrap();
+        assert!(result.host.is_none());
+        assert_eq!(result.details.as_ref().unwrap().candidates.len(), 2);
+        assert!(!format!("{result:?}").contains("private"));
+        data["stage"] = "sync".into();
+        assert!(PickPreview::decode(data.to_string().as_bytes(), false, false).is_err());
+    }
+}

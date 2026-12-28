@@ -3,6 +3,15 @@ use fleet_core::{L10n, Language, RunTaskRequest};
 use gpui_kit::Context;
 
 impl FleetController {
+    pub(crate) fn check_worker_choice(
+        &self,
+        request: RunTaskRequest,
+    ) -> tokio::task::JoinHandle<anyhow::Result<fleet_core::cli::PickPreview>> {
+        let client = self.client.clone();
+        self.runtime
+            .spawn(async move { client.explain_task(&request).await })
+    }
+
     pub(crate) fn confirm_stop_job(&mut self, host: &str, job_id: &str, cx: &mut Context<Self>) {
         // A poll or another action may have replaced the dialog since it was drawn.
         if !matches!(&self.active_modal, ActiveModal::StopJob {host: h, job_id: j} if h == host && j == job_id)

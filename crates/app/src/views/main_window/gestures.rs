@@ -6,6 +6,7 @@ mod parallel;
 mod queue;
 mod savings;
 mod templates;
+mod worker_choice;
 
 use super::{Dashboard, MainWindowView};
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};

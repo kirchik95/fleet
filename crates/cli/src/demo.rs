@@ -1,6 +1,7 @@
 //! Only the simulator's JSON files are opened here. Even --sync paths are opaque.
 use crate::{args, client::*, launch};
 use anyhow::{Context, Result, ensure};
+use fleet_core::cli::{PickCandidate, PickDetails};
 use fleet_core::monitor::{Query, timestamp};
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
@@ -109,6 +110,15 @@ pub async fn start(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     }
     let mut result = json!({"ok":true,"simulated":true,"job_id":id,"host":h.name,"label":label,
         "launched_via":"simulation","dry_run":dry});
+    if dry && name == "auto" {
+        result["pick_details"] = json!(PickDetails {
+            candidates: rows
+                .iter()
+                .map(|r| PickCandidate::evaluate(&req, &r.host))
+                .collect(),
+            measured: None,
+        });
+    }
     if !req.locks.is_empty() {
         result["locks"] = json!(req.locks);
     }

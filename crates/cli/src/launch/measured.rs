@@ -151,7 +151,7 @@ impl<'a> Workload<'a> {
         req: &Requirements,
         standard: &HostStatus,
         candidates: impl Iterator<Item = &'b Reading> + Clone,
-    ) -> Option<(&'b HostStatus, String)> {
+    ) -> Option<(&'b HostStatus, u64, u64)> {
         if standard.occupied_slots() != 0
             || !matches!(standard.state, HostState::Idle | HostState::Light)
         {
@@ -165,13 +165,7 @@ impl<'a> Workload<'a> {
             .filter_map(|r| Some((&r.host, self.sample(&r.host.name, r.raw_history(), now)?)))
             .filter(|(_, s)| s.beats(&base))
             .min_by_key(|(_, s)| s.median)?;
-        Some((
-            worker,
-            format!(
-                ", measured=median {}s vs {}s (3 runs each, excludes wait and sync)",
-                sample.median, base.median
-            ),
-        ))
+        Some((worker, sample.median, base.median))
     }
 }
 

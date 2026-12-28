@@ -231,6 +231,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ActiveModal::RunTask,
                     ),
                     ("run-task", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("why-worker", ThemePreference::Light, ActiveModal::RunTask),
+                    ("why-worker-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     (
                         "add-worker",
                         ThemePreference::Light,
@@ -643,6 +645,11 @@ fn capture(
         if file.starts_with("run-task") || file.starts_with("map-") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_example(window, cx))
+            })?;
+        }
+        if file.starts_with("why-worker") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_choice_example(window, cx))
             })?;
         }
         if file.starts_with("task-templates") {
