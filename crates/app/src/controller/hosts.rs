@@ -159,17 +159,18 @@ impl FleetController {
         }
     }
 
-    pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+    fn start_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         self.icon_picker = None;
         self.agent.dismiss();
+        self.clear_host_probe(cx);
         self.editor.tab = tab;
         self.editor.setup_agent = false;
         self.editor.confirm_delete = None;
         self.editor.renaming = None;
-        self.editor.probing = false;
-        self.editor.probe_generation = self.editor.probe_generation.wrapping_add(1);
-        self.editor.probe_result = None;
-        self.editor.error = None;
+    }
+
+    pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
+        self.start_tab(tab, cx);
         if !self.client.is_demo() {
             // The file can change outside the app.
             let on = fleet_core::settings::rex(self.client.catalog());
@@ -189,15 +190,8 @@ impl FleetController {
 
     pub fn set_hosts_modal_tab(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
         if self.editor.tab != tab {
-            self.icon_picker = None;
-            self.agent.dismiss();
-            self.clear_host_probe(cx);
-            self.editor.tab = tab;
+            self.start_tab(tab, cx);
             self.operations_tab(tab, cx);
-            self.editor.setup_agent = false;
-            self.editor.confirm_delete = None;
-            self.editor.renaming = None;
-            self.editor.error = None;
             if matches!(tab, HostsTab::List | HostsTab::Monitoring) {
                 self.reload_host_configs(cx);
             }
