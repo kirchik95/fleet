@@ -262,19 +262,8 @@ pub(super) fn render_toggle_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.text_secondary)
-                        .child(subtitle.to_string()),
-                ),
+                .child(design::label(title.to_owned(), theme).line_height(phi()))
+                .child(design::hint(subtitle.to_owned(), theme).line_height(phi())),
         )
         .child(design::switch(checked, theme))
 }
