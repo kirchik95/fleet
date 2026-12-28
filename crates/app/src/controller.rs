@@ -186,16 +186,8 @@ impl FleetController {
         )
     }
 
-    pub fn total_stale_containers(&self) -> usize {
-        self.cleanup.audit.stale_containers.len()
-    }
-
-    pub fn total_mutagen_issues(&self) -> usize {
-        self.cleanup.audit.mutagen_issues.len()
-    }
-
     pub fn total_hygiene_issues(&self) -> usize {
-        self.total_stale_containers() + self.total_mutagen_issues()
+        self.cleanup.audit.stale_containers.len() + self.cleanup.audit.mutagen_issues.len()
     }
 
     pub fn total_disk_free_gb(&self) -> f64 {
