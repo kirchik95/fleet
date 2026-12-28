@@ -68,7 +68,7 @@ fn warning(t: &FleetTheme, text: impl Into<String>) -> Div {
 fn action(
     owner: &Owner,
     t: &FleetTheme,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<String>,
     primary: bool,
     callback: impl Fn(&mut FleetController, &mut Context<FleetController>) + 'static,

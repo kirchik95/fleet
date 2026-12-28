@@ -46,6 +46,17 @@ fn edits(current: &Settings, next: &Settings, minutes: Option<u32>) -> Vec<Strin
         args.push(value);
     };
     let (a, b) = (&current.policy, &next.policy);
+    if current.allowed_projects != next.allowed_projects {
+        match next.allowed_projects.as_deref() {
+            None => put("--projects", "all".into()),
+            Some([]) => put("--projects", "none".into()),
+            Some(paths) => {
+                for dir in paths {
+                    put("--allow-project", dir.display().to_string());
+                }
+            }
+        }
+    }
     if b.mode != a.mode || b.until != a.until || minutes.is_some() {
         put(
             "--mode",

@@ -1,5 +1,6 @@
 //! Use one transfer plan for previews, standalone sync and tracked commands.
 mod artifacts;
+use crate::exclusions::patterns;
 pub(crate) use crate::stage::hex;
 use crate::{
     args,
@@ -8,8 +9,12 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use artifacts::pull;
-use fleet_core::{HostConfig, HostState, hosts_config::validate_ssh_target, monitor::Query};
-use globset::{Glob, GlobSet, GlobSetBuilder};
+use fleet_core::{
+    HostConfig, HostState,
+    hosts_config::{PROJECT_DENIED, validate_ssh_target},
+    monitor::Query,
+};
+use globset::GlobSet;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -174,21 +179,6 @@ pub struct CopyPlan {
     pub cache: bool,
 }
 
-fn patterns(list: &[String]) -> Result<GlobSet> {
-    let mut builder = GlobSetBuilder::new();
-    for s in list {
-        let pat = s.trim_end_matches('/');
-        if pat.is_empty() {
-            continue;
-        }
-        let clean = pat.trim_start_matches('/');
-        builder.add(Glob::new(clean)?);
-        if !pat.starts_with('/') {
-            builder.add(Glob::new(&format!("**/{clean}"))?);
-        }
-    }
-    Ok(builder.build()?)
-}
 fn excluded(path: &Path, set: &GlobSet) -> bool {
     path.ancestors().any(|p| set.is_match(p))
 }
@@ -695,6 +685,23 @@ impl CopyPlan {
         list.extend(self.excludes.iter().cloned());
         list
     }
+
+    /// Selection and Git preparation may both take time. Re-read the catalog before
+    /// disclosing any project information, including a dry run or a cached delta.
+    fn check_destination(&self, c: &Client<'_>, h: &HostConfig) -> Result<()> {
+        let current = c.host(&h.name)?;
+        ensure!(
+            current.allows_project(&self.local),
+            "{}: {PROJECT_DENIED}",
+            h.name
+        );
+        ensure!(
+            current == *h,
+            "Worker settings changed during preparation. Retry selection"
+        );
+        Ok(())
+    }
+
     async fn prepare(
         &self,
         c: &Client<'_>,
@@ -720,6 +727,7 @@ impl CopyPlan {
                 "Refusing to change a shared copy on a locked or unreachable worker"
             );
         }
+        self.check_destination(c, h)?;
         let script = format!(
             "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\nBKEY={}\n{}",
             quote(remote),
@@ -872,25 +880,29 @@ impl CopyPlan {
         if let (Some(bkey), Some(base)) = (bkey.as_deref(), base.as_ref())
             && let Some((delta_transfer, delta_delete)) =
                 compute_delta(&self.local, base, &paths, &dirty_tracked, &untracked).await
-            && base_apply(c, h, &absolute, bkey, &base.generation, &delta_delete)
+        {
+            self.check_destination(c, h)?;
+            if base_apply(c, h, &absolute, bkey, &base.generation, &delta_delete)
                 .await
                 .is_ok()
-        {
-            used_base = true;
-            delta_count = delta_transfer.len() + delta_delete.len();
-            base_commit_matched = base.commit == commit;
-            if !delta_transfer.is_empty() {
-                let mut cmd = rsync(c, h, Direction::Push).await?;
-                cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
-                    .arg(format!("{}/", source.display()))
-                    .arg(&dest);
-                let input = nul_list(&delta_transfer);
-                let r = capture(cmd, Some(&input), 3600).await?;
-                if !r.status.success() {
-                    c.extra["rsync_exit"] = r.status.code().into();
-                    bail!("rsync failed: {}", text(&r.stderr));
+            {
+                used_base = true;
+                delta_count = delta_transfer.len() + delta_delete.len();
+                base_commit_matched = base.commit == commit;
+                if !delta_transfer.is_empty() {
+                    let mut cmd = rsync(c, h, Direction::Push).await?;
+                    cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
+                        .arg(format!("{}/", source.display()))
+                        .arg(&dest);
+                    let input = nul_list(&delta_transfer);
+                    self.check_destination(c, h)?;
+                    let r = capture(cmd, Some(&input), 3600).await?;
+                    if !r.status.success() {
+                        c.extra["rsync_exit"] = r.status.code().into();
+                        bail!("rsync failed: {}", text(&r.stderr));
+                    }
+                    stdout = String::from_utf8_lossy(&r.stdout).into_owned();
                 }
-                stdout = String::from_utf8_lossy(&r.stdout).into_owned();
             }
         }
         if !used_base {
@@ -912,6 +924,7 @@ impl CopyPlan {
                 cmd.args(["--dry-run", "--out-format=%i|%n"]);
             }
             cmd.arg(format!("{}/", source.display())).arg(&dest);
+            self.check_destination(c, h)?;
             let r = capture(cmd, input.as_deref(), 3600).await?;
             if !r.status.success() {
                 c.extra["rsync_exit"] = r.status.code().into();
@@ -936,6 +949,7 @@ impl CopyPlan {
             && after.untracked == untracked
             && cacheable_paths(&self.local, &paths).await
         {
+            self.check_destination(c, h)?;
             let _ = base_seed(c, h, &absolute, bkey, &commit, &dirty_tracked, &untracked).await;
         }
         // The copy took the time of its source directory. `fleet gc` needs the age of the copy.
@@ -951,6 +965,7 @@ impl CopyPlan {
         // A matching list skips the prune call. Rsync still runs its normal file checks.
         let pruned =
             if let Some(index) = index.as_ref().filter(|i| !i.matches(index_sha.as_deref())) {
+                self.check_destination(c, h)?;
                 self.prune(c, h, &remote, index).await?
             } else {
                 0
@@ -1022,6 +1037,20 @@ pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
     }
     Ok(())
 }
+pub fn sync_host(c: &Client<'_>, name: &str) -> Result<HostConfig> {
+    let h = c.host(name)?;
+    let req = fleet_core::monitor::Requirements {
+        groups: args::groups(c.a).map_err(anyhow::Error::msg)?,
+        ..Default::default()
+    };
+    ensure!(
+        req.allows_group(&h.capabilities),
+        "{}: outside selected groups",
+        h.name
+    );
+    Ok(h)
+}
+
 pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     let a = c.a;
     let local = project::source(value(a, "local"))?;
@@ -1031,7 +1060,8 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     } else {
         (target, project::Project::default().remote(&local)?)
     };
-    let h = c.host(name)?;
+    let h = sync_host(c, name)?;
+    ensure!(h.allows_project(&local), "{}: {PROJECT_DENIED}", h.name);
     crate::policy::check(c, &h).await?;
     let plan = CopyPlan {
         tracked: false,

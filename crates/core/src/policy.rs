@@ -154,6 +154,8 @@ pub struct Settings {
     pub ssh: String,
     pub revision: String,
     pub policy: Policy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_projects: Option<Vec<std::path::PathBuf>>,
     pub max_jobs: u32,
     pub min_free_ram_gb: f64,
     pub min_free_disk_gb: f64,

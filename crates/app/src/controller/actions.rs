@@ -59,7 +59,54 @@ impl FleetController {
         .detach();
     }
 
-    pub fn submit_run_task(&mut self, req: RunTaskRequest, cx: &mut Context<Self>) {
+    pub(crate) fn review_changes(&mut self, host: String, id: String, cx: &mut Context<Self>) {
+        if self.busy_action || self.client.is_demo() {
+            return;
+        }
+        self.busy_action = true;
+        self.set_toast(
+            L10n::pick(
+                self.language,
+                "Fleet скачивает результаты…",
+                "Downloading results…",
+            ),
+            false,
+            cx,
+        );
+        let client = self.client.clone();
+        let work = async move {
+            let path = client.pull_changes(&host, &id).await?;
+            // Ask the default text editor to display the verified diff. Never execute a file.
+            let status = tokio::process::Command::new("/usr/bin/open")
+                .arg("-t")
+                .arg(&path)
+                .status()
+                .await?;
+            anyhow::ensure!(status.success(), "{}", path.display());
+            Ok(path)
+        };
+        self.background(work, cx, move |ctrl, result, cx| {
+            ctrl.busy_action = false;
+            match result {
+                Ok(path) => ctrl.set_toast(path.display().to_string(), false, cx),
+                Err(err) => {
+                    let msg = L10n::pick(
+                        ctrl.language,
+                        "Не удалось открыть изменения",
+                        "Could not open changes",
+                    );
+                    ctrl.set_toast(format!("{msg} · {err}"), true, cx);
+                }
+            }
+        });
+    }
+
+    pub fn submit_run_task(
+        &mut self,
+        req: RunTaskRequest,
+        preview: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy_action {
             return;
         }
@@ -67,7 +114,12 @@ impl FleetController {
         cx.notify();
 
         let client = self.client.clone();
-        let work = async move { client.run_task(&req).await };
+        let estimate = preview.clone();
+        let work = async move {
+            client
+                .run_task_with_preview(&req, estimate.as_deref())
+                .await
+        };
         self.background(work, cx, move |ctrl, result, cx| {
             ctrl.busy_action = false;
             match result {
@@ -81,10 +133,18 @@ impl FleetController {
                         ctrl.selected_host = resp.host.clone();
                     }
                     let host = ctrl.title(&resp.host);
-                    let msg = match ctrl.language {
+                    let mut msg = match ctrl.language {
                         Language::Ru => format!("Запущено {} на {host}", resp.job_id),
                         Language::En => format!("Started {} on {host}", resp.job_id),
                     };
+                    if let Some(name) = preview.filter(|name| name != &resp.host) {
+                        msg.push('\n');
+                        msg.push_str(&crate::selection::changed(
+                            ctrl.language,
+                            ctrl.title(&name),
+                            resp.pick_change.as_ref(),
+                        ));
+                    }
                     ctrl.set_toast(msg, false, cx);
                     ctrl.refresh_status(cx);
                 }
@@ -92,7 +152,15 @@ impl FleetController {
                     let message = err
                         .downcast_ref::<fleet_core::cli::UnconfirmedLaunch>()
                         .map_or_else(|| err.to_string(), |launch| launch.message(ctrl.language));
-                    ctrl.set_toast(message, true, cx);
+                    let reason = message.replace(
+                        fleet_core::hosts_config::PROJECT_DENIED,
+                        L10n::pick(
+                            ctrl.language,
+                            "Список allowed_projects запрещает передачу этой папки.",
+                            "The allowed_projects list blocks sync for this folder.",
+                        ),
+                    );
+                    ctrl.set_toast(reason, true, cx);
                 }
             }
         });

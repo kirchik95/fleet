@@ -9,9 +9,15 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "compatibility/forward.rs"]
+mod forward;
+
 const CLI: &str = env!("CARGO_BIN_EXE_fleet");
 const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");
 const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
+#[path = "compatibility/mcp.rs"]
+mod mcp;
+
 fn executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -223,6 +229,188 @@ impl Drop for Pool {
             );
         }
     }
+}
+
+#[test]
+fn worker_project_policy_pins_paths_and_preserves_catalog_edits() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1", "custom":42}, {"name":"w2"}]));
+    let source = p.root().join("source tree");
+    fs::create_dir(&source).unwrap();
+    symlink(&source, p.root().join("shortcut")).unwrap();
+    let original = p.ok(&["policy", "w1"]);
+    let rule = p.ok(&[
+        "policy",
+        "w1",
+        "--allow-project",
+        "shortcut",
+        "--allow-project",
+        "source tree",
+        "--allow-project",
+        "bin",
+    ]);
+    assert_eq!(
+        rule["settings"]["allowed_projects"],
+        json!([source, p.root().join("bin")])
+    );
+    let stale = original["settings"]["revision"].as_str().unwrap();
+    p.get(
+        &["policy", "w1", "--projects", "all", "--revision", stale],
+        1,
+    );
+    p.get(&["policy", "w1", "--allow-project", "missing"], 1);
+    let saved = p.ok(&["policy", "w1", "--slots", "3"]);
+    assert_eq!(
+        saved["settings"]["allowed_projects"],
+        rule["settings"]["allowed_projects"]
+    );
+    let closed = p.ok(&["policy", "w1", "--projects", "none"]);
+    assert_eq!(closed["settings"]["allowed_projects"], json!([]));
+    p.ok(&["policy", "w1", "--projects", "all"]);
+    let rows = p.ok(&["hosts"]);
+    assert!(rows["hosts"][0].get("allowed_projects").is_none());
+    assert_eq!(rows["hosts"][0]["custom"], 42);
+    assert_eq!(rows["hosts"][0]["max_jobs"], 3);
+    assert!(rows["hosts"][1].get("allowed_projects").is_none());
+}
+
+#[test]
+fn project_rules_block_sync_before_ssh_even_with_a_matching_label() {
+    let p = Pool::new();
+    let allowed = p.root().join("allowed/repo");
+    let private = p.root().join("private/repo");
+    fs::create_dir_all(&allowed).unwrap();
+    fs::create_dir_all(&private).unwrap();
+    symlink(&private, allowed.join("link")).unwrap();
+    p.catalog(json!([
+        {"name":"w1","aliases":["alias"],"allowed_projects":[allowed]},
+        {"name":"w2","allowed_projects":[]}
+    ]));
+    let trap = p.root().join("never");
+    executable(&trap, "#!/bin/sh\ntouch \"$HOME/contacted\"\nexit 99\n");
+    for args in [
+        "run --host alias --sync private/repo --project repo -- true",
+        "run --sync private/repo --no-profile --wait-lock 2 -- true",
+        "run --host w1 --force --sync allowed/repo/link --isolated -- true",
+        "run --host auto --sync private/repo --ref HEAD --dry-run -- true",
+        "sync private/repo alias:~/fleet-work/repo --delete --force",
+        "sync allowed/repo/link w1 --git",
+        "sync private/repo w1 --ref HEAD",
+        "sync allowed/repo w2 --dry-run",
+    ] {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &trap)
+            .env("FLEET_RSYNC", &trap)
+            .arg("--json")
+            .args(args.split_ascii_whitespace())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?} {out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            reply["error"]
+                .as_str()
+                .unwrap()
+                .contains("allowed_projects"),
+            "{reply}"
+        );
+        assert!(!p.root().join("contacted").exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn revocation_during_directory_preparation_prevents_the_push() {
+    let p = Pool::new();
+    fs::create_dir(p.root().join("repo")).unwrap();
+    fs::write(p.root().join("repo/private"), "private").unwrap();
+    let mock = include_str!("fixtures/ssh.sh").replace(
+        "host=\"$1\"",
+        r#"host="$1"
+printf '%s' '[{"name":"w1","allowed_projects":[]}]' > "$FLEET_CONFIG""#,
+    );
+    executable(&p.root().join("ssh"), &mock);
+    let spy = p.root().join("spy-rsync");
+    executable(
+        &spy,
+        "#!/bin/sh\n[ \"$1\" = --version ] || touch \"$HOME/pushed\"\n",
+    );
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", spy)
+        .args(["--json", "sync", "repo", "w1"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("allowed_projects"));
+    assert!(!p.root().join("pushed").exists());
+}
+
+#[test]
+fn auto_only_probes_permitted_workers_and_rechecks_join_after_revocation() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    p.catalog(json!([
+        {"name":"w1","primary":true,"capabilities":["group:home"],"allowed_projects":[]},
+        {"name":"w2","capabilities":["group:office"],"allowed_projects":[r.repo],"min_free_disk_gb":0,"min_free_ram_gb":0,"busy_cpu_pct":100000}
+    ]));
+    executable(
+        &p.root().join("ssh"),
+        &include_str!("fixtures/ssh.sh").replace(
+            "host=\"$1\"",
+            "host=\"$1\"\ntouch \"$FLEET_FAKE_ROOT/$host/probed\"",
+        ),
+    );
+    symlink(&r.repo, p.root().join("shortcut")).unwrap();
+    let launch = || {
+        p.cmd(CLI)
+            .env("FLEET_RSYNC", &r.rsync)
+            .args([
+                "--json",
+                "run",
+                "--sync",
+                "shortcut",
+                "--ref",
+                "HEAD",
+                "--join",
+                "--bg",
+                "--group",
+                "home",
+                "--fallback-group",
+                "office",
+                "--no-rex",
+                "--",
+                "sleep 20",
+            ])
+            .output()
+            .unwrap()
+    };
+    let out = launch();
+    assert!(out.status.success(), "{out:?}");
+    let job: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let id = job["job_id"].as_str().unwrap();
+    assert_eq!(job["host"], "w2");
+    assert!(!p.worker().join("probed").exists());
+    assert!(p.root().join("workers/w2/probed").exists());
+    assert!(
+        Path::new(job["cwd"].as_str().unwrap())
+            .join("one/active")
+            .is_file()
+    );
+    eventually(|| {
+        p.root()
+            .join(format!("workers/w2/.local/state/fleet/jobs/{id}.pgid"))
+            .is_file()
+            .then_some(())
+    });
+    assert_eq!(
+        p.ok(&["policy", "w2", "--projects", "none"])["settings"]["allowed_projects"],
+        json!([])
+    );
+    let refused = launch();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stdout).contains("allowed_projects"));
+    p.ok(&["kill", "w2", id]);
 }
 
 #[test]
@@ -3994,6 +4182,9 @@ fn a_failed_pull_of_a_joined_job_is_not_an_invalid_launch() {
     assert_eq!(stats["analytics"]["joined_requests"], 1);
 }
 
+#[path = "fixtures/capture_changes.rs"]
+mod capture_changes;
+
 #[test]
 fn copies_work_with_the_rsync_of_macos_on_either_side() {
     let p = Pool::new();
@@ -4734,6 +4925,7 @@ fn a_job_ends_with_its_command_and_stops_what_the_command_left_running() {
         let ended = p.ok(&["wait", "w1", &id, "--timeout", "10"]);
         assert_eq!(ended["status"], "finished", "{ended}");
         assert_eq!(ended["exit_code"], 0, "{ended}");
+        assert!(ended.get("stopped").is_none(), "{ended}");
         gone("sleep 41.27");
         // The exit code of the command stays, and a command that cleans up gets no notice.
         let own = r#"sleep 30 & child=$!; echo work; kill $child; wait $child; exit 7"#;
@@ -5316,6 +5508,94 @@ fn desktop_updater_requires_a_live_client_and_an_explicit_handoff() {
             (text.trim() == expected).then_some(())
         });
     }
+}
+
+#[test]
+fn worker_groups_limit_retries_and_never_redirect_a_named_worker() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1","capabilities":["group:home"],"min_free_disk_gb":0.001,"overflow_priority":10000},
+        {"name":"w2","aliases":["signer"],"capabilities":["group:office"],"min_free_disk_gb":0.001}
+    ]));
+    let ssh = include_str!("fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"echo "$host" >> "$FLEET_FAKE_ROOT/probes"
+case "$*" in
+  *"exec sh -s"*)
+    cat >/dev/null
+    echo "$host" >> "$FLEET_FAKE_ROOT/attempts"
+    echo "slots full" >&2
+    exit 75
+    ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let probes = p.root().join("workers/probes");
+    let attempts = p.root().join("workers/attempts");
+    p.raw(&["pick", "--fallback-group", "office"], 2);
+    p.raw(&["pick", "--group", "home", "--fallback-group", "home"], 2);
+    let no_match = p.get(&["pick", "--group", "missing"], 1);
+    assert_eq!(no_match["hosts"], json!([]));
+    let denied = p.get(
+        &[
+            "run", "--host", "signer", "--force", "--group", "home", "--", "true",
+        ],
+        1,
+    );
+    assert!(
+        denied["error"]
+            .as_str()
+            .unwrap()
+            .contains("outside selected groups")
+    );
+    p.get(
+        &["exec", "--group", "home", "--host", "signer", "--", "true"],
+        1,
+    );
+    let denied_copy = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", "/usr/bin/false")
+        .args(["sync", ".", "signer", "--group", "home", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&denied_copy.stderr).contains("outside selected groups"));
+    assert!(!probes.exists());
+    assert_eq!(p.ok(&["pick", "--group", "home"])["host"], "w1");
+    p.get(&["run", "--group", "home", "--", "true"], 75);
+    assert_eq!(fs::read_to_string(&attempts).unwrap(), "w1\n");
+    assert!(
+        fs::read_to_string(&probes)
+            .unwrap()
+            .lines()
+            .all(|h| h == "w1")
+    );
+    p.get(
+        &[
+            "run",
+            "--group",
+            "home",
+            "--fallback-group",
+            "office",
+            "--",
+            "true",
+        ],
+        75,
+    );
+    assert_eq!(fs::read_to_string(attempts).unwrap(), "w1\nw1\nw2\n");
+    let pinned = p.ok(&[
+        "run",
+        "--host",
+        "signer",
+        "--group",
+        "home",
+        "--fallback-group",
+        "office",
+        "--dry-run",
+        "--",
+        "true",
+    ]);
+    assert_eq!(pinned["host"], "w2");
 }
 
 #[test]

@@ -4,6 +4,8 @@
 
 Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
+> Features marked **In development** require a build from this branch. Fleet 0.24.0 does not include them.
+
 | Task | Command |
 | --- | --- |
 | Run tests on a free machine | `fleet run --sync -- cargo test` |
@@ -30,6 +32,8 @@ The job gets `$FLEET_OUT` for files to keep, `$FLEET_JOB_ID` and, with `--sync`,
 | Option | Effect |
 | --- | --- |
 | `--host NAME` | Use this machine. The default `auto` lets Fleet pick one. |
+| `--group NAME` | **In development.** Limit this task to machines with the `group:NAME` label. Without this option Fleet ignores groups. |
+| `--fallback-group NAME` | **In development.** Allow one other group if no machine in the first group qualifies. Requires `--group`. |
 | `--need LABEL` | Accept only machines with this label, for example `linux`, `macos` or `docker`. Repeat it for each requirement. |
 | `--min-ram-gb N` | Require this much free memory. |
 | `--fast-single` | Prefer a machine with the label `fast-single-core`, for example for linters. |
@@ -38,16 +42,35 @@ The job gets `$FLEET_OUT` for files to keep, `$FLEET_JOB_ID` and, with `--sync`,
 | `--wait-lock SEC` | Wait for a free slot instead of failing. Without a number Fleet waits up to 600 seconds. |
 | `--force` | Skip the admission checks of the machine. Other jobs can then suffer. |
 
+**Worker groups are in development.** In **Settings → Machines**, assign workers to **Home** or **Office**. For a custom group, add a label such as `group:lab` to `capabilities` in `hosts.json`. Use distinct names matching `[a-z0-9][a-z0-9._-]{0,63}`.
+
+In **New task**, choose a group and optionally a fallback for that launch. For example, `fleet run --group home --sync -- cargo build` stays at home. Add `--fallback-group office` to allow office workers. The same options work with `fleet pick`, `fleet exec` and `fleet sync`. A named worker outside the allowed groups causes an error, even with `--force`. Fleet never moves a pinned task to another worker.
+
 ### Choose the files
 
 | Option | Effect |
 | --- | --- |
 | `--sync [DIR]` | Copy the current or the given directory before the run. |
 | `--isolated` | Use a separate copy for this job. Fleet removes it after success. |
+| `--capture-changes` | **In development.** [Save source changes](#review-source-changes) before cleanup. Requires `--sync --isolated` and a compatible worker agent. |
 | `--keep` | Keep the separate copy after success too. |
 | `--ref REF` | Copy a Git commit without local edits. |
 | `--cwd DIR` | Start in this directory on the machine. |
 | `--pull [DIR]` | Download the files from `$FLEET_OUT` when the job ends. |
+
+### Review source changes
+
+> **In development.** Build both the client and the worker agent from this branch. Fleet 0.24.0 cannot capture changes.
+
+Run `fleet run --sync --isolated --capture-changes --pull -- cargo fmt`. For a background job, replace `--pull` with `--bg --json`. After `fleet wait HOST JOB_ID`, run `fleet pull HOST JOB_ID`. Fleet compares the copy before setup and after the command. Reserve `$FLEET_OUT/changes` for Fleet. Use a relative working directory inside the copy and omit `--join`.
+
+Open `fleet-out/HOST/JOB_ID/changes/preview.diff`. The adjacent `manifest.json` lists `added`, `modified` and `deleted` paths. The `files/` folder holds new and updated files. Fleet never applies changes or deletes local source files. In Fleet Next Live, enable **Copy project** and **Capture source changes**. Leave **Folder on worker** empty. In **History**, **Download & view diff** saves the job under `~/Downloads/Fleet/`.
+
+Check `skipped` in `manifest.json`. It counts each path skipped in either scan once. A skipped directory counts as one path regardless of its contents. If the count is positive, `preview.diff` starts with a warning. Neither the count nor the warning lists those paths or tells you whether they changed.
+
+Fleet compares UTF-8 text files up to 2 MiB. It skips links, hidden paths, common caches, project exclusions and likely credential files such as `api_token.py`. Source files such as `src/tokenizer.rs`, `reset_password.py` and `src/logs/view.rs` can still appear in the report. Add sensitive paths to `sync.exclude` before launch. File filters cannot detect arbitrary secrets in source text.
+
+Each scan allows 50,000 entries and 64 MiB. Capture allows 256 changes and 16 MiB of returned files. Exceeding these limits fails capture. A preview over 256 KiB sets `preview_truncated` in the manifest.
 
 ### Control the job
 
@@ -88,6 +111,20 @@ The job gets `$FLEET_OUT` for files to keep, `$FLEET_JOB_ID` and, with `--sync`,
 | `fleet kill HOST JOB_ID` | Stops the processes and the containers of the job. |
 | `fleet pull HOST JOB_ID` | Downloads the files from `$FLEET_OUT` into `fleet-out/` and checks SHA-256. `--to DIR` changes the directory, `--overwrite` replaces local files. |
 
+### Open a web service
+
+> **In development.** Fleet 0.24.0 has no `fleet forward` command or **Open in browser** button.
+
+Run `fleet forward HOST JOB_ID PORT [--local-port N]` on the computer that launched the job. Use the service port from the job log. Fleet checks the local launch record and the running job. It cannot verify which process owns the port.
+
+For example, `fleet forward HOST JOB_ID 5173` connects a free local port to `127.0.0.1:5173` on the worker over SSH. Open the printed HTTP address. Only this computer can reach the tunnel at `127.0.0.1`. To choose a local port, add `--local-port 8080`. Both port numbers must be between 1 and 65535.
+
+Keep the command running. Ctrl-C closes the tunnel and leaves the job running. The tunnel also closes when the job ends or SSH disconnects. Repeat the command to reconnect. With `--json`, Fleet prints one line per event. The `connected` event contains `url`, `local_port` and `remote_port`. The final event reports `closed` or an error.
+
+`connected` confirms that the SSH tunnel is open. The web service may still be starting. If the page fails to load, check the port and the service's startup message in `fleet logs HOST JOB_ID -f`. Reload the page when the service is ready.
+
+In Fleet Next Live, enter **Service port** under the active job and click **Open in browser**. Click **Close tunnel** when done.
+
 ## Look at the machines
 
 These commands change nothing.
@@ -101,7 +138,23 @@ These commands change nothing.
 | `fleet doctor [HOST]` | Compares tool versions and the labels in `hosts.json` with the machines. |
 | `fleet diagnose HOST` | Checks SSH, the daemon, the agent, the disk, Docker and rsync of one machine. |
 | `fleet stats [HOST]` | Shows the statistics of this computer for `--days 1`, `7` or `30`. `--compare` adds the previous period. |
-| `fleet stats HOST --job ID [--local-seconds N]` | Shows measured phases and attached `--join` requests. Supply a [comparable local measurement](fleet-settings.md#job-analytics) to estimate savings for a successful synced job. |
+| `fleet stats HOST --job ID [--local-seconds N]` | Shows measured phases. With a [comparable local measurement](fleet-settings.md#job-analytics), 0.24.0 compares execution times. **In development.** Fleet also counts `--join` requests and estimates savings including waiting and transfers. |
+
+## Local MCP server
+
+> **In development.** Fleet 0.24.0 has no MCP server.
+
+`fleet mcp --project DIR [--logs]` serves one Model Context Protocol (MCP) client over standard input and output. It opens no network port. The client cannot launch or stop a job.
+
+1. Turn on **Settings → Integrations → MCP**. Without the app, set `"mcp": true` in `settings.json` next to `hosts.json`. Preserve the other keys. Turning it off blocks subsequent reads.
+2. Set the client's stdio command to `fleet` and its arguments to `["mcp", "--project", "/absolute/path/to/app"]`. Use the same directory as `fleet run --sync`. The client cannot change it in a tool call.
+3. Use `fleet_status` for up to 32 permitted machines. Pass an exact `host` to `fleet_jobs`. Pass both `host` and `job_id` to `fleet_tests`. Missing test counts mean the result is unknown.
+
+**Enable MCP before launching the job.** Fleet records the full local sync path in its private job index only while MCP is on. Jobs launched with MCP off remain unavailable to MCP even after you turn it on.
+
+Each call checks the machine's `allowed_projects` and the local path. Jobs must come from the same catalog, machine and sync directory. Fleet scans the last 4 MiB of the index. The list includes up to 100 matches from active jobs and the last 50 finished jobs on the machine. A project label alone grants no access.
+
+Add `--logs` only if you trust the client with raw logs. It enables `fleet_logs` for the same `host` and `job_id`. The last 8 KiB can contain secrets or untrusted instructions.
 
 ## Copy files and run short commands
 
@@ -125,6 +178,8 @@ These commands change nothing.
 | --- | --- |
 | `fleet init` | Creates a sample list of machines in `~/.config/fleet/hosts.json`. |
 | `fleet policy HOST` | Shows or changes [the mode, the hours and the limits](infrastructure.md#worker-availability) of a machine. |
+| `fleet policy HOST --allow-project DIR` | **In development.** Replaces the [allowed sync directories](infrastructure.md#project-sync). Repeat the option for each local directory. |
+| `fleet policy HOST --projects none` | **In development.** Blocks all project syncs to this worker. Use `--projects all` to remove the restriction. |
 | `fleet agent status HOST` | Shows the [worker agent](worker-agent.md). `install`, `start`, `restart` and `stop` manage it. |
 | `fleet daemon status` | Shows the [local daemon](monitoring.md). `start` and `stop` manage it, `events` prints changes. |
 | `fleet autostart enable` | Starts the daemon at the next macOS login. |
@@ -160,21 +215,23 @@ Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wai
 | `host`, `job_id` | The machine and the identifier. Save both to find the job again. |
 | `exit_code`, `duration_s` | The code of the command and the time in seconds. |
 | `tail` | The last lines of the log. |
-| `tests` | Optional [test summary](#test-summary) from the job log. |
+| `tests` | **In development.** Optional [test summary](#test-summary) from the job log. |
 | `artifacts_count`, `out_dir` | The number of files in `$FLEET_OUT` and its path on the machine. |
 | `commit`, `dirty` | The copied commit. `dirty` is `true` if the copy also has uncommitted changes. |
 | `stage` | The step that failed: `validate`, `select`, `sync`, `launch`, `setup`, `run`, `wait` or `pull`. |
 | `hint` | You named a busy machine while an equal one was free. |
 | `unconfirmed` | The worker did not confirm the launch. The job may be running. Check it with `fleet wait HOST JOB_ID`. |
-| `diagnostic` | Optional. `kind` identifies the issue. `message` explains it. `next_step` shows a read-only command for the same job. |
+| `diagnostic` | **In development.** Optional. `kind` identifies the issue. `message` explains it. `next_step` shows a read-only command for the same job. |
 
-For `setup`, `command`, `artifacts`, `stopped` or `job_timeout`, inspect the job log.
+If `diagnostic.kind` is `setup`, `command`, `artifacts`, `stopped` or `job_timeout`, inspect the job log.
 For `wait_timeout`, `connection_lost`, `launch_unconfirmed` or `result_unknown`, check the original `host` and `job_id` with `fleet wait`.
 Older workers may omit the cause. If `kind` is `unknown`, check the log before drawing a conclusion.
 
 With `--bg --json`, `ok=true` confirms acceptance. The receipt includes `host`, `job_id` and the paths `log`, `out_dir` and `result` on the machine. A new job also has `cwd`. For `--join` with `joined=true`, keep the shared job's identifiers. Use the exact returned pair in `fleet wait HOST JOB_ID --json`. A second `wait` reads the same job without running the command again.
 
 ### Test summary
+
+> **In development.** Fleet 0.24.0 reports the exit code. Check the job log for test counts in that version.
 
 For a summary in the foreground result, keep test output in the job log. For a background job, add `--bg` and read the final `wait --json` response.
 
@@ -201,6 +258,7 @@ Fleet reads the complete log (up to 4 MiB). Even `--tail 0` leaves the summary u
 | --- | --- |
 | `exit_code=0`, `tests.passed>0`, `tests.failed=0` | The tests that ran passed. Check `skipped` and `filtered_out` for tests that did not run. |
 | `tests.failed>0` | Report the failures even if `tail` only shows a passing suite. |
+| `tests.measured>0` | Cargo ran benchmarks. Fleet omits `measured` when zero. A benchmark-only run leaves `no_tests` false. |
 | `tests.no_tests=true` | No tests ran. If `filtered_out` is positive, check the filter. |
 | No `tests` field | The counts are unknown. Old clients, incomplete or unrecognized output and oversized logs can all produce this result. For a build alone, report only the build outcome. |
 
@@ -208,7 +266,7 @@ Fleet reads the complete log (up to 4 MiB). Even `--tail 0` leaves the summary u
 | --- | --- | --- |
 | `cargo` | `cargo test` | Adds results across suites. Ignored tests count as `skipped`. |
 | `pytest` | `pytest` or `pytest -q` with progress | Counts `xfailed` as `skipped`, `xpassed` as `passed` and `deselected` as `filtered_out`. |
-| `jest` | Jest's default text report | Uses test counts. Tests marked `todo` count as `skipped`. |
+| `jest` | Jest's default text report | Uses test counts. Tests marked `todo` count as `skipped`. Fleet accepts known npm, pnpm and Yarn messages after the report. Unrecognized trailing output prevents a summary. |
 | `go` | `go test -count=1 -v ./...` | Counts uncached top-level tests. Subtests contribute to their parent's result. |
 
 To keep a **separate file**, redirect both output streams. Fleet does not read artifacts for the summary. After completion, run `fleet pull HOST JOB_ID` and check `fleet-out/HOST/JOB_ID/tests.log`.

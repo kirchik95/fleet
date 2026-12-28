@@ -8,7 +8,7 @@ use fleet_core::{
 fn change(
     owner: &Owner,
     t: &FleetTheme,
-    id: &'static str,
+    id: impl Into<ElementId>,
     label: impl Into<String>,
     selected: bool,
     edit: impl Fn(&mut Settings, &mut Option<u32>) + 'static,
@@ -282,6 +282,96 @@ fn limits(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
         )
 }
 
+fn projects(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
+    use gpui_kit::component::tooltip::Tooltip;
+    let restricted = s.allowed_projects.is_some();
+    let area = card(t)
+        .child(heading(
+            t,
+            L10n::pick(l, "Передача проектов", "Project sync"),
+        ))
+        .child(
+            row()
+                .child(change(
+                    owner,
+                    t,
+                    "projects-all",
+                    L10n::pick(l, "Все папки", "All folders"),
+                    !restricted,
+                    |s, _| s.allowed_projects = None,
+                ))
+                .child(change(
+                    owner,
+                    t,
+                    "projects-selected",
+                    L10n::pick(l, "Только выбранные", "Selected only"),
+                    restricted,
+                    |s, _| {
+                        s.allowed_projects.get_or_insert_default();
+                    },
+                )),
+        );
+    let Some(paths) = &s.allowed_projects else {
+        return area.child(note(
+            t,
+            L10n::pick(
+                l,
+                "Fleet может отправить на эту машину любой проект с этого Mac.",
+                "Fleet can sync any project from this Mac to this worker.",
+            ),
+        ));
+    };
+    let help = if paths.is_empty() {
+        L10n::pick(
+            l,
+            "Список пуст. Fleet не отправит на эту машину ни один проект.",
+            "The list is empty. Fleet will block all project syncs to this worker.",
+        )
+    } else {
+        L10n::pick(
+            l,
+            "Fleet сверяет полный путь к папке на этом Mac. Для отдельной передачи вложенной папки добавьте её в список.",
+            "Fleet checks the full path on this Mac. To sync a subfolder separately, add it to the list.",
+        )
+    };
+    area.child(note(t, help))
+        .children(paths.iter().enumerate().map(|(i, path)| {
+            let path = path.clone();
+            let title = path.display().to_string();
+            row()
+                .child(
+                    div()
+                        .id(("project-dir", i))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.text)
+                        .child(title.clone())
+                        .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx)),
+                )
+                .child(change(
+                    owner,
+                    t,
+                    ("project-remove", i),
+                    L10n::pick(l, "Убрать", "Remove"),
+                    false,
+                    move |s, _| {
+                        if let Some(paths) = &mut s.allowed_projects {
+                            paths.retain(|p| p != &path);
+                        }
+                    },
+                ))
+        }))
+        .child(row().child(action(
+            owner,
+            t,
+            "project-add",
+            L10n::pick(l, "Добавить папку…", "Add folder…"),
+            false,
+            |c, cx| c.choose_projects(cx),
+        )))
+}
+
 fn space(owner: &Owner, t: &FleetTheme, ctrl: &FleetController, s: &Settings) -> Div {
     let l = ctrl.language;
     let p = &ctrl.infra;
@@ -506,6 +596,12 @@ pub(in crate::views::hosts_sheet) fn infrastructure(
             WorkerSection::Hours,
         ),
         ("limits-tab", "Лимиты", "Limits", WorkerSection::Limits),
+        (
+            "projects-tab",
+            "Проекты",
+            "Projects",
+            WorkerSection::Projects,
+        ),
         ("disk-tab", "Хранилище", "Storage", WorkerSection::Disk),
     ];
     body.child(
@@ -527,6 +623,7 @@ pub(in crate::views::hosts_sheet) fn infrastructure(
     .child(match p.section {
         WorkerSection::Hours => availability(owner, t, ctrl, s),
         WorkerSection::Limits => limits(owner, t, l, s),
+        WorkerSection::Projects => projects(owner, t, l, s),
         WorkerSection::Disk => space(owner, t, ctrl, s),
     })
 }

@@ -3,6 +3,7 @@ pub(crate) mod catalog;
 pub mod clean_sheet;
 mod controls;
 mod design;
+mod groups;
 mod reservation;
 use main_window::art::Artwork;
 pub mod hosts_sheet;

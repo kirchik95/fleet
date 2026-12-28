@@ -29,6 +29,7 @@ pub(super) async fn free_worker(
     let mut poll = monitor
         .start(Query {
             names,
+            groups: req.groups.clone(),
             skip_docker: true,
             ..Default::default()
         })
@@ -41,11 +42,14 @@ pub(super) async fn free_worker(
     }
     let free = &req.pick(&rows).ok()?.name;
     // Without the platform `auto` could move the job to another system.
-    let need = if can(busy, &busy.os) && catalog.iter().any(|m| m.config.os != busy.os) {
+    let mut need = if can(busy, &busy.os) && catalog.iter().any(|m| m.config.os != busy.os) {
         format!(" --need {}", busy.os)
     } else {
         String::new()
     };
+    for (flag, name) in ["--group", "--fallback-group"].into_iter().zip(&req.groups) {
+        need.push_str(&format!(" {flag} {name}"));
+    }
     let busy = &busy.name;
     Some(format!(
         "{free} was free when {busy} refused this job. Use --host auto{need} unless the job needs {busy}"

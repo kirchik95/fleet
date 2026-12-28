@@ -11,8 +11,11 @@ mod daemon;
 mod dashboard;
 mod demo;
 mod diagnostics;
+mod exclusions;
+mod forward;
 mod jobs;
 mod launch;
+mod mcp;
 mod policy;
 mod project;
 mod render;
@@ -94,7 +97,7 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
     };
     let (name, cmd) = args.subcommand().expect("required command");
     let monitor = if mode == Mode::Fleet
-        && matches!(name, "status" | "top" | "daemon" | "jobs")
+        && matches!(name, "status" | "top" | "daemon" | "jobs" | "mcp")
         && !(name == "status" && cmd.get_flag("direct"))
     {
         monitor.with_daemon(args.get_one::<std::path::PathBuf>("state-dir").unwrap())
@@ -193,6 +196,7 @@ async fn pick(
         .snapshot(Query {
             // A failed JSON pick includes the full status of every candidate.
             skip_docker: !as_json,
+            groups: needs.groups.clone(),
             ..Default::default()
         })
         .await?;

@@ -141,6 +141,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ActiveModal::ManageHosts,
                     ),
                     ("limits", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("projects", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("projects-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
                     ("storage", ThemePreference::Light, ActiveModal::ManageHosts),
                     ("updates", ThemePreference::Light, ActiveModal::ManageHosts),
                     (
@@ -324,6 +326,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             ctrl.group_by_project = file.ends_with("light");
                         }
                         if file.starts_with("infrastructure")
+                            || file.starts_with("projects")
                             || file == "storage"
                             || file == "limits"
                         {
@@ -336,6 +339,10 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                                 min_free_ram_gb: 6.,
                                 min_free_disk_gb: 25.,
                                 revision: "demo".into(),
+                                allowed_projects: file.starts_with("projects").then(|| vec![
+                                    "/Users/demo/Projects/catalog".into(),
+                                    "/Users/demo/Projects/search".into(),
+                                ]),
                                 policy: fleet_core::policy::Policy {
                                     cpu_limit: Some(85),
                                     enforce_limits: true,
@@ -345,6 +352,9 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             };
                             ctrl.infra.original = Some(settings.clone());
                             ctrl.infra.draft = Some(settings);
+                            if file.starts_with("projects") {
+                                ctrl.infra.section = crate::controller::WorkerSection::Projects;
+                            }
                             if file == "limits" {
                                 ctrl.infra.section = crate::controller::WorkerSection::Limits;
                             }

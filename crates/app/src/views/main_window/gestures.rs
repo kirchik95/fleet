@@ -326,6 +326,20 @@ fn turning_rex_off_leaves_its_panel_and_writes_nothing_in_the_demo(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn mcp_is_off_by_default_and_the_demo_never_grants_live_access(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("mcp", cx);
+    bench.ctrl.update(cx, |c, cx| {
+        c.open_hosts_modal(HostsTab::Integrations, cx);
+        assert!(!c.mcp);
+        c.toggle_mcp(cx);
+        assert!(c.mcp);
+        assert!(c.rex);
+    });
+    cx.run_until_parked();
+    assert!(!bench.dir.join("settings.json").exists());
+}
+
+#[gpui_kit::test]
 fn integrations_switch_controls_rex_across_settings_pages(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::new("integrations", cx);
     bench
@@ -440,6 +454,7 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
             c.open_run_task_modal(None, cx);
             let req = RunTaskRequest {
                 host: "b".into(),
+                groups: Vec::new(),
                 cmd: "true".into(),
                 label: String::new(),
                 cwd: String::new(),
@@ -447,8 +462,9 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
                 exclusive: false,
                 locks: vec![],
                 sync_local_dir: None,
+                capture_changes: false,
             };
-            c.submit_run_task(req, cx);
+            c.submit_run_task(req, None, cx);
             assert!(c.busy_action);
             if let Some(tab) = other {
                 c.close_modal(cx);
@@ -635,5 +651,30 @@ fn clicking_a_failed_test_reveals_its_output_and_preserves_the_log(cx: &mut Test
         c.inspect_job_log("b".into(), "7".into(), cx);
         assert!(c.log.tests.is_none());
         assert!(c.log.focus.is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn inspecting_a_busy_candidate_closes_the_sheet_and_reveals_the_worker(cx: &mut TestAppContext) {
+    use super::filters::MachineFilter;
+    let (bench, cx) = Bench::new("inspect-candidate", cx);
+    bench.ctrl.update(cx, |c, cx| {
+        for h in &mut c.hosts {
+            h.starting_jobs = h.effective_max_jobs();
+        }
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    bench.view.update_in(cx, |view, window, cx| {
+        view.machine_filter = MachineFilter::Available;
+        view.inspect_candidate("b", window, cx);
+    });
+    cx.run_until_parked();
+    bench.view.read_with(cx, |v, cx| {
+        assert!(v.dashboard == Dashboard::Machines);
+        assert!(v.machine_filter == MachineFilter::All);
+        assert_eq!(v.controller.read(cx).selected_host, "b");
+        assert_eq!(v.controller.read(cx).active_modal, ActiveModal::None);
+        assert!(!v.controller.read(cx).busy_action);
     });
 }

@@ -18,6 +18,9 @@ fn opt(key: &'static str) -> Arg {
         "ref" => "Copy a committed Git snapshot",
         "no-rex" => "Launch over SSH even with --rex-bin",
         "isolated" => "Use a unique worker directory",
+        "capture-changes" => {
+            "Save source edits and a diff in $FLEET_OUT/changes (requires --sync --isolated)"
+        }
         "keep" => "Keep a successful one-off copy",
         "include-env" => "Also copy .env and .env.* files",
         "no-default-excludes" => "Include build directories. Secret and Git filters still apply",
@@ -79,13 +82,27 @@ fn job(name: &'static str, help: &'static str) -> Command {
             .num_args(0..=if name == "pull" { 3 } else { 2 }),
     )
 }
+fn groups(cmd: Command) -> Command {
+    cmd.arg(
+        opt("group")
+            .value_name("NAME")
+            .help("Limit this task to workers with the group:NAME catalog label"),
+    )
+    .arg(
+        opt("fallback-group")
+            .value_name("NAME")
+            .requires("group")
+            .help("Also allow this group when no worker in the first group qualifies"),
+    )
+}
+
 /// Requirements for a worker, shared by `pick` and the launch commands.
 pub(crate) fn selection(cmd: Command) -> Command {
     let min_ram = opt("min-ram-gb")
         .value_parser(value_parser!(f64))
         .default_value("0");
     flags(
-        cmd.arg(many("need")).arg(min_ram),
+        groups(cmd).arg(many("need")).arg(min_ram),
         &["fast-single", "exclusive"],
     )
 }
@@ -185,7 +202,7 @@ pub fn extend(base: Command) -> Command {
     )
     .subcommand(
         flags(
-            Command::new("sync").about("Copy a directory to HOST[:DIR]"),
+            groups(Command::new("sync").about("Copy a directory to HOST[:DIR]")),
             &[
                 "isolated",
                 "git",
@@ -207,6 +224,7 @@ pub fn extend(base: Command) -> Command {
             launch("run", "Start a tracked job. Put the command after --"),
             &[
                 "isolated",
+                "capture-changes",
                 "keep",
                 "allow-mac-paths",
                 "cache",

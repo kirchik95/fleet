@@ -10,11 +10,13 @@ use crate::views::reservation;
 use fleet_core::monitor::{Requirements, valid_locks};
 use fleet_core::{HostState, HostStatus, L10n, Language, RunTaskRequest};
 use gpui_kit::component::input::InputState;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub struct RunTaskFormState {
     pub target_host: String,
+    pub groups: Vec<String>,
     pub label_input: Entity<InputState>,
     pub cwd_input: Entity<InputState>,
     pub cmd_input: Entity<InputState>,
@@ -23,6 +25,8 @@ pub struct RunTaskFormState {
     pub bg_in_rex: bool,
     pub exclusive: bool,
     pub sync_before_run: bool,
+    show_reasons: bool,
+    pub capture_changes: bool,
 }
 
 fn lock_names(text: &str) -> Vec<String> {
@@ -87,6 +91,7 @@ impl RunTaskFormState {
             cx.new(|cx| InputState::new(window, cx).placeholder("test-db, port-5432"));
         Self {
             target_host: "auto".to_string(),
+            groups: Vec::new(),
             label_input,
             cwd_input,
             cmd_input,
@@ -95,6 +100,8 @@ impl RunTaskFormState {
             bg_in_rex: true,
             exclusive: false,
             sync_before_run: false,
+            show_reasons: false,
+            capture_changes: false,
         }
     }
 
@@ -105,9 +112,10 @@ impl RunTaskFormState {
                 .is_none()
     }
 
-    fn requirements(&self, cx: &App) -> Requirements {
+    pub(super) fn requirements(&self, cx: &App) -> Requirements {
         Requirements {
             fast_single: true,
+            groups: self.groups.clone(),
             exclusive: self.exclusive,
             locks: lock_names(&self.locks_input.read(cx).value()),
             ..Default::default()
@@ -156,6 +164,12 @@ impl RunTaskFormState {
                     "The worker has jobs. Choose Auto or turn off Reserve entire worker.",
                 ));
             }
+        } else if !requirements.groups.is_empty() && requirements.pick(&ctrl.hosts).is_err() {
+            return Some(L10n::pick(
+                lang,
+                "В выбранных группах нет подходящей машины.",
+                "No eligible worker in the selected groups.",
+            ));
         } else if !requirements.locks.is_empty() && requirements.pick(&ctrl.hosts).is_err() {
             return Some(L10n::pick(
                 lang,
@@ -165,6 +179,13 @@ impl RunTaskFormState {
         }
         if self.cmd_input.read(cx).value().trim().is_empty() {
             return Some(L10n::pick(lang, "Введите команду.", "Enter a command."));
+        }
+        if self.capture_changes && !self.cwd_input.read(cx).value().trim().is_empty() {
+            return Some(L10n::pick(
+                lang,
+                "Чтобы сохранить изменения, оставьте поле «Папка на машине» пустым.",
+                "Leave Folder on worker empty to capture changes.",
+            ));
         }
         if self.sync_before_run && self.sync_dir_input.read(cx).value().trim().is_empty() {
             return Some(L10n::pick(
@@ -185,6 +206,7 @@ impl RunTaskFormState {
         };
         RunTaskRequest {
             host: self.target_host.clone(),
+            groups: self.groups.clone(),
             label: self.label_input.read(cx).value().to_string(),
             cwd: self.cwd_input.read(cx).value().to_string(),
             cmd: self.cmd_input.read(cx).value().to_string(),
@@ -192,6 +214,7 @@ impl RunTaskFormState {
             exclusive: self.exclusive,
             locks: self.requirements(cx).locks,
             sync_local_dir: sync_dir,
+            capture_changes: self.sync_before_run && self.capture_changes,
         }
     }
 }
@@ -260,6 +283,7 @@ pub fn render_run_task_sheet(
                         .flex()
                         .flex_col()
                         .gap(px(14.))
+                        .children(super::groups::selector(form, ctrl, theme, cx))
                         .child(host_selector(form, &requirements, ctrl, theme, cx))
                         .child(
                             div()
@@ -283,6 +307,39 @@ pub fn render_run_task_sheet(
                             theme,
                         )))
                         .child(run_options(form, ctrl, theme, cx))
+                        .when(form.sync_before_run && !demo, |el| {
+                            el.child(
+                                div()
+                                    .id("toggle-capture-changes")
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .gap(px(8.))
+                                    .cursor_pointer()
+                                    .child(design::switch(form.capture_changes, theme))
+                                    .child(design::label(
+                                        L10n::pick(
+                                            lang,
+                                            "Сохранить изменения исходников",
+                                            "Capture source changes",
+                                        ),
+                                        theme,
+                                    ))
+                                    .child(design::hint(
+                                        L10n::pick(
+                                            lang,
+                                            "Fleet создаст отдельную копию. Нужен агент.",
+                                            "Uses a separate copy. Requires the agent.",
+                                        ),
+                                        theme,
+                                    ))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.run_form.capture_changes =
+                                            !this.run_form.capture_changes;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -422,6 +479,12 @@ fn unavailable(
 ) -> Option<&'static str> {
     if let Some(reason) = L10n::admission_hint(lang, host) {
         Some(reason)
+    } else if !requirements.allows_group(&host.capabilities) {
+        Some(L10n::pick(
+            lang,
+            "Эта машина не входит в выбранные группы.",
+            "This worker is outside the selected groups.",
+        ))
     } else if !host.reachable || host.state == HostState::Offline {
         Some(L10n::pick(
             lang,
@@ -451,6 +514,33 @@ fn unavailable(
     }
 }
 
+pub(super) fn preview_available(ctrl: &FleetController, req: &Requirements) -> bool {
+    ctrl.last_error.is_none() && lock_error(req, ctrl.language).is_none()
+}
+
+pub(super) fn selection_hint(
+    el: Stateful<Div>,
+    host: &HostStatus,
+    lang: Language,
+    req: Option<&Requirements>,
+    winner: Option<&HostStatus>,
+) -> Stateful<Div> {
+    let Some(req) = req.filter(|_| !reservation::exclusive(host)) else {
+        return reservation::with_hint(el, host, lang);
+    };
+    let caption = L10n::pick(
+        lang,
+        "Авто · прогноз для новой задачи",
+        "Auto · new task estimate",
+    );
+    let reason = crate::selection::candidate(lang, req, host, winner);
+    el.tooltip(move |window, cx| {
+        Tooltip::new(format!("{caption}\n{reason}"))
+            .max_w(px(360.))
+            .build(window, cx)
+    })
+}
+
 fn host_selector(
     form: &RunTaskFormState,
     requirements: &Requirements,
@@ -460,25 +550,44 @@ fn host_selector(
 ) -> Div {
     let lang = ctrl.language;
     let hosts = &ctrl.hosts;
-    let auto_hint = if ctrl.last_error.is_some() || lock_error(requirements, lang).is_some() {
+    let auto = form.target_host == "auto";
+    let available = auto && preview_available(ctrl, requirements);
+    let winner = if available {
+        requirements.pick(hosts).ok()
+    } else {
+        None
+    };
+    let auto_hint = if !available {
         L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable").to_string()
-    } else if let Ok(h) = requirements.pick(hosts) {
+    } else if let Some(h) = winner {
         format!(
-            "{} → {} · CPU {}%",
-            L10n::pick(lang, "Прогноз", "Estimate"),
+            "{} → {} · {} {} · {:.1} GiB RAM",
+            if ctrl.auto_refresh {
+                L10n::pick(lang, "Прогноз", "Estimate")
+            } else {
+                L10n::pick(lang, "Последний опрос", "Last poll")
+            },
             h.title(),
-            h.display_cpu_pct()
+            L10n::pick(lang, "занято", "slots used"),
+            h.slots_label(),
+            h.ram_avail_gb
         )
     } else {
         L10n::pick(
             lang,
-            "Сейчас нет свободных машин",
-            "No free workers right now",
+            "По последним данным нет подходящих машин",
+            "No match in the latest status",
         )
         .to_string()
     };
+    let pinned_busy = !auto
+        && hosts.iter().any(|h| {
+            h.name == form.target_host
+                && (unavailable(h, lang, requirements).is_some()
+                    || (requirements.exclusive && h.occupied_slots() > 0))
+        });
+    let expanded = available && !hosts.is_empty() && (form.show_reasons || winner.is_none());
     let art = cx.global::<Artwork>();
-    let auto = form.target_host == "auto";
     div()
         .flex()
         .flex_col()
@@ -496,6 +605,41 @@ fn host_selector(
                 )
                 .when(auto, |el| {
                     el.child(design::hint(auto_hint, theme).min_w_0().truncate())
+                })
+                .when(pinned_busy, |el| {
+                    let name = form.target_host.clone();
+                    el.child(
+                        design::hint(
+                            L10n::pick(lang, "Открыть машину ↗", "Inspect worker ↗"),
+                            theme,
+                        )
+                        .id("run-inspect-pinned")
+                        .text_color(theme.blue.fg)
+                        .cursor_pointer()
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.inspect_candidate(&name, window, cx);
+                            },
+                        )),
+                    )
+                })
+                .when(winner.is_some(), |el| {
+                    let label = if form.show_reasons {
+                        L10n::pick(lang, "Скрыть причины", "Hide reasons")
+                    } else {
+                        L10n::pick(lang, "Почему эта машина?", "Why this worker?")
+                    };
+                    el.child(
+                        design::hint(label, theme)
+                            .id("toggle-worker-reasons")
+                            .flex_shrink_0()
+                            .text_color(theme.blue.fg)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_form.show_reasons = !this.run_form.show_reasons;
+                                cx.notify();
+                            })),
+                    )
                 }),
         )
         .child(
@@ -533,6 +677,11 @@ fn host_selector(
                     let free = max.saturating_sub(h.occupied_slots());
                     let (status, color) = if let Some(reason) = L10n::admission_hint(lang, h) {
                         (reason.into(), theme.text_secondary)
+                    } else if !requirements.allows_group(&h.capabilities) {
+                        (
+                            L10n::pick(lang, "Другая группа", "Outside group").into(),
+                            theme.text_secondary,
+                        )
                     } else if !h.reachable || h.state == HostState::Offline {
                         (
                             L10n::pick(lang, "Нет связи", "Offline").into(),
@@ -563,7 +712,9 @@ fn host_selector(
                     };
                     div()
                         .id(("run-host-chip", i))
-                        .map(|el| reservation::with_hint(el, h, lang))
+                        .map(|el| {
+                            selection_hint(el, h, lang, available.then_some(requirements), winner)
+                        })
                         .h(px(60.))
                         .flex_1()
                         .min_w(px(148.))
@@ -611,6 +762,59 @@ fn host_selector(
                         })
                 })),
         )
+        .when(expanded, |el| {
+            el.child(estimate_details(ctrl, requirements, winner, theme, cx))
+        })
+}
+
+fn estimate_details(
+    ctrl: &FleetController,
+    requirements: &Requirements,
+    winner: Option<&HostStatus>,
+    theme: &FleetTheme,
+    cx: &Context<MainWindowView>,
+) -> Div {
+    let lang = ctrl.language;
+    let note = if winner.is_some() {
+        L10n::pick(
+            lang,
+            "При равном приоритете групп Fleet выбирает меньшую оценку. Она зависит от нагрузки, слотов и настроек машины. При запуске Fleet проверит доступ и требования проекта.",
+            "Within each group, lower scores are better. Scores reflect load, slots and worker settings. Fleet checks project access and requirements at launch.",
+        )
+    } else if ctrl.auto_refresh {
+        L10n::pick(
+            lang,
+            "Fleet обновляет прогноз. Чтобы проверить занятые ресурсы, откройте машину.",
+            "Fleet updates this estimate. Open a worker to inspect its resources.",
+        )
+    } else {
+        L10n::pick(lang, "Автообновление отключено.", "Auto-refresh is off.")
+    };
+    design::panel(theme)
+        .gap(px(6.))
+        .child(design::hint(note, theme))
+        .children(ctrl.hosts.iter().map(|h| {
+            let name = h.name.clone();
+            let reason = crate::selection::candidate(lang, requirements, h, winner);
+            div()
+                .id(format!("run-inspect-{name}"))
+                .flex()
+                .gap(px(10.))
+                .py(px(3.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .child(
+                    design::hint(format!("{} ↗", h.title()), theme)
+                        .w(px(120.))
+                        .flex_shrink_0()
+                        .truncate()
+                        .text_color(theme.blue.fg),
+                )
+                .child(design::hint(reason, theme).flex_1().min_w_0())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.inspect_candidate(&name, window, cx);
+                }))
+        }))
 }
 
 fn run_options(
@@ -669,7 +873,12 @@ fn run_options(
                 )
             },
             form.sync_before_run,
-            |f| f.sync_before_run = !f.sync_before_run,
+            |f| {
+                f.sync_before_run = !f.sync_before_run;
+                if !f.sync_before_run {
+                    f.capture_changes = false;
+                }
+            },
         ),
     ];
     div().flex().flex_shrink_0().gap(px(14.)).children(
@@ -735,6 +944,29 @@ mod tests {
             req.locks.clear();
             assert!(lock_error(&req, lang).is_none());
         }
+    }
+
+    #[test]
+    fn a_pinned_worker_must_belong_to_an_allowed_group_in_both_languages() {
+        let host = HostStatus {
+            reachable: true,
+            state: HostState::Idle,
+            capabilities: vec!["group:office".into()],
+            max_jobs: 1,
+            ..Default::default()
+        };
+        let mut req = requirements("");
+        req.groups.push("home".into());
+        assert_eq!(
+            unavailable(&host, Language::Ru, &req),
+            Some("Эта машина не входит в выбранные группы.")
+        );
+        assert_eq!(
+            unavailable(&host, Language::En, &req),
+            Some("This worker is outside the selected groups.")
+        );
+        req.groups.push("office".into());
+        assert!(unavailable(&host, Language::En, &req).is_none());
     }
 
     #[test]

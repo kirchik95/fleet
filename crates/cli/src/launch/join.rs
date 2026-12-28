@@ -45,7 +45,7 @@ fn key(plan: &Plan, a: &ArgMatches, content: &str) -> String {
         .map(|i| json!([i.name, i.dockerfile, i.inputs]))
         .collect::<Vec<_>>();
     // Everything that changes what the job runs or where it may run. Labels do not.
-    let identity = json!({
+    let mut identity = json!({
         "content": content,
         "command": plan.command,
         "cwd": plan.cwd,
@@ -66,6 +66,10 @@ fn key(plan: &Plan, a: &ArgMatches, content: &str) -> String {
         "isolated": copy.map(|p| p.isolated),
         "excludes": copy.map(|p| p.excludes.as_slice()),
     });
+    // Keep existing keys compatible for requests with no group constraint.
+    if !plan.req.groups.is_empty() {
+        identity["groups"] = json!(plan.req.groups);
+    }
     transfer::hex(Sha256::digest(identity.to_string()))[..32].to_owned()
 }
 
@@ -119,8 +123,15 @@ pub(super) async fn prepare(c: &Client<'_>, plan: &Plan) -> Result<Option<Shared
 /// Find the indexed job with this key and confirm that its worker still runs it.
 /// The record of a job outlives a restart of the worker, so only a live runner counts.
 /// A runner publishes its record before it removes the marker. Read them in the other order.
-pub(super) async fn running(c: &Client<'_>, key: &str) -> Option<(HostConfig, String, String)> {
+pub(super) async fn running(
+    c: &Client<'_>,
+    key: &str,
+    req: &Requirements,
+) -> Option<(HostConfig, String, String)> {
     let (h, id) = jobs::joinable(c, key, MAX_AGE_S).ok()??;
+    if !req.allows_project(&h) || !req.allows_group(&h.capabilities) {
+        return None;
+    }
     let script = format!(
         r#"J="$HOME/.local/state/fleet/jobs/{id}"
 T="$(cat "$J.starting" 2>/dev/null)"

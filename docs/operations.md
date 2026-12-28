@@ -222,8 +222,9 @@ Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `f
 | --- | --- |
 | `wait` exits with `124` and `"status":"timeout"` | Only the wait expired. Repeat the same `wait`. |
 | Result contains `"timed_out":true` | The job exceeded its limit and stopped. Inspect the log and artifacts. A command that returns `124` by itself before the limit gets no such field. |
-| Result contains `"stopped":true` | `fleet kill` or Ctrl-C ended the job, maybe from another session. Exit code `137` without this field has another cause: the command returned it, or the system killed the command, for example on low memory. The worker needs an agent of the same version as the client. |
+| Result contains `"stopped":true` | `fleet kill` or Ctrl-C ended the job, possibly from another session. Older agents may omit this field. Exit code `137` alone cannot establish the cause. |
 | A connection drops or `stage=wait` reports a lost connection | Look up `fleet jobs HOST --history 10 --json` and resume with the original ID. Check before submitting a duplicate. |
+| `Worker settings changed during preparation. Retry selection` | The selected worker’s settings changed during preparation or sync. Fleet canceled the launch. Review the settings and repeat `fleet run` to select a worker again. |
 | `stage=setup` | Inspect the profile setup command. The requested command has yet to run. |
 | `stage=run` | Inspect the command's exit code and log. A job can itself return `255`. |
 | You need to cancel | Press Ctrl-C during a foreground run, or confirm the exact pair and run `fleet kill HOST JOB_ID`. This targets the job's process group and containers labeled `fleet.job=JOB_ID`. |

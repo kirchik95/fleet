@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## Unreleased
+
+* Final `fleet run --json` and `fleet wait --json` results can include a test summary from Cargo, pytest, Jest or verbose `go test` output. `tests.no_tests=true` means no tests ran. If `tests` is absent, the counts are unknown.
+* The app shows test counts above the log and in notifications if you enable them. Click a failed test to see its output.
+* The app and CLI explain failures and suggest what to check next. Fleet tells you whether the wait or the job itself timed out.
+* You can limit which project directories Fleet copies to each worker. Use `--group` to choose a group of workers and `--fallback-group` to allow a second one. The app explains the automatic choice.
+* `fleet forward HOST JOB_ID PORT` and **Open in browser** connect to a running job’s service through an SSH tunnel available only on this computer.
+* With a compatible worker agent, `fleet run --sync --isolated --capture-changes` saves source changes for review. Download them with `fleet pull`. Your local files stay untouched.
+* The optional `fleet mcp --project DIR` server gives AI agents read-only access to worker status, jobs and test results for one project. Log tails require `--logs`.
+* Statistics show wait, sync and execution times for successful jobs with `--sync`. Fleet counts attachments via `--join` separately. Use `--local-seconds` with a measured local runtime to estimate savings for one job.
+* Two experiments in `docs/experiments/` compare worker selection methods on synthetic data and measure how long Fleet’s tests take on one Mac and on two.
+
 ## [v0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · 2026-12-28
 
 ### Machine search, settings in groups and fixes in the app and the CLI

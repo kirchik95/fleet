@@ -184,6 +184,7 @@ impl AddHostFormState {
             capabilities: caps,
             protected_containers: Vec::new(),
             protected_services: Vec::new(),
+            allowed_projects: None,
             max_jobs: self.max_jobs.max(1),
             fleet_policy: Default::default(),
             busy_cpu_pct: if is_linux { 700.0 } else { 400.0 },

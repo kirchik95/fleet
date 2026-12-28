@@ -14,6 +14,20 @@ pub fn command() -> Command {
     Command::new("policy")
         .about("Show or change local worker admission rules. No jobs are stopped")
         .arg(Arg::new("worker").required(true))
+        .arg(
+            opt("allow-project")
+                .action(clap::ArgAction::Append)
+                .value_name("DIR")
+                .help(
+                    "Replace the list of allowed local sync directories. Repeat for each directory",
+                ),
+        )
+        .arg(
+            opt("projects")
+                .value_parser(["all", "none"])
+                .conflicts_with("allow-project")
+                .help("Allow or block all project syncs to this worker"),
+        )
         .arg(opt("mode").value_parser(["active", "drain", "maintenance", "off"]))
         .arg(
             opt("minutes")
@@ -49,6 +63,7 @@ fn settings(h: &HostConfig) -> Result<Settings> {
         name: h.name.clone(),
         ssh: h.ssh.clone(),
         revision: String::new(),
+        allowed_projects: h.allowed_projects.clone(),
         policy: h.fleet_policy.clone(),
         max_jobs: h.max_jobs,
         min_free_ram_gb: h.min_free_ram_gb,
@@ -68,6 +83,29 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         )
     }
     let mut next = prev.clone();
+    if let Some(paths) = a.get_many::<String>("allow-project") {
+        let mut allowed = Vec::new();
+        for path in paths {
+            // Keep existing physical names fixed even if the directory has since
+            // gone offline or been replaced by a symlink.
+            let existing = std::path::PathBuf::from(path);
+            let dir = if prev
+                .allowed_projects
+                .as_ref()
+                .is_some_and(|dirs| dirs.contains(&existing))
+            {
+                existing
+            } else {
+                crate::project::source(path)?
+            };
+            if !allowed.contains(&dir) {
+                allowed.push(dir);
+            }
+        }
+        next.allowed_projects = Some(allowed);
+    } else if let Some(mode) = a.get_one::<String>("projects") {
+        next.allowed_projects = (mode == "none").then(Vec::new);
+    }
     let p = &mut next.fleet_policy;
     if let Some(mode) = a.get_one::<String>("mode") {
         p.mode = serde_json::from_value(json!(mode))?;
@@ -111,7 +149,7 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     }
     let s = settings(&next)?;
     let mode = s.policy.current_mode();
-    let human = format!(
+    let mut human = format!(
         "{} · {mode:?} · {} slots · RAM ≥ {} GiB · disk ≥ {} GiB · CPU {} · hours {} · automatic cleanup {}",
         s.name,
         s.max_jobs,
@@ -124,6 +162,16 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
             cleanup_below_gb(s.min_free_disk_gb)
         ))
     );
+    if let Some(paths) = &s.allowed_projects {
+        if paths.is_empty() {
+            human.push_str(" · project sync disabled");
+        } else {
+            human.push_str(" · allowed project directories");
+            for path in paths {
+                human.push_str(&format!("\n  {}", path.display()));
+            }
+        }
+    }
     c.emit(
         out,
         &json!({"ok":true,"settings":s,"mode":mode,"blocked":s.policy.blocked()}),

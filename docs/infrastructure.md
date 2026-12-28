@@ -71,6 +71,26 @@ fleet status --compact --json
 
 RAM and disk values use GiB. Strict mode checks both even for a named worker. Use `--cpu 0` to clear the CPU threshold. Check `admission_blocked` for the reason a worker cannot accept a new job.
 
+## Project sync
+
+> **In development.** Project restrictions require a client built from this branch. The 0.24.0 client ignores `allowed_projects`.
+
+By default all projects can sync to a worker. Open **Settings → Machines → Manage → Projects**. Click **Selected only**, add the folders on this Mac and click **Save**. An empty selection blocks all project syncs.
+
+The following command replaces the entire list for one worker. Repeat `--allow-project` for each folder in the same command.
+
+```sh
+fleet policy HOST --allow-project ~/work/catalog --allow-project ~/work/search
+```
+
+Fleet stores absolute physical paths in the worker's `allowed_projects` array in `hosts.json`. Use `pwd -P` if you edit the file by hand. An entry matches the exact local source after Fleet resolves symbolic links. Add a separate entry to sync a subfolder on its own or another Git worktree. A full project sync still includes its contents under the normal sync filters.
+
+`fleet run --sync` skips workers that cannot accept the source. A named worker or `fleet sync` rejects the copy before transfer. The rule applies to previews, `--ref`, `--force` and `--no-profile`. The `--project` label has no effect on access.
+
+Use `fleet policy HOST --projects none` to set `allowed_projects` to `[]`. Use `--projects all` to remove the field. The rule applies to copies from this client. It leaves commands without sync and existing jobs available.
+
+A change to the worker’s settings during sync can cancel the launch. [Review the settings and repeat worker selection](operations.md#recover-from-interruptions).
+
 ## Storage
 
 Install the [worker agent](worker-agent.md) from 0.10.0 or later first. Open **Storage** or preview disk use with the read-only command below.

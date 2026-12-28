@@ -103,6 +103,7 @@ impl FakeFleet {
         );
         write_exec(&root.join("bin/mutagen"), FAKE_MUTAGEN);
         write_exec(&root.join("fake-ssh"), &fake_ssh_script());
+        write_exec(&root.join("fake-rsync"), "#!/bin/sh\nexec rsync \"$@\"\n");
 
         let hosts: Vec<Value> = WORKERS
             .iter()
@@ -127,6 +128,7 @@ impl FakeFleet {
                 ("HOME".into(), s(root.clone())),
                 ("FLEET_CONFIG".into(), s(root.join("hosts.json"))),
                 ("FLEET_SSH".into(), s(root.join("fake-ssh"))),
+                ("FLEET_RSYNC".into(), s(root.join("fake-rsync"))),
                 ("FLEET_STATE_DIR".into(), s(root.join("client-state"))),
                 ("FLEET_SESSION".into(), "contract".into()),
                 ("NO_COLOR".into(), "1".into()),
@@ -261,6 +263,7 @@ fn host_index(cli: &Value, name: &str) -> usize {
 fn task(host: &str, cmd: &str) -> RunTaskRequest {
     RunTaskRequest {
         host: host.into(),
+        groups: Vec::new(),
         label: "contract".into(),
         cwd: String::new(),
         cmd: cmd.into(),
@@ -268,6 +271,7 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         exclusive: false,
         locks: Vec::new(),
         sync_local_dir: None,
+        capture_changes: false,
     }
 }
 
@@ -349,6 +353,40 @@ async fn clean_audit_output_matches_rust_types() {
     let issues = fleet.client.fetch_mutagen_issues().await.unwrap();
     assert_eq!(issues.len(), 1);
     assert_eq!(issues[0].name, parsed.mutagen_issues[0].name);
+}
+
+#[tokio::test]
+async fn app_project_settings_round_trip_and_limit_auto_sync_into_a_custom_directory() {
+    let fleet = FakeFleet::new();
+    let project = fleet.root.join("repo");
+    std::fs::create_dir(&project).unwrap();
+    for (name, paths) in [("w1", vec![]), ("w2", vec![project.clone()])] {
+        let current = fleet.client.worker_settings(name, None).await.unwrap();
+        let mut next = current.clone();
+        next.allowed_projects = Some(paths);
+        let saved = fleet
+            .client
+            .worker_settings(name, Some((&current, &next, None)))
+            .await
+            .unwrap();
+        assert_eq!(saved.allowed_projects, next.allowed_projects);
+        assert_ne!(saved.revision, current.revision);
+    }
+    let mut request = task("auto", "true");
+    request.cwd = "~/fleet-work/allowed".into();
+    request.sync_local_dir = Some(project.to_str().unwrap().into());
+    let job = fleet.client.run_task(&request).await.unwrap();
+    assert_eq!(job.host, "w2");
+    assert!(!fleet.root.join("workers/w1/fleet-work").exists());
+    let current = fleet.client.worker_settings("w1", None).await.unwrap();
+    let mut reset = current.clone();
+    reset.allowed_projects = None;
+    let restored = fleet
+        .client
+        .worker_settings("w1", Some((&current, &reset, None)))
+        .await
+        .unwrap();
+    assert_eq!(restored.allowed_projects, None);
 }
 
 #[tokio::test]
@@ -461,4 +499,30 @@ async fn failed_json_pick_preserves_container_diagnostics() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn dashboard_forecast_does_not_pin_a_worker_that_filled_up_before_launch() {
+    use fleet_core::monitor::{PickChange, PickRejection};
+    let fleet = FakeFleet::new();
+    let first = fleet
+        .client
+        .run_task(&task("w1", "sleep 30"))
+        .await
+        .unwrap();
+    assert!(first.pick_change.is_none());
+    let response = fleet
+        .client
+        .run_task_with_preview(&task("auto", "sleep 30"), Some("w1"))
+        .await
+        .unwrap();
+    assert_eq!(response.host, "w2");
+    assert_eq!(
+        response.pick_change,
+        Some(PickChange::Rejected(PickRejection::Slots {
+            used: 1,
+            max: 1
+        }))
+    );
+    assert!(!response.job_id.is_empty());
 }
