@@ -1,5 +1,4 @@
 //! An exclusive reservation prevents new jobs even when CPU and slots are idle.
-use super::duration;
 use crate::theme::FleetTheme;
 use fleet_core::{FleetJob, HostStatus, L10n, Language};
 use gpui_kit::component::tooltip::Tooltip;
@@ -37,7 +36,7 @@ fn hint(host: &HostStatus, lang: Language) -> Option<String> {
     let field = |key: &str| lock.and_then(|m| m.get(key)?.as_str()).unwrap_or_default();
     let elapsed;
     let parts = if let Some(job) = job {
-        elapsed = duration(lang, job.elapsed_s);
+        elapsed = L10n::duration(lang, job.elapsed_s);
         let caller = match job.origin() {
             "" => job.caller.as_str(),
             name => name,

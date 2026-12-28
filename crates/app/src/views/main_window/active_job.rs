@@ -3,7 +3,7 @@ use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
-use crate::views::{duration, reservation};
+use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language, compact_cmd};
 use fleet_macos::copy_to_clipboard;
 use gpui_kit::prelude::FluentBuilder;
@@ -182,7 +182,7 @@ impl MainWindowView {
                             .font_family(MONO_FONT)
                             .text_size(px(13.))
                             .text_color(theme.text_secondary)
-                            .child(duration(lang, job.elapsed_s)),
+                            .child(L10n::duration(lang, job.elapsed_s)),
                     )
                     .child(
                         design::button("active-job-log-btn", Action::Secondary, theme)

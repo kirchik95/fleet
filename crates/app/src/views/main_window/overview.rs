@@ -5,10 +5,7 @@ use crate::controller::{ActiveModal, DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
 use crate::views::design::{self, Action};
-use crate::views::{
-    duration,
-    reservation::{self, exclusive},
-};
+use crate::views::reservation::{self, exclusive};
 use chrono::TimeZone;
 use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd};
 use gpui_kit::component::tooltip::Tooltip;
@@ -26,15 +23,17 @@ fn title(project: &str, label: &str) -> String {
 
 fn history_time(job: &HistoryJob, lang: Language, now: i64, zone: &impl TimeZone) -> String {
     let local = |at| zone.timestamp_opt(at, 0).single().map(|t| t.naive_local());
-    let (Some(end), Some(now)) = (local(job.finished_at), local(now)) else {
-        return duration(lang, job.duration_s);
+    // The history of a job can lack the time of its end.
+    let (Some(end), Some(now), true) = (local(job.finished_at), local(now), job.finished_at > 0)
+    else {
+        return "—".into();
     };
     let day = match (now.date() - end.date()).num_days() {
         0 => L10n::pick(lang, "Сегодня", "Today"),
         1 => L10n::pick(lang, "Вчера", "Yesterday"),
-        _ => return duration(lang, job.duration_s),
+        _ => L10n::pick(lang, "%d.%m", "%b %-d"),
     };
-    format!("{day}, {}", end.format("%H:%M"))
+    end.format(&format!("{day}, %H:%M")).to_string()
 }
 
 fn busy(h: &HostStatus) -> bool {
@@ -652,7 +651,11 @@ impl MainWindowView {
                                     .text_color(theme.text_secondary)
                                     .child(format!("· {}", capacity(host, lang, true))),
                             )
-                            .child(div().flex_shrink_0().child(duration(lang, job.elapsed_s))),
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(L10n::duration(lang, job.elapsed_s)),
+                            ),
                     )
                     .child(
                         div()
@@ -1116,7 +1119,7 @@ pub(super) fn node_for_test(count: usize, index: usize) -> ((f32, f32), (f32, f3
 mod tests {
     // A glob import would replace the standard test attribute with the one of GPUI.
     use super::{FlowPath, has_flow};
-    use super::{Layout, MIN_SCALE, duration, history_time, zoomed_offset};
+    use super::{Layout, MIN_SCALE, history_time, zoomed_offset};
     use fleet_core::{HistoryJob, HostState, HostStatus, Language};
     #[test]
     fn only_online_jobs_have_flow() {
@@ -1196,9 +1199,8 @@ mod tests {
         // In UTC this job ended on the day before.
         assert_eq!(show(now - 8 * 3600 - 1800), "Today, 00:30");
         assert_eq!(show(now - 9 * 3600 - 60), "Yesterday, 23:59");
-        let long = duration(Language::En, 96);
-        assert_eq!(show(now - 34 * 3600), long);
-        assert_eq!(show(0), long);
+        assert_eq!(show(now - 34 * 3600), "Dec 25, 23:00");
+        assert_eq!(show(0), "—");
     }
 
     #[test]
