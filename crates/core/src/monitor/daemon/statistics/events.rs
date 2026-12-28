@@ -82,15 +82,9 @@ impl ResultRow {
             self.kind,
             self.setup_s
         ])?;
-        // A monitor with an older job schema may omit locks. A positive
-        // observation from wait or pull must win in either arrival order.
         if let Some(reservation) = self.reservation {
-            db.prepare_cached(
-                "INSERT INTO job_reservations VALUES(?,?,?,?)
-                 ON CONFLICT(worker,finished,id) DO UPDATE SET reservation=excluded.reservation
-                 WHERE reservation='none' AND excluded.reservation!='none'",
-            )?
-            .execute(params![worker, self.finished, self.id, reservation])?;
+            db.prepare_cached("INSERT OR IGNORE INTO job_reservations VALUES(?,?,?,?)")?
+                .execute(params![worker, self.finished, self.id, reservation])?;
         }
         Ok(())
     }

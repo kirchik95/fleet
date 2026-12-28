@@ -127,11 +127,7 @@ pub fn artifacts(root: &Path) -> Result<Vec<Artifact>> {
                         .context("Non-UTF-8 artifact path")?
                         .to_owned(),
                     size,
-                    sha256: digest
-                        .finalize()
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect(),
+                    sha256: crate::stage::hex(digest.finalize()),
                 });
             }
         }

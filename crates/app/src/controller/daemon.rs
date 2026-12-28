@@ -68,6 +68,10 @@ impl FleetController {
                     Err(error) => {
                         state.known = false;
                         state.error = Some(error.to_string());
+                        // The next check of the status clears the error in the panel.
+                        if change.is_some() {
+                            ctrl.set_toast(error.to_string(), true, cx);
+                        }
                     }
                 }
                 cx.notify();

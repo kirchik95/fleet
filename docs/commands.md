@@ -107,7 +107,7 @@ These commands change nothing.
 | Command | What it does |
 | --- | --- |
 | `fleet exec --host HOST -- COMMAND` | Runs a short command without a slot, a log or a history entry. |
-| `fleet sync DIR HOST[:DIR]` | Copies a directory and runs nothing. `--git` copies the files that Git does not ignore, `--ref REF` copies a commit. |
+| `fleet sync DIR HOST[:DIR]` | Copies a directory and runs nothing. `--git` copies the files that Git does not ignore, `--ref REF` copies a commit. `--delete` removes the extra files on the worker. Preview them with `--dry-run`. |
 
 ## Clean up
 

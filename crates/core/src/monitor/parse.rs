@@ -307,7 +307,10 @@ static NOISE: LazyLock<Regex> = LazyLock::new(|| {
         r"syspolicyd|trustd|softwareupdated|PerfPowerServices|locationd|configd|Spotlight|",
         r"Finder\.app|Safari\.app|Docker Desktop|limactl|",
         r"mutagen-agent|com\.docker\.backend|",
-        r"VirtualMachine\.xpc|sshd|hc |herdr|rex-server|rex |weed |postgres:|redis-server|",
+        r"VirtualMachine\.xpc|sshd|postgres:|redis-server|",
+        // Match only the command: `ghc` or a path with `herdr` is the work of the user.
+        r"^(\S*/)?(hc|weed|rex(-server)?|herdr[\w-]*)( |$)|",
+        r"(Herdr( Core)?|Rex( Server)?)\.app/|",
         r"Google Chrome --no-startup-window|ps -eo|sh -c|containerd|dockerd)",
     ))
     .unwrap()
@@ -352,4 +355,33 @@ fn parse_process(line: &str) -> Option<ActiveProc> {
         comm: cmd.rsplit('/').next()?.into(),
         args: args.chars().take(160).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_names_hide_only_their_own_processes() {
+        let shown = |args: &str| {
+            let comm = args.split(' ').next().unwrap();
+            parse_process(&format!("42 90.0 1.0 00:10 {comm} {args}")).is_some()
+        };
+        for args in [
+            "ghc -O2 Main.hs",
+            "node /work/herdr/node_modules/vitest run",
+            "cargo test --manifest-path /work/rex",
+        ] {
+            assert!(shown(args), "{args}");
+        }
+        for args in [
+            "hc serve",
+            "/home/me/.local/bin/herdr-core connect",
+            "/home/me/.local/bin/rex server run",
+            "/Library/Application Support/Rex Server.app/Contents/MacOS/rex server",
+            "/Applications/Rex.app/Contents/MacOS/Rex",
+        ] {
+            assert!(!shown(args), "{args}");
+        }
+    }
 }

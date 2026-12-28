@@ -54,16 +54,5 @@ while IFS= read -r line; do
 done
 mv "$TMP" "$BASES/$BKEY/$BGEN"
 mv -f "$META" "$BASES/$BKEY.meta"
-find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 -type d -name 'g-*' -mmin +5 2>/dev/null | while IFS= read -r old; do
-  [ "${old##*/}" != "$BGEN" ] || continue
-  [ ! -L "$old" ] || continue
-  rm -rf -- "$old" 2>/dev/null || true
-done
-find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 -name '.*.tmp.*' -mmin +10 2>/dev/null | while IFS= read -r old; do
-  [ ! -L "$old" ] || continue
-  rm -rf -- "$old" 2>/dev/null || true
-done
-find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 -name '.*.meta.*' -mmin +10 2>/dev/null | while IFS= read -r old; do
-  [ ! -L "$old" ] || continue
-  rm -f -- "$old" 2>/dev/null || true
-done
+find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 ! -type l \( -type d -name 'g-*' ! -name "$BGEN" -mmin +5 \
+  -o -name '.*.tmp.*' -mmin +10 -o ! -type d -name '.*.meta.*' -mmin +10 \) -exec rm -rf -- {} + 2>/dev/null || true

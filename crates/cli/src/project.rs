@@ -1,5 +1,6 @@
 //! Project detection and typed .fleet.json settings.
 use crate::client::{capture, checked};
+use crate::stage::hex;
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
@@ -53,16 +54,15 @@ impl Image {
         }
         files.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
         files.dedup();
-        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let mut all = Sha256::new();
         all.update(format!("{arch}\n"));
         for path in files {
             all.update(path.as_os_str().as_bytes());
             all.update(b"\n");
             let body = std::fs::read(dir.join(&path)).ok()?;
-            all.update(format!("{}  -\n", hex(&Sha256::digest(&body))));
+            all.update(format!("{}  -\n", hex(Sha256::digest(&body))));
         }
-        let hash = hex(&all.finalize());
+        let hash = hex(all.finalize());
         Some(format!("{}_fleet-{}", self.name, &hash[..16]))
     }
 

@@ -41,108 +41,63 @@ impl ThemePreference {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FleetStatusResponse {
-    #[serde(default)]
     pub ok: bool,
-    #[serde(default)]
     pub timestamp: i64,
-    #[serde(default)]
     pub hosts: Vec<HostStatus>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HostStatus {
-    #[serde(default)]
     pub name: String,
     /// A label for people. Commands and stored keys use `name`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub display_name: String,
-    #[serde(default)]
     pub short_name: String,
-    #[serde(default)]
     pub primary: bool,
-    #[serde(default = "default_priority")]
     pub overflow_priority: u32,
-    #[serde(default)]
     pub ssh: String,
-    #[serde(default)]
     pub rex: Option<String>,
-    #[serde(default)]
     pub os: String,
-    #[serde(default)]
     pub arch: String,
-    #[serde(default)]
     pub cpu_model: String,
-    #[serde(default)]
     pub docker_mode: String,
-    #[serde(default)]
     pub capabilities: Vec<String>,
-    #[serde(default)]
     pub role: String,
-    #[serde(default)]
     pub reachable: bool,
-    #[serde(default)]
     pub transport: String,
-    #[serde(default)]
     pub probe_ms: u64,
-    #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
     pub cores: u32,
-    #[serde(default)]
     pub cpu_pct: Option<f64>,
-    #[serde(default)]
     pub load: Vec<f64>,
-    #[serde(default)]
     pub ram_used_gb: f64,
-    #[serde(default)]
     pub ram_total_gb: f64,
-    #[serde(default)]
     pub ram_avail_gb: f64,
-    #[serde(default)]
     pub disk_free_gb: f64,
-    #[serde(default)]
     pub disk_total_gb: f64,
-    #[serde(default)]
     pub disk_used_pct: u32,
-    #[serde(default)]
     pub max_jobs: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_blocked: Option<String>,
-    #[serde(default = "default_disk_limit")]
     pub min_free_disk_gb: f64,
-    #[serde(default)]
     pub exclusive_lock: Option<serde_json::Value>,
-    #[serde(default)]
     pub jobs: Vec<FleetJob>,
     /// A slot is already occupied while the worker starts the job.
-    #[serde(default)]
     pub starting_jobs: u32,
-    #[serde(default)]
     pub affinity: bool,
     /// The worker already holds every profile image of the job being placed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub images_ready: bool,
     /// Recently finished jobs; filled when status is requested with `--history N`.
-    #[serde(default)]
     pub history: Vec<HistoryJob>,
-    #[serde(default)]
     pub containers: Vec<DockerContainer>,
-    #[serde(default)]
     pub stale_containers: Vec<DockerContainer>,
-    #[serde(default)]
     pub active_procs: Vec<ActiveProc>,
-    #[serde(default)]
     pub rex_blocks: Vec<RexBlock>,
-    #[serde(default)]
     pub state: HostState,
-}
-
-fn default_priority() -> u32 {
-    5
-}
-fn default_disk_limit() -> f64 {
-    15.0
 }
 
 impl HostStatus {
@@ -273,39 +228,25 @@ impl HostStatus {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FleetJob {
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub label: String,
-    #[serde(default)]
     pub project: String,
-    #[serde(default)]
     pub branch: String,
-    #[serde(default)]
     pub caller: String,
     /// Agent conversation that launched the job (empty for a plain terminal).
-    #[serde(default)]
     pub session: String,
-    #[serde(default)]
     pub worktree: String,
-    #[serde(default)]
     pub cwd: String,
-    #[serde(default)]
     pub cmd: String,
-    #[serde(default)]
     pub exclusive: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<String>,
-    #[serde(default)]
     pub bg: bool,
-    #[serde(default)]
     pub pid: Option<u32>,
-    #[serde(default)]
     pub started_at: Option<i64>,
-    #[serde(default)]
     pub log: Option<String>,
-    #[serde(default)]
     pub elapsed_s: u64,
 }
 
@@ -317,6 +258,8 @@ impl FleetJob {
             "cursor" => "Cursor",
             "gemini" => "Gemini",
             "opencode" => "OpenCode",
+            "agy" => "Antigravity",
+            "pi" => "Pi",
             "omp" => "Oh My Pi",
             "" | "user" | "fleet-next" | "fleet" => "",
             name => name,
@@ -336,54 +279,40 @@ impl FleetJob {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DockerContainer {
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub running_for: String,
-    #[serde(default)]
     pub image: String,
-    #[serde(default)]
     pub protected: bool,
-    #[serde(default)]
     pub stale: bool,
-    #[serde(default)]
     pub age_hours: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ActiveProc {
-    #[serde(default)]
     pub pid: u32,
-    #[serde(default)]
     pub pcpu: f64,
-    #[serde(default)]
     pub pmem: f64,
-    #[serde(default)]
     pub etime: String,
-    #[serde(default)]
     pub comm: String,
-    #[serde(default)]
     pub args: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RexBlock {
-    #[serde(default)]
     pub session: String,
-    #[serde(default)]
     pub window: String,
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub label: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HistoryJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_s: Option<u64>,
@@ -391,65 +320,44 @@ pub struct HistoryJob {
     pub failed_stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_s: Option<u64>,
-    #[serde(default)]
     pub host: String,
-    #[serde(default)]
     pub id: String,
-    #[serde(default)]
     pub label: String,
-    #[serde(default)]
     pub project: String,
-    #[serde(default)]
     pub branch: String,
-    #[serde(default)]
     pub caller: String,
-    #[serde(default)]
     pub session: String,
-    #[serde(default)]
     pub worktree: String,
-    #[serde(default)]
     pub cmd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locks: Vec<String>,
-    #[serde(default)]
     pub started_at: i64,
-    #[serde(default)]
     pub finished_at: i64,
-    #[serde(default)]
     pub duration_s: u64,
-    #[serde(default)]
     pub exit_code: i32,
-    #[serde(default)]
     pub log: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CleanAuditResponse {
-    #[serde(default)]
     pub ok: bool,
-    #[serde(default)]
     pub stale_containers: Vec<StaleContainerFinding>,
-    #[serde(default)]
     pub disk_warnings: Vec<DiskWarningFinding>,
-    #[serde(default)]
     pub mutagen_issues: Vec<MutagenIssue>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StaleContainerFinding {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub id: String,
-    #[serde(default)]
     pub host: String,
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub age_hours: f64,
-    #[serde(default)]
     pub suggested_cmd: String,
 }
 
@@ -470,13 +378,10 @@ pub struct DiskWarningFinding {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MutagenIssue {
-    #[serde(default)]
     pub name: String,
-    #[serde(default)]
     pub conflicts: u32,
-    #[serde(default)]
     pub status: String,
-    #[serde(default)]
     pub connected: bool,
 }

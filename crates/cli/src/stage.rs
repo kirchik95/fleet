@@ -160,10 +160,20 @@ fn expand(template: &str, values: &[(&str, String)]) -> Result<String> {
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
+pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = bytes.as_ref();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
 pub fn nonce(bytes: usize) -> Result<String> {
     let mut random = vec![0u8; bytes];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-    Ok(random.into_iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(random))
 }
 
 pub(crate) fn validate_env(key: &str, value: &str) -> Result<()> {

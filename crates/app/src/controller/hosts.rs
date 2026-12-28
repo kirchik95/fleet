@@ -422,6 +422,7 @@ impl FleetController {
                         self.editor.configs.sort_by_key(|h| h.name != name);
                         self.editor.setup_agent = false;
                         self.editor.tab = HostsTab::Monitoring;
+                        self.operations_tab(HostsTab::Monitoring, cx);
                         self.clear_host_probe(cx);
                         self.check_daemon(cx);
                         self.agent_intent(&name, super::AgentIntent::Setup, cx);

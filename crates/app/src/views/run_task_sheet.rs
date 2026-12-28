@@ -399,7 +399,7 @@ pub fn render_run_task_sheet<V: 'static>(
                                 )
                             })
                             .child(if busy {
-                                L10n::pick(lang, "Запуск…", "Launching…")
+                                L10n::pick(lang, "Подождите…", "Please wait…")
                             } else if demo {
                                 L10n::pick(lang, "Запустить в демо", "Simulate run")
                             } else {

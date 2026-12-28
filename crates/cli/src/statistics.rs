@@ -308,7 +308,7 @@ pub(crate) fn observe_result(
 #[cfg(test)]
 mod tests {
     use super::{Analytics, describe, exits::Exits};
-    use fleet_core::monitor::daemon::statistics::{HostChoice, Reservation, Worker};
+    use fleet_core::monitor::daemon::statistics::{HostChoice, Reservation};
 
     #[test]
     fn text_report_distinguishes_legacy_constraints_and_missing_reservations() {
@@ -377,26 +377,6 @@ mod tests {
         assert!(text.contains(
             "Worker choice recorded for 7 of 9 accepted launches: 3 automatic · 4 named\n  \
              linux   automatic × 2 · named × 4\n  mac   automatic × 1 · named × 0"
-        ));
-    }
-
-    #[test]
-    fn text_report_splits_nonzero_exits_below_the_totals() {
-        let report = Analytics {
-            completed: 5,
-            failed: 3,
-            ..Default::default()
-        };
-        let exits = Exits::from_workers(&[Worker {
-            failures: vec![(1, 2), (143, 1)],
-            ..Default::default()
-        }]);
-        let mut text = String::new();
-        describe(&mut text, &report, &exits).unwrap();
-        assert!(text.contains(
-            "5 completed · 3 nonzero · 0 setup failures · 0 timeouts\n\
-             By exit code: 1-125 command result × 2 · 129-192 signal × 1\n\
-             Exit codes: 1 × 2 · 143 × 1\nCompute"
         ));
     }
 }

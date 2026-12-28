@@ -562,3 +562,25 @@ fn a_notice_about_updates_stays_until_its_tab_was_open(cx: &mut TestAppContext) 
         assert!(c.updates.notice.is_none());
     });
 }
+
+#[gpui_kit::test]
+fn an_opened_log_survives_a_failed_poll(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("log", cx);
+    bench.ctrl.update(cx, |c, cx| {
+        c.set_main_window_open(true, cx);
+        c.inspect_job_log("b".into(), "7".into(), cx);
+        let key = c.log.key.clone();
+        assert!(key.is_some());
+        c.hosts[1].reachable = false;
+        c.refresh_selected_log(cx);
+        assert!(c.log.pinned && c.log.key == key);
+        // Nothing reads the log of an offline machine, so nothing is loading.
+        c.log.loading = true;
+        c.inspect_job_log("b".into(), "8".into(), cx);
+        assert!(!c.log.loading && c.log.pinned);
+        // A machine that is not in the catalog any more takes its log with it.
+        c.hosts.remove(1);
+        c.refresh_selected_log(cx);
+        assert!(!c.log.pinned && c.log.key.is_none());
+    });
+}

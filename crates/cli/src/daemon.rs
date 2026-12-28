@@ -82,7 +82,12 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
         Some("start") => Some(start(endpoint, monitor, cmd).await?),
         Some("stop") => {
             if let Some(old) = endpoint.status().await? {
-                endpoint.stop(old.pid).await?;
+                let request = endpoint.stop(old.pid).await;
+                if endpoint.status().await?.is_some() {
+                    request?;
+                }
+                // Without a daemon the result of the request does not matter. Another command or
+                // a signal can end the daemon first.
                 for _ in 0..40 {
                     sleep(Duration::from_millis(50)).await;
                     if endpoint.status().await?.is_none_or(|s| s.pid != old.pid) {

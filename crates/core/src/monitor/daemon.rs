@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 const HISTORY: usize = 12;
 use protocol::{MAX_FRAME, ReadQuery, ReadReply};
@@ -206,21 +206,29 @@ impl Endpoint {
         parse::job_rows(host, active, history, now).ok()
     }
 
+    /// `None` means that no daemon runs. A daemon closes the connection without an answer when it
+    /// ends after the connection, or when it has too many clients. Then this function asks again.
+    /// An ending daemon removes its socket first, so the next attempt finds nobody.
     pub async fn status(&self) -> Result<Option<Status>> {
-        match self.ask(Request::Status).await {
-            Ok(status) => Ok(Some(status)),
-            Err(e)
-                if e.downcast_ref::<std::io::Error>().is_some_and(|io| {
-                    matches!(
-                        io.kind(),
-                        ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                    )
-                }) =>
-            {
-                Ok(None)
+        timeout(LOCAL_WAIT, async {
+            loop {
+                let error = match self.ask(Request::Status).await {
+                    Ok(status) => return Ok(Some(status)),
+                    Err(e) => e,
+                };
+                match error.downcast_ref().map(std::io::Error::kind) {
+                    Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+                    Some(
+                        ErrorKind::ConnectionReset
+                        | ErrorKind::BrokenPipe
+                        | ErrorKind::UnexpectedEof,
+                    ) => sleep(Duration::from_millis(20)).await,
+                    _ => return Err(error),
+                }
             }
-            Err(e) => Err(e),
-        }
+        })
+        .await
+        .context("Fleet daemon did not respond")?
     }
 
     pub async fn stop(&self, pid: u32) -> Result<()> {
@@ -263,10 +271,13 @@ impl Endpoint {
 async fn read_line(input: &mut (impl AsyncBufRead + Unpin), limit: u64) -> Result<Vec<u8>> {
     let mut line = Vec::new();
     input.take(limit).read_until(b'\n', &mut line).await?;
+    const DAMAGED: &str = "Missing or oversized Fleet frame";
+    // The kind tells a closed connection from a damaged frame.
     ensure!(
-        line.pop() == Some(b'\n'),
-        "Missing or oversized Fleet frame"
+        !line.is_empty(),
+        std::io::Error::new(ErrorKind::UnexpectedEof, DAMAGED)
     );
+    ensure!(line.pop() == Some(b'\n'), DAMAGED);
     Ok(line)
 }
 
@@ -288,6 +299,46 @@ mod tests {
         assert_eq!(read_line(&mut bytes, 6).await.unwrap(), b"first");
         assert!(read_line(&mut bytes, 6).await.is_err());
         assert!(read_line(&mut &b"incomplete"[..], 22).await.is_err());
+    }
+
+    /// Ask a daemon that closes the first connection without an answer.
+    async fn ask(ends: bool, reads: bool) -> Result<Option<Status>> {
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(tmp.path(), Path::new("/catalog"), Path::new("/ssh"));
+        std::fs::create_dir(&endpoint.directory).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&endpoint.directory, private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&endpoint.socket).unwrap();
+        let socket = endpoint.socket.clone();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            // Linux reports a reset for a request that nobody read, and an end of file after it.
+            first.readable().await.unwrap();
+            if reads {
+                read_line(&mut BufReader::new(&mut first), 100)
+                    .await
+                    .unwrap();
+            }
+            if ends {
+                std::fs::remove_file(socket).unwrap();
+                return;
+            }
+            drop(first);
+            let (mut next, _) = listener.accept().await.unwrap();
+            let status = serde_json::json!({"pid":7,"version":"1","workers":[]});
+            send(&mut next, &status).await.unwrap();
+        });
+        let status = endpoint.status().await;
+        server.await.unwrap();
+        status
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_an_ending_daemon_closes_means_no_daemon() {
+        for reads in [false, true] {
+            assert!(ask(true, reads).await.unwrap().is_none());
+            assert_eq!(ask(false, reads).await.unwrap().unwrap().pid, 7);
+        }
     }
 
     #[test]

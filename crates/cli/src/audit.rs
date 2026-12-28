@@ -2,8 +2,8 @@
 mod doctor;
 use crate::{args, client::*, demo};
 use anyhow::{Context, Result, bail, ensure};
-use fleet_core::monitor::Query;
-use serde_json::{Value, json};
+use fleet_core::{MutagenIssue, cli::parse_mutagen_issues, monitor::Query};
+use serde_json::json;
 use std::collections::BTreeSet;
 use std::time::Duration;
 use tokio::{process::Command, task::JoinSet};
@@ -120,7 +120,8 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         include_str!("worker/gc.sh")
     );
     let mut rows = vec![];
-    for (host, r) in batch(c, &names, &script, 120).await? {
+    // A worker measures and removes one copy after another. A shorter limit would stop it halfway.
+    for (host, r) in batch(c, &names, &script, 900).await? {
         let mut row = json!({"host":host,"reachable":r.is_ok(),"error":null,"logs":0,"results":0,
             "out_dirs":0,"work_dirs":[],"images":0,"history_lines":0,"freed_mb":0.0,"failed":[]});
         let mut total = 0u64;
@@ -202,34 +203,14 @@ async fn gc(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     Ok(0)
 }
 
-async fn mutagen(c: &Client<'_>) -> Result<Vec<Value>> {
+async fn mutagen(c: &Client<'_>) -> Result<Vec<MutagenIssue>> {
     let Some(bin) = c.path("mutagen-bin") else {
         return Ok(vec![]);
     };
     let mut command = Command::new(bin);
     command.args(["sync", "list"]);
     let text = checked(capture(command, None, 6).await?)?;
-    let mut issues = vec![];
-    let mut current = Value::Null;
-    for line in text.lines().chain(["Name:"]) {
-        let Some((key, value)) = line.trim().split_once(':') else {
-            continue;
-        };
-        let value = value.trim();
-        match key {
-            "Name" => {
-                if current["conflicts"].as_u64().unwrap_or(0) > 0 || current["connected"] == false {
-                    issues.push(current);
-                }
-                current = json!({"name":value,"conflicts":0,"status":"","connected":true});
-            }
-            "Conflicts" => current["conflicts"] = value.parse::<u64>().unwrap_or(0).into(),
-            "Status" => current["status"] = value.into(),
-            "Connected" => current["connected"] = (value != "No").into(),
-            _ => (),
-        }
-    }
-    Ok(issues)
+    Ok(parse_mutagen_issues(&text))
 }
 fn reclaimable_gb(s: &str) -> f64 {
     let value = s
@@ -253,14 +234,13 @@ fn reclaimable_gb(s: &str) -> f64 {
 async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
     let timeout = number(c.a, "timeout", 6);
-    let issues = mutagen(c).await?;
-    let mut data = json!({"ok":true,"mutagen_issues":issues});
+    let issues = mutagen(c).await;
     if c.a.get_flag("mutagen-only") {
         ensure!(
             c.json && names.is_empty(),
             "--mutagen-only requires --json without host filters"
         );
-        writeln!(out, "{data}")?;
+        writeln!(out, "{}", json!({"ok":true,"mutagen_issues":issues?}))?;
         return Ok(0);
     }
     let rows = c
@@ -276,6 +256,10 @@ async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut live = vec![];
     // An absent finding means something only for a worker that was checked.
     let mut unchecked = vec![];
+    let issues = issues.unwrap_or_else(|e| {
+        unchecked.push(json!({"host":null,"scope":"mutagen","error":e.to_string()}));
+        vec![]
+    });
     for h in rows.iter().map(|r| &r.host) {
         if !h.reachable {
             let why = h.error.as_deref().unwrap_or("no answer");
@@ -353,6 +337,7 @@ docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null |
             }
         }
     }
+    let mut data = json!({"ok":true,"mutagen_issues":issues});
     data["state_usage"] = state.into();
     data["work_dirs"] = work.into();
     data["docker_usage"] = docker.into();

@@ -1,5 +1,5 @@
 use fleet_core::{
-    HostState, compact_cmd, format_duration,
+    HostState, compact_cmd, format_duration, format_menu_bar_summary,
     monitor::{Machine, Reading},
 };
 use std::io::{self, IsTerminal, Write};
@@ -238,31 +238,7 @@ pub fn table(out: &mut impl Write, rows: &[Reading]) -> io::Result<()> {
 }
 
 pub fn swiftbar(out: &mut impl Write, rows: &[Reading]) -> io::Result<()> {
-    let title = rows
-        .iter()
-        .map(|row| {
-            let h = &row.host;
-            let short = if h.short_name.is_empty() {
-                h.name.chars().take(4).collect::<String>().to_uppercase()
-            } else {
-                h.short_name.clone()
-            };
-            let cpu = h.sum_proc_cpu() as u32;
-            let value = if !h.reachable {
-                "off".into()
-            } else if h.state == HostState::Exclusive {
-                "EXCL".into()
-            } else if !h.jobs.is_empty() {
-                format!("{}j", h.jobs.len())
-            } else if cpu >= 15 {
-                format!("{cpu}%")
-            } else {
-                "ok".into()
-            };
-            format!("{short}:{value}")
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let title = format_menu_bar_summary(rows.iter().map(|row| &row.host));
     writeln!(out, "{title}\n---")?;
     for row in rows {
         let h = &row.host;

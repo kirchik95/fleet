@@ -40,7 +40,13 @@ impl Render for LiveLog {
                 .text_size(px(11.5))
                 .font_family(MONO_FONT)
                 .text_color(theme.text_muted)
-                .child(if ctrl.log.loading {
+                .child(if ctrl.log.streaming() {
+                    L10n::pick(
+                        lang,
+                        "Задача выполняется. Ожидание вывода…",
+                        "The job is running. Waiting for output…",
+                    )
+                } else if ctrl.log.loading {
                     L10n::pick(lang, "Загрузка журнала…", "Loading log…")
                 } else {
                     L10n::pick(

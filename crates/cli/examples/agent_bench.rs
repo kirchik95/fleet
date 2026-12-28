@@ -129,24 +129,7 @@ impl Fixture {
     }
 
     fn measure(&self, args: &[&str], runs: usize) -> Result<Value> {
-        let warm = self.call(args)?;
-        if args[0] == "logs" {
-            ensure!(warm == "line\n".repeat(20).as_bytes());
-        } else {
-            let data: Value = serde_json::from_slice(&warm)?;
-            ensure!(data["ok"] == true);
-            match args[0] {
-                "jobs" => ensure!(
-                    data["hosts"][0]["history"]
-                        .as_array()
-                        .is_some_and(|h| h.len() == 3)
-                ),
-                "wait" => ensure!(data["status"] == "finished"),
-                "status" => ensure!(data["hosts"][0]["transport"] == "daemon"),
-                "pull" => ensure!(data["files"] == 0),
-                _ => {}
-            }
-        }
+        check(args, &self.call(args)?)?;
         let path = self.tmp.path().join("traffic");
         let offset = fs::metadata(&path)?.len() as usize;
         let mut samples = Vec::new();
@@ -155,20 +138,7 @@ impl Fixture {
             let now = Instant::now();
             let output = self.call(args)?;
             samples.push(now.elapsed().as_micros() as u64);
-            if args[0] == "logs" {
-                ensure!(output == warm, "inconsistent log output");
-            } else {
-                let data: Value = serde_json::from_slice(&output)?;
-                ensure!(data["ok"] == true, "failed benchmark call");
-                if args[0] == "jobs" {
-                    ensure!(
-                        data["hosts"][0]["history"]
-                            .as_array()
-                            .is_some_and(|r| r.len() == 3),
-                        "missing jobs"
-                    );
-                }
-            }
+            check(args, &output)?;
         }
         let cpu = child_cpu_ms()? - cpu;
         let mut bytes = 0;
@@ -191,6 +161,27 @@ impl Drop for Fixture {
         let _ = self.call(&["daemon", "stop"]);
         let _ = self.call(&["agent", "stop", "bench"]);
     }
+}
+
+fn check(args: &[&str], output: &[u8]) -> Result<()> {
+    if args[0] == "logs" {
+        ensure!(output == "line\n".repeat(20).as_bytes());
+        return Ok(());
+    }
+    let data: Value = serde_json::from_slice(output)?;
+    ensure!(data["ok"] == true);
+    match args[0] {
+        "jobs" => ensure!(
+            data["hosts"][0]["history"]
+                .as_array()
+                .is_some_and(|h| h.len() == 3)
+        ),
+        "wait" => ensure!(data["status"] == "finished"),
+        "status" => ensure!(data["hosts"][0]["transport"] == "daemon"),
+        "pull" => ensure!(data["files"] == 0),
+        _ => {}
+    }
+    Ok(())
 }
 
 fn child_cpu_ms() -> Result<f64> {

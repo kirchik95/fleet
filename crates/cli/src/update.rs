@@ -88,34 +88,12 @@ fn scope(plan: &UpdatePlan) -> Result<String> {
 async fn require_idle(c: &Client<'_>, plan: &UpdatePlan) -> Result<()> {
     // The update command uses a direct monitor, even when the daemon is running.
     let readings = c.monitor.snapshot(Default::default()).await?;
+    let hosts = readings.into_iter().map(|r| r.host).collect::<Vec<_>>();
     ensure!(
-        !plan.scope.is_empty()
-            && readings.len() == plan.agents.len()
-            && plan.agents.iter().all(|a| {
-                readings.iter().any(|row| {
-                    row.host.name == a.name
-                        && row.host.ssh == a.target
-                        && row.host.reachable
-                        && row.host.transport == "ssh"
-                        && row.host.occupied_slots() == 0
-                        && row.host.exclusive_lock.is_none()
-                })
-            }),
+        plan.permits_background(&plan.scope, &hosts),
         "Update deferred. Verify that every worker is reachable and idle."
     );
     Ok(())
-}
-
-fn emit(
-    c: &Client<'_>,
-    out: Writer<'_>,
-    value: &impl serde::Serialize,
-    message: String,
-) -> Result<u8> {
-    let mut data = serde_json::to_value(value)?;
-    data["ok"] = true.into();
-    c.emit(out, &data, message)?;
-    Ok(0)
 }
 
 fn save(state: &Path, result: &UpdateResult) -> Result<()> {
@@ -186,7 +164,10 @@ pub async fn run(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
                     .unwrap_or("not installed")
             ));
         }
-        return emit(c, out, &plan, text);
+        let mut data = serde_json::to_value(&plan)?;
+        data["ok"] = true.into();
+        c.emit(out, &data, text)?;
+        return Ok(0);
     }
     let mut result = initial_result(&plan);
     if !plan.available && changes == 0 {

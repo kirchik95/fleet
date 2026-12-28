@@ -86,13 +86,24 @@ impl FleetController {
         }
     }
 
+    pub(super) fn busy_toast(&mut self, cx: &mut Context<Self>) {
+        let text = L10n::pick(
+            self.language,
+            "Дождитесь завершения операции.",
+            "Wait for the current operation to finish.",
+        );
+        self.set_toast(text, true, cx);
+    }
+
     pub(crate) fn diagnose(&mut self, name: String, repair: bool, cx: &mut Context<Self>) {
         if self.client.is_demo()
             || self.updates.applying
-            || self.health.busy
             || self.active_modal != ActiveModal::ManageHosts
         {
             return;
+        }
+        if self.health.busy {
+            return self.busy_toast(cx);
         }
         let Some(config) = self.editor.configs.iter().find(|h| h.name == name) else {
             return;

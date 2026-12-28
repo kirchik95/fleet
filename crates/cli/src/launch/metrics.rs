@@ -14,7 +14,6 @@ pub(super) struct Waiter {
     step: usize,
     events: Option<Events>,
     subscribed: bool,
-    seed: u64,
     shown: Option<Pressure>,
 }
 
@@ -22,19 +21,10 @@ impl Waiter {
     fn next_delay(&mut self, remaining: Duration) -> Duration {
         let base_ms = BACKOFF_MS[self.step.min(BACKOFF_MS.len() - 1)];
         self.step = (self.step + 1).min(BACKOFF_MS.len() - 1);
-        if self.seed == 0 {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.subsec_nanos() as u64);
-            self.seed = nanos ^ (u64::from(std::process::id()) << 16) ^ 0x9e37_79b9_7f4a_7c15;
-        }
-        // Simple xorshift64* jitter in [0, MAX_JITTER_MS] to prevent synchronized retries.
-        let mut x = self.seed;
-        x ^= x >> 12;
-        x ^= x << 25;
-        x ^= x >> 27;
-        self.seed = x;
-        let jitter_ms = x.wrapping_mul(0x2545_f491_4f6c_dd1d) % (MAX_JITTER_MS + 1);
+        // Clock jitter in [0, MAX_JITTER_MS] to prevent synchronized retries.
+        let jitter_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::from(d.subsec_nanos()) % (MAX_JITTER_MS + 1));
         Duration::from_millis(base_ms + jitter_ms).min(remaining)
     }
 
@@ -248,10 +238,7 @@ mod tests {
 
     #[test]
     fn waiter_backoff_caps_at_four_seconds_and_clamps_to_remaining() {
-        let mut waiter = Waiter {
-            seed: 42,
-            ..Default::default()
-        };
+        let mut waiter = Waiter::default();
         let d1 = waiter.next_delay(Duration::from_secs(60));
         let d2 = waiter.next_delay(Duration::from_secs(60));
         let d3 = waiter.next_delay(Duration::from_secs(60));
