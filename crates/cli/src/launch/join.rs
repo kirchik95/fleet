@@ -21,11 +21,6 @@ impl Shared {
     }
 }
 
-/// Exit codes that a stopped job reports. The job did not finish its work.
-pub(super) fn stopped(rc: u8) -> bool {
-    matches!(rc, 130 | 137 | 143)
-}
-
 /// The joined job was stopped before it finished, so this launch must run its own copy.
 #[derive(Debug)]
 pub(super) struct Stopped;

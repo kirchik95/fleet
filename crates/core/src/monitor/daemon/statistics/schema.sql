@@ -57,3 +57,10 @@ CREATE TABLE IF NOT EXISTS job_reservations (
     PRIMARY KEY (worker,finished,id)
 );
 CREATE INDEX IF NOT EXISTS reservation_time ON job_reservations(finished);
+
+-- Each successful attachment is a request, even within the same second.
+-- Older writers can still insert launches without reporting attachments.
+CREATE TABLE IF NOT EXISTS joined_requests (
+    worker BLOB NOT NULL, at INTEGER NOT NULL, id TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS joined_worker ON joined_requests(worker,at);

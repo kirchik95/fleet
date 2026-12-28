@@ -292,7 +292,10 @@ pub(in crate::views::hosts_sheet) fn statistics(
         return page.child(warning(t, msg));
     }
     let Some(report) = s.report.as_ref().filter(|r| {
-        !r.workers.is_empty() || r.analytics.attempts > 0 || r.analytics.pull.count > 0
+        !r.workers.is_empty()
+            || r.analytics.attempts > 0
+            || r.analytics.pull.count > 0
+            || r.analytics.joined_requests > 0
     }) else {
         let text = if s.loading {
             L10n::pick(l, "Читаем историю…", "Reading history…")

@@ -594,3 +594,46 @@ fn new_log_output_redraws_the_window(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(redrawn.get());
 }
+
+#[gpui_kit::test]
+fn clicking_a_failed_test_reveals_its_output_and_preserves_the_log(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("test-output", cx);
+    let log = include_str!("../../screenshots/test-failure.txt");
+    bench.ctrl.update(cx, |c, cx| {
+        c.log.key = Some(("a".into(), "7".into()));
+        c.log.text = log.into();
+        c.log.tests = fleet_core::test_summary::parse_tests(log);
+        cx.notify();
+    });
+    bench.view.update(cx, |view, cx| {
+        view.dashboard = Dashboard::Machines;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let at = cx
+        .debug_bounds("failed-test-0")
+        .expect("test link")
+        .center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    bench.ctrl.read_with(cx, |c, _| {
+        let focused = &c.log.focus.as_ref().unwrap().text;
+        assert!(focused.starts_with("---- ranking::exact_match stdout ----"));
+        assert!(focused.contains("assertion"));
+    });
+    let back = cx
+        .debug_bounds("back-to-log-end")
+        .expect("back button")
+        .center();
+    cx.simulate_click(back, Modifiers::default());
+    cx.run_until_parked();
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(c.log.focus.is_none());
+        assert_eq!(c.log.text, log);
+    });
+    bench.ctrl.update(cx, |c, cx| {
+        c.inspect_job_log("b".into(), "7".into(), cx);
+        assert!(c.log.tests.is_none());
+        assert!(c.log.focus.is_none());
+    });
+}

@@ -219,10 +219,21 @@ pub async fn dispatch(
             if c.code == 75 {
                 payload["status"] = "busy".into();
             }
+            if payload["unconfirmed"] == true {
+                jobs::diagnose(&mut payload, fleet_core::cli::JobIssue::LaunchUnconfirmed);
+            } else if c.stage == "wait" {
+                let issue = if err.is::<crate::watch::ConnectionLost>() {
+                    fleet_core::cli::JobIssue::ConnectionLost
+                } else {
+                    fleet_core::cli::JobIssue::ResultUnknown
+                };
+                jobs::diagnose(&mut payload, issue);
+            }
             if c.json {
                 writeln!(out, "{payload}")?
             } else {
-                eprintln!("fleet: {reason}")
+                eprintln!("fleet: {reason}");
+                jobs::explain(&payload);
             }
             Ok(c.code)
         }

@@ -152,6 +152,10 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("design-system-dark", ThemePreference::Dark,ActiveModal::None),
                     ("history", ThemePreference::Light,ActiveModal::None),
                     ("history-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("test-results", ThemePreference::Light,ActiveModal::None),
+                    ("test-results-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("test-results-empty", ThemePreference::Light,ActiveModal::None),
+                    ("test-results-empty-dark", ThemePreference::Dark,ActiveModal::None),
                     ("rex", ThemePreference::Light,ActiveModal::None),
                     ("rex-dark", ThemePreference::Dark,ActiveModal::None),
                     ("idle", ThemePreference::Light,ActiveModal::None),
@@ -290,6 +294,19 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
+                        if file.starts_with("test-results") {
+                            let host = &mut ctrl.hosts[2];
+                            ctrl.selected_host = host.name.clone();
+                            ctrl.log.key = Some((host.name.clone(), host.history[0].id.clone()));
+                            ctrl.log.text = if file.starts_with("test-results-empty") {
+                                host.history[0].exit_code = 0;
+                                include_str!("screenshots/test-empty.txt")
+                            } else {
+                                include_str!("screenshots/test-failure.txt")
+                            }.into();
+                            ctrl.log.tests = fleet_core::test_summary::parse_tests(&ctrl.log.text);
+                            ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
+                        }
                         if file.starts_with("main-") || file.starts_with("run-task") {
                             ctrl.hosts[0].jobs[0].locks = vec!["test-db".into(), "port-5432".into()];
                         }
@@ -568,7 +585,7 @@ fn capture(
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
     use fleet_core::monitor::daemon::statistics::{
-        Agent, Analytics, Phase, Project, Report, Reservation, Worker,
+        Agent, Analytics, Offload, Phase, Project, Report, Reservation, Worker,
     };
     let current = env!("CARGO_PKG_VERSION");
     if file.starts_with("diagnostics") {
@@ -650,6 +667,13 @@ fn operations(c: &mut FleetController, file: &str) {
                 failed: 3,
                 compute_seconds: 15458,
                 busy_seconds: 9871,
+                joined_requests: 11,
+                offload: Some(Offload {
+                    jobs: 76,
+                    avg_wait_ms: 3160.,
+                    avg_sync_ms: 2301.,
+                    avg_remote_ms: 119250.,
+                }),
                 peak_parallel: 5,
                 attempts: 140,
                 accepted: 136,

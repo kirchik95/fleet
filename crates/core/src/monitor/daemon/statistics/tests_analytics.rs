@@ -494,3 +494,125 @@ fn host_choice_counts_accepted_launches_and_leaves_old_rows_unknown() {
     let old = ep.statistics(&hosts[..1], 1).unwrap().analytics;
     assert_eq!((old.accepted, old.host_choices.len()), (4, 0));
 }
+
+#[test]
+fn joins_count_each_request_but_never_add_a_launch_or_a_job() {
+    let (_dir, ep, h) = fixture();
+    let hosts = std::slice::from_ref(&h);
+    let other = HostConfig {
+        ssh: "other".into(),
+        ..h.clone()
+    };
+    ep.record_launch(
+        Some(&h),
+        Some("abc"),
+        "codex",
+        Outcome::Accepted,
+        &Launch::default(),
+    )
+    .unwrap();
+    let db = ep.stats_db(true).unwrap().unwrap();
+    db.execute_batch("DROP TABLE joined_requests").unwrap();
+    assert_eq!(
+        ep.statistics(hosts, 1).unwrap().analytics.joined_requests,
+        0
+    );
+    assert!(db.prepare("SELECT * FROM joined_requests").is_err());
+
+    for _ in 0..2 {
+        ep.record_join(&h, "abc").unwrap();
+    }
+    ep.record_join(&other, "abc").unwrap();
+    ep.record_join(&h, "another").unwrap();
+    let a = ep.statistics(hosts, 1).unwrap().analytics;
+    assert_eq!(
+        (a.joined_requests, a.attempts, a.accepted, a.completed),
+        (3, 1, 1, 0)
+    );
+    assert_eq!(a.wait.count, 1);
+    let job = ep.job_timing(&h, "abc", 1).unwrap().unwrap();
+    assert_eq!(job.joined_requests, 2);
+    let only_join = ep.job_timing(&h, "another", 1).unwrap().unwrap();
+    assert_eq!((only_join.joined_requests, only_join.wait_ms), (1, None));
+    assert_eq!(only_join.observed_total_ms, None);
+    ep.write_statistics(timestamp() + 31 * DAY, |_| Ok(()))
+        .unwrap();
+    assert_eq!(
+        ep.statistics(hosts, 1).unwrap().analytics.joined_requests,
+        0
+    );
+}
+
+#[test]
+fn offload_uses_only_unambiguous_successes_with_matching_worker_launch_and_sync() {
+    let (_dir, ep, h) = fixture();
+    let other = HostConfig {
+        name: "other".into(),
+        ..h.clone()
+    };
+    let end = timestamp() - 2;
+    let launch = |host: &HostConfig, id: &str, wait, sync: Option<u64>| {
+        let event = Launch {
+            select: Duration::from_millis(25),
+            wait: Duration::from_millis(wait),
+            sync: sync.map(Duration::from_millis),
+            submit: Some(Duration::from_millis(100)),
+            ..Default::default()
+        };
+        ep.record_launch(Some(host), Some(id), "codex", Outcome::Accepted, &event)
+            .unwrap();
+    };
+    launch(&h, "a", 0, Some(250));
+    launch(&other, "a", 2000, Some(750));
+    launch(&h, "b", 1000, Some(500));
+    let mut job = history("a", end, 30);
+    job.setup_s = Some(6);
+    for _ in 0..2 {
+        ep.record_result(&h, &job, Some((Duration::from_millis(50), 42)))
+            .unwrap();
+        ep.record_join(&h, "a").unwrap();
+    }
+    ep.record_result(&other, &history("a", end, 10), None)
+        .unwrap();
+    ep.record_result(&h, &history("b", end, 20), None).unwrap();
+    let a = ep
+        .statistics(&[h.clone(), other.clone()], 1)
+        .unwrap()
+        .analytics;
+    assert_eq!(
+        (a.busy_seconds, a.compute_seconds, a.joined_requests),
+        (30, 60, 2)
+    );
+    let s = a.offload.unwrap();
+    assert_eq!(
+        (s.jobs, s.avg_wait_ms, s.avg_sync_ms, s.avg_remote_ms),
+        (3, 1000., 500., 20000.)
+    );
+    let total = |id| ep.job_timing(&h, id, 1).unwrap().unwrap().observed_total_ms;
+    assert_eq!(total("a"), Some(30425));
+    assert_eq!(total("b"), Some(21625));
+
+    launch(&h, "b", 0, Some(500)); // Ambiguous launch.
+    ep.record_result(&h, &history("a", end - 10, 5), None)
+        .unwrap(); // Reused ID.
+    launch(&h, "failed", 8888, Some(500));
+    let mut failed = history("failed", end, 30);
+    failed.exit_code = 4;
+    ep.record_result(&h, &failed, None).unwrap();
+    launch(&h, "unmeasured", 0, None);
+    ep.record_result(&h, &history("unmeasured", end, 10), None)
+        .unwrap();
+    launch(&other, "different-worker", 0, Some(500));
+    ep.record_result(&h, &history("different-worker", end, 12), None)
+        .unwrap();
+    for id in ["a", "b", "failed", "unmeasured", "different-worker"] {
+        assert_eq!(total(id), None);
+    }
+    assert!(
+        ep.worker_statistics(&[h], 1)
+            .unwrap()
+            .analytics
+            .offload
+            .is_none()
+    );
+}

@@ -144,5 +144,5 @@ if [ -n "$JOB_SNAPSHOT" ]; then
 fi
 rm -f "$END_GUARD" "$END_MINE" 2>/dev/null || true
 
-rm -f "$JF" "$PF" "$SF" "$RF" "$STOPF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
+rm -f "$JF" "$PF" "$PF.outcome" "$SF" "$RF" "$STOPF" "$STATE/jobs/$JOB_ID.claim" "$STATE/jobs/$JOB_ID.setupdone" "$STATE/jobs/$JOB_ID.locks" 2>/dev/null || true
 echo "KILLED=pid:${JPID:-none},pgid:${CPGID:-none},docker:${DOCKER_REMOVED}"

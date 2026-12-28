@@ -133,6 +133,33 @@ impl L10n {
         }
     }
 
+    pub fn test_counts(lang: Language, tests: &crate::test_summary::TestSummary) -> [String; 3] {
+        let (passed, failed, skipped) = (tests.passed, tests.failed, tests.skipped);
+        match lang {
+            Language::Ru => [
+                format!("Успешно {passed}"),
+                format!("С ошибкой {failed}"),
+                format!("Пропущено {skipped}"),
+            ],
+            Language::En => [
+                format!("{passed} passed"),
+                format!("{failed} failed"),
+                format!("{skipped} skipped"),
+            ],
+        }
+    }
+
+    pub fn benchmark_count(lang: Language, count: u64) -> String {
+        match lang {
+            Language::Ru => format!("Замеров {count}"),
+            Language::En => format!("{count} measured"),
+        }
+    }
+
+    pub fn no_tests(lang: Language) -> &'static str {
+        Self::pick(lang, "Тесты не запускались", "No tests ran")
+    }
+
     pub fn job_stopped(lang: Language, job_id: &str, host: &str) -> String {
         match lang {
             Language::Ru => format!("Остановлена задача {job_id} на {host}"),

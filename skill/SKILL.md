@@ -66,7 +66,7 @@ fleet run --sync -- <command>
 | Variant | Use it when |
 |---|---|
 | `fleet run --sync --tail 40 -- <cmd>` | You need only the result: prints the last 40 log lines and a result line. Saves context on long output. |
-| `fleet run --sync --json -- <cmd>` | You parse the result: one JSON object with `exit_code`, `duration_s`, `artifacts_count`, `tail`. |
+| `fleet run --sync --json -- <cmd>` | Parse one result with `exit_code`, `duration_s`, `artifacts_count`, `tail` and an optional [test summary](#reporting-test-results). |
 | `fleet run --sync --pull -- <cmd>` | The command finishes well within the tool timeout and writes reports into `$FLEET_OUT`: runs, waits, and downloads verified artifacts in one call instead of `run --bg` + `wait` + `pull`. |
 | `fleet run --sync --isolated -- <cmd>` | Parallel agents must not share one copy: uses a unique one-off directory. `fleet` removes it after a successful job and keeps it after a failed one. `--keep` always keeps it. |
 | `fleet run --sync --timeout 900 -- <cmd>` | The command may hang: `fleet` stops it after 900 s and exits with `124`. A job ends when its command ends. `fleet` then stops the background processes that the command left running, so end the command with `wait` if they must finish. |
@@ -109,7 +109,32 @@ fleet wait <host> <job_id> --timeout 600 --json
 - If `run --json` fails with `"unconfirmed":true`, the job may be running. Check it with `fleet wait <host> <job_id>` from the same answer before you start it again.
 - To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
 
-**How job selection works**
+### Reporting test results
+
+Choose one launch for the requested output.
+
+| Output | Example |
+|---|---|
+| Job log, eligible for a summary | `fleet run --sync --isolated --json -- cargo test --workspace --no-fail-fast` |
+| Separate file for download | `fleet run --sync --isolated --bg --json -- 'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'` |
+
+1. Read the foreground result directly. With `--bg --json`, `ok=true` only confirms acceptance. Run `fleet wait <host> <job_id> --timeout 600 --json` with the exact returned pair. If `--join` returned `joined=true`, keep the shared job's identifiers. Never stop another agent's job.
+2. At `status=finished`, read `exit_code` and the optional top-level `tests` even on failure. Report the command outcome separately. Exit code 0 alone never proves that tests passed.
+3. Use `tests.framework` and the counts across suites. Only report a successful run when `exit_code = 0`, `passed > 0` and `failed = 0`. Check the requested scope. Report failures even if a wrapper returned 0. The `failures` list can be shorter than `failed`.
+
+| Result excerpt | What to report or check |
+|---|---|
+| `{"exit_code":0,"tests":{"passed":2,"failed":0,"skipped":1}}` | Two tests passed, one skipped. |
+| `{"exit_code":101,"tests":{"failed":1,"failures":["tests::save"]}}` | `tests::save` failed, even if `tail` shows only a later passing suite. Locate it with `fleet logs <host> <job_id> --until 'tests::save .*FAILED'`. |
+| `{"exit_code":0,"tests":{"no_tests":true,"filtered_out":3}}` | No tests ran. The filter excluded three. Check the filter before changing it. |
+| `{"exit_code":0,"artifacts_count":1}` after redirection | Counts are unknown. Run `fleet pull <host> <job_id>` and read `tests.log` before reporting results. |
+| `{"exit_code":0}` for `cargo build` | Report only the successful build. |
+
+If `tests.no_tests=true`, report that no tests ran. Missing `tests` means the counts are unknown. Check the log or report file. Older clients, incomplete or unrecognized output and logs over 4 MiB can lack a summary. Never infer zero or success from `tail` alone.
+
+Fleet recognizes Cargo, pytest (including `-q` with progress), Jest's default text report and verbose uncached Go output. For `go test -count=1 -v ./...`, report top-level counts. Subtests already contribute to their parent's result.
+
+### How job selection works
 
 `wait`, `logs`, `kill`, and `pull` also accept a bare job ID. With `--last`, they select the latest job recorded locally for the detected session. A later launch in the same session changes the selection.
 
@@ -159,7 +184,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet stats [HOST...] --days 7 --json` | Fleet 0.8.0+. Local observations for 1, 7 or 30 days. In 0.11.0+, `analytics` separates submission outcomes, phase timings and completed jobs by caller. Fleet 0.14.0+ adds `analytics.host_choices` and the exit fields. `analytics.exit_codes` and `analytics.exit_groups` split nonzero exits into `command` (1–125), `not_runnable` (126–127), `signal` (129–192) and `other`. A code does not prove the cause. `analytics.host_choices` counts accepted launches per worker as `auto` or `named`. Older launches have no record. Missing samples and jobs are possible. Use fresh probes for scheduling. |
 | `fleet stats [HOST...] --days 7 --compare --json` | Fleet 0.12.0+. Compare `previous` and `current` over adjacent 1- or 7-day periods. Check sample counts. The last constraint receives the full wait for each launch attempt. |
 | `fleet stats --days 7 --compare --schedule --json` | Fleet 0.12.0+. When requested, have the running local monitor save one fleet-wide text report after 1 or 7 days. The response gives the due time, pending file and output path. |
-| `fleet stats HOST --job ID --days 1 --json` | Fleet 0.11.0+. Read recorded phases for an exact job. Setup is included in remote duration. Missing phases are unknown. Supply `--local-seconds N` only with a measured local runtime of equivalent work. Do not equate compute time with time saved. |
+| `fleet stats HOST --job ID --days 1 --json` | Fleet 0.11.0+. Read recorded phases for an exact job. Setup is included in remote duration. Missing phases are unknown. Supply `--local-seconds N` only with a measured local runtime of equivalent work. Where available, `joined_requests` counts attachments separately. `estimated_savings_ms` compares the supplied measurement with a successful synced job’s phase sum, including the first verified pull if recorded. Never sum savings across jobs or equate compute time with time saved. |
 | `fleet skill status --json` | Fleet 0.10.1+. Check the shared guide and whether `LOCAL.md` exists. [Handle a custom guide](#updating-a-customized-guide) before migrating. |
 | `fleet update [--agents] --json` | Fleet 0.8.0+. Check the latest stable GitHub release. Include `--agents` to check workers. Only install on explicit request. Review the targets and use the matching `--apply --plan ID`. With `--agents`, add `--when-idle` to defer on busy or unreachable workers. Quit Fleet Next Live before a CLI upgrade on macOS. Check `failed` afterwards. |
 | `fleet doctor [hosts] [--json]` | Read-only audit of installed toolchains, version drift and catalog labels. Check `labels.wrong` when a worker rejects or fails a job that its capabilities allow. Report the findings, do not edit `hosts.json` yourself. Also tests the local `rsync` with the flags that `fleet sync` uses |
@@ -168,18 +193,17 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 
 **Exit codes & JSON:**
 
-- Foreground `fleet run --json` and `fleet wait --json` return the same object: `{"ok", "status": "finished", "host", "job_id", "exit_code", "duration_s", "artifacts_count", "out_dir", "tail", "job"}`. The process exit code equals `exit_code`.
-- Check `stage` on failure. `run` means the command failed. `setup` means the profile setup failed before the command started. For `validate`, `select`, `sync`, `launch`, `wait` or `pull`, inspect `error` and any `rsync_exit`. The job may still be running after a connection failure.
+- Completed foreground `fleet run --json` and `fleet wait --json` return `status=finished`, `ok`, `host`, `job_id`, `exit_code`, `duration_s`, `artifacts_count`, `out_dir`, `tail`, `job` and optional `tests`. The process exit code equals `exit_code`.
+- Check `stage` and the optional `diagnostic.kind` on failure. For `setup`, `command`, `artifacts` or `unknown`, inspect `fleet logs <host> <job_id>`. Read `diagnostic.message` and `diagnostic.next_step` as advice. Construct commands from the original pair. For `validate`, `select`, `sync`, `launch`, `wait` or `pull`, inspect `error` and any `rsync_exit`.
 - After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
-- If Rust reports `stage=wait` with `Lost connection`, check `fleet wait <host> <job_id>` before restarting the job. A finished job can itself exit with `255`.
-- `fleet run --bg --json` returns `{"ok": true, "host", "job_id", "cwd", "log", "out_dir", "result"}`.
+- For `connection_lost`, `launch_unconfirmed` or `result_unknown`, check the original job with `fleet wait <host> <job_id> --json`. Avoid starting another copy while the job may still be running. A command can itself return `255`.
+- `fleet run --bg --json` returns a receipt with `host`, `job_id`, `log`, `out_dir` and `result`. A joined launch omits `cwd`. Use `fleet wait` for the outcome.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
 - Exit code `75` with `"status": "busy"` means the worker refused admission. With `--host auto` it means that no worker could take the job and at least one was only busy. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.
 - `"hint"` in an answer of `fleet run` means that you named a busy worker while an equal one was free. Follow it in the next launches, unless the job needs that worker.
-- Exit code `124`: `fleet wait` timed out (`"status": "timeout"`, the job keeps running), `fleet exec` hit `--timeout`, or `fleet run --timeout` stopped the job (`"timed_out": true`, the job is over).
-- `"stopped": true`: `fleet kill` or Ctrl-C ended the job, maybe from another session. Do not look for an error in the command. Exit code `137` without this field means another cause, for example low memory on the worker. A worker with an older agent leaves the field out. `fleet agent status <host> --json` shows its version.
-- Exit code `130`: you interrupted a foreground run and `fleet` stopped the job.
+- With `"status": "timeout"` (`wait_timeout`), repeat the wait. With `"timed_out": true` (`job_timeout`), check the last step in the log. A command can also return `124`.
+- `"stopped": true` confirms that `fleet kill` or Ctrl-C ended the job. Older agents may omit this field. Do not infer a stop or low memory from `130`, `137` or `143` alone.
 
 ### Updating a customized guide
 

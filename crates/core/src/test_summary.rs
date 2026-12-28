@@ -29,7 +29,7 @@ fn is_zero(count: &u64) -> bool {
 
 /// Pass the full log. A tail can contain a complete suite while omitting earlier suites.
 pub fn parse_tests(log: &str) -> Option<TestSummary> {
-    parse_cargo(log)
+    parse_cargo(log).or_else(|| crate::other_tests::parse_other(log))
 }
 
 pub fn strip_ansi(text: &str) -> Cow<'_, str> {

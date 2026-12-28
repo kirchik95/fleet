@@ -31,9 +31,23 @@ fl_tail() {
 fl_started() {
   sed -n 's/.*"started_at"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$JF" 2>/dev/null | head -n 1
 }
+fl_test_log() {
+  # Only the JSON watcher requests a whole log. Never replace a large log with
+  # its suffix: that suffix can be a complete suite from a different package.
+  [ "${W_TEST_MAX:-0}" -gt 0 ] || return 1
+  [ -f "$LF" ] && [ ! -L "$LF" ] && [ ! -L "$STATE/logs" ] || return 1
+  W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
+  [ "${W_SIZE:-0}" -gt 0 ] && [ "$W_SIZE" -le "$W_TEST_MAX" ] || return 1
+  # Cheap hints only. Rust verifies the bytes and parses the report.
+  LC_ALL=C grep -Eq "$W_TEST_HINT" "$LF" 2>/dev/null || return 1
+  fl_mark "TEST_LOG $W_SIZE"
+  head -c "$((W_SIZE + 1))" "$LF" 2>/dev/null || true
+}
 fl_finish() {
   fl_emit
-  fl_tail "$W_TAIL_DONE"
+  if [ "${1%% *}" != "DONE" ] || ! fl_test_log; then
+    fl_tail "$W_TAIL_DONE"
+  fi
   fl_mark "OFF $W_OFF"
   fl_mark "$1"
   exit 0

@@ -483,15 +483,19 @@ impl FleetController {
             } else {
                 job.label.as_str()
             };
-            let text = L10n::job_finished(
-                self.language,
-                name,
-                self.title(&job.host),
-                job.duration_s,
-                job.exit_code,
-            );
+            let text = if job.stopped == Some(true) {
+                L10n::job_stopped(self.language, name, self.title(&job.host))
+            } else {
+                L10n::job_finished(
+                    self.language,
+                    name,
+                    self.title(&job.host),
+                    job.duration_s,
+                    job.exit_code,
+                )
+            };
             // Keep the in-app result and deduplication independent of macOS banners.
-            self.notifications.post(job, &text, self.client.is_demo());
+            self.notify_job_result(job, &text, cx);
             last = Some((text, job.exit_code != 0));
         }
         self.monitor.history_primed_hosts.extend(reachable);

@@ -92,7 +92,7 @@ impl LaunchPlan {
     }
 }
 
-fn display_arg(value: &str) -> String {
+pub(super) fn display_arg(value: &str) -> String {
     if !value.is_empty()
         && value
             .bytes()
@@ -175,6 +175,11 @@ impl FleetClient {
             .await
             .with_context(|| format!("Cannot start fleet {action}"))?;
         if !out.status.success() {
+            if action == "run"
+                && let Some(launch) = super::UnconfirmedLaunch::from_json(&out.stdout)
+            {
+                return Err(anyhow::anyhow!(reason(&out)).context(launch));
+            }
             bail!("fleet {action} failed ({}): {}", out.status, reason(&out));
         }
         serde_json::from_slice(&out.stdout)

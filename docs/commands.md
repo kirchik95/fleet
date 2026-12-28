@@ -101,6 +101,7 @@ These commands change nothing.
 | `fleet doctor [HOST]` | Compares tool versions and the labels in `hosts.json` with the machines. |
 | `fleet diagnose HOST` | Checks SSH, the daemon, the agent, the disk, Docker and rsync of one machine. |
 | `fleet stats [HOST]` | Shows the statistics of this computer for `--days 1`, `7` or `30`. `--compare` adds the previous period. |
+| `fleet stats HOST --job ID [--local-seconds N]` | Shows measured phases and attached `--join` requests. Supply a [comparable local measurement](fleet-settings.md#job-analytics) to estimate savings for a successful synced job. |
 
 ## Copy files and run short commands
 
@@ -145,28 +146,76 @@ These commands change nothing.
 | --- | --- |
 | `2` | Wrong options. The message names the closest valid ones. |
 | `75` | No free slot, or the machine or the resource is reserved. Try again later or add `--wait-lock`. |
-| `124` | Time ran out. With `"timed_out": true` the job was stopped. With `"status": "timeout"` only the wait ended, and the job still runs. |
-| `130` | You pressed Ctrl-C, and Fleet stopped the job. |
-| `137` | The job was killed. With `"stopped": true` it was `fleet kill` or Ctrl-C. Without this field look for another cause, for example low memory. |
+| `124` | With `"status": "timeout"` only the wait ended. Repeat `fleet wait HOST JOB_ID`. With `"timed_out": true` the job reached its limit. A command can also return 124 itself. |
+| `130`, `137`, `143` | `"stopped": true` confirms that `fleet kill` or Ctrl-C stopped the job. These codes alone do not identify the cause. |
 
 [What to do after a failure](operations.md#recover-from-interruptions)
 
 ## JSON output
 
-Add `--json` to use a command in a script. The result of `fleet run` and `fleet wait` has these fields.
+Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wait` report `status=finished` when the job ends.
 
 | Field | Content |
 | --- | --- |
 | `host`, `job_id` | The machine and the identifier. Save both to find the job again. |
 | `exit_code`, `duration_s` | The code of the command and the time in seconds. |
 | `tail` | The last lines of the log. |
+| `tests` | Optional [test summary](#test-summary) from the job log. |
 | `artifacts_count`, `out_dir` | The number of files in `$FLEET_OUT` and its path on the machine. |
 | `commit`, `dirty` | The copied commit. `dirty` is `true` if the copy also has uncommitted changes. |
 | `stage` | The step that failed: `validate`, `select`, `sync`, `launch`, `setup`, `run`, `wait` or `pull`. |
 | `hint` | You named a busy machine while an equal one was free. |
-| `unconfirmed` | The connection broke at the start, and the job may be running. Check it with `fleet wait` before you start it again. |
+| `unconfirmed` | The worker did not confirm the launch. The job may be running. Check it with `fleet wait HOST JOB_ID`. |
+| `diagnostic` | Optional. `kind` identifies the issue. `message` explains it. `next_step` shows a read-only command for the same job. |
 
-With `--bg` the answer has `host`, `job_id` and the paths `cwd`, `log`, `out_dir` and `result` on the machine.
+For `setup`, `command`, `artifacts`, `stopped` or `job_timeout`, inspect the job log.
+For `wait_timeout`, `connection_lost`, `launch_unconfirmed` or `result_unknown`, check the original `host` and `job_id` with `fleet wait`.
+Older workers may omit the cause. If `kind` is `unknown`, check the log before drawing a conclusion.
+
+With `--bg --json`, `ok=true` confirms acceptance. The receipt includes `host`, `job_id` and the paths `log`, `out_dir` and `result` on the machine. A new job also has `cwd`. For `--join` with `joined=true`, keep the shared job's identifiers. Use the exact returned pair in `fleet wait HOST JOB_ID --json`. A second `wait` reads the same job without running the command again.
+
+### Test summary
+
+For a summary in the foreground result, keep test output in the job log. For a background job, add `--bg` and read the final `wait --json` response.
+
+```sh
+fleet run --sync --isolated --json -- cargo test --workspace --no-fail-fast
+```
+
+Here `--no-fail-fast` lets Cargo continue after a failure. The following excerpt includes a failure from an earlier suite.
+
+```json
+{
+  "status": "finished",
+  "exit_code": 101,
+  "tests": {
+    "framework": "cargo", "passed": 2, "failed": 1, "skipped": 1,
+    "filtered_out": 0, "no_tests": false, "failures": ["tests::save"]
+  }
+}
+```
+
+Fleet reads the complete log (up to 4 MiB). Even `--tail 0` leaves the summary unchanged. `failures` lists available names and can be shorter than `failed`. Check the command's `exit_code` separately. Fleet preserves it even if no tests ran.
+
+| What you see | How to interpret it |
+| --- | --- |
+| `exit_code=0`, `tests.passed>0`, `tests.failed=0` | The tests that ran passed. Check `skipped` and `filtered_out` for tests that did not run. |
+| `tests.failed>0` | Report the failures even if `tail` only shows a passing suite. |
+| `tests.no_tests=true` | No tests ran. If `filtered_out` is positive, check the filter. |
+| No `tests` field | The counts are unknown. Old clients, incomplete or unrecognized output and oversized logs can all produce this result. For a build alone, report only the build outcome. |
+
+| `tests.framework` | Recognized output | How Fleet counts tests |
+| --- | --- | --- |
+| `cargo` | `cargo test` | Adds results across suites. Ignored tests count as `skipped`. |
+| `pytest` | `pytest` or `pytest -q` with progress | Counts `xfailed` as `skipped`, `xpassed` as `passed` and `deselected` as `filtered_out`. |
+| `jest` | Jest's default text report | Uses test counts. Tests marked `todo` count as `skipped`. |
+| `go` | `go test -count=1 -v ./...` | Counts uncached top-level tests. Subtests contribute to their parent's result. |
+
+To keep a **separate file**, redirect both output streams. Fleet does not read artifacts for the summary. After completion, run `fleet pull HOST JOB_ID` and check `fleet-out/HOST/JOB_ID/tests.log`.
+
+```sh
+fleet run --sync --isolated --bg --json -- 'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
+```
 
 ## Common options
 

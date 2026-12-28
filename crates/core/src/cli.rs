@@ -24,9 +24,13 @@ pub struct RunTaskRequest {
 
 mod agent;
 mod diagnostics;
+mod results;
+pub use results::FinishedLog;
 pub mod infrastructure;
+mod job_issue;
 mod updates;
 pub use diagnostics::Diagnostics;
+pub use job_issue::{JobIssue, UnconfirmedLaunch};
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
 mod live;

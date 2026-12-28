@@ -10,6 +10,7 @@ mod overview;
 mod processes;
 mod sidebar;
 mod stop_job;
+mod test_results;
 mod titlebar;
 use super::controls::{stale_banner, subscribe_inputs};
 use crate::actions::{
