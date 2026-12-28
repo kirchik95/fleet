@@ -19,6 +19,7 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     cli = cli
         .name("fleet")
         .subcommand(crate::forward::command())
+        .subcommand(crate::launch::distributed::command(caller.clone()))
         .subcommand(crate::daemon::command())
         .subcommand(crate::mcp::command())
         .subcommand(crate::policy::command())
