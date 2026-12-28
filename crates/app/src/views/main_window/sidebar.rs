@@ -4,7 +4,7 @@ use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::movable;
 use crate::views::design;
 use crate::views::reservation::{self, exclusive};
-use fleet_core::{HostStatus, L10n, Language};
+use fleet_core::{HostStatus, L10n, Language, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -48,11 +48,7 @@ pub(super) fn capacity(host: &HostStatus, lang: Language, detail: bool) -> Strin
     let total = host.effective_max_jobs();
     match (lang, detail) {
         (Language::Ru, true) => {
-            let unit = match (total % 100, total % 10) {
-                (11..=14, _) => "слотов",
-                (_, 1) => "слота",
-                _ => "слотов",
-            };
+            let unit = ru_plural(total as usize, "слота", "слотов", "слотов");
             format!("Свободно {free} из {total} {unit}")
         }
         (Language::En, true) => format!(

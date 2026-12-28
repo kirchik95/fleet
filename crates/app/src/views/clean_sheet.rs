@@ -3,7 +3,7 @@ use super::design::{self, Action};
 use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
-use fleet_core::{L10n, Language, StaleContainerFinding};
+use fleet_core::{L10n, Language, StaleContainerFinding, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -122,12 +122,7 @@ fn age(item: &StaleContainerFinding, lang: Language) -> String {
     let unit = match lang {
         Language::En if days == 1 => "day",
         Language::En => "days",
-        Language::Ru if (11..=14).contains(&(days % 100)) => "дней",
-        Language::Ru => match days % 10 {
-            1 => "день",
-            2..=4 => "дня",
-            _ => "дней",
-        },
+        Language::Ru => ru_plural(days, "день", "дня", "дней"),
     };
     format!("{days} {unit}")
 }
