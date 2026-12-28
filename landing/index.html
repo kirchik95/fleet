@@ -22,8 +22,8 @@
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="fleet.css?v=0.24.0-2">
-  <link rel="stylesheet" href="gallery.css?v=0.24.0">
-  <script defer src="gallery.js?v=0.24.0"></script>
+  <link rel="stylesheet" href="gallery.css?v=0.24.0-2">
+  <script defer src="gallery.js?v=0.24.0-2"></script>
   <script defer src="fleet.js?v=0.24.0-2"></script>
 </head>
 <body id="top">
@@ -255,10 +255,23 @@
               <div id="machine-model"></div>
               <div id="machine-metrics"></div>
               <div id="machine-job"></div>
+              <div id="test-preview" hidden>
+                <label for="test-case" data-ru="Сводка тестов · В разработке">Test summary · Preview</label>
+                <select id="test-case" aria-controls="test-summary machine-log">
+                  <option value="live" data-ru="Текущий запуск">Live run</option>
+                  <option value="passed" data-ru="Успех">Passed</option>
+                  <option value="failed" data-ru="Ошибка" selected>Failure</option>
+                  <option value="empty" data-ru="Нет тестов">No tests</option>
+                </select>
+              </div>
               <div id="machine-split">
                 <div id="machine-processes"></div>
                 <div id="log-handle" role="separator" aria-controls="machine-log" aria-orientation="horizontal"
                      aria-valuemin="25" aria-valuemax="77" aria-valuenow="54" tabindex="0"></div>
+                <div id="test-summary" hidden>
+                  <span id="test-counts" role="status"></span>
+                  <button type="button" id="test-error" aria-controls="machine-log" hidden></button>
+                </div>
                 <div class="machine-console">
                   <div class="log-bar">
                     <strong data-ru="Журнал">Log</strong><span id="log-file"></span>
