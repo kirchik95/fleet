@@ -58,6 +58,16 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
+### Run parallel tests
+
+Click **Tests** in Fleet Next Live. This requires the app and CLI version 0.27.0 or later. Each target needs its own worker.
+
+1. Enter the full path to the project folder on this Mac. Enter a command such as `cargo test --locked --test` and comma-separated targets such as `checkout, payments`.
+2. Click **Check plan**. Fleet appends each target to the command as one argument. Review the worker assignments.
+3. Click **Run**. Fleet selects available workers again and sends each one an isolated copy of the current project files.
+
+Closing the sheet leaves running jobs alone. Click **Tests** again to see the last batch from this app session. Click a job ID to copy `fleet wait HOST JOB_ID --json`. Check any unknown result before starting the job again.
+
 ### Queue or rerun a task
 
 To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.

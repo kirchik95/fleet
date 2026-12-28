@@ -37,6 +37,8 @@ pub use diagnostics::Diagnostics;
 pub use job_issue::{JobIssue, UnconfirmedLaunch};
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
+mod parallel;
+pub use parallel::{ParallelNotStarted, ParallelRequest, ParallelState, ParallelTarget};
 mod queue;
 pub use queue::{QueueDetails, QueueEnd, QueueEntry};
 mod live;

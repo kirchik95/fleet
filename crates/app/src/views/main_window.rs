@@ -28,6 +28,7 @@ use crate::views::hosts_sheet::{
     AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
     subscribe_add_host_inputs,
 };
+use crate::views::parallel_sheet::{self, ParallelForm};
 use crate::views::run_task_sheet::{RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -46,6 +47,7 @@ pub struct MainWindowView {
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     machine_search: Entity<InputState>,
+    pub(super) parallel_form: ParallelForm,
     service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
@@ -134,8 +136,19 @@ impl MainWindowView {
                 .placeholder(placeholder)
                 .clean_on_escape()
         });
+        let parallel_form = ParallelForm::new(window, cx);
         let service_port = cx.new(|cx| InputState::new(window, cx).placeholder("5173"));
         let mut subscriptions = Vec::new();
+        subscriptions.extend(subscribe_inputs(
+            [
+                &parallel_form.project,
+                &parallel_form.command,
+                &parallel_form.targets,
+            ],
+            window,
+            cx,
+            Self::preview_parallel,
+        ));
         subscriptions.extend(subscribe_inputs(
             [&service_port],
             window,
@@ -271,6 +284,7 @@ impl MainWindowView {
             run_form,
             project_check: None,
             machine_search,
+            parallel_form,
             service_port,
             machine_filter: filters::MachineFilter::All,
             dock_height: None,
@@ -280,6 +294,12 @@ impl MainWindowView {
             map_scroll: ScrollHandle::new(),
             _subscriptions: subscriptions,
         }
+    }
+
+    fn preview_parallel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let request = self.parallel_form.request(cx);
+        self.controller
+            .update(cx, |c, cx| c.preview_parallel(request, cx));
     }
 
     fn set_dashboard(&mut self, mode: Dashboard, cx: &mut Context<Self>) {
@@ -481,6 +501,12 @@ impl Render for MainWindowView {
                 Some(stop_job::render(&self.controller, host, job_id, &theme, cx))
             }
             ActiveModal::Clean => Some(render_clean_sheet(&self.controller, &theme, cx)),
+            ActiveModal::ParallelTests => Some(parallel_sheet::render(
+                &self.controller,
+                &self.parallel_form,
+                &theme,
+                cx,
+            )),
             ActiveModal::RunTask => Some(render_run_task_sheet(
                 &self.controller,
                 &self.run_form,
@@ -599,7 +625,7 @@ impl Render for MainWindowView {
             .text_color(theme.text)
             .flex()
             .flex_col()
-            .child(self.render_titlebar(window.viewport_size().width < px(1000.), &theme, cx))
+            .child(self.render_titlebar(window.viewport_size().width < px(1100.), &theme, cx))
             .when(stale, |el| el.child(stale_banner(lang, &theme)))
             .child(
                 div()

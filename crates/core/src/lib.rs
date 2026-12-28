@@ -11,7 +11,8 @@ pub mod test_summary;
 pub mod workers;
 
 pub use cli::{
-    FleetClient, QueueEntry, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix,
+    FleetClient, ParallelRequest, ParallelState, ParallelTarget, QueueEntry, RunTaskRequest,
+    RunTaskResponse, StatusSnapshot, take_utf8_prefix,
 };
 pub use format::{compact_cmd, format_duration, format_duration_compact, format_menu_bar_summary};
 pub use hosts_config::{
