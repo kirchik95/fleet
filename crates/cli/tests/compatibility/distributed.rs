@@ -26,6 +26,7 @@ fn invoke(p: &Pool, args: &[&str], code: i32) -> Value {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(code), "{args:?} {output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
     serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("Bad JSON {output:?}"))
 }
 
@@ -167,6 +168,121 @@ fn preview_requires_distinct_eligible_workers_and_rejects_duplicate_targets() {
 }
 
 #[test]
+fn background_preview_preserves_isolation_and_pull_fails_before_sync() {
+    let p = project();
+    let preview = invoke(&p, &["--bg", "--target", "a", "--dry-run", "--", "echo"], 0);
+    assert_eq!(preview["bg"], true);
+    assert_eq!(preview["dry_run"], true);
+    let row = &preview["targets"][0];
+    assert_eq!(row["bg"], true);
+    assert_eq!(row["sync"]["isolated"], true);
+    assert!(row.get("job_id").is_none());
+    let refused = invoke(&p, &["--bg", "--target", "a", "--pull", "--", "echo"], 2);
+    assert_eq!(refused["ok"], false);
+    assert_eq!(refused["stage"], "validate");
+    assert!(refused["error"].as_str().unwrap().contains("--pull"));
+    for host in ["w1", "w2"] {
+        assert!(
+            !p.root()
+                .join("workers")
+                .join(host)
+                .join("fleet-work")
+                .exists()
+        );
+    }
+}
+
+#[test]
+fn background_receipts_arrive_before_either_result_and_allow_independent_waits() {
+    let p = project();
+    fs::write(
+        p.root().join("suite/run.sh"),
+        r#"set -eu
+echo "$1" > "$HOME/started"
+while [ -d "$HOME" ] && [ ! -f "$HOME/../../release" ]; do sleep 0.1; done
+if [ "$1" = a ]; then exit 7; fi
+"#,
+    )
+    .unwrap();
+    let mut child = batch(&p, true);
+    // Neither test can finish until we have the launch report.
+    eventually(|| child.try_wait().unwrap());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["bg"], true);
+    assert!(report.get("tests").is_none());
+    assert_eq!(report["targets"].as_array().unwrap().len(), 2);
+    fs::write(p.root().join("release"), "").unwrap();
+    for (i, (host, target, exit)) in [("w1", "a", 7), ("w2", "b", 0)].into_iter().enumerate() {
+        let row = &report["targets"][i];
+        assert_eq!(row["target"], target);
+        assert_eq!(row["host"], host);
+        assert_eq!(row["ok"], true);
+        assert_eq!(row["code"], 0);
+        assert_eq!(row["launched_via"], "nohup");
+        assert!(row.get("exit_code").is_none());
+        let id = row["job_id"].as_str().unwrap();
+        let result = p.get(&["wait", host, id, "--timeout", "8"], exit);
+        assert_eq!(result["exit_code"], exit);
+        assert_eq!(result["job_id"], id);
+        let marker = p.root().join("workers").join(host).join("started");
+        assert_eq!(fs::read_to_string(marker).unwrap().trim(), target);
+    }
+}
+
+#[test]
+fn background_lost_receipt_preserves_both_job_ids_and_never_resubmits() {
+    let p = project();
+    // The first worker starts the job, but the client never sees its receipt.
+    let ssh = include_str!("../fixtures/ssh.sh").replace(
+        r#"exec /bin/sh -c "$*""#,
+        r#"case "$host:$*" in
+    w1:*"exec sh -s"*)
+        echo attempt >> "$HOME/attempts"
+        /bin/sh -c "$*" 2>/dev/null || exit 1
+        exit 255 ;;
+esac
+exec /bin/sh -c "$*""#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let report = invoke(
+        &p,
+        &[
+            "--bg",
+            "--target",
+            "a",
+            "--target",
+            "b",
+            "--group",
+            "first",
+            "--fallback-group",
+            "second",
+            "--",
+            "echo",
+        ],
+        1,
+    );
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["bg"], true);
+    let rows = &report["targets"];
+    assert_eq!(rows[0]["ok"], false);
+    assert_eq!(rows[0]["unconfirmed"], true);
+    assert_eq!(rows[0]["diagnostic"]["kind"], "launch_unconfirmed");
+    assert_eq!(rows[1]["ok"], true);
+    for (i, host) in ["w1", "w2"].into_iter().enumerate() {
+        let id = rows[i]["job_id"].as_str().unwrap();
+        assert_eq!(rows[i]["host"], host);
+        assert_eq!(p.ok(&["wait", host, id, "--timeout", "8"])["job_id"], id);
+    }
+    assert_eq!(
+        fs::read_to_string(p.worker().join("attempts")).unwrap(),
+        "attempt\n"
+    );
+}
+
+#[test]
 fn sync_failure_keeps_the_other_target_and_does_not_invent_test_totals() {
     let p = project();
     executable(
@@ -253,13 +369,13 @@ export HOME="#,
     }
 }
 
-fn batch(p: &Pool) -> std::process::Child {
+fn batch(p: &Pool, background: bool) -> std::process::Child {
     p.cmd(CLI)
         .env("FLEET_RSYNC", p.root().join("rsync"))
         .current_dir(p.root().join("suite"))
+        .args(["test", "--json"])
+        .args(background.then_some("--bg"))
         .args([
-            "test",
-            "--json",
             "--target",
             "a",
             "--target",
@@ -295,17 +411,24 @@ fn interrupted_batch(mut child: std::process::Child, code: i32) -> Value {
     assert_eq!(rows.as_array().unwrap().len(), 2);
     for (i, host) in ["w1", "w2"].into_iter().enumerate() {
         assert_eq!(rows[i]["host"], host);
-        assert_eq!(rows[i]["code"], code, "{payload}");
+        // An accepted background job keeps its successful receipt across a signal.
+        if payload["bg"] == true && rows[i]["job_id"].is_string() {
+            assert_eq!(rows[i]["ok"], true, "{payload}");
+            assert_eq!(rows[i]["code"], 0, "{payload}");
+        } else {
+            assert_eq!(rows[i]["code"], code, "{payload}");
+        }
     }
     rows.clone()
 }
 
 #[test]
 fn a_signal_cancels_pending_copies_and_handles_every_started_target() {
-    for (signal, code) in [
-        (libc::SIGINT, 130),
-        (libc::SIGTERM, 143),
-        (libc::SIGHUP, 129),
+    for (signal, code, background) in [
+        (libc::SIGINT, 130, false),
+        (libc::SIGTERM, 143, false),
+        (libc::SIGHUP, 129, false),
+        (libc::SIGINT, 130, true),
     ] {
         let p = project();
         // On HUP both copies are still waiting. Otherwise only w2 is waiting.
@@ -347,7 +470,7 @@ done
 "#,
         )
         .unwrap();
-        let mut child = batch(&p);
+        let mut child = batch(&p, background);
         let before_first = signal == libc::SIGHUP;
         let marker = if before_first {
             p.root().join("copy-w1")
@@ -366,8 +489,12 @@ done
             assert!(rows[0].get("job_id").is_none());
         } else {
             let id = rows[0]["job_id"].as_str().unwrap();
-            assert_eq!(rows[0]["stage"], "wait");
-            if signal == libc::SIGINT {
+            if background {
+                assert_eq!(rows[0]["launched_via"], "nohup");
+            } else {
+                assert_eq!(rows[0]["stage"], "wait");
+            }
+            if signal == libc::SIGINT && !background {
                 let status = p.ok(&["status", "w1", "--history", "1"]);
                 assert_eq!(status["hosts"][0]["history"][0]["id"], id);
                 assert!(
@@ -410,7 +537,7 @@ exec /bin/sh -c "$*""#,
         "echo start >> \"$HOME/started\"\nsleep 30\n",
     )
     .unwrap();
-    let mut child = batch(&p);
+    let mut child = batch(&p, false);
     let second = p.root().join("workers/w2");
     eventually(|| {
         (p.worker().join("started").exists()

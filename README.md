@@ -151,6 +151,8 @@ Separate copies can still share ports and databases. In `.fleet.json` you can se
 
 **Queues and distributed tests.** [`fleet run --queue`](docs/commands.md#local-queue) waits for a worker to become available. [`fleet test`](docs/commands.md#tests-on-multiple-workers) runs the suites you specify on separate workers. In the app, choose a priority in New task. Launches skip the queue by default.
 
+With Fleet CLI 0.27.0 or later, use `fleet test --bg --json` with your targets to get job IDs after submission. Check each test result with `fleet wait HOST JOB_ID --json`.
+
 Click **Queue** on the map, then **Cancel** next to a waiting task to remove it. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
 
 The task card estimates time from at least three comparable successful runs on that worker. Fleet hides the estimate when durations vary widely.
