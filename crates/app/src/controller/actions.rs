@@ -64,6 +64,7 @@ impl FleetController {
             return;
         }
         self.busy_action = true;
+        self.map.download = Some(host.clone());
         self.set_toast(
             L10n::pick(
                 self.language,
@@ -86,6 +87,7 @@ impl FleetController {
             Ok(path)
         };
         self.background(work, cx, move |ctrl, result, cx| {
+            ctrl.map.download = None;
             ctrl.busy_action = false;
             match result {
                 Ok(path) => ctrl.set_toast(path.display().to_string(), false, cx),
@@ -137,9 +139,14 @@ impl FleetController {
         let original_request = req.clone();
         let client = self.client.clone();
         let estimate = preview.clone();
+        let progress = (!queued).then(|| self.watch_launch(cx));
         let work = async move {
             client
-                .run_task_with_preview(&req, estimate.as_deref())
+                .run_task_observed(&req, estimate.as_deref(), |step| {
+                    if let Some(tx) = &progress {
+                        tx.send_replace(step);
+                    }
+                })
                 .await
         };
         self.background(work, cx, move |ctrl, result, cx| {
@@ -148,10 +155,18 @@ impl FleetController {
                 ctrl.queue_state.pending -= 1;
                 ctrl.refresh_queue(cx);
             } else {
+                ctrl.map.launch = None;
                 ctrl.busy_action = false;
+                cx.emit(super::AppEvent::LaunchFinished {
+                    failed: result.is_err(),
+                });
             }
             match result {
                 Ok(resp) => {
+                    if let Some(worker) = ctrl.hosts.iter().find(|h| h.name == resp.host) {
+                        ctrl.map
+                            .accepted(worker, &resp.job_id, std::time::Instant::now());
+                    }
                     if !queued {
                         if ctrl.active_modal == ActiveModal::RunTask {
                             ctrl.active_modal = ActiveModal::None;

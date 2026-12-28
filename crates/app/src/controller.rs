@@ -1,4 +1,5 @@
 mod actions;
+pub(crate) mod activity;
 mod agents;
 pub(crate) use agents::{AgentIntent, AgentPanel};
 mod cleanup;
@@ -64,6 +65,7 @@ pub enum ActiveModal {
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     StatusUpdated,
+    LaunchFinished { failed: bool },
     OpenMainWindow,
     JobInspected,
     LogUpdated,
@@ -107,6 +109,7 @@ pub struct FleetController {
 
     pub dock_tab: DockTab,
     pub queue: Vec<fleet_core::QueueEntry>,
+    pub(crate) map: activity::MapActivity,
     pub(crate) queue_state: queue::QueueState,
     pub show_protected_containers: bool,
     /// Shared with the commands. Turned off, neither opens nor reads Rex tabs.
@@ -175,6 +178,7 @@ impl FleetController {
             agent: Default::default(),
             dock_tab: DockTab::LiveLog,
             queue: Vec::new(),
+            map: Default::default(),
             queue_state: Default::default(),
             show_protected_containers: false,
             editor: Default::default(),
@@ -367,6 +371,18 @@ impl FleetController {
     }
 
     pub fn open_run_task_modal(&mut self, default_host: Option<String>, cx: &mut Context<Self>) {
+        if self.map.launching() {
+            self.set_toast(
+                fleet_core::L10n::pick(
+                    self.language,
+                    "Дождитесь завершения запуска.",
+                    "Wait for the current launch to finish.",
+                ),
+                false,
+                cx,
+            );
+            return;
+        }
         if self.needs_first_worker() {
             if self.active_modal == ActiveModal::None {
                 self.open_first_worker(cx);

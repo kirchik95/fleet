@@ -1,8 +1,10 @@
+mod flow;
 mod queue;
 
 use super::sidebar::{capacity, free_slots, summary};
 use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
+use crate::controller::activity::{Flow, SIGNAL_TIME};
 use crate::controller::{ActiveModal, DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
@@ -14,7 +16,7 @@ use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd}
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use std::time::Duration;
+use std::time::Instant;
 
 pub(super) fn title(project: &str, label: &str) -> String {
     if project.is_empty() {
@@ -308,27 +310,30 @@ impl MainWindowView {
         }
         let layout = Layout::new(count);
         let selected = ctrl.selected_host_data();
-        let working = ctrl.hosts.iter().any(has_flow);
+        let now = Instant::now();
+        let local = ctrl.map.local();
+        let steps: Vec<_> = ctrl.hosts.iter().map(|h| ctrl.map.worker(h, now)).collect();
         let mut links = ctrl
             .hosts
             .iter()
             .enumerate()
             .map(|(i, h)| {
-                let active = has_flow(h);
-                let gap = if active { ARROW_GAP } else { 0. };
+                let gap = if steps[i].is_some() { ARROW_GAP } else { 0. };
                 let route = layout.route(i, gap, |to| self.art.reach(ctrl, h, to));
-                (route, h.reachable, active)
+                (route, h.reachable, steps[i])
             })
             .collect::<Vec<_>>();
         // Shared segments show the most important state.
-        links.sort_by_key(|&(_, online, active)| (online, active));
+        links.sort_by_key(|&(_, online, step)| (online, step.map(Flow::priority)));
         let hub = layout.hub;
         let laptop = layout.laptop;
         let cable = layout.cable(scale);
-        let amber = theme.amber.bar;
+        let trunk_step = local.or_else(|| links.last().and_then(|link| link.2));
+        let colors = *theme;
         let neutral = theme.text_muted;
         let muted = theme.border_strong;
-        let animate = working
+        let animate = (links.iter().any(|link| link.2.is_some())
+            || matches!(local, Some(Flow::Selecting | Flow::Submitting)))
             && window.is_window_active()
             && !cx.reduce_motion()
             && ctrl.auto_refresh
@@ -337,24 +342,25 @@ impl MainWindowView {
         let surface = theme.surface;
         let flow = animate.then(|| {
             let trunk = FlowPath::new(&cable);
-            let workers = links
+            let mut signals = links
                 .iter()
-                .filter(|(_, _, active)| *active)
-                .map(|(points, _, _)| FlowPath::new(points))
+                .filter_map(|(points, _, step)| {
+                    Some(flow::Signal::new((*step)?, Some(points), theme))
+                })
                 .collect::<Vec<_>>();
+            if let Some(step @ (Flow::Selecting | Flow::Submitting)) = local {
+                signals.push(flow::Signal::new(step, None, theme));
+            }
             // Share a single clock and frame budget across all active routes.
             div().absolute().size_full().with_animation(
                 "map-flow",
-                Animation::new(Duration::from_millis(2200))
-                    .repeat()
-                    .with_max_fps(30.),
+                Animation::new(SIGNAL_TIME).repeat().with_max_fps(24.),
                 move |layer, phase| {
-                    layer
-                        .child(trunk.marker(phase, scale, amber, surface))
-                        .children(workers.iter().enumerate().map(|(i, link)| {
-                            let t = (phase + i as f32 * 0.19).fract();
-                            link.marker(t, scale, amber, surface)
-                        }))
+                    let now = Instant::now();
+                    layer.children(signals.iter().enumerate().map(|(i, signal)| {
+                        let t = (phase + i as f32 * 0.19).fract();
+                        signal.marker(&trunk, t, now, scale, surface)
+                    }))
                 },
             )
         });
@@ -384,24 +390,28 @@ impl MainWindowView {
                 line(
                     window,
                     &cable,
-                    if working { amber } else { neutral },
+                    trunk_step.map_or(neutral, |s| s.palette(&colors).bar),
                     2.4,
                     false,
                 );
-                for (points, online, active) in &links {
+                for (points, online, step) in &links {
                     let color = if !online {
                         muted
-                    } else if *active {
-                        amber
                     } else {
-                        neutral
+                        step.map_or(neutral, |s| s.palette(&colors).bar)
                     };
-                    let weight = if *active { 2.4 } else { 1.5 };
+                    let weight = if step.is_some() { 2.4 } else { 1.5 };
                     line(window, points, color, weight, !online);
-                    // An arrow shows where a job runs. One stroke joins both halves at the tip.
+                    // Draw both directions near the worker, away from shared lanes.
                     if let [.., from, tip] = points[..]
-                        && *active
+                        && let Some(step) = step
+                        && *step != Flow::Running
                     {
+                        let (from, tip) = if step.inbound() {
+                            (tip, towards(tip, from, 18.))
+                        } else {
+                            (from, tip)
+                        };
                         let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
                         let len = dx.hypot(dy);
                         let wing = |sign: f32| {
@@ -457,8 +467,13 @@ impl MainWindowView {
                         el.child(
                             div()
                                 .text_size(px(12. * text))
-                                .text_color(theme.text_secondary)
-                                .child(L10n::pick(lang, "Запуск задач", "Task launcher")),
+                                .text_color(
+                                    local.map_or(theme.text_secondary, |s| s.palette(theme).fg),
+                                )
+                                .child(local.map_or_else(
+                                    || L10n::pick(lang, "Запуск задач", "Task launcher"),
+                                    |s| s.label(lang),
+                                )),
                         )
                     })
                     .children(auto),
@@ -477,16 +492,18 @@ impl MainWindowView {
             let top = at.1 < hub.1 && layout.lanes.is_none();
             let side = layout.node_side(i);
             let blocked = L10n::admission_hint(lang, h);
+            let step = match steps[i] {
+                Some(Flow::Result(_, _)) if !h.jobs.is_empty() => Some(Flow::Running),
+                step => step,
+            };
             let status = if let Some(reason) = blocked {
                 reason
             } else if !h.reachable {
                 L10n::pick(lang, "Нет связи", "Offline")
             } else if exclusive(h) {
                 reservation::label(lang)
-            } else if h.starting_jobs > 0 && h.jobs.is_empty() {
-                L10n::pick(lang, "Запуск", "Starting")
-            } else if !h.jobs.is_empty() {
-                L10n::pick(lang, "В работе", "Running")
+            } else if let Some(step) = step {
+                step.label(lang)
             } else if busy(h) {
                 L10n::pick(lang, "Занята", "Busy")
             } else {
@@ -529,22 +546,28 @@ impl MainWindowView {
                         .text_size(px((11.5 * text).max(9.5)))
                         .text_color(if !h.reachable {
                             theme.text_muted
-                        } else if busy(h) || blocked.is_some() {
+                        } else if blocked.is_some() || exclusive(h) {
+                            theme.amber.fg
+                        } else if let Some(step) = step {
+                            step.palette(theme).fg
+                        } else if busy(h) {
                             theme.amber.fg
                         } else {
                             theme.green.fg
                         })
-                        .child(if blocked.is_some() {
-                            status.to_owned()
-                        } else if h.reachable {
-                            if narrow && exclusive(h) {
-                                format!("{status} · {}%", h.display_cpu_pct())
+                        .child(
+                            if blocked.is_some() || (narrow && status.chars().count() > 8) {
+                                status.to_owned()
+                            } else if h.reachable {
+                                if narrow && exclusive(h) {
+                                    format!("{status} · {}%", h.display_cpu_pct())
+                                } else {
+                                    format!("{status} · CPU {}%", h.display_cpu_pct())
+                                }
                             } else {
-                                format!("{status} · CPU {}%", h.display_cpu_pct())
-                            }
-                        } else {
-                            L10n::pick(lang, "Нет связи", "Offline").into()
-                        }),
+                                L10n::pick(lang, "Нет связи", "Offline").into()
+                            },
+                        ),
                 );
             let lift = if top { -3. } else { 3. };
             let caption = caption.relative().with_spring(
@@ -849,6 +872,7 @@ impl MainWindowView {
             );
         }
         let run = self.controller.clone();
+        let launching = ctrl.map.launching();
         let target = selected
             .filter(|h| free_slots(h) > 0 && ctrl.last_error.is_none())
             .map(|h| h.name.clone());
@@ -926,14 +950,26 @@ impl MainWindowView {
                                     }),
                             )
                             .child(
-                                design::button("map-launch", Action::Primary, theme)
-                                    .h(px(34.))
-                                    .child(L10n::pick(lang, "Настроить запуск", "Configure run"))
-                                    .on_click(move |_, _, cx| {
-                                        run.update(cx, |c, cx| {
-                                            c.open_run_task_modal(target.clone(), cx)
-                                        })
-                                    }),
+                                design::button(
+                                    "map-launch",
+                                    if launching {
+                                        Action::Disabled
+                                    } else {
+                                        Action::Primary
+                                    },
+                                    theme,
+                                )
+                                .h(px(34.))
+                                .child(if launching {
+                                    L10n::pick(lang, "Подождите…", "Please wait…")
+                                } else {
+                                    L10n::pick(lang, "Настроить запуск", "Configure run")
+                                })
+                                .on_click(move |_, _, cx| {
+                                    run.update(cx, |c, cx| {
+                                        c.open_run_task_modal(target.clone(), cx)
+                                    })
+                                }),
                             ),
                     ),
             )
@@ -952,11 +988,6 @@ fn map_width(window: Size<Pixels>) -> f32 {
 /// The window without the title bar, the heading and the summary.
 fn map_height(window: Size<Pixels>) -> f32 {
     f32::from(window.height) - 240.
-}
-
-// A reservation or high CPU alone does not mean a job is running.
-fn has_flow(host: &HostStatus) -> bool {
-    host.reachable && host.occupied_slots() > 0
 }
 
 const BEND: f32 = 14.;
@@ -1003,29 +1034,6 @@ impl FlowPath {
             remaining -= len;
         }
         self.points[self.points.len() - 1]
-    }
-
-    fn marker(&self, t: f32, scale: f32, color: Hsla, surface: Hsla) -> Div {
-        let (x, y) = self.at(t);
-        div()
-            .absolute()
-            .left(px(x * scale - 9.))
-            .top(px(y * scale - 9.))
-            .size(px(18.))
-            .rounded_full()
-            .bg(color.opacity(0.2))
-            .opacity((t.min(1. - t) * 7.).min(1.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .size(px(9.))
-                    .rounded_full()
-                    .bg(color)
-                    .border_1()
-                    .border_color(surface),
-            )
     }
 }
 
@@ -1155,11 +1163,15 @@ pub(super) fn node_for_test(count: usize, index: usize) -> ((f32, f32), (f32, f3
 #[cfg(test)]
 mod tests {
     // A glob import would replace the standard test attribute with the one of GPUI.
-    use super::{FlowPath, has_flow};
+    use super::FlowPath;
     use super::{Layout, MIN_SCALE, history_time, zoomed_offset};
+    use crate::controller::activity::MapActivity;
     use fleet_core::{HistoryJob, HostState, HostStatus, Language};
+    use std::time::Instant;
     #[test]
     fn only_online_jobs_have_flow() {
+        let map = MapActivity::default();
+        let has_flow = |host: &HostStatus| map.worker(host, Instant::now()).is_some();
         let mut host = HostStatus {
             reachable: true,
             state: HostState::Busy,

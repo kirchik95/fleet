@@ -60,6 +60,8 @@ pub struct MainWindowView {
     /// The map fits its pane until the user picks a scale.
     map_zoom: Option<f32>,
     map_scroll: ScrollHandle,
+    map_run_pending: bool,
+    resume_after_palette: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -191,6 +193,15 @@ impl MainWindowView {
             },
         ));
 
+        // Keep typing in the palette until it closes. An explicitly opened sheet wins.
+        subscriptions.push(cx.observe_in(&controller, window, |this, _, window, cx| {
+            if this.resume_after_palette
+                && this.controller.read(cx).active_modal != ActiveModal::CommandPalette
+            {
+                this.resume_after_palette = false;
+                this.resume_map_draft(window, cx);
+            }
+        }));
         let run_inputs = [
             &run_form.label_input,
             &run_form.cwd_input,
@@ -234,6 +245,15 @@ impl MainWindowView {
                 // The popover shows no log, so new output does not notify the controller.
                 AppEvent::LogUpdated => cx.notify(),
                 AppEvent::StatusUpdated => this.check_project(false, cx),
+                AppEvent::LaunchFinished { failed } => {
+                    if std::mem::take(&mut this.map_run_pending) && *failed {
+                        if this.controller.read(cx).active_modal == ActiveModal::CommandPalette {
+                            this.resume_after_palette = true;
+                        } else {
+                            this.resume_map_draft(window, cx);
+                        }
+                    }
+                }
                 AppEvent::JobInspected | AppEvent::OpenMainWindow => {
                     this.set_dashboard(Dashboard::Machines, cx);
                 }
@@ -303,6 +323,8 @@ impl MainWindowView {
             rename_form,
             map_zoom: None,
             map_scroll: ScrollHandle::new(),
+            map_run_pending: false,
+            resume_after_palette: false,
             _subscriptions: subscriptions,
         }
     }
@@ -357,7 +379,24 @@ impl MainWindowView {
         }));
     }
 
-    pub(super) fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn resume_map_draft(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.controller.read(cx).active_modal != ActiveModal::None {
+            return;
+        }
+        // Opening a fresh form would clear the worker and the launch options.
+        self.controller.update(cx, |c, cx| {
+            c.active_modal = ActiveModal::RunTask;
+            cx.notify();
+        });
+        // Never redirect keystrokes intended for a search field into a command.
+        if self.focus_handle.is_focused(window) {
+            window.focus(&self.run_form.cmd_input.read(cx).focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+    }
+
+    pub(super) fn submit_run_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
         }
@@ -373,8 +412,17 @@ impl MainWindowView {
                     .map(|h| h.name.clone())
             })
             .flatten();
-        self.controller
-            .update(cx, |ctrl, cx| ctrl.submit_run_task(req, preview, cx));
+        self.map_run_pending = self.dashboard == Dashboard::Map && req.queue_priority.is_none();
+        if self.map_run_pending {
+            window.focus(&self.focus_handle, cx);
+        }
+        self.controller.update(cx, |ctrl, cx| {
+            if self.map_run_pending {
+                // The draft stays with this window, independent of dashboard switches.
+                ctrl.active_modal = ActiveModal::None;
+            }
+            ctrl.submit_run_task(req, preview, cx);
+        });
     }
 
     pub(super) fn inspect_candidate(
