@@ -11,8 +11,10 @@ Give each worker a unique `name` in [hosts.json](../hosts.example.json). Use tha
 ```sh
 fleet status --direct --json
 fleet pick --need docker --min-ram-gb 8 --json
-fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run -- docker compose build
+fleet run --host auto --need docker --min-ram-gb 8 --sync --isolated --dry-run --json -- docker compose build
 ```
+
+For the build above, read `host` and [`pick_details.candidates`](commands.md#explain-automatic-selection) in the preview. For example, a worker with free slots can lack the `docker` label or have less than 8 GiB of available RAM. Fleet considers eligible workers in the primary group first. It prefers a lower score and breaks ties in catalog order. The preview does not reserve a slot.
 
 `pick` shows the current choice. The worker reserves a slot when the job starts. If there is a race for a slot, automatic selection can try another worker. A named host pins the job to one machine. Use `--exclusive --wait-lock 300` to wait up to five minutes for exclusive access. An exit code of `75` with `status=busy` means Fleet could not reserve capacity. With `--host auto` it means that no worker could take the job and at least one of them was only out of slots or reserved, so a retry can help. If a full disk, high load or a lost connection stopped every worker, the code is `1`.
 
@@ -38,7 +40,15 @@ Fleet checks all three attempts for overlap with other jobs in those 50 entries.
 
 Fleet 0.29.0 records the comparison settings for eligible runs, even without the flag. Older entries lack those settings and remain visible in history. They cannot change the choice. Fleet skips comparisons for syncs outside Git, custom sync exclusions, included environment files, project environment variables, setup commands or project images. Without a sync, Fleet cannot verify the contents of the worker directory. Only compare commands that use equivalent inputs.
 
-For example, `measured=median 24s vs 50s` in `pick_reason` means Fleet chose the worker with a 24-second median. With insufficient or inconsistent data, `measured=standard pick` means Fleet kept its original choice. The duration covers work on the worker. It excludes waiting and transfers. To estimate the total time saved, [compare a single job with a local run](fleet-settings.md#job-analytics).
+In Fleet CLI 0.30.0+, look for `pick_details.measured` in the preview and `measured` in the launch reply. Both are optional. The value `"standard"` means Fleet kept the ordinary choice. This also happens when there are too few comparable runs. The following value means history changed the choice.
+
+```json
+{"faster":{"standard_host":"builder","standard_s":50,"selected_s":24}}
+```
+
+The original choice, `builder`, had a median of 50 seconds. The selected `host` had a median of 24 seconds. In `pick_reason` this appears as `measured=median 24s vs 50s`. For an unchanged choice, look for `measured=standard pick`. Use the actual launch reply to identify the worker.
+
+These durations exclude waiting and transfers. To account for them, [compare two workers](fleet-settings.md#compare-two-workers) or [compare a job with a local run](fleet-settings.md#compare-one-job). In the Mac app, turn on [**Use past run times**](fleet-settings.md#check-automatic-selection) for a single launch.
 
 ### Optional SSH connection reuse
 

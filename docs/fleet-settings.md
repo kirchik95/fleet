@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.29.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.30.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -73,7 +73,7 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 ### Run a job
 
 1. Click **New task** (⌘N). On the map, **Configure run** selects the highlighted worker if it has a free slot and its status is current. Otherwise, Fleet selects **Auto**.
-2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
+2. Select a worker or leave [**Auto**](#check-automatic-selection) on. Enter the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**. Leave **Folder on worker** empty to use the default location.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
 ### Job progress
@@ -102,9 +102,21 @@ Click **Retry failed** to preview only the targets marked **Failed**. Review the
 2. Fleet leaves out the command by default. To include it, remove secrets first and turn on **Include command**. Click **Save**.
 3. Click **Use template** to replace the current draft. Review the fields and enter a command if needed. Click **Run** to start the task.
 
-Fleet saves the name, worker, primary group, paths, resource names and settings for copying, reservation and Rex. Choose a fallback group, queue priority and source change capture separately for each run. The project keeps its own `.fleet.json`.
+In [**New task → Templates**](screenshots/task-templates.png), search by template name, worker or group. Search ignores case. Editing or copying a template leaves the current task unchanged.
 
-Fleet stores up to 32 templates in plain text on this Mac in `hosts.templates.json` next to `hosts.json`. Only the file owner can read or write it. Fleet blocks some common credential patterns but cannot identify every secret. Click **Delete** and **Confirm delete** to remove a template. The demo keeps templates in memory.
+| Action | What changes |
+| --- | --- |
+| **Edit** | Change the settings in a separate form. Under **Command**, **Keep** leaves the saved command hidden and unchanged. Choose **Edit** to change it or **Remove** to omit it. Click **Save**. |
+| **Duplicate** | Check the suggested unique name. To reuse a saved command, select **Copy command**. The default is **No command**. Click **Save copy**. The original stays unchanged. |
+| **Delete** | Click **Confirm delete** to remove the template. |
+
+[![Edit a saved task template](screenshots/task-template-edit.png)](screenshots/task-template-edit-dark.png)
+
+If another window changed or removed the original while you were editing, Fleet offers to save your edits as a copy. Select the command again if needed.
+
+Fleet saves the name, worker, primary group, paths, resource names and settings for copying, reservation and Rex. Choose a fallback group, queue priority, source change capture and [use of past run times](#check-automatic-selection) separately for each run. The project keeps its own `.fleet.json`.
+
+Fleet stores up to 32 templates in plain text on this Mac in `hosts.templates.json` next to `hosts.json`. At the limit, you can still edit an existing template. Only the file owner can read or write it. Fleet blocks some common credential patterns but cannot identify every secret. The demo keeps templates in memory.
 
 Fleet CLI 0.29.0+ shares this list. Run `fleet templates` to see the names. Preview a [launch with a template](commands.md#use-a-task-template) using `fleet run --template NAME --dry-run --json -- cargo test`. Even if you turned on **Include command**, the CLI requires your own command after `--` and ignores the saved command.
 
@@ -117,21 +129,62 @@ To [queue a task](commands.md#local-queue), choose a priority in **New task**. L
 Closing the window leaves requests in the queue. To quit, press `⌘Q` or click **Quit** in the menu bar panel. If this app session has queued requests, Fleet shows how many and asks for confirmation.
 
 - **Keep waiting** leaves the app open and preserves the queue.
-- **Quit** cancels only requests from this session that are still waiting for a worker. Terminal requests remain queued and running jobs continue.
+- **Quit** cancels only requests from this session that are still waiting for a worker.
+- **Save and Quit** also cancels waiting requests from this session. Fleet saves a draft only after it confirms cancellation.
 
-Fleet also asks before quitting or updating if a direct launch has yet to be confirmed. Check the worker before retrying. Quitting from the Dock or logging out of macOS may bypass the prompt.
+Terminal requests remain queued and running jobs continue. A request marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Fleet also asks before quitting or updating if a direct launch has yet to be confirmed.
 
-A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again.
+### Return to a queue draft
 
-In **History**, click **Run again** for a completed job launched in the current app session. Fleet keeps settings for the last 64 launches in memory. Running again copies the current project files if you enabled **Copy project**.
+Use Fleet Next Live and CLI 0.30.0 or later together for queue drafts. Only **Save and Quit** creates drafts. Updating, quitting from the Dock, logging out or an app crash will not save waiting requests. A draft holds no place in the queue and never starts automatically.
+
+```text
+waiting -> Save and Quit -> draft -> Review + command -> Queue task
+                              |
+                              +-> Expired -> Delete
+```
+
+1. Reopen Fleet and go to **Queue → Drafts** before the deadline.
+2. Click **Review**. Check the worker, groups, paths, reservations and priority in **Queue draft**. Enter the command again.
+3. Click **Queue task** to submit a new request. Fleet removes the draft when the new request enters the queue.
+
+[![Review or delete a saved queue draft](screenshots/queue-drafts.png)](screenshots/queue-drafts-dark.png)
+
+The new request gets only the time left before the original deadline. For example, suppose you save a request with five minutes left. If you return two minutes later, you have three minutes to queue it and get a worker. **Review** is disabled on expired drafts. Choose **Delete** to discard an expired or unused draft.
+
+Fleet stores task names, paths and options in plain text without the command in `hosts.queue-drafts.json` next to `hosts.json`. Only the owner can read or write the file. Keep secrets out of task names and paths. If Fleet cannot save every request, it keeps the app open. Check **Queue** and **Drafts** before trying again.
+
+### Filter job history
+
+Open **Machines → History**. Fleet searches the completed jobs currently loaded from all workers. Combine **Project**, **Machine**, **Agent** and **Result** to narrow the list. For example, choose the project and **Result → Failed** to see its failures across workers. A row must match every active filter.
+
+[![Job history filtered by project and agent](screenshots/history-filters.png)](screenshots/history-filters-dark.png)
+
+**Agent** uses the job’s `caller`. A blank caller appears as `user`. **Result** separates successful, failed, timed-out and stopped jobs. Click a row to read its log. The window keeps the filters when you switch tabs or workers and when data refreshes. **Reset** clears only the history filters. The `⌘F` machine search is independent.
+
+Click **Run again** for a completed job launched in the current app session. Fleet keeps settings for the last 64 launches in memory. Running again copies the current project files if you enabled **Copy project**.
 
 ### Check automatic selection
 
-With **Auto** selected, click **Why this worker?** to see a score for each eligible worker and a reason for each rejection. Hover over a worker on the map for its estimate.
+**Auto** shows an estimate from the latest status readings. Hover over a worker on the map for its estimate. If no worker qualifies, the form shows the reasons. Click a worker name with an arrow to inspect its jobs.
 
-If no worker qualifies, Fleet shows the reasons immediately. For example, all slots may be full or another job may hold a requested resource. Click a worker name with an arrow to inspect its jobs. The estimate updates with each status check and does not reserve a slot.
+1. In **New task**, choose **Auto**. Enter the command and set any project, group and resource requirements.
+2. Click **Why this worker?** or, if there is no match, **Check selection**. Fleet asks the CLI to [preview this command](commands.md#explain-automatic-selection). This checks current conditions without copying files, reserving a slot or starting the job.
+3. Review the selected worker, scores and reasons for rejection. Click **Check again** to refresh the result. Fleet checks again at launch, so the worker can change.
 
-Fleet checks again at launch. Project requirements and access rules can also affect the choice. If Fleet starts the job on a different worker, the launch message explains the change.
+[![Automatic selection for the current task and reasons for rejection](screenshots/why-worker.png)](screenshots/why-worker-dark.png)
+
+The check expires after one minute. Changing the command or its settings also clears the result. An older CLI may return only the chosen name. With **Copy project** and an explicit **Folder on worker**, Fleet chooses a worker before copying to that destination. The form shows only an estimate for this workflow.
+
+#### Use past run times
+
+Select **Auto** and turn on **Copy project**. Specify a local project folder, then turn on **Use past run times**. The app adds `--prefer-measured` for the preview and launch. This needs Fleet CLI 0.29.0 or later. Leave **Folder on worker** empty. Fleet creates an isolated copy for the job.
+
+[![Automatic selection with recent timings enabled](screenshots/measured-pick.png)](screenshots/measured-pick-dark.png)
+
+Fleet changes the choice only when [three comparable runs on each worker](operations.md#use-recent-job-durations) show a clear advantage. These timings exclude waiting and transfers. If there are too few observations, Fleet keeps its standard choice. Check the launch message to see whether past runs changed the selection.
+
+The switch is off in a new form. Choosing a specific worker or applying a template also turns it off. **Run again** retains the original setting.
 
 ### Resource reservations
 
@@ -181,7 +234,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.28.0, use [Updates](#update-fleet) to install 0.29.0. From 0.7.0 or earlier, install the [0.29.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.29.0, use [Updates](#update-fleet) to install 0.30.0. From 0.7.0 or earlier, install the [0.30.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.30.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -329,7 +382,7 @@ The local database also stores caller categories, constraints, phase durations a
 
 Time the same successful command locally, including setup. Use equivalent inputs and cache state. Fleet uses your measurement for this comparison only.
 
-1. In Fleet Next Live 0.29.0+, open **Settings → Statistics → Compare**. Choose a period that covers the launch and completion (24 hours, 7 days or 30 days).
+1. In Fleet Next Live 0.29.0+, open **Settings → Statistics → Compare**. If the app offers two modes, choose **This Mac**. Select a period that covers the launch and completion (24 hours, 7 days or 30 days).
 2. Select a recent job or enter the exact `host` and `job_id` from the launch.
 3. Enter the local duration in whole seconds greater than zero. Click **Compare** or press Enter.
 
@@ -350,3 +403,24 @@ fleet stats builder --job JOB_ID --days 7 --local-seconds 120 --json
 For example, a 120-second local run and a 90-second remote execution with 10 seconds of overhead give an estimated saving of 20 seconds. Submission can overlap execution. The estimate excludes gaps between commands and unobserved transfers.
 
 Fleet needs one accepted launch with `--sync`, one successful result and timings for all required phases in the period. If the total is missing, the execution difference alone cannot establish savings. The estimate stays `null`. Fleet never adds estimates across jobs.
+
+### Compare two workers
+
+Compare two successful runs of the same command on different workers. Check that both jobs used the same input files, setup and cache state.
+
+1. Open **Settings → Statistics → Compare → Two workers**. Choose a period that covers both launches and both completions.
+2. Click **A** next to one recent job and **B** next to the other. You can also enter each worker name and job ID from the launch replies.
+3. Click **Compare** or press Enter.
+
+[![Phase durations and totals for jobs on two workers](screenshots/statistics-workers.png)](screenshots/statistics-workers-dark.png)
+
+The difference is **B − A**. If A took 90 seconds and B took 75 seconds, the difference is −15 seconds. B was faster by 15 seconds.
+
+```text
+selection + wait + sync + submission + execution = through execution
+through execution + first verified download      = including first download
+```
+
+Execution includes setup. Submission can overlap execution, so the sum is an estimate. Fleet excludes the delay before you request a download.
+
+Each total requires one confirmed `--sync` launch and one successful result for that job. A dash means a measurement is missing. Fleet shows a difference only when both values are available for the same row. If only one job has a recorded download, compare **Through execution**.

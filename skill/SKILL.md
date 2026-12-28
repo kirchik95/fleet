@@ -49,6 +49,8 @@ fleet run --need linux --need docker --sync --isolated --exclusive --bg --json -
 
 **Verify the returned JSON before reporting success.** Match `project`, `label`, `timeout_s` and `exclusive` against `LOCAL.md`. Check `host`, `bg`, `sync.isolated`, `caller` and the actual `cmd`, including any output path. If a check fails, report the discrepancy. Keep the command you ran separate from any suggested correction.
 
+With Fleet CLI 0.30.0+ and `--host auto --dry-run --json`, read `pick_details.candidates` when present. Each entry gives a worker's `host` and `outcome`. A failure at `stage=select` can still explain why no worker qualified. Report the reason without dropping requirements. The top-level `host` identifies the choice. Candidate order and individual scores alone do not establish it.
+
 Stop after a preview-only request. For an authorized launch remove only `--dry-run`. Fleet selects again at launch. Save `host` and `job_id` from the actual launch response.
 
 ## Identify your work
@@ -105,6 +107,8 @@ Fleet CLI 0.29.0+ supports `fleet templates`, `fleet run --template NAME` and `f
 - Check `sync.local`, `cwd`, `setup`, worker, locks and isolation in the plan. A preview can show a saved source outside your current worktree. Launch from the saved folder or a subfolder of the same project. Fleet resolves symlinks and treats nested Git repositories and worktrees as separate projects. From elsewhere, pass the verified source explicitly with `--sync DIR` and preview again before launching.
 - A synced project keeps `cwd` from `.fleet.json` unless overridden. To combine `--sync` with a nonempty `--cwd`, supply both explicitly, e.g. `--sync . --cwd backend`. If either option comes from the template, this combination exits with code 2. Avoid clearing the working directory just to bypass an error.
 - With `--host auto`, add `--prefer-measured` to consider comparable runs on eligible workers. Check `pick_reason` for `measured=median` or `measured=standard pick`. A change requires three consistent successes per worker within seven days, nonoverlapping ranges and a median advantage of at least 20% and 5 seconds. Each run must not overlap another job in the last 50 history entries. Syncs need isolated copies of the same clean Git revision. Older history without comparison settings, custom environment variables, setup or image builds cannot influence the choice. Without sync, verify that the inputs match. Worker durations exclude waiting and transfers. Never report them as time saved.
+
+Fleet CLI 0.30.0+ can report the effect of `--prefer-measured` in `pick_details.measured` for a preview and `measured` for a launch. The value `"standard"` includes insufficient data. With `faster`, compare `standard_s` for `standard_host` with `selected_s` for the returned `host`. Both are medians in seconds. If these fields are missing, use `pick_reason` when available. Do not infer the final choice from a preview.
 
 This preview assumes the requested `Build` template allows automatic selection, uses the current project and has no worker directory.
 

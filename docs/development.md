@@ -152,7 +152,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
 
 To render only some views, add the beginnings of their file names after the output directory, for example `map menu`.
 
-Review all 90 PNG files per language, including the [component catalog](design-system.md). Check both appearances of first-run setup, the command palette, parallel tests, task templates, priority selection, the queue, launch errors, the queue on the map, rerun confirmation, the time estimate, the Machines view, filtered list, expanded log, Reserved and Map views, appearance settings, integrations, monitoring panel, collapsed and expanded add-worker forms, agent confirmation, diagnostics, statistics, job analytics, local time comparison and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all 102 PNG files per language, including the [component catalog](design-system.md). Check both appearances of first-run setup, the command palette, parallel tests, task templates, priority selection, the queue, saved drafts, launch errors, the queue on the map, rerun confirmation, the time estimate, the Machines view, filtered list, expanded log, Reserved and Map views, appearance settings, integrations, monitoring panel, collapsed and expanded add-worker forms, agent confirmation, diagnostics, statistics, job analytics, local and remote comparisons, selection previews, history filters, template editing and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/
@@ -164,7 +164,7 @@ git status --short
 
 ## Publish the landing page
 
-The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 386 × 544 for the menu. Expect 3480 × 2400 pixels and 1158 × 1632 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
+The screenshot exporter renders each view at 3× density. It keeps the logical layout at 1160 × 800 points for the main window and 386 × 576 for the menu. Expect 3480 × 2400 pixels and 1158 × 1728 pixels respectively. The exporter renders tiles to avoid scaling the UI to the size of the worker’s display.
 
 Fleet embeds [the shared remote-hosts guide](../skill/SKILL.md) in the Rust CLI. Rebuild the CLI after changing that file. The updater uses the installed client's installer and extracts only the new binaries. The installer asks the new CLI to refresh its guide. Run `bash Packaging/test-skill.sh` against a prebuilt CLI in `dist/compat` to test a clean install, migration, conflicts and an upgrade without a source tree. Use an isolated home for manual tests. Never ship a user's `LOCAL.md` or personal worker inventory.
 

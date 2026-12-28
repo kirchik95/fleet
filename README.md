@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.29.0](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.30.0](https://github.com/kirchik95/fleet/releases/tag/v0.30.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,12 +70,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.29.0 |
+| Platform | Stable 0.30.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.30.0/fleet-0.30.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.30.0/fleet-0.30.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.29.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.30.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -137,7 +137,9 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 | Inspect old containers and disk usage | `fleet clean` |
 | Preview old job data eligible for removal | `fleet gc` |
 
-Templates and `--prefer-measured` require Fleet CLI 0.29.0 or later. Always supply your own command after `--`. The CLI never runs a command saved in a template. With `--prefer-measured`, check `pick_reason` to see whether recent runs changed the choice.
+Templates and `--prefer-measured` require Fleet CLI 0.29.0 or later. Always supply your own command after `--`. The CLI never runs a command saved in a template.
+
+In Fleet CLI 0.30.0+, preview a run with `--host auto --dry-run --json`. Check [`pick_details.candidates`](docs/commands.md#explain-automatic-selection) for each worker’s score or reason for rejection. With `--prefer-measured`, check `pick_reason` in the launch reply to see whether recent runs changed the choice.
 
 For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ended first and 124 means the wait expired.
 
@@ -160,7 +162,9 @@ Select **2 workers** in the [browser demo](https://kirchik95.github.io/fleet/?la
 
 With Fleet CLI 0.27.0 or later, use `fleet test --bg --json` with your targets to get job IDs after submission. Check each test result with `fleet wait HOST JOB_ID --json`.
 
-Click **Queue** on the map, then **Cancel** next to a waiting task to remove it. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
+Click **Queue** on the map, then **Cancel** next to a waiting task to remove it.
+
+In [**Machines → History**](docs/fleet-settings.md#filter-job-history), filter completed jobs by project, machine, agent and result. Click **Run again** for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
 
 The [task progress bar](docs/fleet-settings.md#job-progress) compares elapsed time with the usual duration on that worker. Fleet needs at least three comparable successful runs with similar durations to estimate the time left.
 
@@ -206,6 +210,8 @@ Press `⇧⌘P` to open the [command palette](docs/fleet-settings.md#command-pal
 
 Use `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
 
+Press `⌘N` to configure a task. Under **Auto**, click [**Why this worker?**](docs/fleet-settings.md#check-automatic-selection) to check the choice for your command. For repeated tasks, enable **Copy project**, then **Use past run times**. In [**Templates**](docs/fleet-settings.md#task-templates), find, edit or duplicate saved settings without starting a job.
+
 <details>
 <summary>Launch controls, logs, cleanup and notifications</summary>
 
@@ -240,7 +246,7 @@ Group tasks by AI agent session or by project. Click **Log** to open a task's ou
 
 Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running and leaves requests in the queue.
 
-If this app session has queued requests, Fleet asks for confirmation when you press `⌘Q`. Choose **Keep waiting** to stay in the app. **Quit** cancels only this session’s requests that still need a worker.
+If this app session has queued requests, Fleet asks for confirmation when you press `⌘Q`. Choose **Keep waiting** to stay in the app. **Quit** cancels only this session’s requests that still need a worker. **Save and Quit** cancels them and saves [drafts without commands](docs/fleet-settings.md#return-to-a-queue-draft). To queue one again, enter the command and confirm before the original deadline.
 
 A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Terminal requests remain queued. Remote jobs and the daemon keep running.
 
@@ -254,7 +260,10 @@ Open **Settings → Machines** to diagnose a connection. **Updates** checks the 
 
 Open [Statistics → Analytics](docs/fleet-settings.md#job-analytics) to compare phase timings and agent results.
 Use `fleet stats HOST --job JOB_ID --json` for one job’s recorded phases.
-To compare one job with a timed local run, open [Statistics → Compare](docs/fleet-settings.md#compare-one-job) or run `fleet stats HOST --job JOB_ID --local-seconds 120 --json`. Replace `120` with your measured duration including setup.
+
+In **Statistics → Compare**, choose [**Two workers**](docs/fleet-settings.md#compare-two-workers) to compare two jobs by phase. Check **B − A** to see how much longer or shorter the second job took. A dash means a measurement is missing.
+
+To compare one job with a timed local run, choose [**This Mac**](docs/fleet-settings.md#compare-one-job) or run `fleet stats HOST --job JOB_ID --local-seconds 120 --json`. Replace `120` with your measured duration including setup.
 Run `fleet stats --days 7 --compare` to compare wait times, CPU usage and peak parallel jobs across two consecutive weeks.
 
 [Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
@@ -309,7 +318,7 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## New features
 
-In Fleet 0.29.0, use [saved templates](docs/commands.md#use-a-task-template) from the terminal. Add `--prefer-measured` to let Fleet consider past runs when choosing a worker. In [Statistics](docs/fleet-settings.md#compare-one-job), compare one remote job with your own local timing.
+In Fleet 0.30.0, preview which worker will run a job and why. [Compare two runs](docs/fleet-settings.md) to see whether waiting, transfer or execution made the difference. Filter job history by project, worker, caller and outcome.
 
 | Goal | How it works |
 | --- | --- |
