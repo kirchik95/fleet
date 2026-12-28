@@ -1,7 +1,6 @@
 use super::{MainWindowView, sidebar::decimal};
 use crate::assets::icons;
 use crate::theme::{FleetTheme, MONO_FONT};
-use crate::views::duration;
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -26,7 +25,7 @@ fn elapsed(raw: &str, lang: Language) -> String {
             .checked_add(m * 60 + s)
     }
     seconds(raw.trim())
-        .map(|s| duration(lang, s))
+        .map(|s| L10n::duration(lang, s))
         .unwrap_or_else(|| {
             if raw.is_empty() {
                 "—".into()

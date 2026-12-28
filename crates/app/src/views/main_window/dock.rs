@@ -1,7 +1,7 @@
 use super::MainWindowView;
 use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
-use fleet_core::{HostStatus, L10n, Language, format_duration};
+use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -153,7 +153,7 @@ impl MainWindowView {
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .children(ctrl.history.iter().take(20).enumerate().map(|(idx, j)| {
+                        .children(ctrl.history.iter().enumerate().map(|(idx, j)| {
                             let ok = j.exit_code == 0;
                             let ctrl_open = self.controller.clone();
                             let host_c = j.host.clone();
@@ -214,7 +214,7 @@ impl MainWindowView {
                                         .font_family(MONO_FONT)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_muted)
-                                        .child(format_duration(j.duration_s)),
+                                        .child(L10n::duration(lang, j.duration_s)),
                                 )
                         }))
                         .into_any_element()

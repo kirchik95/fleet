@@ -101,6 +101,17 @@ impl L10n {
         }
     }
 
+    pub fn duration(lang: Language, seconds: u64) -> String {
+        let sec = Self::pick(lang, "с", "s");
+        let min = Self::pick(lang, "мин", "min");
+        let hour = Self::pick(lang, "ч", "h");
+        match seconds {
+            0..60 => format!("{seconds} {sec}"),
+            60..3600 => format!("{} {min} {:02} {sec}", seconds / 60, seconds % 60),
+            _ => format!("{} {hour} {:02} {min}", seconds / 3600, seconds / 60 % 60),
+        }
+    }
+
     /// One-line result of a finished job, used for the toast and the system notification.
     pub fn job_finished(
         lang: Language,
@@ -109,7 +120,7 @@ impl L10n {
         duration_s: u64,
         exit_code: i32,
     ) -> String {
-        let took = crate::format::format_duration(duration_s);
+        let took = Self::duration(lang, duration_s);
         match (lang, exit_code == 0) {
             (Language::Ru, true) => format!("Готово: {name} на {host} · {took}"),
             (Language::Ru, false) => {
@@ -175,11 +186,11 @@ mod tests {
     fn job_finished_names_result_host_and_duration() {
         assert_eq!(
             L10n::job_finished(Language::En, "rspec", "homepc", 125, 0),
-            "Done: rspec on homepc · 2m 05s"
+            "Done: rspec on homepc · 2 min 05 s"
         );
         assert_eq!(
             L10n::job_finished(Language::Ru, "rspec", "homepc", 30, 1),
-            "Ошибка (код 1): rspec на homepc · 30s"
+            "Ошибка (код 1): rspec на homepc · 30 с"
         );
     }
 
