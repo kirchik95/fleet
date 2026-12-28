@@ -1,6 +1,8 @@
+mod progress;
 use super::{
     controls::{close_button, modal_backdrop, modal_card, render_input_field},
     design::{self, Action},
+    job_progress::JobProgress,
 };
 use crate::controller::{ActiveModal, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
@@ -8,6 +10,7 @@ use fleet_core::{L10n, Language, ParallelRequest, ParallelState, ParallelTarget,
 use gpui_kit::component::{input::InputState, tooltip::Tooltip};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+pub(super) use progress::badge;
 
 pub(super) struct ParallelForm {
     pub project: Entity<InputState>,
@@ -99,9 +102,9 @@ pub(super) fn render(
         .flex_col()
         .gap(px(14.));
     if let Some((request, rows)) = preview {
-        body = body.child(report(request, rows, true, lang, theme));
+        body = body.child(report(request, rows, true, ctrl, theme));
     } else if let Some(request) = &batch.request {
-        body = body.child(report(request, &batch.rows, false, lang, theme));
+        body = body.child(report(request, &batch.rows, false, ctrl, theme));
     } else if batch.busy {
         body = body.child(design::hint(
             L10n::pick(lang, "Ищем свободные машины…", "Finding available workers…"),
@@ -333,9 +336,10 @@ fn report(
     request: &ParallelRequest,
     rows: &[ParallelTarget],
     preview: bool,
-    lang: Language,
+    ctrl: &FleetController,
     theme: &FleetTheme,
 ) -> Div {
+    let lang = ctrl.language;
     let mut body = div()
         .flex()
         .flex_col()
@@ -353,34 +357,9 @@ fn report(
             theme,
         ));
     } else {
-        let mut counts = [0; 6];
-        for row in rows {
-            counts[match row.state {
-                ParallelState::Passed => 0,
-                ParallelState::Submitted | ParallelState::Running => 1,
-                ParallelState::Failed(_) => 2,
-                ParallelState::Unknown | ParallelState::Planned => 3,
-                ParallelState::Interrupted => 4,
-                ParallelState::Rejected => 5,
-            }] += 1;
-        }
-        let labels = [
-            L10n::pick(lang, "Успешно", "Passed"),
-            L10n::pick(lang, "В работе", "Active"),
-            L10n::pick(lang, "Ошибки", "Failed"),
-            L10n::pick(lang, "Неизвестно", "Unknown"),
-            L10n::pick(lang, "Прервано", "Interrupted"),
-            L10n::pick(lang, "Не запущено", "Not started"),
-        ];
-        let totals = labels
-            .into_iter()
-            .zip(counts)
-            .filter(|(_, count)| *count != 0)
-            .map(|(label, n)| format!("{label} {n}"))
-            .collect::<Vec<_>>()
-            .join("  ·  ");
-        body = body.child(design::label(totals, theme));
-        if counts[3] > 0 {
+        let progress = progress::Progress::from_rows(rows);
+        body = body.child(progress.summary(lang, theme));
+        if progress.unknown > 0 {
             body = body.child(
                 design::hint(
                     L10n::pick(
@@ -398,13 +377,19 @@ fn report(
         design::panel(theme).gap(px(0.)).py(px(2.)).children(
             rows.iter()
                 .enumerate()
-                .map(|(i, row)| target_row(i, row, lang, theme)),
+                .map(|(i, row)| target_row(i, row, ctrl, theme)),
         ),
     )
 }
 
-fn target_row(index: usize, row: &ParallelTarget, lang: Language, theme: &FleetTheme) -> Div {
+fn target_row(
+    index: usize,
+    row: &ParallelTarget,
+    ctrl: &FleetController,
+    theme: &FleetTheme,
+) -> Div {
     use ParallelState::*;
+    let lang = ctrl.language;
     let (label, palette) = match row.state {
         Planned => (L10n::pick(lang, "В плане", "Planned"), theme.neutral),
         Submitted => (L10n::pick(lang, "Отправлено", "Submitted"), theme.blue),
@@ -440,6 +425,17 @@ fn target_row(index: usize, row: &ParallelTarget, lang: Language, theme: &FleetT
                 .flex_1()
                 .gap(px(4.))
                 .child(design::label(row.target.clone(), theme).truncate())
+                .when_some(
+                    ctrl.parallel.running_job(&ctrl.hosts, row),
+                    |el, (host, job)| {
+                        let progress =
+                            JobProgress::new(host, job, lang, ctrl.job_readings_current());
+                        el.child(design::hint(
+                            format!("{}  ·  {}", progress.elapsed, progress.outlook),
+                            theme,
+                        ))
+                    },
+                )
                 .when_some(
                     row.error.as_deref().or_else(|| {
                         (row.state == Rejected && row.job_id.is_some())

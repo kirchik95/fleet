@@ -13,6 +13,52 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui_kit::test]
+fn elapsed_time_stays_visible_when_the_estimate_expires_or_polling_stops(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("job-progress", cx);
+    cx.simulate_resize(size(px(920.), px(620.)));
+    bench.view.update(cx, |v, cx| {
+        v.dashboard = Dashboard::Machines;
+        cx.notify();
+    });
+    bench.ctrl.update(cx, |c, cx| {
+        c.hosts = serde_json::from_str(include_str!("../../../screenshots/workers.json")).unwrap();
+        c.selected_host = c.hosts[0].name.clone();
+        crate::screenshots::forecast_history(&mut c.hosts[0]);
+        c.mark_demo_snapshot_fresh();
+        cx.notify();
+    });
+    for lang in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = lang;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let bar = cx.debug_bounds("job-time-bar").unwrap();
+            assert!(bar.size.width > px(0.) && bar.right() <= px(920.));
+            assert!(bar.bottom() <= px(620.));
+        }
+    }
+    for (refresh, seconds, error) in [
+        (false, 138, None),
+        (true, 138, Some("offline".to_owned())),
+        (true, 172, None),
+        (true, 173, None),
+    ] {
+        bench.ctrl.update(cx, |c, cx| {
+            c.auto_refresh = refresh;
+            c.hosts[0].jobs[0].elapsed_s = seconds;
+            c.last_error = error;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("job-progress").is_some());
+        assert!(cx.debug_bounds("job-time-bar").is_none());
+    }
+}
+
+#[gpui_kit::test]
 fn closing_the_sheet_does_not_hide_a_launch_refusal(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::new("parallel-refusal", cx);
     let script = bench.dir.join("fleet");
@@ -99,6 +145,8 @@ fi
     assert!(!bench.dir.join("events").exists());
     click(cx, "parallel-preview");
     settle(&bench, cx, |c| !c.parallel.busy);
+    assert!(cx.debug_bounds("parallel-progress").is_none());
+    assert!(cx.debug_bounds("tests-progress").is_none());
     bench.ctrl.read_with(cx, |c, _| {
         let (_, plan) = c.parallel.preview.as_ref().unwrap();
         assert_eq!(plan[0].host, "a");
@@ -128,7 +176,9 @@ fi
         assert_eq!(rows[1].job_id.as_deref(), Some("test-2"));
         assert_eq!(rows[1].state, ParallelState::Unknown);
     });
+    assert!(cx.debug_bounds("tests-progress").is_some());
     click(cx, "titlebar-tests");
+    assert!(cx.debug_bounds("parallel-progress").is_some());
     assert!(cx.debug_bounds("parallel-new").is_some());
 }
 
@@ -186,6 +236,11 @@ fi
                 cx.notify();
             });
             cx.run_until_parked();
+            let badge = cx.debug_bounds("tests-progress").unwrap();
+            let run = cx.debug_bounds("titlebar-run-btn").unwrap();
+            assert!(badge.right() <= run.origin.x && run.right() <= px(920.));
+            let progress = cx.debug_bounds("parallel-progress").unwrap();
+            assert!(progress.size.width > px(0.) && progress.right() <= px(920.));
             let button = cx.debug_bounds("parallel-retry").unwrap();
             assert!(button.bottom() <= px(620.));
             assert!(button.right() <= cx.debug_bounds("parallel-new").unwrap().origin.x);

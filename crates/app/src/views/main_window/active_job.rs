@@ -1,15 +1,59 @@
-mod estimate;
-
 use super::MainWindowView;
 use super::overview::{caller, title};
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
+use crate::views::job_progress::JobProgress;
 use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language, compact_cmd};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+
+fn progress_row(progress: JobProgress, lang: Language, theme: &FleetTheme) -> Div {
+    let (state, ink) = if progress.current {
+        (L10n::pick(lang, "В работе", "Running"), theme.amber.fg)
+    } else {
+        (
+            L10n::pick(lang, "Последний опрос", "Last poll"),
+            theme.text_secondary,
+        )
+    };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(design::label(state, theme).text_color(ink).flex_shrink_0())
+                .child(design::hint(progress.elapsed, theme).flex_shrink_0())
+                .child(
+                    design::label(progress.outlook, theme)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                )
+                .children(
+                    progress
+                        .reference
+                        .map(|text| design::hint(text, theme).min_w_0().truncate()),
+                ),
+        )
+        .children(progress.time_fraction.map(|fraction| {
+            div()
+                .id("job-time-bar")
+                .debug_selector(|| "job-time-bar".into())
+                .h(px(4.))
+                .w_full()
+                .rounded_full()
+                .overflow_hidden()
+                .bg(theme.track_bg)
+                .child(design::meter_fill("job-time", fraction, theme.amber.bar))
+        }))
+}
 
 impl MainWindowView {
     pub(super) fn render_active_job_section(
@@ -27,10 +71,10 @@ impl MainWindowView {
                 reason
             } else if ctrl.last_error.is_some() || !host.reachable {
                 L10n::pick(lang, "Машина недоступна", "Machine unavailable")
+            } else if host.starting_jobs > 0 {
+                L10n::pick(lang, "Ожидаем данные от машины", "Waiting for job details")
             } else if reservation::exclusive(host) {
                 reservation::label(lang)
-            } else if host.starting_jobs > 0 {
-                L10n::pick(lang, "Задача запускается…", "A job is starting…")
             } else if !ctrl.client.is_demo() {
                 L10n::pick(
                     lang,
@@ -66,10 +110,12 @@ impl MainWindowView {
                         .gap(px(4.))
                         .child(
                             design::label(
-                                if host.reachable {
-                                    L10n::pick(lang, "Нет активных задач", "No active tasks")
-                                } else {
+                                if !host.reachable || ctrl.last_error.is_some() {
                                     L10n::pick(lang, "Нет данных", "No readings")
+                                } else if host.starting_jobs > 0 {
+                                    L10n::pick(lang, "Задача запускается…", "A job is starting…")
+                                } else {
+                                    L10n::pick(lang, "Нет активных задач", "No active tasks")
                                 },
                                 theme,
                             )
@@ -109,10 +155,15 @@ impl MainWindowView {
         let log_host = host.name.clone();
         let log_id = job.id.clone();
         let can_stop = can_stop_job(ctrl, host, &job.id);
-        let estimate = if ctrl.auto_refresh && ctrl.last_error.is_none() {
-            estimate::label(host, job, lang)
+        let progress = JobProgress::new(host, job, lang, ctrl.job_readings_current());
+        let heading = if !job.label.trim().is_empty() {
+            title(&job.project, &job.label)
+        } else if !job.project.trim().is_empty() {
+            job.project.clone()
+        } else if !cmd_text.is_empty() {
+            cmd_text.clone()
         } else {
-            None
+            job.id.clone()
         };
 
         let mut details = format!(
@@ -142,13 +193,13 @@ impl MainWindowView {
                     .flex()
                     .gap(px(10.))
                     .items_center()
-                    .child(
-                        div()
-                            .size(px(9.))
-                            .flex_shrink_0()
-                            .rounded_full()
-                            .bg(theme.amber.bar),
-                    )
+                    .child(div().size(px(9.)).flex_shrink_0().rounded_full().bg(
+                        if progress.current {
+                            theme.amber.bar
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
                     .child(
                         div()
                             .flex_1()
@@ -161,7 +212,7 @@ impl MainWindowView {
                                     .text_size(px(19.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
-                                    .child(title(&job.project, &job.label)),
+                                    .child(heading),
                             )
                             .child(
                                 div()
@@ -172,13 +223,6 @@ impl MainWindowView {
                                     .child(details),
                             )
                             .children(reservation::resources("active-resources", job, lang, theme)),
-                    )
-                    .child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(13.))
-                            .text_color(theme.text_secondary)
-                            .child(L10n::duration(lang, job.elapsed_s)),
                     )
                     .child(
                         design::button("active-job-log-btn", Action::Secondary, theme)
@@ -217,33 +261,39 @@ impl MainWindowView {
                         }),
                     ),
             )
-            .children(estimate.map(|text| design::hint(text, theme).truncate()))
             .child(
-                div()
-                    .id("active-job-cmd-box")
-                    .px(px(11.0))
-                    .py(px(7.0))
-                    .rounded(px(7.0))
-                    .bg(theme.surface_code)
-                    .border_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .truncate()
-                    .font_family(MONO_FONT)
-                    .text_size(px(13.0))
-                    .text_color(theme.text)
-                    .child(format!("›_  {cmd_text}"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
-                        ctrl_copy.update(cx, |c, cx| {
-                            let msg = L10n::pick(
-                                c.language,
-                                "Команда скопирована в буфер",
-                                "Command copied to clipboard",
-                            );
-                            c.set_toast(msg, false, cx)
-                        });
-                    }),
+                progress_row(progress, lang, theme)
+                    .id(format!("job-progress-{}-{}", host.name, job.id))
+                    .debug_selector(|| "job-progress".into()),
             )
+            .when(!cmd_text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("active-job-cmd-box")
+                        .px(px(11.0))
+                        .py(px(7.0))
+                        .rounded(px(7.0))
+                        .bg(theme.surface_code)
+                        .border_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(13.0))
+                        .text_color(theme.text)
+                        .child(format!("›_  {cmd_text}"))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
+                            ctrl_copy.update(cx, |c, cx| {
+                                let msg = L10n::pick(
+                                    c.language,
+                                    "Команда скопирована в буфер",
+                                    "Command copied to clipboard",
+                                );
+                                c.set_toast(msg, false, cx)
+                            });
+                        }),
+                )
+            })
     }
 }

@@ -227,6 +227,15 @@ impl PollOrder {
 }
 
 impl FleetController {
+    pub(crate) fn job_readings_current(&self) -> bool {
+        self.auto_refresh
+            && self.last_error.is_none()
+            && self
+                .monitor
+                .last_success
+                .is_some_and(|last| last.elapsed() < Duration::from_secs(3 * IDLE_SECONDS))
+    }
+
     pub(crate) fn needs_first_worker(&self) -> bool {
         self.monitor.empty_catalog
             && self.hosts.is_empty()
