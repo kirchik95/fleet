@@ -1,6 +1,6 @@
 use super::controls::{close_button, modal_backdrop, modal_card, render_input_field, stale_banner};
 use super::{
-    Artwork,
+    Artwork, MainWindowView,
     design::{self, Action},
 };
 use crate::assets::icons;
@@ -196,20 +196,11 @@ impl RunTaskFormState {
     }
 }
 
-pub struct RunTaskCallbacks<V: 'static> {
-    pub on_select_host: fn(&mut V, String, &mut Context<V>),
-    pub on_toggle_bg: fn(&mut V, &mut Context<V>),
-    pub on_toggle_excl: fn(&mut V, &mut Context<V>),
-    pub on_toggle_sync: fn(&mut V, &mut Context<V>),
-    pub on_submit: fn(&mut V, &mut Window, &mut Context<V>),
-}
-
-pub fn render_run_task_sheet<V: 'static>(
+pub fn render_run_task_sheet(
     controller: &Entity<FleetController>,
     form: &RunTaskFormState,
     theme: &FleetTheme,
-    cx: &mut Context<V>,
-    cb: RunTaskCallbacks<V>,
+    cx: &mut Context<MainWindowView>,
 ) -> AnyElement {
     let ctrl = controller.read(cx);
     let lang = ctrl.language;
@@ -219,7 +210,6 @@ pub fn render_run_task_sheet<V: 'static>(
     let demo = ctrl.client.is_demo();
     let preview = ctrl.client.preview(&form.build_request(cx));
     let ctrl_cancel = controller.clone();
-    let on_submit = cb.on_submit;
     let requirements = form.requirements(cx);
     let blocked = form.block_reason(ctrl, cx, &requirements);
     let enabled = ctrl.active_modal == ActiveModal::RunTask && blocked.is_none();
@@ -270,14 +260,7 @@ pub fn render_run_task_sheet<V: 'static>(
                         .flex()
                         .flex_col()
                         .gap(px(14.))
-                        .child(host_selector(
-                            form,
-                            &requirements,
-                            ctrl,
-                            theme,
-                            cx,
-                            cb.on_select_host,
-                        ))
+                        .child(host_selector(form, &requirements, ctrl, theme, cx))
                         .child(
                             div()
                                 .flex()
@@ -299,7 +282,7 @@ pub fn render_run_task_sheet<V: 'static>(
                             &form.cmd_input,
                             theme,
                         )))
-                        .child(run_options(form, ctrl, theme, cx, &cb))
+                        .child(run_options(form, ctrl, theme, cx))
                         .child(
                             div()
                                 .flex()
@@ -365,7 +348,7 @@ pub fn render_run_task_sheet<V: 'static>(
                             )
                             .when(enabled, |el| {
                                 el.on_click(
-                                    cx.listener(move |this, _, w, cx| on_submit(this, w, cx)),
+                                    cx.listener(|this, _, w, cx| this.submit_run_form(w, cx)),
                                 )
                             })
                             .child(if busy {
@@ -468,13 +451,12 @@ fn unavailable(
     }
 }
 
-fn host_selector<V: 'static>(
+fn host_selector(
     form: &RunTaskFormState,
     requirements: &Requirements,
     ctrl: &FleetController,
     theme: &FleetTheme,
-    cx: &Context<V>,
-    on_select_host: fn(&mut V, String, &mut Context<V>),
+    cx: &Context<MainWindowView>,
 ) -> Div {
     let lang = ctrl.language;
     let hosts = &ctrl.hosts;
@@ -538,8 +520,9 @@ fn host_selector<V: 'static>(
                                 .text_color(theme.amber.fg),
                         )
                         .child(L10n::pick(lang, "Авто", "Auto"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            on_select_host(this, "auto".into(), cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_form.target_host = "auto".into();
+                            cx.notify();
                         })),
                 )
                 .children(hosts.iter().enumerate().map(|(i, h)| {
@@ -622,22 +605,23 @@ fn host_selector<V: 'static>(
                             el.cursor_pointer()
                                 .hover(|s| s.bg(theme.surface_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    on_select_host(this, name.clone(), cx)
+                                    this.run_form.target_host = name.clone();
+                                    cx.notify();
                                 }))
                         })
                 })),
         )
 }
 
-fn run_options<V: 'static>(
+fn run_options(
     form: &RunTaskFormState,
     ctrl: &FleetController,
     theme: &FleetTheme,
-    cx: &Context<V>,
-    cb: &RunTaskCallbacks<V>,
+    cx: &Context<MainWindowView>,
 ) -> Div {
     let lang = ctrl.language;
-    let options = [
+    type Toggle = fn(&mut RunTaskFormState);
+    let options: [(_, _, _, _, Toggle); 3] = [
         (
             "toggle-bg-rex",
             L10n::pick(lang, "В фоне через Rex", "Use Rex in background"),
@@ -655,7 +639,7 @@ fn run_options<V: 'static>(
                 )
             },
             form.bg_in_rex,
-            cb.on_toggle_bg,
+            |f| f.bg_in_rex = !f.bg_in_rex,
         ),
         (
             "toggle-exclusive",
@@ -666,7 +650,7 @@ fn run_options<V: 'static>(
                 "Blocks other jobs on this worker until this one finishes.",
             ),
             form.exclusive,
-            cb.on_toggle_excl,
+            |f| f.exclusive = !f.exclusive,
         ),
         (
             "toggle-sync",
@@ -685,7 +669,7 @@ fn run_options<V: 'static>(
                 )
             },
             form.sync_before_run,
-            cb.on_toggle_sync,
+            |f| f.sync_before_run = !f.sync_before_run,
         ),
     ];
     div().flex().flex_shrink_0().gap(px(14.)).children(
@@ -714,7 +698,10 @@ fn run_options<V: 'static>(
                             .text_size(px(11.))
                             .line_height(px(14.)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        toggle(&mut this.run_form);
+                        cx.notify();
+                    }))
             }),
     )
 }

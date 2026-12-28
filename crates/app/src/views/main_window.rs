@@ -23,7 +23,7 @@ use crate::views::hosts_sheet::{
     AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
     subscribe_add_host_inputs,
 };
-use crate::views::run_task_sheet::{RunTaskCallbacks, RunTaskFormState, render_run_task_sheet};
+use crate::views::run_task_sheet::{RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
@@ -45,7 +45,7 @@ pub struct MainWindowView {
     machine_search: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
-    run_form: RunTaskFormState,
+    pub(super) run_form: RunTaskFormState,
     add_host_form: AddHostFormState,
     rename_form: RenameFormState,
     /// The map fits its pane until the user picks a scale.
@@ -250,7 +250,7 @@ impl MainWindowView {
         }
     }
 
-    fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
         }
@@ -369,25 +369,6 @@ impl Render for MainWindowView {
                 &self.run_form,
                 &theme,
                 cx,
-                RunTaskCallbacks {
-                    on_select_host: |this, host, cx| {
-                        this.run_form.target_host = host;
-                        cx.notify();
-                    },
-                    on_toggle_bg: |this, cx| {
-                        this.run_form.bg_in_rex = !this.run_form.bg_in_rex;
-                        cx.notify();
-                    },
-                    on_toggle_excl: |this, cx| {
-                        this.run_form.exclusive = !this.run_form.exclusive;
-                        cx.notify();
-                    },
-                    on_toggle_sync: |this, cx| {
-                        this.run_form.sync_before_run = !this.run_form.sync_before_run;
-                        cx.notify();
-                    },
-                    on_submit: Self::submit_run_form,
-                },
             )),
             ActiveModal::ManageHosts => Some(render_hosts_sheet(
                 &self.controller,
