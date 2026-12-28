@@ -174,7 +174,7 @@ Run `fleet skill status --json` and check the state of the installed guide.
 | `custom` and `local=false` | Run `fleet skill migrate`. Fleet backs up the old guide and copies its text to a new `LOCAL.md`. Keep only personal rules there. |
 | `custom` and `local=true` | Fleet leaves both files intact. Back them up, merge your rules into `LOCAL.md`, move the edited `SKILL.md` to a separate backup path and run `fleet skill sync`. |
 
-Future upgrades preserve local files and per-agent overrides. [Migration guide (RU)](https://github.com/kirchik95/fleet/blob/main/MIGRATION.md#навык-remote-hosts)
+Future upgrades preserve local files and per-agent overrides. [Migration guide](MIGRATION.md)
 
 </details>
 
