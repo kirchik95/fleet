@@ -2,6 +2,18 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.31.0](https://github.com/kirchik95/fleet/releases/tag/v0.31.0) · 2026-12-29
+
+### Копирование проекта при подготовке папки задачи
+
+- Если коммит совпадает, Fleet может использовать базовую копию Git при создании папки для `--sync --isolated`. При этом клиент может сэкономить один вызов SSH.
+- Перед передачей файлов Fleet повторно проверяет локальные изменения. Если во время проверки коммит меняется несколько раз, дождитесь завершения работы Git. Повторите запуск.
+- В ответе `fleet run --sync --bg --json` поле `sync.duration_s` показывает время синхронизации. Fleet добавляет `sync.base_hit` и `sync.base_applied_in_prepare` только со значением `true`.
+- Правила выбора машины остались прежними.
+- Агенты предыдущей версии продолжат выполнять запущенные задачи. Менять настройки и очищать кеш не нужно.
+
+[Сравнить с v0.30.0](https://github.com/kirchik95/fleet/compare/v0.30.0...v0.31.0) · [#116](https://github.com/kirchik95/fleet/pull/116) · [#117](https://github.com/kirchik95/fleet/pull/117) · [#118](https://github.com/kirchik95/fleet/pull/118) · [#119](https://github.com/kirchik95/fleet/pull/119) · [#120](https://github.com/kirchik95/fleet/pull/120) · [Замеры на четырёх Mac](https://github.com/kirchik95/fleet/blob/v0.31.0/docs/experiments/sync-results.md)
+
 ## [v0.30.0](https://github.com/kirchik95/fleet/releases/tag/v0.30.0) · 2026-12-28
 
 ### Выбор машины перед запуском и сравнение двух задач

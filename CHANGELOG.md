@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.31.0](https://github.com/kirchik95/fleet/releases/tag/v0.31.0) · 2026-12-29
+
+### Reuse a matching Git base while preparing an isolated copy
+
+- For eligible `--sync --isolated` runs, Fleet copies a matching Git base while creating the job directory. This can save one SSH call.
+- Fleet checks local changes again before transfer. If the Git commit keeps changing during the check, let Git finish and retry.
+- Check `sync.duration_s` in `fleet run --sync --bg --json` for total sync time. Fleet only reports `sync.base_hit` and `sync.base_applied_in_prepare` when true.
+- The default worker selection rules stay the same.
+- Existing worker agents can finish running jobs. No changes to settings or cache are required.
+
+[Compare with v0.30.0](https://github.com/kirchik95/fleet/compare/v0.30.0...v0.31.0) · [#116](https://github.com/kirchik95/fleet/pull/116) · [#117](https://github.com/kirchik95/fleet/pull/117) · [#118](https://github.com/kirchik95/fleet/pull/118) · [#119](https://github.com/kirchik95/fleet/pull/119) · [#120](https://github.com/kirchik95/fleet/pull/120) · [Measurements on four Macs](https://github.com/kirchik95/fleet/blob/v0.31.0/docs/experiments/sync-results.md)
+
 ## [v0.30.0](https://github.com/kirchik95/fleet/releases/tag/v0.30.0) · 2026-12-28
 
 ### Check a worker choice before launch and compare two jobs
