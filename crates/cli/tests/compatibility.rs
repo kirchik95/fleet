@@ -2955,6 +2955,49 @@ fn test_summary_uses_the_whole_log_and_preserves_tail_and_exit_code() {
 }
 
 #[test]
+fn direct_wait_keeps_the_result_and_tail_when_the_test_log_read_fails() {
+    let p = Pool::new();
+    for subdir in ["results", "logs"] {
+        fs::create_dir_all(p.state().join(subdir)).unwrap();
+    }
+    fs::write(
+        p.state().join("results/old.json"),
+        r#"{"id":"old","exit_code":17}"#,
+    )
+    .unwrap();
+    let log = format!("build\n{NO_TESTS}");
+    fs::write(p.state().join("logs/old.log"), &log).unwrap();
+    // Let the real watcher run. Drop any subsequent SSH read.
+    executable(
+        &p.root().join("ssh"),
+        concat!(
+            r#"#!/bin/sh
+case "$*" in
+  *W_TAIL_DONE=*) ;;
+  *) touch "$FLEET_FAKE_ROOT/read-failed"; exit 255 ;;
+esac
+"#,
+            include_str!("fixtures/ssh.sh")
+        ),
+    );
+    let failed = p.root().join("workers/read-failed");
+    let wait = |n: &str| p.get(&["wait", "w1", "old", "--tail", n, "--timeout", "1"], 17);
+    let complete = wait("3");
+    assert_eq!(complete["tests"]["filtered_out"], 8);
+    assert!(!failed.exists());
+    // Even a suffix containing a complete suite cannot establish the totals.
+    for (n, expected) in [("0", ""), ("2", NO_TESTS.trim_end())] {
+        let result = wait(n);
+        assert!(failed.exists());
+        fs::remove_file(&failed).unwrap();
+        assert_eq!(result["status"], "finished");
+        assert_eq!(result["exit_code"], 17);
+        assert_eq!(result["tail"], expected);
+        assert!(result.get("tests").is_none(), "{result}");
+    }
+}
+
+#[test]
 fn test_summary_on_legacy_rpc_does_not_depend_on_the_display_tail() {
     let p = Pool::new();
     p.start();

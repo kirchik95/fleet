@@ -78,6 +78,7 @@ fn mixed_version_database_keeps_old_pressure_and_missing_reservations_distinct()
     assert_eq!((report.completed, report.reservation_samples), (1, 0));
     assert!(report.reservations.is_empty());
     let old = ep.job_timing(&h, "old", 1).unwrap().unwrap();
+    assert!(old.result.is_none() && old.successful());
     assert_eq!(
         (old.reservation, old.pressure.as_deref()),
         (None, Some("slots"))
@@ -541,6 +542,40 @@ fn joins_count_each_request_but_never_add_a_launch_or_a_job() {
         ep.statistics(hosts, 1).unwrap().analytics.joined_requests,
         0
     );
+}
+
+#[test]
+fn a_confirmed_stop_with_exit_zero_is_not_a_successful_timing_sample() {
+    let (_dir, ep, h) = fixture();
+    let launch = Launch {
+        sync: Some(Duration::from_millis(100)),
+        submit: Some(Duration::from_millis(50)),
+        ..Default::default()
+    };
+    let mut job = history("stopped", timestamp() - 2, 5);
+    ep.record_launch(Some(&h), Some(&job.id), "codex", Outcome::Accepted, &launch)
+        .unwrap();
+    let timing = || ep.job_timing(&h, "stopped", 1).unwrap().unwrap();
+    ep.record_result(&h, &job, None).unwrap();
+    assert_eq!(timing().result.as_deref(), Some("success"));
+    assert!(timing().successful());
+    assert_eq!(timing().observed_total_ms, Some(5150));
+
+    // The daemon or a second client can observe the stop after a legacy writer.
+    for stopped in [Some(true), None] {
+        job.stopped = stopped;
+        ep.record_result(&h, &job, None).unwrap();
+        let observed = timing();
+        assert_eq!(observed.exit_code, Some(0));
+        assert!(!observed.successful());
+        assert_eq!(observed.observed_total_ms, None);
+        let a = ep
+            .statistics(std::slice::from_ref(&h), 1)
+            .unwrap()
+            .analytics;
+        assert_eq!((a.completed, a.failed), (1, 0));
+        assert!(a.offload.is_none());
+    }
 }
 
 #[test]

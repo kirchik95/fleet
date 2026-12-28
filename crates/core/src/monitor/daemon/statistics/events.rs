@@ -63,10 +63,15 @@ impl ResultRow {
                 self.seconds,
                 self.code
             ])?;
+        // A legacy observer can miss the stop flag. Keep the confirmed stop
+        // even if another observation later reports only a zero exit code.
         db.prepare_cached(
             "INSERT INTO job_facts VALUES(?,?,?,?,?,?)
-             ON CONFLICT(worker,finished,id) DO UPDATE SET caller=excluded.caller
-             WHERE caller='unknown' AND excluded.caller!='unknown'",
+             ON CONFLICT(worker,finished,id) DO UPDATE SET
+                caller=CASE WHEN caller='unknown' THEN excluded.caller ELSE caller END,
+                kind=CASE WHEN kind='success' THEN excluded.kind ELSE kind END
+             WHERE (caller='unknown' AND excluded.caller!='unknown')
+                OR (kind='success' AND excluded.kind!='success')",
         )?
         .execute(params![
             worker,

@@ -305,10 +305,7 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
     json["ok"] = true.into();
     json["estimated_savings_ms"] = serde_json::Value::Null;
     if let Some(&local) = c.a.get_one::<u64>("local-seconds") {
-        ensure!(
-            job.exit_code == Some(0),
-            "Compare only a successful completed job"
-        );
+        ensure!(job.successful(), "Compare only a successful completed job");
         let remote = job.duration_s.context("Missing remote runtime")?;
         let delta = i128::from(local) - i128::from(remote);
         json["local_seconds"] = local.into();

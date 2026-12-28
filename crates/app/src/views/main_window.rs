@@ -277,6 +277,10 @@ impl MainWindowView {
     }
 
     pub(super) fn check_project(&mut self, changed: bool, cx: &mut Context<Self>) {
+        // A folder on a network volume can take longer to check than a status poll.
+        if !changed && self.project_check.is_some() {
+            return;
+        }
         let client = &self.controller.read(cx).client;
         let form = &mut self.run_form;
         if !form.sync_before_run || client.is_demo() {
@@ -299,6 +303,7 @@ impl MainWindowView {
         self.project_check = Some(cx.spawn(async move |this, cx| {
             let project = check.await;
             let _ = this.update(cx, |view, cx| {
+                view.project_check = None;
                 view.run_form.project = project;
                 cx.notify();
             });

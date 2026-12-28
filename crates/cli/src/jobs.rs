@@ -474,10 +474,10 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
     if let Some(issue) = issue {
         diagnose(&mut data, issue);
     }
-    // Keep timed_out for legacy clients even on records without a duration.
-    // Without that evidence the diagnostic itself must stay inconclusive.
+    // Keep the legacy timed_out field even when a missing duration leaves
+    // only a subsequent artifact failure (or no cause) to diagnose.
     if issue == Some(JobIssue::JobTimeout)
-        || (issue == Some(JobIssue::Unknown)
+        || (matches!(issue, Some(JobIssue::Unknown | JobIssue::Artifacts))
             && rc == 124
             && job["timed_out"].is_null()
             && job["timeout_s"].as_u64().is_some_and(|s| s > 0)
@@ -497,6 +497,33 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_legacy_timeout_survives_an_artifact_hash_failure() {
+        let mut job = json!({"id":"a","exit_code":124,"timeout_s":30,"artifact_error":true});
+        let report = |job: &Value| {
+            let result = summary("w1", "a", job.clone(), "", false).unwrap();
+            assert_eq!(result["exit_code"], 124);
+            assert_eq!(result["job"]["artifact_error"], true);
+            result
+        };
+        let missing_duration = report(&job);
+        assert_eq!(missing_duration["timed_out"], true);
+        assert_eq!(missing_duration["diagnostic"]["kind"], "artifacts");
+
+        job["duration_s"] = 29.into();
+        assert!(report(&job).get("timed_out").is_none());
+        job["duration_s"] = 31.into();
+        let legacy = report(&job);
+        assert_eq!(legacy["timed_out"], true);
+        assert_eq!(legacy["diagnostic"]["kind"], "job_timeout");
+
+        job["timed_out"] = false.into();
+        job["failed_stage"] = "run".into();
+        let command = report(&job);
+        assert!(command.get("timed_out").is_none());
+        assert_eq!(command["diagnostic"]["kind"], "command");
+    }
 
     #[test]
     fn a_timeout_marker_disambiguates_a_slow_cleanup_after_exit_124() {
