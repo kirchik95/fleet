@@ -18,12 +18,7 @@ pub(super) fn render(
 ) -> Div {
     let lang = ctrl.language;
     let state = &ctrl.daemon;
-    let mut panel = div()
-        .flex()
-        .flex_col()
-        .gap(px(12.))
-        .text_size(px(12.))
-        .text_color(theme.text_secondary);
+    let mut panel = super::operations::panel(theme);
     if !state.known {
         if let Some(error) = &state.error {
             return panel.child(div().text_color(theme.orange.fg).child(error.clone()));
