@@ -10,6 +10,7 @@ pub(crate) use infrastructure::Section as WorkerSection;
 mod logs;
 mod monitor;
 mod notifications;
+pub(crate) use notifications::NotificationKind;
 mod operations;
 mod queue;
 
@@ -91,7 +92,7 @@ pub struct FleetController {
     pub(crate) group_by_project: bool,
     pub theme_preference: ThemePreference,
     pub language: Language,
-    pub(crate) notifications: notifications::JobNotifications,
+    pub(crate) notifications: notifications::Notifications,
     pub(crate) daemon: daemon::DaemonSettings,
     pub(crate) agent: AgentPanel,
     pub(crate) health: operations::Health,
@@ -163,7 +164,7 @@ impl FleetController {
             group_by_project: false,
             theme_preference: load_theme_preference(),
             language: load_language(),
-            notifications: notifications::JobNotifications::new(),
+            notifications: notifications::Notifications::new(),
             daemon: Default::default(),
             agent: Default::default(),
             dock_tab: DockTab::LiveLog,

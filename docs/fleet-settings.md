@@ -84,11 +84,22 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 ## Settings
 
-Press Command-Comma to open Settings. Select a section in the sidebar. To add a worker to the [catalog](screenshots/workers.png), choose **Machines → Add machine**. Use the back arrow to return to the list. Open [Monitoring](monitoring.md) for connections and agents. Under [Appearance](screenshots/appearance.png), choose a language and theme. **System** follows the macOS theme. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
+Press Command-Comma to open Settings. Select a section in the sidebar. To add a worker to the [catalog](screenshots/workers.png), choose **Machines → Add machine**. Use the back arrow to return to the list. Open [Monitoring](monitoring.md) for connections and agents. Under [Appearance](screenshots/appearance.png), choose a language and theme. **System** follows the macOS theme.
 
 In the [new machine form](screenshots/add-worker.png), enter the SSH address, name and slot count. Expand [**Advanced**](screenshots/add-worker-advanced.png) to adjust the system, Docker and Rex settings. Collapsing the section keeps your edits in the form.
 
 To remove a machine from the catalog, click the trash icon next to its name. [Check the machine name](screenshots/remove-worker.png) and click **Remove**. Jobs and files stay on the machine.
+
+### macOS notifications
+
+Open **Settings → Notifications** in the Fleet app. Notifications are off by default. In [Fleet 0.25.0](screenshots/notifications.png), turn on **Show macOS notifications** for jobs that ran for at least 20 seconds.
+
+The development build lets you choose either or both types of notification.
+
+- **Task completion** alerts you when a job finishes after at least 20 seconds. Fleet keeps your existing preference when you upgrade.
+- **Machine back online** alerts you when a worker responds again after a failed check. The first check never triggers an alert. This switch stays off when you upgrade from 0.25.0.
+
+Allow notifications if macOS asks. If macOS blocks them, allow Fleet in **System Settings → Notifications**. Fleet can send alerts while the app is running with its window closed. Turning off notifications leaves in-app messages visible.
 
 ### Give an AI client read-only access through MCP
 
