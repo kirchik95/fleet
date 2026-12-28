@@ -154,10 +154,20 @@
       <div class="wrap split" id="terminal">
         <div class="detail">
           <span class="kicker" data-ru="Интерактивное демо">Interactive demo</span>
-          <h2 id="demo-title" data-ru="Запустите задачу">Run your first job</h2>
-          <p data-ru="Выберите машину и задачу. Демо работает в браузере без подключения к вашим компьютерам.">Choose a worker and a task. This simulation runs in your browser without connecting to your machines.</p>
+          <h2 id="demo-title">
+            <span class="single" data-ru="Запустите задачу">Run your first job</span>
+            <span class="parallel" data-ru="Тесты на двух машинах">Test on two workers</span>
+          </h2>
+          <p>
+            <span class="single" data-ru="Выберите машину и задачу.">Choose a worker and a task.</span>
+            <span class="parallel" data-ru="Fleet запустит каждый набор тестов на отдельной машине.">Fleet runs each test suite on a separate worker.</span>
+            <span data-ru="Демо работает в браузере без подключения к вашим компьютерам.">This simulation runs in your browser without connecting to your machines.</span>
+          </p>
           <fieldset id="workers">
-            <legend data-ru="Машина">Worker</legend>
+            <legend>
+              <span class="single" data-ru="Машина">Worker</span>
+              <span class="parallel" data-ru="Машины выбирает Fleet">Fleet picks the workers</span>
+            </legend>
             <label>
               <input type="radio" name="worker" value="auto" checked>
               <strong data-ru="Автовыбор">Auto</strong>
@@ -182,15 +192,20 @@
               <button type="button" data-task="test" aria-pressed="true" data-ru="Тесты">Tests</button>
               <button type="button" data-task="build" aria-pressed="false" data-ru="Сборка">Build</button>
               <button type="button" data-task="docker" aria-pressed="false">Docker</button>
+              <button type="button" data-task="parallel" aria-pressed="false" data-ru="2 машины">2 workers</button>
             </div>
             <button type="button" class="copy" data-copy="command"><svg aria-hidden="true"><use href="#copy"/></svg></button>
           </div>
           <pre><code id="command">fleet run --host auto --sync --isolated -- cargo test</code></pre>
           <p id="command-info" aria-live="polite"></p>
-          <ol class="steps" aria-live="polite" aria-atomic="true">
+          <ol class="steps" id="job-steps" aria-live="polite" aria-atomic="true">
             <li><span data-ru="Машина">Worker</span><samp></samp></li>
             <li><span data-ru="Синхронизация">Sync</span><samp></samp></li>
             <li><span id="job-label">Tests</span><samp></samp></li>
+          </ol>
+          <ol class="steps" id="suite-steps" aria-live="polite" aria-atomic="true" hidden>
+            <li><span></span><samp></samp><code></code></li>
+            <li><span></span><samp></samp><code></code></li>
           </ol>
           <div class="demo-actions">
             <button type="button" class="button primary" id="run-demo">
