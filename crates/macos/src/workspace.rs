@@ -1,6 +1,5 @@
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardTypeString};
-use objc2_foundation::NSString;
+use objc2_app_kit::NSApplication;
 use std::process::Command;
 
 pub fn reduce_motion() -> bool {
@@ -14,14 +13,6 @@ pub fn activate_app() {
     let app = NSApplication::sharedApplication(mtm);
     #[allow(deprecated)]
     app.activateIgnoringOtherApps(true);
-}
-
-pub fn copy_to_clipboard(text: &str) {
-    let pb = NSPasteboard::generalPasteboard();
-    pb.clearContents();
-    unsafe {
-        pb.setString_forType(&NSString::from_str(text), NSPasteboardTypeString);
-    }
 }
 
 /// Blocks until Terminal answers. macOS can ask the user for permission first.

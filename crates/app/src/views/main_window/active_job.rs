@@ -5,7 +5,6 @@ use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
 use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language, compact_cmd};
-use fleet_macos::copy_to_clipboard;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -237,7 +236,7 @@ impl MainWindowView {
                     .text_color(theme.text)
                     .child(format!("›_  {cmd_text}"))
                     .on_click(move |_, _, cx| {
-                        copy_to_clipboard(&cmd_copy);
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
                         ctrl_copy.update(cx, |c, cx| {
                             let msg = L10n::pick(
                                 c.language,
