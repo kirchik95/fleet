@@ -1,140 +1,249 @@
-# Fleet
+# <img src="landing/fleet.svg" width="28" height="28" alt=""> Fleet
 
-**Build on a Linux PC and run tests on a Mac mini from the same laptop.** Fleet connects your computers over SSH. Pick a worker or let Fleet find one with room for the job. Keep working on your laptop while the other machines run your commands.
+**Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Download stable 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Quick start](docs/quick-start.md) · [Command reference](docs/commands.md) · [Русский](README.ru.md)
+[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Stable 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [In development](#in-development) · [Русский](README.ru.md)
 
-**New in 0.24.0** · [Machine search and settings in groups](docs/fleet-settings.md#settings) · [Fixes in the app and the CLI](CHANGELOG.md) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+```sh
+fleet run --sync --isolated -- cargo test
+```
 
-> **In development.** [Test summaries, worker groups and other upcoming features](CHANGELOG.md#unreleased) require a build from this branch. They are unavailable in 0.24.0.
+Fleet runs the tests in a separate copy of your project. You see the output and exit code in your terminal. Your local source files stay unchanged.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
 </picture>
 
-**Fleet 0.24.0** gives you two views of the same workers. **Map** shows where jobs are running and which machines are free. **Machines** shows processes, containers, memory use and the selected job’s log. Switching views keeps the same machine selected. [Choose a machine icon](docs/screenshots/icons.png) in **Settings → Machines**.
+*Fleet Next Live on macOS, with demo data.* Full-size map · [Light theme](docs/screenshots/map-light.png) · [Dark theme](docs/screenshots/map-dark.png)
 
-Run this example from a Rust project directory. Fleet picks a worker, copies the project into a separate directory and runs the tests there.
-
-```sh
-fleet run --host auto --sync --isolated -- cargo test --workspace
-```
-
-The `fleet` CLI, the **Fleet Next Live** macOS app and the **remote-hosts** agent skill share one worker catalog.
-[Monitoring](docs/monitoring.md) · [Settings](docs/fleet-settings.md) · [Development](docs/development.md)
+**forge** runs the catalog tests, **studio** is reserved for a benchmark and **mini** is free. Click **Open log** on a job card to see its output.
 
 ## Quick start
 
-**Download for your computer** · [macOS on Apple Silicon · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-macos-arm64.zip) · [Linux x86-64 · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-linux-x86_64.tar.gz) · [SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.24.0/SHA256SUMS)
+The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer that runs your commands is a **worker**. It needs Bash and `sha256sum` or `shasum`. Install `rsync` on both computers to copy files.
 
-On Fleet 0.8.0 through 0.23.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+1. **Check SSH.** Replace `linux-box` with the worker's SSH alias or `user@host`. You should see `Linux` or `Darwin` without a password prompt.
 
-1. **Install Fleet.** The [script](landing/install.sh) downloads the archive for your system, checks its SHA-256 and installs Fleet in your home folder. It preserves existing settings and custom skills.
+   ```sh
+   ssh -o BatchMode=yes linux-box uname -s
+   ```
+
+2. **Install Fleet on your computer.** The [installer](landing/install.sh) checks SHA-256, installs in your home directory and preserves existing settings. It includes the agent skill and, on macOS, Fleet Next Live.
 
    ```sh
    curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
    ```
 
-2. **Add a worker.** Edit `~/.config/fleet/hosts.json` or open **Settings → Machines** in Fleet Next Live. The worker needs SSH access without a password prompt.
+3. **Add the worker.** Open **Settings → Machines** in Fleet Next Live or edit `~/.config/fleet/hosts.json`. On a new installation, replace the sample entries. For a Linux worker, use the SSH address from step 1.
 
    ```json
-   [{ "name": "builder", "ssh": "linux-box", "os": "linux", "max_jobs": 2, "capabilities": ["linux", "docker"] }]
+   [
+     {
+       "name": "builder",
+       "ssh": "linux-box",
+       "os": "linux",
+       "max_jobs": 2,
+       "capabilities": ["linux"]
+     }
+   ]
    ```
 
-   By default the worker accepts any project. To [limit project sync](docs/infrastructure.md#project-sync), open **Manage → Projects** or run `fleet policy builder --allow-project "$PWD"` in the project directory.
-
-3. **Run a command.** Start the last one in a project directory.
+4. **Run your first command.** Check the worker's load, then ask it for its operating system and CPU architecture.
 
    ```sh
    fleet status --direct
    fleet run -- uname -sm
-   fleet run --sync -- cargo test
    ```
 
-[The full guide](docs/quick-start.md) has the commands for each system, the requirements and the build from source. [Sample catalog](hosts.example.json)
+   Example output on a Linux PC. The last line shows the exit code.
 
-## Parallel jobs
+   ```text
+   [fleet] builder 192952-uname--sm-207d6992
+   Linux x86_64
+   [fleet] 192952-uname--sm-207d6992 exit=0
+   ```
 
-Use `fleet run --sync --isolated -- cargo test` for independent tests. Each run has its own working copy. A project can set `"resource_env": ["TEST_DB_NAME", "CACHE_PREFIX"]` in `.fleet.json` to [name resources per job](docs/operations.md#per-job-resource-names). The project manages those resources. List a project's Docker images under [`images`](docs/operations.md#project-images), and each worker builds a missing image from the synced copy. Automatic selection prefers a worker that already holds them. Set [`"cpus"`](docs/operations.md#cpu-cores-per-job) to give each job a share of the cores. Pass [`--join`](docs/operations.md#share-one-run-between-identical-launches) to attach to an identical running job instead of starting a second one.
+[Setup guide and source build](docs/quick-start.md) · [Sample workers](hosts.example.json) · [Troubleshooting](docs/fleet-settings.md)
 
-When jobs share a database on a worker, pass `--lock test-db` to every job using it. In **New task**, separate resource names with commas. [Named locks](docs/operations.md#reserve-resources-on-one-worker) coordinate jobs on one worker that request the same name. Other jobs can use the remaining slots.
+<details>
+<summary>Downloads, system requirements and upgrades</summary>
 
-Reserve a worker with `--exclusive` for benchmarks or jobs that require the whole machine. **Reserved** means Fleet blocks other launches on this worker even when CPU usage is low. Hover over the status to see the job and slot usage.
+| Platform | Stable 0.24.0 |
+| --- | --- |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-linux-x86_64.tar.gz) |
 
-## The remote-hosts skill
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.24.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
-Fleet ships a shared guide in `~/.agents/skills/remote-hosts/SKILL.md`. Put your machine preferences and project restrictions in `LOCAL.md` in the same directory. The guide tells agents to read this file before selecting a worker. [Worker controls and the macOS menu](docs/infrastructure.md)
+Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
-Install with `--skill` to register the skill. After upgrading through an older app or CLI, check the guide once.
+In Fleet 0.8.0 through 0.23.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
-1. Run `fleet skill status --json`. A `current` guide needs no action.
-2. For `outdated`, run `fleet skill sync`. For `missing`, use the installer with `--skill` if you want to add the skill.
-3. For `custom` with `local=false`, run `fleet skill migrate`. Fleet backs up the old guide, copies its text to a new `LOCAL.md` and installs the shared guide. Keep only personal rules in the local file.
-
-For `custom` with `local=true`, migration stops and preserves both files. Back them up separately. Merge your rules into `LOCAL.md`, move the edited `SKILL.md` to a separate backup path, then run `fleet skill sync`. Future upgrades refresh stock guides and preserve local files and per-agent overrides.
-
-[Local MCP access](docs/commands.md#local-mcp-server) lets an AI client read machine status, jobs and test counts for one project. Enable **Settings → Integrations → MCP** and configure the client to run `fleet mcp --project DIR`. Sharing log tails requires the additional `--logs` option.
+</details>
 
 ## Keep track of a job
 
-### Read test results from the job log
+Use Fleet to test changes before you commit them, even if your CI only runs after a push. For a short check, copying the project can take longer than running the check locally.
+
+Open your project directory. This Rust example requires Cargo on the worker. Substitute your usual test command for `cargo test --workspace`. Check [`.fleet.json`](docs/operations.md#project-defaults) for setup commands before you run a new project.
+
+Preview the plan with `--dry-run`. The second command copies the project into a separate directory and starts the tests. In a Git project, the copy includes local edits and untracked files that pass the [sync filters](docs/operations.md#choose-the-files-to-run).
 
 ```sh
-fleet run --host auto --sync --isolated --json -- cargo test --workspace
+fleet run --sync --isolated --dry-run -- cargo test --workspace
+fleet run --sync --isolated --bg --json -- cargo test --workspace
 ```
 
-The foreground command waits for completion. Check `exit_code` and the optional [`tests` summary](docs/commands.md#test-summary). A filter can exclude every test even when the command exits with 0. If `tests.no_tests` is true, no tests ran. If `tests` is absent, the counts are unknown.
+Save **`host` and `job_id`** from the JSON response. A confirmed launch tells you the job started. The result comes later. You can close your laptop while the background job runs.
 
-### Save the test output in a file
-
-```sh
-fleet run --host auto --sync --isolated --bg --json -- \
-  'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
-```
-
-The background response confirms acceptance. Save `host` and `job_id` from that response, including when you use `--join`. Replace `HOST` and `JOB_ID` below with those values. The remote job keeps running if your laptop sleeps. After reconnecting, check the original job before starting another copy.
+After reconnecting, substitute those two values for `HOST` and `JOB_ID`. Check the original job before starting another copy, even if the launch returned `"unconfirmed":true`.
 
 ```sh
+fleet logs HOST JOB_ID
 fleet wait HOST JOB_ID --timeout 600 --json
 ```
 
-If `wait` returns `status=timeout`, repeat the wait. Download the file once the job finishes.
+Check `exit_code` when the job finishes. If you see `status=timeout`, only the wait expired. Repeat `fleet wait`. If `timed_out=true`, the job itself reached its time limit.
+
+### Save the test output in a file
+
+For a downloadable report, redirect output to `$FLEET_OUT` on the worker. This sends test output to the file, so it won't appear in the job log.
 
 ```sh
-fleet pull HOST JOB_ID
+fleet run --sync --isolated --bg --json -- \
+  'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
 ```
 
-Fleet verifies downloaded files with SHA-256. In this example redirection keeps test output out of the job log. Read `fleet-out/HOST/JOB_ID/tests.log` to verify the counts.
+After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. Fleet checks the SHA-256 hashes and saves the report to `fleet-out/HOST/JOB_ID/tests.log`.
 
-For a summary in the final `wait --json` response, omit the redirection. You can also follow the job with `fleet logs HOST JOB_ID -f`.
-To wait for one line, such as a server's ready message, use `fleet logs HOST JOB_ID --until 'Listening on' --timeout 120`. Exit code 0 means Fleet found the line, 1 means the job ended first, and 124 means the time ran out.
-
-If the SSH connection drops during launch, `fleet run --json` returns `"unconfirmed":true` with `host` and `job_id`. The job may be running. Check it with `fleet wait HOST JOB_ID` before you start it again.
+### Everyday commands
 
 | Goal | Command |
 | --- | --- |
+| Preview a Linux worker without reserving it | `fleet pick --need linux` |
 | Check slots and memory | `fleet status --compact --json` |
-| Run a clean copy of a commit | `fleet run --sync --ref HEAD -- cargo test` |
-| Require Docker | `fleet run --sync --need docker -- docker compose build` |
-| Build only on workers assigned to Home in Settings → Machines | `fleet run --group home --sync -- cargo build` |
-| Reserve a worker for a benchmark | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
-| Reserve a local shared database | `fleet run --sync --isolated --lock test-db --wait-lock 120 -- cargo test` |
-| [Review remote formatting](docs/commands.md#review-source-changes) in a separate folder | `fleet run --sync --isolated --capture-changes --pull -- cargo fmt` |
+| Test a commit without local edits | `fleet run --sync --ref HEAD -- cargo test` |
+| Build on a worker with Docker | `fleet run --sync --need docker -- docker compose build` |
 | Check disk space without occupying a slot | `fleet exec --host builder -- df -h` |
-| List active jobs | `fleet jobs --json` |
-| Open a running job's web service on this computer | `fleet forward HOST JOB_ID 5173` |
+| Find active jobs | `fleet jobs --json` |
+| Follow a log | `fleet logs HOST JOB_ID -f` |
+| Wait for a server to start | `fleet logs HOST JOB_ID --until 'Listening on' --timeout 120` |
 | Stop one job and its process group | `fleet kill HOST JOB_ID` |
 | Inspect old containers and disk usage | `fleet clean` |
 | Preview old job data eligible for removal | `fleet gc` |
 
-[Job profiles, sync rules and recovery](docs/operations.md) · [Agent skill](skill/SKILL.md)
+For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ended first and 124 means the wait expired.
+
+[Job profiles, sync rules and recovery](docs/operations.md) · [Commands and exit codes](docs/commands.md)
+
+## Parallel jobs
+
+| Situation | What to use |
+| --- | --- |
+| Two independent test runs | `fleet run --sync --isolated -- cargo test` gives each run its own files. |
+| Two agents on this computer request the same check | Add [`--join`](docs/operations.md#share-one-run-between-identical-launches) to both runs. The second can reuse an identical running job. |
+| Several jobs use one database on a worker | Give every user of the database the same [lock](docs/operations.md#reserve-resources-on-one-worker), e.g. `--lock test-db --wait-lock 120`. |
+| A benchmark needs the whole worker | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
+
+Separate copies can still share ports and databases. In `.fleet.json` you can set [per-job resource names](docs/operations.md#per-job-resource-names), [Docker images](docs/operations.md#project-images) and [CPU limits](docs/operations.md#cpu-cores-per-job). Your project creates and removes its resources.
+
+**Does splitting tests save time?** In [two trials with Fleet’s own tests](docs/experiments/test-split.md), we compared one remote Mac with two remote Macs. A script split the suite for the two-Mac runs. Fleet does not split commands automatically. Each Mac made two passes. On each pass it built the tests, listed them and ran the selected tests.
+
+The two Macs finished 11.6% sooner in the first trial and 36.1% sooner in the second. Total worker time rose in both trials. We did not measure a local run on the laptop.
+
+## The remote-hosts skill
+
+The [remote-hosts skill](skill/SKILL.md) teaches coding agents how to run jobs with the `fleet` CLI. The web installer includes it by default. The Mac app and CLI share a worker catalog. Put personal rules in `~/.agents/skills/remote-hosts/LOCAL.md`. The skill tells agents to read them before choosing a worker.
+
+Try this prompt in a Rust project with Fleet configured.
+
+> Run `cargo test` through Fleet in an isolated copy on a free Linux worker. Save `host` and `job_id`. Wait for the result and report the exit code. If tests fail, show the error from the job log.
+
+<details>
+<summary>Update the skill and keep personal rules</summary>
+
+Run `fleet skill status --json` and check the state of the installed guide.
+
+| State | Action |
+| --- | --- |
+| `current` | The guide is up to date. |
+| `outdated` | Run `fleet skill sync`. |
+| `missing` | To install from an archive, add `--skill` to `./install.sh --from-dist`. |
+| `custom` and `local=false` | Run `fleet skill migrate`. Fleet backs up the old guide and copies its text to a new `LOCAL.md`. Keep only personal rules there. |
+| `custom` and `local=true` | Fleet leaves both files intact. Back them up, merge your rules into `LOCAL.md`, move the edited `SKILL.md` to a separate backup path and run `fleet skill sync`. |
+
+Future upgrades preserve local files and per-agent overrides. [Migration guide (RU)](https://github.com/kirchik95/fleet/blob/main/MIGRATION.md#навык-remote-hosts)
+
+</details>
+
+## Fleet Next Live for macOS
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
+  <img alt="Fleet Machines view with Linux resource usage and the integration test log" src="docs/screenshots/main-light.png" width="100%">
+</picture>
+
+The app renders these screenshots with demo data. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
+
+In 0.24.0, press `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
+
+<details>
+<summary>Launch controls, logs, cleanup and notifications</summary>
+
+- **Inspect a job.** Click **Open log** on its card in Map. To open a worker’s details, click the selected worker again.
+- **Run a job.** Press `⌘N` or click **Configure run** in Map. Choose a worker or **Auto**. Enter the command. To send your local project, turn on **Copy project** and enter its folder on this Mac. Review the command and click **Run**.
+- **Stop a job.** Click **Stop**. Check the worker name and job ID in the [confirmation dialog](docs/screenshots/stop-confirm.png) and click **Stop job**.
+- **Remove old containers.** Press `⌘K`, select containers and click **Continue**. [Check the worker and container names](docs/screenshots/clean-confirm.png) before confirming removal.
+
+Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` refreshes the window. `⌘T` changes the theme and `⌘L` switches English and Russian.
+
+| Run a task | Review cleanup |
+| --- | --- |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/run-task.png"><img alt="Target selection and command preview" src="docs/screenshots/run-task-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/clean-hygiene-dark.png"><img alt="Review old containers before removal" src="docs/screenshots/clean-hygiene.png" width="100%"></picture> |
+| **Background monitoring** | **Native macOS notifications** |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitoring.png"><img alt="Per-worker connections and reading ages" src="docs/screenshots/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notifications-dark.png"><img alt="Notifications turned off in Settings" src="docs/screenshots/notifications.png" width="100%"></picture> |
+
+**Notifications are off by default.** Choose **Settings → Notifications → Show macOS notifications** to request permission. Fleet uses Apple's notification center for jobs that run for at least 20 seconds. In-app messages remain visible with the switch off.
+
+</details>
+
+<details>
+<summary>Menu bar view and shortcuts</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-bar-popover.png">
+  <img alt="Worker capacity and two active jobs in the menu bar" src="docs/screenshots/menu-bar-popover-light.png" width="386">
+</picture>
+
+Group tasks by AI agent session or by project. Click **Log** to open a task's output. Fleet asks for confirmation before stopping the selected job.
+
+Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
+
+</details>
+
+[Worker controls and the macOS menu](docs/infrastructure.md)
+
+## Diagnostics, updates and statistics
+
+Open **Settings → Machines** to diagnose a connection. **Updates** checks the app, CLI and installed agents. Background installation is opt-in. **Statistics** compares machine load and job outcomes over 24 hours, 7 days or 30 days.
+
+Open [Statistics → Analytics](docs/fleet-settings.md#job-analytics) to compare phase timings and agent results.
+Use `fleet stats HOST --job JOB_ID --json` for one job.
+Run `fleet stats --days 7 --compare` to compare wait times, CPU usage and peak parallel jobs across two consecutive weeks.
+
+[Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
 
 ## Rust worker agents
 
+Workers can run jobs over plain SSH. For [background monitoring](docs/monitoring.md), install `fleet-agent` on a worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
+
+<details>
+<summary>Install an agent and manage monitoring</summary>
+
 In Fleet Next Live, open **Settings → Machines → Add machine**. Enter the SSH address and turn on **Set up the agent after adding this worker**. Click **Check SSH**, review the settings and click **Add and set up**. Verify the target in **Monitoring** before you click **Install**. For an existing agent, use [Settings → Updates](docs/fleet-settings.md#update-fleet) or the [CLI](docs/worker-agent.md#upgrade-or-stop).
 
-Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
+Fleet runs without Python on the client and workers.
 
 Use a [prebuilt agent](docs/worker-agent.md#install-a-matching-binary) from the release or build the agent on a machine with the worker's OS and CPU architecture. Use a matching binary from the same Fleet version. Replace `builder` with a name from `fleet hosts`. [Build for a different platform](docs/worker-agent.md)
 
@@ -171,53 +280,28 @@ fleet daemon stop            # Leave running jobs alone
 
 If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling and cleanup checks always use fresh probes. After a client reboot, restart the local daemon. After a worker reboot, the next stream starts an enabled agent. Use `fleet agent stop builder` to disable it. [How monitoring works](docs/monitoring.md)
 
-## Fleet Next Live for macOS
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img alt="Fleet Machines view with Linux resource usage and the integration test log" src="docs/screenshots/main-light.png" width="100%">
-</picture>
-
-The app renders these screenshots with demo data. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
-
-- **Inspect a job.** Click **Open log** on its card in Map. To open a worker’s details, click the selected worker again.
-- **Run a job.** Press `⌘N` or click **Configure run** in Map. Choose a worker or **Auto**. Enter the command. To send your local project, turn on **Copy project** and enter its folder on this Mac. Review the command and click **Run**.
-- **Stop a job.** Click **Stop**. Check the worker name and job ID in the [confirmation dialog](docs/screenshots/stop-confirm.png) and click **Stop job**.
-- **Remove old containers.** Press `⌘K`, select containers and click **Continue**. [Check the worker and container names](docs/screenshots/clean-confirm.png) before confirming removal.
-
-Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` refreshes the window. `⌘T` changes the theme and `⌘L` switches English and Russian.
-
-| Run a task | Review cleanup |
-| --- | --- |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/run-task.png"><img alt="Target selection and command preview" src="docs/screenshots/run-task-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/clean-hygiene-dark.png"><img alt="Review old containers before removal" src="docs/screenshots/clean-hygiene.png" width="100%"></picture> |
-| **Background monitoring** | **Native macOS notifications** |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitoring.png"><img alt="Per-worker connections and reading ages" src="docs/screenshots/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notifications-dark.png"><img alt="Notifications turned off in Settings" src="docs/screenshots/notifications.png" width="100%"></picture> |
-
-**Notifications are off by default.** Choose **Settings → Notifications → Show macOS notifications** to request permission. Fleet uses Apple's notification center for jobs that run for at least 20 seconds. In-app messages remain visible with the switch off.
-
-<details>
-<summary>Menu bar view and shortcuts</summary>
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/menu-bar-popover.png">
-  <img alt="Worker capacity and two active jobs in the menu bar" src="docs/screenshots/menu-bar-popover-light.png" width="386">
-</picture>
-
-Group tasks by AI agent session or by project. Click **Log** to open a task's output. Fleet asks for confirmation before stopping the selected job.
-
-Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
-
 </details>
 
-## Diagnostics, updates and statistics
+## In development
 
-Open **Settings → Machines** to diagnose a connection. **Updates** checks the app, CLI and installed agents. Background installation is opt-in. **Statistics** compares machine load and job outcomes over 24 hours, 7 days or 30 days.
+**These features require a build from this branch.** The [stable 0.24.0 release](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) does not include them. [All upcoming changes](CHANGELOG.md#unreleased)
 
-Open [Statistics → Analytics](docs/fleet-settings.md#job-analytics) to compare phase timings and agent results.
-Use `fleet stats HOST --job JOB_ID --json` for one job.
-Run `fleet stats --days 7 --compare` to compare wait times, CPU usage and peak parallel jobs across two consecutive weeks.
+| Goal | How it works |
+| --- | --- |
+| Choose where code goes | [Limit project sync](docs/infrastructure.md#project-sync) per worker. Use `fleet run --group home --sync -- cargo build` to select only the `home` group. |
+| Open a remote service locally | [`fleet forward HOST JOB_ID 5173`](docs/commands.md#open-a-web-service) prints a local address for the running job's service. |
+| Review remote edits before applying them | [`fleet run --sync --isolated --capture-changes --pull -- cargo fmt`](docs/commands.md#review-source-changes) downloads changes to a separate folder. This requires a compatible worker agent. |
+| Give an AI client read-only access to one project | Enable **Settings → Integrations → MCP** and configure [`fleet mcp --project DIR`](docs/commands.md#local-mcp-server). Log tails require `--logs`. |
 
-[Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
+**The local Model Context Protocol (MCP) server is off by default.** It lets an AI client check worker status and read jobs and test results for one project. The server cannot start or stop jobs. Agents with the `remote-hosts` skill can run jobs through the CLI without MCP.
+
+### Read test results from the job log
+
+```sh
+fleet run --sync --isolated --json -- cargo test --workspace
+```
+
+Click a failed test in the app to jump to its output. In the final JSON from `run` or `wait`, check `exit_code` and the optional [`tests` summary](docs/commands.md#test-summary). A filter can exclude all tests even when the command exits with 0. If `tests.no_tests` is true, no tests ran. If `tests` is absent, the counts are unknown.
 
 ## Build and contribute
 
