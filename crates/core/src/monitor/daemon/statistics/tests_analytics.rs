@@ -569,6 +569,7 @@ fn a_confirmed_stop_with_exit_zero_is_not_a_successful_timing_sample() {
         assert_eq!(observed.exit_code, Some(0));
         assert!(!observed.successful());
         assert_eq!(observed.observed_total_ms, None);
+        assert!(observed.compare_local(60).is_none());
         let a = ep
             .statistics(std::slice::from_ref(&h), 1)
             .unwrap()
@@ -626,6 +627,24 @@ fn offload_uses_only_unambiguous_successes_with_matching_worker_launch_and_sync(
     let total = |id| ep.job_timing(&h, id, 1).unwrap().unwrap().observed_total_ms;
     assert_eq!(total("a"), Some(30425));
     assert_eq!(total("b"), Some(21625));
+    let a = ep.job_timing(&h, "a", 1).unwrap().unwrap();
+    assert_eq!(
+        a.compare_local(31),
+        Some(LocalComparison {
+            execution_delta_s: 1,
+            estimated_savings_ms: Some(575),
+            overhead_ms: Some(425),
+        })
+    );
+    assert_eq!(
+        a.compare_local(30).unwrap().estimated_savings_ms,
+        Some(-425)
+    );
+    assert_eq!(
+        a.compare_local(u64::MAX).unwrap().estimated_savings_ms,
+        None
+    );
+    assert!(a.compare_local(0).is_none());
 
     launch(&h, "b", 0, Some(500)); // Ambiguous launch.
     ep.record_result(&h, &history("a", end - 10, 5), None)
@@ -642,6 +661,11 @@ fn offload_uses_only_unambiguous_successes_with_matching_worker_launch_and_sync(
         .unwrap();
     for id in ["a", "b", "failed", "unmeasured", "different-worker"] {
         assert_eq!(total(id), None);
+        let job = ep.job_timing(&h, id, 1).unwrap().unwrap();
+        if let Some(comparison) = job.compare_local(31) {
+            assert_eq!(comparison.estimated_savings_ms, None);
+            assert_eq!(comparison.overhead_ms, None);
+        }
     }
     assert!(
         ep.worker_statistics(&[h], 1)

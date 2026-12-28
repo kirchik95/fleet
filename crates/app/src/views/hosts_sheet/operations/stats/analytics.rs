@@ -125,8 +125,8 @@ fn offload(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
         t,
         L10n::pick(
             l,
-            "Для оценки экономии нужен локальный замер той же задачи.",
-            "Estimating savings requires a local measurement of the same job.",
+            "Чтобы оценить экономию, откройте «Сравнение» и укажите локальное время одной задачи.",
+            "Open Compare and enter a local runtime for one job to estimate savings.",
         ),
     ))
     .child(note(t, "fleet stats HOST --job ID --local-seconds N"))

@@ -130,6 +130,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("statistics-analytics", ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-analytics-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("statistics-savings",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("statistics-savings-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     (
                         "infrastructure",
                         ThemePreference::Light,
@@ -653,6 +655,11 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_queue_example(window, cx))
             })?;
         }
+        if file.starts_with("statistics-savings") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_comparison_example(window, cx))
+            })?;
+        }
         if file.starts_with("rename-worker") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_rename_example(window, cx))
@@ -761,7 +768,32 @@ fn operations(c: &mut FleetController, file: &str) {
         });
     } else {
         c.editor.tab = HostsTab::Statistics;
-        c.stats.analytics = file.starts_with("statistics-analytics");
+        use crate::controller::comparison::{State, StatsTab};
+        if file.starts_with("statistics-analytics") {
+            c.stats.tab = StatsTab::Analytics;
+        } else if file.starts_with("statistics-savings") {
+            c.stats.tab = StatsTab::Compare;
+            let now = fleet_core::monitor::timestamp();
+            for entry in &mut c.history {
+                entry.finished_at = now - 60;
+            }
+            c.stats.comparison.state = State::Ready {
+                job: Box::new(fleet_core::monitor::daemon::statistics::JobTiming {
+                    host: "forge".into(),
+                    job_id: "demo-0".into(),
+                    duration_s: Some(96),
+                    exit_code: Some(0),
+                    select_ms: Some(100),
+                    wait_ms: Some(2_000),
+                    sync_ms: Some(3_400),
+                    submit_ms: Some(200),
+                    pull_ms: Some(800),
+                    observed_total_ms: Some(102_500),
+                    ..Default::default()
+                }),
+                local_seconds: 150,
+            };
+        }
         c.stats.days = 7;
         let series = |base: f64, phase: f64| {
             (0..28)

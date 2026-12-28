@@ -306,17 +306,15 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
     json["estimated_savings_ms"] = serde_json::Value::Null;
     if let Some(&local) = c.a.get_one::<u64>("local-seconds") {
         ensure!(job.successful(), "Compare only a successful completed job");
-        let remote = job.duration_s.context("Missing remote runtime")?;
-        let delta = i128::from(local) - i128::from(remote);
+        let comparison = job.compare_local(local).context("Missing remote runtime")?;
+        let delta = comparison.execution_delta_s;
         json["local_seconds"] = local.into();
         json["execution_delta_s"] = serde_json::to_value(delta)?;
         write!(
             text,
             "\nLocal {local} s · local minus remote {delta:+} s (execution only, excludes waiting and transfers)"
         )?;
-        if let Some(ms) = job.observed_total_ms
-            && let Ok(saved) = i64::try_from(i128::from(local) * 1000 - i128::from(ms))
-        {
+        if let Some(saved) = comparison.estimated_savings_ms {
             json["estimated_savings_ms"] = saved.into();
             write!(
                 text,

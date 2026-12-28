@@ -108,7 +108,34 @@ impl Samples {
     }
 }
 
+/// A positive difference means Fleet took less time than the local run.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalComparison {
+    pub execution_delta_s: i128,
+    pub estimated_savings_ms: Option<i64>,
+    pub overhead_ms: Option<u64>,
+}
+
 impl JobTiming {
+    /// Only the timing lookup can establish that a launch and completion match.
+    /// Never reconstruct a missing total from a potentially ambiguous set of phases.
+    pub fn compare_local(&self, local_seconds: u64) -> Option<LocalComparison> {
+        if local_seconds == 0 || !self.successful() {
+            return None;
+        }
+        let remote = self.duration_s?;
+        let local = i128::from(local_seconds);
+        Some(LocalComparison {
+            execution_delta_s: local - i128::from(remote),
+            estimated_savings_ms: self
+                .observed_total_ms
+                .and_then(|ms| i64::try_from(local * 1000 - i128::from(ms)).ok()),
+            overhead_ms: self
+                .observed_total_ms
+                .and_then(|ms| ms.checked_sub(remote.checked_mul(1000)?)),
+        })
+    }
+
     /// A stopped command can return zero. Older observations may have only the code.
     pub fn successful(&self) -> bool {
         self.exit_code == Some(0) && self.result.as_deref().is_none_or(|kind| kind == "success")

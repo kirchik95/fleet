@@ -26,7 +26,7 @@ use crate::selection::ProjectAccess;
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
 use crate::views::hosts_sheet::{
-    AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
+    AddHostFormState, ComparisonForm, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
     subscribe_add_host_inputs,
 };
 use crate::views::parallel_sheet::{self, ParallelForm};
@@ -57,6 +57,7 @@ pub struct MainWindowView {
     project_check: Option<Task<()>>,
     add_host_form: AddHostFormState,
     rename_form: RenameFormState,
+    comparison_form: ComparisonForm,
     /// The map fits its pane until the user picks a scale.
     map_zoom: Option<f32>,
     map_scroll: ScrollHandle,
@@ -103,6 +104,21 @@ impl MainWindowView {
     }
 
     #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_comparison_example(&self, window: &mut Window, cx: &mut App) {
+        use crate::controller::comparison::State;
+        if let State::Ready { job, local_seconds } =
+            &self.controller.read(cx).stats.comparison.state
+        {
+            let (host, id, local) = (
+                job.host.clone(),
+                job.job_id.clone(),
+                local_seconds.to_string(),
+            );
+            self.comparison_form.fill(&host, &id, &local, window, cx);
+        }
+    }
+
+    #[cfg(feature = "screenshots")]
     pub(crate) fn fill_example(&mut self, window: &mut Window, cx: &mut App) {
         self.run_form.sync_before_run = true;
         let form = &self.run_form;
@@ -134,6 +150,7 @@ impl MainWindowView {
         let run_form = RunTaskFormState::new(window, cx);
         let add_host_form = AddHostFormState::new(window, cx);
         let rename_form = RenameFormState::new(window, cx);
+        let comparison_form = ComparisonForm::new(window, cx);
         let placeholder = filters::placeholder(controller.read(cx).language);
         let machine_search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -143,6 +160,7 @@ impl MainWindowView {
         let parallel_form = ParallelForm::new(window, cx);
         let service_port = cx.new(|cx| InputState::new(window, cx).placeholder("5173"));
         let mut subscriptions = Vec::new();
+        subscriptions.extend(comparison_form.subscribe(&controller, window, cx));
         subscriptions.extend(subscribe_inputs(
             [
                 &parallel_form.project,
@@ -283,6 +301,7 @@ impl MainWindowView {
                 }
                 AppEvent::ModalOpened(ActiveModal::ManageHosts) => {
                     this.add_host_form.reset(window, cx);
+                    this.comparison_form.fill("", "", "", window, cx);
                     if this.controller.read(cx).editor.first_worker {
                         let input = this.add_host_form.ssh_input.read(cx).focus_handle(cx);
                         window.focus(&input, cx);
@@ -321,6 +340,7 @@ impl MainWindowView {
             dock_height: None,
             add_host_form,
             rename_form,
+            comparison_form,
             map_zoom: None,
             map_scroll: ScrollHandle::new(),
             map_run_pending: false,
@@ -579,6 +599,7 @@ impl Render for MainWindowView {
                 &self.controller,
                 &self.add_host_form,
                 &self.rename_form,
+                &self.comparison_form,
                 &theme,
                 cx,
                 HostsSheetCallbacks {

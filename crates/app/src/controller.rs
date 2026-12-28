@@ -3,6 +3,7 @@ pub(crate) mod activity;
 mod agents;
 pub(crate) use agents::{AgentIntent, AgentPanel};
 mod cleanup;
+pub(crate) mod comparison;
 mod daemon;
 mod forward;
 mod hosts;

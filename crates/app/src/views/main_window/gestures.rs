@@ -4,6 +4,7 @@ mod onboarding;
 mod palette;
 mod parallel;
 mod queue;
+mod savings;
 mod templates;
 
 use super::{Dashboard, MainWindowView};

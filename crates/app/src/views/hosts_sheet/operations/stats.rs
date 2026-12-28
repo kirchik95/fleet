@@ -1,5 +1,8 @@
 mod analytics;
+mod savings;
 use super::*;
+use crate::controller::comparison::StatsTab;
+use crate::views::hosts_sheet::ComparisonForm;
 use crate::views::mebibytes;
 use fleet_core::{
     Language, format_duration,
@@ -238,53 +241,69 @@ fn projects(report: &Report, l: Language, t: &FleetTheme) -> Div {
 pub(in crate::views::hosts_sheet) fn statistics(
     owner: &Owner,
     ctrl: &FleetController,
+    form: &ComparisonForm,
     t: &FleetTheme,
 ) -> Div {
     let l = ctrl.language;
     let s = &ctrl.stats;
-    let mut top = row()
-        .child(action(
-            owner,
-            t,
+    let mut top = row();
+    for (tab, id, label) in [
+        (
+            StatsTab::Load,
             "stats-resources",
             L10n::pick(l, "Нагрузка", "Load"),
-            !s.analytics,
-            |c, cx| {
-                c.stats.analytics = false;
-                cx.notify();
-            },
-        ))
-        .child(action(
-            owner,
-            t,
+        ),
+        (
+            StatsTab::Analytics,
             "stats-analytics",
             L10n::pick(l, "Аналитика", "Analytics"),
-            s.analytics,
-            |c, cx| {
-                c.stats.analytics = true;
-                cx.notify();
-            },
-        ))
-        .child(div().flex_1());
+        ),
+        (
+            StatsTab::Compare,
+            "stats-compare",
+            L10n::pick(l, "Сравнение", "Compare"),
+        ),
+    ] {
+        top = top.child(
+            action(owner, t, id, label, tab == s.tab, move |c, cx| {
+                if c.stats.tab != tab {
+                    c.stats.comparison.clear();
+                    c.stats.tab = tab;
+                    cx.notify();
+                }
+            })
+            .debug_selector(move || id.into()),
+        );
+    }
+    top = top.child(div().flex_1());
     for (days, id, label) in [
         (1, "stats-day", L10n::pick(l, "24 часа", "24 hours")),
         (7, "stats-week", L10n::pick(l, "7 дней", "7 days")),
         (30, "stats-month", L10n::pick(l, "30 дней", "30 days")),
     ] {
-        top = top.child(action(owner, t, id, label, days == s.days, move |c, cx| {
-            c.load_stats(days, cx)
-        }));
+        top = top.child(
+            action(owner, t, id, label, days == s.days, move |c, cx| {
+                c.load_stats(days, cx)
+            })
+            .debug_selector(move || id.into()),
+        );
     }
     let mut page = panel(t).gap(px(8.)).child(top.when(!s.loading, |r| {
-        r.child(action(
-            owner,
-            t,
-            "stats-refresh",
-            L10n::pick(l, "Обновить", "Refresh"),
-            false,
-            |c, cx| c.load_stats(c.stats.days, cx),
-        ))
+        r.child(
+            action(
+                owner,
+                t,
+                "stats-refresh",
+                L10n::pick(l, "Обновить", "Refresh"),
+                false,
+                |c, cx| c.load_stats(c.stats.days, cx),
+            )
+            .debug_selector(|| "stats-refresh".into()),
+        )
     }));
+    if s.tab == StatsTab::Compare {
+        return page.child(savings::render(owner, ctrl, form, t));
+    }
     if let Some(msg) = &s.error {
         return page.child(warning(t, msg));
     }
@@ -311,7 +330,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
         };
         return page.child(card(t).child(text));
     };
-    if s.analytics || report.workers.is_empty() {
+    if s.tab == StatsTab::Analytics || report.workers.is_empty() {
         return page.child(analytics::overview(&report.analytics, l, t));
     }
     page = page.child(table(owner, ctrl, report, t));
