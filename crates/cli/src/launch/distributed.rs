@@ -36,12 +36,18 @@ pub(crate) fn command(caller: String) -> Command {
                 .help("Preview all assignments and copies without starting jobs"),
         )
         .arg(
+            Arg::new("bg")
+                .long("bg")
+                .action(ArgAction::SetTrue)
+                .help("Return the launch report with job IDs without waiting for test results"),
+        )
+        .arg(
             Arg::new("pull")
                 .long("pull")
                 .num_args(0..=1)
                 .default_missing_value("fleet-out")
                 .value_name("DIR")
-                .help("Download each job's verified artifacts under DIR"),
+                .help("Download each job's verified artifacts under DIR (foreground only)"),
         )
         .arg(
             Arg::new("caller")
@@ -83,7 +89,7 @@ fn invocation(c: &Client<'_>, target: &str) -> Result<ArgMatches> {
             argv.push(format!("--{key}={v}").into());
         }
     }
-    for key in ["dry-run", "exclusive", "fast-single"] {
+    for key in ["bg", "dry-run", "exclusive", "fast-single"] {
         if c.a.get_flag(key) {
             argv.push(format!("--{key}").into());
         }
@@ -173,8 +179,8 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<HostConfig>> {
 }
 
 // Drop an interrupted copy or preflight immediately. Once the submission SSH
-// process has started, keep the future alive to recover the job ID and handle
-// the signal in follow(), even if the worker has not acknowledged the job yet.
+// process has started, keep the future alive to recover the job ID. Only
+// foreground launches enter follow(), where SIGINT requests a stop.
 pub(super) struct Target {
     stop: watch::Receiver<u8>,
     submitted: Cell<bool>,
@@ -338,6 +344,11 @@ fn totals(rows: &[(u8, Value)]) -> Option<TestSummary> {
 
 pub(crate) async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     c.code = 2;
+    let background = c.a.get_flag("bg");
+    if background {
+        c.extra["bg"] = true.into();
+        ensure!(!c.a.contains_id("pull"), "--pull requires foreground mode");
+    }
     let targets = args::strings(c.a, "target");
     let mut seen = HashSet::new();
     for target in &targets {
@@ -408,10 +419,13 @@ pub(crate) async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     let code = interrupted
         .or_else(|| rows.iter().map(|(rc, _)| *rc).find(|rc| *rc != 0))
         .unwrap_or(0);
-    let summary = totals(&rows);
+    let summary = if background { None } else { totals(&rows) };
     if c.json {
         let mut result =
             json!({"ok":code == 0, "targets":rows.iter().map(|(_, row)| row).collect::<Vec<_>>()});
+        if background {
+            result["bg"] = true.into();
+        }
         if let Some(code) = interrupted {
             result["interrupted"] = true.into();
             result["code"] = code.into();
@@ -424,6 +438,7 @@ pub(crate) async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
         }
         writeln!(out, "{result}")?;
     } else {
+        let code_label = if background { "launch" } else { "exit" };
         for (rc, row) in &rows {
             let item = |key: &str| row[key].as_str().unwrap_or("-");
             if row["dry_run"] == true {
@@ -438,7 +453,7 @@ pub(crate) async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
             }
             writeln!(
                 out,
-                "{}  {}  {}  exit={rc}",
+                "{}  {}  {}  {code_label}={rc}",
                 item("target"),
                 item("host"),
                 item("job_id")

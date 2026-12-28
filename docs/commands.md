@@ -131,7 +131,19 @@ Check the plan with `--dry-run` first. Supply a separate `--target` for each sui
 
 Inspect every result in `targets`, including `host` and `job_id` for jobs that started. Other targets still report their results on failure. The combined `tests` field requires a recognized report from every target. Add `--pull` to download artifacts. To retry one target, pass just that `--target`.
 
-If you interrupt a distributed run, Fleet stops submitting new targets. With `SIGINT`, it asks the workers to stop the jobs it started. With `SIGTERM` or `SIGHUP`, it detaches from them. A submission already in progress may still reach the worker. Before retrying, check the returned `host` and `job_id` using `fleet wait HOST JOB_ID --json`.
+**Background tests (Fleet CLI 0.27.0+).** To get job IDs before the tests finish, add `--bg`. The client still waits for all copies and launch replies. It opens no Rex tabs.
+
+```sh
+fleet test --bg --json --target compatibility --target contracts -- cargo test --locked -p fleet-next-rs --test
+```
+
+With `--bg --json`, Fleet prints one JSON object with `bg: true`. After worker selection, it lists the targets in argument order. Even if the command exits with an error, inspect every row in `targets`. Each row’s `ok` and `code` describe submission. A test can fail later. For a preview, add `--dry-run`. The preview contains no job IDs.
+
+1. Save each `target`, `host` and `job_id`, including pairs marked `unconfirmed: true`. The worker may already be running that job.
+2. Run `fleet wait HOST JOB_ID --json` for each pair. Check `status` and `exit_code` before retrying.
+3. After a job finishes, use `fleet pull HOST JOB_ID` for its files. Fleet rejects `--bg` with `--pull`.
+
+If you interrupt a distributed run, Fleet stops submitting new targets. Only a foreground run asks the workers to stop its jobs on `SIGINT`. With `--bg`, accepted jobs continue. On `SIGTERM` or `SIGHUP`, both modes detach. A submission already in progress may still reach the worker. Check every returned pair before retrying.
 
 ## Follow a job
 
