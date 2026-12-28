@@ -2,10 +2,11 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Try the demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Stable 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [In development](#in-development) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [In development](#in-development) · [Русский](README.ru.md)
 
 ```sh
-fleet run --sync --isolated -- cargo test
+fleet run --sync --isolated \
+  -- cargo test
 ```
 
 Fleet runs the tests in a separate copy of your project. You see the output and exit code in your terminal. Your local source files stay unchanged.

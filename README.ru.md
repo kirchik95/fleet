@@ -2,10 +2,11 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Попробовать демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Стабильная версия 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [В разработке](#в-разработке) · [English](README.md)
+[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [В разработке](#в-разработке) · [English](README.md)
 
 ```sh
-fleet run --sync --isolated -- cargo test
+fleet run --sync --isolated \
+  -- cargo test
 ```
 
 Fleet запустит тесты в отдельной копии проекта. В терминале вы увидите вывод и код завершения. Локальные исходники останутся без изменений.
