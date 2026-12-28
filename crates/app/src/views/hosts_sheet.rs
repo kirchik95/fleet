@@ -1,5 +1,6 @@
 mod add;
 mod appearance;
+mod comparison;
 mod form;
 mod integrations;
 mod list;
@@ -16,6 +17,7 @@ use super::{
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::FleetTheme;
 use add::render_add_host_tab;
+pub(crate) use comparison::ComparisonForm;
 use fleet_core::L10n;
 pub use form::{AddHostFormState, RenameFormState, subscribe_add_host_inputs};
 use gpui_kit::prelude::FluentBuilder;
@@ -35,10 +37,11 @@ pub struct HostsSheetCallbacks<V: 'static> {
     pub on_rename: fn(&mut V, &mut Window, &mut Context<V>),
 }
 
-pub fn render_hosts_sheet<V: 'static>(
+pub(crate) fn render_hosts_sheet<V: 'static>(
     controller: &Entity<FleetController>,
     form: &AddHostFormState,
     rename: &RenameFormState,
+    comparison: &ComparisonForm,
     theme: &FleetTheme,
     cx: &mut Context<V>,
     cb: HostsSheetCallbacks<V>,
@@ -74,6 +77,15 @@ pub fn render_hosts_sheet<V: 'static>(
         HostsTab::Monitoring => "fleet daemon status",
         HostsTab::Diagnostics => "fleet diagnose <host>",
         HostsTab::Infrastructure => "fleet policy <host>",
+        HostsTab::Statistics
+            if ctrl.stats.tab == crate::controller::comparison::StatsTab::Compare =>
+        {
+            match ctrl.stats.days {
+                1 => "fleet stats HOST --job ID --local-seconds N --days 1",
+                30 => "fleet stats HOST --job ID --local-seconds N --days 30",
+                _ => "fleet stats HOST --job ID --local-seconds N --days 7",
+            }
+        }
         HostsTab::Statistics => match ctrl.stats.days {
             1 => "fleet stats --days 1",
             30 => "fleet stats --days 30",
@@ -97,7 +109,7 @@ pub fn render_hosts_sheet<V: 'static>(
     let body = match tab {
         HostsTab::Infrastructure => operations::infrastructure(controller, ctrl, theme),
         HostsTab::Diagnostics => operations::diagnostics(controller, ctrl, theme),
-        HostsTab::Statistics => operations::statistics(controller, ctrl, theme),
+        HostsTab::Statistics => operations::statistics(controller, ctrl, comparison, theme),
         HostsTab::Updates => operations::updates(controller, ctrl, theme),
         HostsTab::List => {
             render_hosts_list_tab(controller, ctrl, rename, theme, art, cx, cb.on_rename)

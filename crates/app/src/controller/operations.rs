@@ -18,7 +18,8 @@ pub(crate) struct Health {
 
 #[derive(Default)]
 pub(crate) struct Statistics {
-    pub analytics: bool,
+    pub tab: super::comparison::StatsTab,
+    pub comparison: super::comparison::Comparison,
     pub days: u32,
     pub report: Option<Report>,
     pub error: Option<String>,
@@ -190,13 +191,15 @@ impl FleetController {
     }
 
     pub(crate) fn load_stats(&mut self, days: u32, cx: &mut Context<Self>) {
-        let Some(endpoint) = self.client.daemon().cloned() else {
-            return;
-        };
+        self.stats.comparison.clear();
         if self.stats.days != days {
             self.stats.report = None;
         }
         self.stats.days = days;
+        let Some(endpoint) = self.client.daemon().cloned() else {
+            cx.notify();
+            return;
+        };
         self.stats.loading = true;
         self.stats.error = None;
         self.stats.revision += 1;

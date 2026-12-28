@@ -11,7 +11,7 @@ use crate::{HistoryJob, HostConfig, HostStatus};
 pub use analytics::{Agent, Analytics, HostChoice, JobTiming, Phase, Reservation};
 use anyhow::{Context, Result, ensure};
 pub use events::{Choice, Launch, Outcome, Pressure};
-pub use offload::Offload;
+pub use offload::{LocalComparison, Offload};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};

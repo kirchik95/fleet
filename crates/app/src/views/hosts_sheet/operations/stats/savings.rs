@@ -1,0 +1,355 @@
+use super::*;
+use crate::{
+    controller::comparison::State,
+    views::{controls::render_input_field, design, number},
+};
+use fleet_core::monitor::{daemon::statistics::JobTiming, timestamp};
+use gpui_kit::component::input::Enter;
+
+fn duration(ms: u64, l: Language) -> String {
+    if (1..1000).contains(&ms) {
+        return format!("{ms} {}", L10n::pick(l, "мс", "ms"));
+    }
+    let value = format!("{}.{:03}", ms / 1000, ms % 1000);
+    let value = value.trim_end_matches('0').trim_end_matches('.');
+    format!("{} {}", number(l, value), L10n::pick(l, "с", "s"))
+}
+
+fn fields(owner: &Owner, form: &ComparisonForm, l: Language, t: &FleetTheme) -> Div {
+    let inputs = [
+        (L10n::pick(l, "Машина", "Worker"), &form.host),
+        (L10n::pick(l, "ID задачи", "Job ID"), &form.job),
+        (
+            L10n::pick(l, "Локальное время, с", "Local time, s"),
+            &form.local,
+        ),
+    ];
+    let owner = owner.clone();
+    let submit = form.clone();
+    card(t)
+        // Single-line inputs emit PressEnter, then propagate Enter to the parent.
+        // Consume it here so a second text edit cannot clear the submitted comparison.
+        .on_action(|_: &Enter, _, cx| cx.stop_propagation())
+        .child(heading(
+            t,
+            L10n::pick(l, "Сравнение одной задачи", "Compare one job"),
+        ))
+        .child(note(
+            t,
+            L10n::pick(
+                l,
+                "Укажите время той же задачи на этом Mac. Включите подготовку.",
+                "Enter the runtime of the same job on this Mac, including setup.",
+            ),
+        ))
+        .child(
+            row()
+                .items_end()
+                .children(
+                    inputs
+                        .into_iter()
+                        .map(|(label, field)| render_input_field(label, field, t)),
+                )
+                .child(
+                    design::button("compare-job", design::Action::Primary, t)
+                        .debug_selector(|| "compare-job".into())
+                        .w(px(96.))
+                        .child(L10n::pick(l, "Сравнить", "Compare"))
+                        .on_click(move |_, _, cx| submit.submit(&owner, cx)),
+                ),
+        )
+}
+
+fn outcome(ms: i64, l: Language) -> &'static str {
+    match ms.cmp(&0) {
+        std::cmp::Ordering::Greater => L10n::pick(l, "Оценка экономии", "Estimated time saved"),
+        std::cmp::Ordering::Less => L10n::pick(l, "Оценка потери времени", "Estimated time lost"),
+        std::cmp::Ordering::Equal => L10n::pick(l, "Время совпадает", "Same time"),
+    }
+}
+
+fn result(job: &JobTiming, local: u64, l: Language, t: &FleetTheme) -> Div {
+    let Some(comparison) = job.compare_local(local) else {
+        return warning(t, message(&State::Unsuccessful, l));
+    };
+    let execution = format!(
+        "{} {:+} {}",
+        L10n::pick(l, "Без накладных расходов", "Execution-only savings"),
+        comparison.execution_delta_s,
+        L10n::pick(l, "с", "s")
+    );
+    let identity = format!("{} · {}", job.host, job.job_id);
+    let (Some(net), Some(overhead), Some(total)) = (
+        comparison.estimated_savings_ms,
+        comparison.overhead_ms,
+        job.observed_total_ms,
+    ) else {
+        return card(t)
+            .child(heading(t, L10n::pick(l, "Нет оценки экономии", "Savings unavailable")))
+            .child(note(t, identity))
+            .child(execution)
+            .child(note(t, L10n::pick(
+                l,
+                "Для оценки нужен один успешный запуск с синхронизацией и замерами всех этапов. Проверьте период.",
+                "An estimate needs one successful synced run with complete timings. Check the selected period.",
+            )));
+    };
+    let ink = if net > 0 {
+        t.green.fg
+    } else if net < 0 {
+        t.orange.fg
+    } else {
+        t.text
+    };
+    let local_ms = local * 1000;
+    let scale = local_ms.max(total) as f32;
+    let bar = |label: &'static str, ms: u64, extra: u64, color: Hsla| {
+        row()
+            .child(div().w(px(90.)).child(label))
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(7.))
+                    .flex()
+                    .rounded_full()
+                    .overflow_hidden()
+                    .bg(t.track_subtle)
+                    .child(
+                        div()
+                            .h_full()
+                            .bg(color)
+                            .w(relative((ms - extra) as f32 / scale)),
+                    )
+                    .child(
+                        div()
+                            .h_full()
+                            .bg(t.amber.bar)
+                            .w(relative(extra as f32 / scale)),
+                    ),
+            )
+            .child(cell(100., duration(ms, l)))
+    };
+    let key = |color: Hsla, label: &'static str, ms| {
+        row()
+            .child(div().size(px(8.)).rounded_full().bg(color))
+            .child(format!("{label} {}", duration(ms, l)))
+    };
+    let phases = [
+        (L10n::pick(l, "Выбор", "Selection"), job.select_ms),
+        (L10n::pick(l, "Ожидание", "Wait"), job.wait_ms),
+        (L10n::pick(l, "Синхронизация", "Sync"), job.sync_ms),
+        (L10n::pick(l, "Запуск", "Submit"), job.submit_ms),
+        (L10n::pick(l, "Получение файлов", "Download"), job.pull_ms),
+    ];
+    card(t)
+        .gap(px(7.))
+        .child(
+            row()
+                .child(heading(t, outcome(net, l)))
+                .child(note(t, identity).flex_1().min_w_0().truncate())
+                .child(
+                    div()
+                        .id("comparison-result")
+                        .debug_selector(|| "comparison-result".into())
+                        .text_size(px(19.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(ink)
+                        .child(duration(net.unsigned_abs(), l)),
+                ),
+        )
+        .child(bar(
+            L10n::pick(l, "Локально", "Local"),
+            local_ms,
+            0,
+            t.neutral.bar,
+        ))
+        .child(bar("Fleet", total, overhead, t.blue.bar))
+        .child(
+            row()
+                .gap(px(16.))
+                .child(key(
+                    t.blue.bar,
+                    L10n::pick(l, "Выполнение", "Execution"),
+                    total - overhead,
+                ))
+                .child(key(
+                    t.amber.bar,
+                    L10n::pick(l, "Накладные расходы", "Overhead"),
+                    overhead,
+                ))
+                .child(div().flex_1())
+                .child(note(t, execution)),
+        )
+        .child(
+            row()
+                .border_t_1()
+                .border_color(t.border)
+                .pt(px(6.))
+                .children(phases.into_iter().map(|(label, value)| {
+                    div()
+                        .flex_1()
+                        .child(note(t, label))
+                        .child(value.map_or_else(|| "—".into(), |ms| duration(ms, l)))
+                })),
+        )
+        .child(note(
+            t,
+            if job.pull_ms.is_some() {
+                L10n::pick(
+                    l,
+                    "Fleet суммирует этапы и учитывает первое подтверждённое скачивание.",
+                    "Fleet adds up the recorded phases, including the first verified download.",
+                )
+            } else {
+                L10n::pick(
+                    l,
+                    "Fleet суммирует этапы до конца выполнения. Данных о скачивании нет.",
+                    "Fleet adds up the phases through execution. No download was recorded.",
+                )
+            },
+        ))
+}
+
+fn recent(
+    owner: &Owner,
+    ctrl: &FleetController,
+    form: &ComparisonForm,
+    t: &FleetTheme,
+) -> Option<Div> {
+    let l = ctrl.language;
+    let now = timestamp();
+    let from = now - i64::from(ctrl.stats.days) * 86_400;
+    let mut jobs = ctrl
+        .history
+        .iter()
+        .filter(|j| j.finished_at > from && j.finished_at <= now && j.issue().is_none())
+        .take(5)
+        .peekable();
+    jobs.peek()?;
+    Some(
+        card(t)
+            .gap(px(5.))
+            .child(
+                row()
+                    .child(heading(
+                        t,
+                        L10n::pick(l, "Недавние успешные задачи", "Recent successful jobs"),
+                    ))
+                    .child(div().flex_1())
+                    .child(note(
+                        t,
+                        L10n::pick(
+                            l,
+                            "Выберите задачу, чтобы заполнить поля.",
+                            "Select a job to fill in the fields.",
+                        ),
+                    )),
+            )
+            .children(jobs.enumerate().map(|(index, job)| {
+                let form = form.clone();
+                let owner = owner.clone();
+                let host = job.host.clone();
+                let id = job.id.clone();
+                row()
+                    .id(("comparison-recent", index))
+                    .debug_selector(move || format!("comparison-recent-{index}"))
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(6.))
+                    .bg(t.surface)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.surface_hover))
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.))
+                    .child(div().w(px(132.)).truncate().child(host.clone()))
+                    .child(name(id.clone()).text_color(t.blue.fg))
+                    .child(name(job.project.clone()))
+                    .child(cell(
+                        90.,
+                        format!("{} {}", job.duration_s, L10n::pick(l, "с", "s")),
+                    ))
+                    .on_click(move |_, window, cx| {
+                        // Programmatic field updates do not emit InputEvent::Change.
+                        owner.update(cx, |c, cx| {
+                            c.stats.comparison.clear();
+                            cx.notify();
+                        });
+                        form.fill(&host, &id, "", window, cx);
+                        let handle = form.local.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                    })
+            })),
+    )
+}
+
+fn message(state: &State, l: Language) -> &'static str {
+    match state {
+        State::InvalidJob => L10n::pick(
+            l,
+            "Укажите машину и корректный ID задачи.",
+            "Enter a worker and a valid job ID.",
+        ),
+        State::InvalidTime => L10n::pick(
+            l,
+            "Укажите целое число секунд больше нуля.",
+            "Enter a positive whole number of seconds.",
+        ),
+        State::UnknownWorker => L10n::pick(
+            l,
+            "Проверьте имя машины. Оно должно соответствовать одной машине из каталога.",
+            "Check the worker name. It must match one worker in the catalog.",
+        ),
+        State::NoData => L10n::pick(
+            l,
+            "За этот период нет замеров для этой задачи. Проверьте машину, ID и период.",
+            "No observations for this job. Check the worker, job ID and period.",
+        ),
+        State::Unsuccessful => L10n::pick(
+            l,
+            "Выберите задачу, которая завершилась успешно.",
+            "Select a job that completed successfully.",
+        ),
+        State::ReadError => L10n::pick(
+            l,
+            "Fleet не смог прочитать каталог или статистику. Повторите попытку.",
+            "Fleet could not read the catalog or statistics. Try again.",
+        ),
+        _ => "",
+    }
+}
+
+pub(super) fn render(
+    owner: &Owner,
+    ctrl: &FleetController,
+    form: &ComparisonForm,
+    t: &FleetTheme,
+) -> Div {
+    let l = ctrl.language;
+    let mut body = panel(t).gap(px(8.)).child(fields(owner, form, l, t));
+    body = match &ctrl.stats.comparison.state {
+        State::Empty => body,
+        State::Reading => body.child(note(t, L10n::pick(l, "Читаем замеры…", "Reading timings…"))),
+        State::Ready { job, local_seconds } => body.child(result(job, *local_seconds, l, t)),
+        error => body.child(warning(t, message(error, l))),
+    };
+    body.children(recent(owner, ctrl, form, t))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, duration, outcome};
+
+    #[test]
+    fn exact_milliseconds_and_direction_survive_localization() {
+        assert_eq!(duration(47_500, Language::Ru), "47,5 с");
+        assert_eq!(duration(47_005, Language::En), "47.005 s");
+        assert_eq!(duration(100, Language::En), "100 ms");
+        assert_eq!(duration(0, Language::Ru), "0 с");
+        assert_eq!(duration(150_000, Language::En), "150 s");
+        for language in [Language::En, Language::Ru] {
+            assert_ne!(outcome(-1, language), outcome(0, language));
+            assert_ne!(outcome(1, language), outcome(0, language));
+            assert_ne!(outcome(1, language), outcome(-1, language));
+        }
+    }
+}
