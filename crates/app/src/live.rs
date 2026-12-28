@@ -19,7 +19,9 @@ fn main() -> anyhow::Result<()> {
             let hosts = snapshot.response.hosts;
             let online = hosts.iter().filter(|h| h.reachable).count();
             anyhow::ensure!(
-                hosts.iter().all(|h| h.transport == "ssh"),
+                hosts
+                    .iter()
+                    .all(|h| matches!(h.transport.as_str(), "ssh" | "disabled")),
                 "Unexpected worker transport"
             );
             anyhow::ensure!(online > 0, "No reachable SSH workers");

@@ -68,14 +68,20 @@ impl FleetController {
     }
 
     pub(crate) fn load_rules(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.infra.busy
-            || self.updates.applying
+        if self.updates.applying
             || self.client.is_demo()
             || self.active_modal != ActiveModal::ManageHosts
         {
             return;
         }
+        if self.infra.busy && self.infra.name != name {
+            return self.busy_toast(cx);
+        }
         self.set_hosts_modal_tab(HostsTab::Infrastructure, cx);
+        if self.infra.busy {
+            // Show the operation that still runs on this worker.
+            return;
+        }
         self.infra = Panel {
             name,
             ..Default::default()

@@ -41,6 +41,15 @@ fn container_status(status: &str, lang: Language) -> String {
         return status.into();
     }
     if let Some(age) = status.strip_prefix("Up ") {
+        // Docker writes "Up About an hour" for one hour and "Up Less than a second" at first.
+        let age = age
+            .replace("About a minute", "1 minute")
+            .replace("About an hour", "1 hour")
+            .replace("Less than a second", "0 seconds")
+            .replace("(healthy)", "(исправен)")
+            .replace("(unhealthy)", "(неисправен)")
+            .replace("(health: starting)", "(проверяется)")
+            .replace("(Paused)", "(приостановлен)");
         let mut words = age.split_whitespace();
         let amount = words.next().unwrap_or_default();
         let unit = match words.next().unwrap_or_default() {
@@ -48,6 +57,9 @@ fn container_status(status: &str, lang: Language) -> String {
             "minute" | "minutes" => "мин",
             "hour" | "hours" => "ч",
             "day" | "days" => "дн.",
+            "weeks" => "нед.",
+            "months" => "мес.",
+            "years" => "г.",
             _ => return status.into(),
         };
         let extra = words.collect::<Vec<_>>().join(" ");
@@ -225,7 +237,7 @@ impl MainWindowView {
             );
         }
 
-        for (idx, c) in temporary.take(6).enumerate() {
+        for (idx, c) in temporary.enumerate() {
             let ctrl_stop = self.controller.clone();
             let ssh = host.ssh.clone();
             let id = c.id.clone();
@@ -467,6 +479,26 @@ mod tests {
         assert_eq!(super::elapsed("02:17", Ru), "2 мин 17 с");
         assert_eq!(super::elapsed("1-02:17:30", En), "26 h 17 min");
         assert_eq!(super::elapsed("?", Ru), "?");
+    }
+
+    #[test]
+    fn docker_uptimes_follow_the_language() {
+        use fleet_core::Language::{En, Ru};
+        for (status, expected) in [
+            ("Up 5 hours", "Работает 5 ч"),
+            ("Up 3 weeks (healthy)", "Работает 3 нед. (исправен)"),
+            ("Up 2 months", "Работает 2 мес."),
+            ("Up About an hour", "Работает 1 ч"),
+            (
+                "Up About a minute (health: starting)",
+                "Работает 1 мин (проверяется)",
+            ),
+            ("Up Less than a second", "Работает 0 с"),
+            ("Exited (1) 2 days ago", "Exited (1) 2 days ago"),
+        ] {
+            assert_eq!(super::container_status(status, Ru), expected);
+            assert_eq!(super::container_status(status, En), status);
+        }
     }
 
     #[test]
