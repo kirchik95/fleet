@@ -2,7 +2,7 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.26.0](https://github.com/kirchik95/fleet/releases/tag/v0.26.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
+[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.27.0](https://github.com/kirchik95/fleet/releases/tag/v0.27.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,16 +70,16 @@ Fleet запустит тесты в отдельной копии проект�
 <details>
 <summary>Архивы, системные требования и обновление</summary>
 
-| Система | Стабильная версия 0.26.0 |
+| Система | Стабильная версия 0.27.0 |
 | --- | --- |
-| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-macos-arm64.zip) |
-| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-linux-x86_64.tar.gz) |
+| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-macos-arm64.zip) |
+| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.27.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 Приложение не проходило нотариализацию Apple. Чтобы установить только команду `fleet`, выполните `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
 
-В версиях с 0.8.0 по 0.25.0 откройте «Настройки → Обновления». Для версии 0.7.0 или более ранней установите обновление из архива. [Инструкция по переходу](MIGRATION.md)
+В версиях с 0.8.0 по 0.26.0 откройте «Настройки → Обновления». Для версии 0.7.0 или более ранней установите обновление из архива. [Инструкция по переходу](MIGRATION.md)
 
 </details>
 
@@ -317,7 +317,7 @@ fleet daemon stop            # Остановите мониторинг без 
 
 ## Что нового
 
-В Fleet 0.26.0 появились [очередь с приоритетами и запуск тестов на разных машинах](docs/commands.ru.md#очередь-и-распределение-тестов). В приложении можно повторить задачу, посмотреть прогноз времени и [узнать о восстановлении связи с машиной](docs/fleet-settings.ru.md#уведомления-macos). [Все изменения](CHANGELOG.ru.md)
+Fleet 0.27.0 запускает [наборы тестов в фоне](docs/commands.ru.md#очередь-и-распределение-тестов). В [приложении для Mac](docs/fleet-settings.ru.md) можно распределить наборы по машинам, повторить неудачные наборы и сохранить шаблоны задач.
 
 | Задача | Как это работает |
 | --- | --- |

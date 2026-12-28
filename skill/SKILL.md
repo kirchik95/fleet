@@ -24,7 +24,8 @@ Use the `fleet` executable selected by the operator's `PATH`. The installed Rust
 | You need | Use |
 |---|---|
 | One read-only command that ends within about 10 s (`ls`, `cat`, `docker ps`, `kubectl get`, `systemctl status`) | `fleet exec -- <cmd>`: no slot, no lock, no history entry. Example: `fleet exec --need k8s -- kubectl get pods -n my-ns` |
-| A test run, build, benchmark, or anything that produces a result | `fleet run [--sync] -- <cmd>` |
+| Independent test targets on distinct workers | [`fleet test`](#distributed-tests) from the project root |
+| A single test run, build, benchmark, or other tracked job | `fleet run [--sync] -- <cmd>` |
 
 Do not use `fleet run` for a quick look, and do not use raw `ssh <worker>` at all.
 
@@ -52,7 +53,7 @@ Stop after a preview-only request. For an authorized launch remove only `--dry-r
 
 ## Identify your work
 
-Use a short, descriptive `--label` on each tracked run, such as `--label "catalog integration tests"`. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Fleet detects the project from the Git repository or from the `--sync` directory. Outside Git and without `--sync`, the project stays empty, so supply `--project`. Otherwise supply it only to override detection. Never put prompts, secrets, or a full command in these labels.
+Use a short, descriptive `--label` on each `fleet run`, such as `--label "catalog integration tests"`. `fleet test` generates labels from target names. Fleet detects the caller and session from the environment. If `caller` is missing or incorrect, set `--caller` to the actual agent name, for example `--caller omp` for Oh My Pi. Keep the real session across calls. Fleet detects the project from the Git repository or from the `--sync` directory. Outside Git and without `--sync`, the project stays empty, so supply `--project`. Otherwise supply it only to override detection. Never put prompts, secrets, or a full command in these labels.
 
 Fleet 0.10.0 and later also accept `--agent` for `--caller` and `--task` for `--label`. Prefer the original flags with mixed versions. Check `fleet run --help` for supported options. Session and project groups in the macOS menu are for display. Keep the exact host and job ID for follow-up commands.
 
@@ -95,14 +96,31 @@ How it behaves:
 3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
 4. If the container supports it, run it with `--user "$(id -u):$(id -g)"` on the worker so the worker account can clean up the files it creates.
 
-### Local queue and distributed tests
+### Local queue
 
-Fleet CLI 0.26.0+ supports `fleet run --queue`, `fleet queue` and `fleet test`. Check `fleet --help` for `queue` and `test` before using them. On older clients, use `fleet run` for each job.
+Fleet CLI 0.26.0+ supports `fleet run --queue` and `fleet queue`. Check `fleet --help` for `queue` before using it.
 
 - To queue an independent launch on this computer, add `--queue` to `fleet run`. Keep the CLI running until it replies, even with `--bg`. The default wait is 600 seconds. Use a positive `--wait-lock SEC` to change it. Do not combine with `--join` or `--force`. Sync reads files when the worker becomes available. Use `--ref` with a full commit hash when the task requires a specific revision. Default to `--priority normal` unless the operator chooses `low` or `high`.
 - Read `fleet queue --json` from the same state directory and catalog. Only cancel a known ticket you own that is still `waiting` with `fleet queue cancel ID --json`. Never use a label alone to identify it. A `submitting` ticket has started preparation. Save the returned host and job ID for follow-up. Cancellation exits 130 and expiry exits 75. On expiry, inspect `last_refusal` if present before retrying.
-- For independent test targets, preview `fleet test --target A --target B --dry-run --json -- cargo test --test` from the project root. Supply the actual target names and all required worker constraints. Each target is a single final argument. Each needs a distinct worker and gets an isolated copy. The command runs in the foreground. Follow local rules that require background jobs instead when applicable.
-- For an authorized run, remove `--dry-run`. Inspect every row in `targets` and retain each host and job ID. Use `--pull` to fetch artifacts. A missing combined `tests` field means some counts are unknown. Verify each target before reporting success. After an interruption or an unconfirmed submission, check every returned pair with `fleet wait HOST JOB_ID --json` before retrying. Do not retry a target just because the client detached.
+
+### Distributed tests
+
+Run `fleet test` from the project root. Fleet appends each `--target` as one final argument to the common command. Each target gets a distinct SSH address and an isolated copy of the current directory. Fleet launches directly over SSH without Rex. Keep all required worker constraints, including any `--need` and `--group` flags.
+
+Check `fleet --help` for `test` (0.26.0+), then `fleet test --help` for `--bg` (0.27.0+). On 0.26.0, use foreground `fleet test` only when local rules allow it. If the command lacks a required option or is missing, use separate `fleet run --sync --isolated --bg --json` commands where `LOCAL.md` permits. Preserve all requirements. Separate runs can select the same worker.
+
+Preview with the actual target names. This example uses two Cargo integration suites.
+
+```bash
+fleet test --bg --json --target users --target orders --dry-run -- cargo test --test
+```
+
+1. Check each preview row in `targets` for its command, worker and isolated copy. Stop for a preview-only request. For an authorized launch remove only `--dry-run`. Worker assignments may change.
+2. Read the JSON even on a nonzero exit. A selection error can return `stage` and `error` without `targets`. When `targets` is present, inspect every row, including failures. Save `target`, `host` and `job_id` for every returned pair. One failed submission can leave other jobs running.
+3. With `--bg`, `ok=true` confirms submission only. Run `fleet wait HOST JOB_ID --timeout 600 --json` for **each** pair, even after an interruption or `unconfirmed=true`. Follow [Long Jobs](#2-long-jobs) on timeout. After completion use `fleet pull HOST JOB_ID` for artifacts. Never combine `--pull` with `--bg`.
+4. [Verify each result](#reporting-test-results). Retry only a confirmed failure with its own `--target` and the same constraints. A detached client or an unknown outcome is not evidence of failure.
+
+Without `--bg`, Fleet waits for results and accepts `--pull`. A missing combined `tests` field means some counts are unknown.
 
 ## 2. Long Jobs
 

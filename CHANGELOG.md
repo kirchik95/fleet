@@ -2,6 +2,19 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.27.0](https://github.com/kirchik95/fleet/releases/tag/v0.27.0) · 2026-12-28
+
+### Background tests, selective retries and task templates
+
+- Use `fleet test --bg --json` to launch independent suites on separate workers. Fleet returns once submissions finish. A successful response means the workers accepted the jobs. Use `fleet wait HOST JOB_ID --json` to check each outcome.
+- If one submission fails, check the other rows in `targets`. Keep every returned worker and job ID. Use `fleet pull HOST JOB_ID` for the files. The foreground mode still supports `--pull`.
+- Open **Tests** in the Mac app to preview the worker assignments, start the suites and track each job. Click a job ID to copy its wait command.
+- Click **Retry failed** to review and rerun only suites with confirmed command failures. Fleet copies current project files and keeps the other results.
+- Open **New task → Templates** to reuse a named form without launching it. Fleet saves up to 32 templates on this Mac. Commands are excluded by default. Remove secrets before opting in to plain-text storage.
+- The shared **remote-hosts** guide now covers background test runs, partial submissions and older clients. Updates preserve your local rules.
+
+[Compare with v0.26.0](https://github.com/kirchik95/fleet/compare/v0.26.0...v0.27.0) · [#92](https://github.com/kirchik95/fleet/pull/92) · [#93](https://github.com/kirchik95/fleet/pull/93) · [#94](https://github.com/kirchik95/fleet/pull/94) · [#95](https://github.com/kirchik95/fleet/pull/95) · [#96](https://github.com/kirchik95/fleet/pull/96) · [#97](https://github.com/kirchik95/fleet/pull/97)
+
 ## [v0.26.0](https://github.com/kirchik95/fleet/releases/tag/v0.26.0) · 2026-12-28
 
 ### Parallel test suites, a local queue and job time estimates
