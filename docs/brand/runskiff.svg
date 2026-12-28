@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="name">
+  <title id="name">Runskiff</title>
+  <path fill="#FFB43C" d="M22 4C21 3 19 4 19 6L10 41C9.6 43 11 44 12.6 43.3L43 32.5C45 31.7 45 30.5 43.7 29Z"/>
+  <path fill="#171F2C" d="M35 10Q36 9 37 10L56 32Q58 35 55 36L29 43Q26 43.7 28 42L49 32Q50 31.4 49 30.2L35 12Q34 11 35 10ZM3 47H60Q63 47 61.3 49L52 58Q50 60 47 60H14Q11.5 60 10 58L2 49Q.5 47 3 47Z"/>
+</svg>
