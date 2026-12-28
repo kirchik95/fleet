@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 mod distributed;
 #[path = "compatibility/forward.rs"]
 mod forward;
+#[path = "compatibility/measured.rs"]
+mod measured;
 
 const CLI: &str = env!("CARGO_BIN_EXE_fleet");
 const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");

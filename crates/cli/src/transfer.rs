@@ -179,6 +179,13 @@ pub struct CopyPlan {
     pub cache: bool,
 }
 
+/// Keep information used for scheduling separate from the public sync report.
+#[derive(Default)]
+pub(crate) struct SentCopy {
+    pub data: Value,
+    pub unverified_paths: bool,
+}
+
 fn excluded(path: &Path, set: &GlobSet) -> bool {
     path.ancestors().any(|p| set.is_match(p))
 }
@@ -237,6 +244,12 @@ struct GitSnapshot {
     commit: String,
     prefix: String,
     base_scope: Option<PathBuf>,
+}
+
+impl GitSnapshot {
+    fn unverified_paths(&self) -> bool {
+        !self.unwatched.is_empty() || !self.skipped.is_empty()
+    }
 }
 
 fn valid_commit(s: &str) -> bool {
@@ -602,6 +615,24 @@ const FINGERPRINT_READ_MAX: u64 = 1024 * 1024;
 const FINGERPRINT_MAX_PATHS: usize = 4096;
 
 impl CopyPlan {
+    /// Advisory only. A preview of the current revision must not pin a moving
+    /// branch while the launch is still waiting for a worker.
+    pub(crate) async fn comparison_commit(&self) -> Option<String> {
+        if !self.reference.is_empty() {
+            return match self.pinned.get() {
+                Some(sha) => Some(sha.clone()),
+                None => project::resolve(&self.local, &self.reference).await.ok(),
+            };
+        }
+        if !self.git {
+            return None;
+        }
+        let snap = git_snapshot(&self.local, &patterns(&self.exclusions()).ok()?)
+            .await
+            .ok()?;
+        (!snap.dirty && !snap.unverified_paths() && !snap.commit.is_empty()).then_some(snap.commit)
+    }
+
     /// Identify the files this plan would send, without sending them.
     /// `Err` holds the reason why two launches of this plan cannot be compared.
     pub async fn fingerprint(&self) -> Result<std::result::Result<String, &'static str>> {
@@ -792,7 +823,7 @@ impl CopyPlan {
         Ok(response.strip_prefix("PRUNED=").unwrap_or("0").parse()?)
     }
 
-    pub async fn send(&self, c: &mut Client<'_>, h: &HostConfig) -> Result<Value> {
+    pub(crate) async fn send(&self, c: &mut Client<'_>, h: &HostConfig) -> Result<SentCopy> {
         ensure!(
             !self.git || (self.reference.is_empty() && !self.delete),
             "Cannot combine --git with --ref or --delete"
@@ -812,6 +843,7 @@ impl CopyPlan {
         let mut _staging = None;
         let mut commit = String::new();
         let mut dirty = false;
+        let mut unverified_paths = false;
         let mut paths = Vec::new();
         let mut dirty_tracked = Vec::new();
         let mut untracked = Vec::new();
@@ -826,6 +858,7 @@ impl CopyPlan {
             (path, "ref")
         } else if self.git {
             let snap = git_snapshot(&self.local, &patterns(&excludes)?).await?;
+            unverified_paths = snap.unverified_paths();
             paths = snap.files;
             dirty = snap.dirty;
             dirty_tracked = snap.dirty_tracked;
@@ -1016,7 +1049,10 @@ impl CopyPlan {
                 data["delete"] = json!(&extra[..extra.len().min(200)]);
             }
         }
-        Ok(data)
+        Ok(SentCopy {
+            data,
+            unverified_paths,
+        })
     }
 }
 pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
@@ -1078,7 +1114,7 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
         ..Default::default()
     };
     c.stage = "sync";
-    let data = plan.send(c, &h).await?;
+    let data = plan.send(c, &h).await?.data;
     if c.json {
         writeln!(out, "{data}")?;
     } else {
