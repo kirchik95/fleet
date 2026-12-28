@@ -454,8 +454,9 @@ impl MainWindowView {
                     .child(img(self.art.hub()).w(px(76. * scale)).h(px(48. * scale))),
             );
         let req = self.run_form.requirements(cx);
-        let forecast = preview_available(ctrl, &req).then_some(&req);
-        let winner = forecast.and_then(|req| req.pick(&ctrl.hosts).ok());
+        let project = &self.run_form.project;
+        let forecast = preview_available(ctrl, &req, project).then_some(&req);
+        let winner = forecast.and_then(|req| project.pick(req, &ctrl.hosts));
         for (i, (h, &at)) in ctrl.hosts.iter().zip(&layout.nodes).enumerate() {
             let active = selected.is_some_and(|s| s.name == h.name);
             let name = h.name.clone();
@@ -537,7 +538,7 @@ impl MainWindowView {
             let image = self.art.machine(ctrl, h, active, side * scale);
             let node = place(at, 206., side)
                 .id(format!("map-node-{name}"))
-                .map(|el| selection_hint(el, h, lang, forecast, winner))
+                .map(|el| selection_hint(el, h, lang, forecast, project, winner))
                 .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))

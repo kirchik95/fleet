@@ -1,6 +1,7 @@
-use super::{MainWindowView, sidebar::decimal};
+use super::MainWindowView;
 use crate::assets::icons;
 use crate::theme::{FleetTheme, MONO_FONT, StatePalette};
+use crate::views::{decimal, gib, mib};
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -214,9 +215,9 @@ impl MainWindowView {
                     )
                     .child(cell(
                         if mem_gb > 0. && mem_gb < 1. {
-                            format!("{:.0} {}", mem_gb * 1024., L10n::pick(lang, "МБ", "MB"))
+                            format!("{:.0} {}", mem_gb * 1024., mib(lang))
                         } else {
-                            format!("{} {}", decimal(lang, mem_gb), L10n::pick(lang, "ГБ", "GB"))
+                            format!("{} {}", decimal(lang, mem_gb), gib(lang))
                         },
                         83.,
                     ))

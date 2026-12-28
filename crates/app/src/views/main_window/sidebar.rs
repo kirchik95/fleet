@@ -2,8 +2,8 @@ use super::MainWindowView;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::movable;
-use crate::views::design;
 use crate::views::reservation::{self, exclusive};
+use crate::views::{decimal, design, gib};
 use fleet_core::{HostStatus, L10n, Language, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -15,14 +15,6 @@ pub(super) fn os_name(host: &HostStatus) -> &str {
         "macOS"
     } else {
         &host.os
-    }
-}
-
-pub(super) fn decimal(lang: Language, value: f64) -> String {
-    let text = format!("{value:.1}");
-    match lang {
-        Language::Ru => text.replace('.', ","),
-        Language::En => text,
     }
 }
 
@@ -80,7 +72,7 @@ pub(super) fn summary(ctrl: &FleetController, theme: &FleetTheme, horizontal: bo
         .filter(|h| h.reachable)
         .map(|h| h.ram_avail_gb)
         .sum();
-    let unit = L10n::pick(lang, "ГБ", "GB");
+    let unit = gib(lang);
     let values = [
         (
             L10n::pick(lang, "Свободно слотов", "Free slots"),
@@ -359,8 +351,10 @@ impl MainWindowView {
                                 theme.text_secondary
                             })
                             .child(match lang {
-                                Language::Ru => format!("Своб. {:.0} ГБ", h.disk_free_gb),
-                                Language::En => format!("{:.0} GB free", h.disk_free_gb),
+                                Language::Ru => {
+                                    format!("Своб. {:.0} {}", h.disk_free_gb, gib(lang))
+                                }
+                                Language::En => format!("{:.0} {} free", h.disk_free_gb, gib(lang)),
                             }),
                     ),
             );

@@ -56,6 +56,7 @@ pub enum ActiveModal {
 
 #[derive(Debug, Clone)]
 pub enum AppEvent {
+    StatusUpdated,
     OpenMainWindow,
     JobInspected,
     LogUpdated,

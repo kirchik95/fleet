@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::{gib, mebibytes, number};
 use fleet_core::{
     Language,
     cli::infrastructure::DiskAction,
@@ -207,7 +208,7 @@ fn availability(owner: &Owner, t: &FleetTheme, ctrl: &FleetController, s: &Setti
 }
 
 fn limits(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
-    let unit = L10n::pick(l, "ГБ", "GB");
+    let unit = gib(l);
     card(t)
         .child(heading(
             t,
@@ -242,7 +243,7 @@ fn limits(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
             t,
             ("ram-", "ram+"),
             L10n::pick(l, "Свободная память", "Free RAM"),
-            format!("{} {unit}", s.min_free_ram_gb),
+            format!("{} {unit}", number(l, s.min_free_ram_gb)),
             |s, d| {
                 s.min_free_ram_gb = (s.min_free_ram_gb + 0.5 * f64::from(d)).clamp(0.0, 1e6);
                 s.policy.enforce_limits = true;
@@ -253,7 +254,7 @@ fn limits(owner: &Owner, t: &FleetTheme, l: Language, s: &Settings) -> Div {
             t,
             ("disk-", "disk+"),
             L10n::pick(l, "Свободное место", "Free disk"),
-            format!("{} {unit}", s.min_free_disk_gb),
+            format!("{} {unit}", number(l, s.min_free_disk_gb)),
             |s, d| {
                 s.min_free_disk_gb = (s.min_free_disk_gb + f64::from(d)).clamp(1.0, 1e6);
                 s.policy.enforce_limits = true;
@@ -394,8 +395,8 @@ fn space(owner: &Owner, t: &FleetTheme, ctrl: &FleetController, s: &Settings) ->
                     "Самые старые копии удаляются раньше срока, если на диске свободно меньше",
                     "The oldest copies go before the end of the period if free disk space is below",
                 ),
-                cleanup_below_gb(s.min_free_disk_gb),
-                L10n::pick(l, "ГБ", "GB"),
+                number(l, cleanup_below_gb(s.min_free_disk_gb)),
+                gib(l),
             ),
         ));
     let mut options = row().child(L10n::pick(l, "Автоочистка", "Automatic cleanup"));
@@ -479,7 +480,7 @@ fn space(owner: &Owner, t: &FleetTheme, ctrl: &FleetController, s: &Settings) ->
     let Some(report) = &p.storage else {
         return area;
     };
-    let size = |n: u64| format!("{:.1} {}", n as f64 / 1048576., L10n::pick(l, "МБ", "MB"));
+    let size = |n| mebibytes(l, n);
     let days = report.days;
     area = area.child(
         row()

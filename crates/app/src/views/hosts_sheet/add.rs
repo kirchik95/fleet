@@ -4,6 +4,7 @@ use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{render_input_field, render_toggle_row};
 use crate::views::design::{self, Action};
+use crate::views::gib;
 use fleet_core::L10n;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -145,12 +146,13 @@ pub(super) fn render_add_host_tab<V: 'static>(
                     L10n::pick(lang, "rsync не найден", "rsync missing")
                 };
                 let summary = format!(
-                    "✓ {} {} · {} ({}c) · {:.0}G RAM · {} · {}",
+                    "✓ {} {} · {} ({}c) · {:.0} {} RAM · {} · {}",
                     info.os,
                     info.arch,
                     info.cpu_model,
                     info.cores,
                     info.ram_total_gb,
+                    gib(lang),
                     docker_str,
                     rsync_str,
                 );

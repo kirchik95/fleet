@@ -76,8 +76,8 @@ pub(super) fn render(
             design::hint(
                 L10n::pick(
                     lang,
-                    "Команда fleet mcp --project DIR открывает доступ к состоянию машин, задачам проекта и итогам тестов. Параметр --logs открывает журналы. В них могут быть секреты.",
-                    "Run fleet mcp --project DIR to share machine status, project jobs and test results. Add --logs to share log tails, which may contain secrets.",
+                    "Команда fleet mcp --project DIR открывает доступ к состоянию машин, задачам проекта и итогам тестов.\nПараметр --logs открывает журналы. В них могут быть секреты.",
+                    "Run fleet mcp --project DIR to share machine status, project jobs and test results.\nAdd --logs to share log tails, which may contain secrets.",
                 ),
                 theme,
             )

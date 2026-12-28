@@ -439,6 +439,7 @@ impl FleetController {
         self.probe_ms = elapsed_ms;
         self.monitor.last_success = Some(Instant::now());
         self.last_error = None;
+        cx.emit(super::AppEvent::StatusUpdated);
         self.sync_cleanup_findings();
         let history = StatusSnapshot::history_from(&self.hosts);
         self.announce_finished_jobs(&history, cx);
