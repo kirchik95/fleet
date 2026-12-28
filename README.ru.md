@@ -2,7 +2,7 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.28.0](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
+[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.29.0](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,12 +70,12 @@ Fleet запустит тесты в отдельной копии проект�
 <details>
 <summary>Архивы, системные требования и обновление</summary>
 
-| Система | Стабильная версия 0.28.0 |
+| Система | Стабильная версия 0.29.0 |
 | --- | --- |
-| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-macos-arm64.zip) |
-| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-linux-x86_64.tar.gz) |
+| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-macos-arm64.zip) |
+| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.29.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 Приложение не проходило нотариализацию Apple. Чтобы установить только команду `fleet`, выполните `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
 
@@ -123,6 +123,9 @@ fleet run --sync --isolated --bg --json -- \
 | Задача | Команда |
 | --- | --- |
 | Узнать, какую машину с Linux выберет Fleet, без резервирования | `fleet pick --need linux` |
+| Узнать имена локальных [шаблонов задач](docs/commands.ru.md#запуск-по-шаблону) | `fleet templates --json` |
+| Проверить план запуска с параметрами шаблона `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
+| Проверить [выбор машины по времени прошлых запусков](docs/operations.ru.md#выбор-по-времени-прошлых-запусков) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Проверить свободные слоты и память | `fleet status --compact --json` |
 | Проверить коммит без локальных правок | `fleet run --sync --ref HEAD -- cargo test` |
 | Выполнить сборку на машине с Docker | `fleet run --sync --need docker -- docker compose build` |
@@ -133,6 +136,8 @@ fleet run --sync --isolated --bg --json -- \
 | Остановить задачу и её дочерние процессы | `fleet kill HOST JOB_ID` |
 | Проверить старые контейнеры и место на диске | `fleet clean` |
 | Посмотреть список старых данных перед удалением | `fleet gc` |
+
+Для шаблонов и `--prefer-measured` нужен Fleet CLI 0.29.0 или новее. Всегда укажите свою команду после `--`. CLI никогда не запускает команду из шаблона. При `--prefer-measured` поле `pick_reason` покажет, повлияли ли прошлые запуски на выбор машины.
 
 Команда `logs --until` вернёт код 0, если найдёт строку. Код 1 означает, что задача завершилась раньше. Код 124 означает, что время ожидания истекло.
 
@@ -257,7 +262,9 @@ fleet run --sync --isolated --bg --json -- \
 В разделе «Статистика» можно сравнить нагрузку машин и результаты задач за 24 часа, 7 или 30 дней.
 
 Откройте [«Статистика → Аналитика»](docs/fleet-settings.ru.md#аналитика-задач), чтобы сравнить время этапов и результаты по ИИ-агентам.
-Для одной задачи выполните `fleet stats HOST --job JOB_ID --json`.
+Для просмотра этапов одной задачи выполните `fleet stats HOST --job JOB_ID --json`.
+Чтобы сравнить одну задачу с локальным запуском, откройте [«Статистика → Сравнение»](docs/fleet-settings.ru.md#сравнение-одной-задачи).
+В терминале выполните `fleet stats HOST --job JOB_ID --local-seconds 120 --json`. Вместо `120` укажите длительность локального запуска в секундах с учётом подготовки.
 Команда `fleet stats --days 7 --compare` сравнит ожидание, загрузку CPU и пик параллельных задач за две соседние недели.
 
 [Инструкция и снимки экранов](docs/fleet-settings.ru.md) · [Диагностика](docs/screenshots/ru/diagnostics.png) · [Обновления](docs/screenshots/ru/updates.png) · [Статистика](docs/screenshots/ru/statistics.png)
@@ -323,7 +330,7 @@ fleet daemon stop            # Остановите мониторинг без 
 
 ## Что нового
 
-В Fleet 0.28.0 нажмите ⇧⌘P, чтобы найти действие в [палитре команд](docs/fleet-settings.ru.md#палитра-команд). На схеме видна активность машин. В окне «Тесты» видно, сколько наборов завершилось.
+В Fleet 0.29.0 используйте [сохранённые шаблоны](docs/commands.ru.md#запуск-по-шаблону) в терминале. Добавьте `--prefer-measured`, чтобы Fleet учёл прошлые запуски при выборе машины. В разделе [«Статистика»](docs/fleet-settings.ru.md#сравнение-одной-задачи) сравните время одной задачи с локальным замером.
 
 | Задача | Как это работает |
 | --- | --- |

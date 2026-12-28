@@ -2,11 +2,12 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.28.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.29.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
 | Run tests on a free machine | `fleet run --sync -- cargo test` |
+| List local [task template](#use-a-task-template) names | `fleet templates [--json]` |
 | Start a job and return at once | `fleet run --sync --bg --json -- cargo test` |
 | Wait for the result | `fleet wait HOST JOB_ID` |
 | Read the log while the job runs | `fleet logs HOST JOB_ID -f` |
@@ -25,13 +26,47 @@ fleet run --sync --need linux --timeout 900 -- cargo test --workspace
 
 The job gets `$FLEET_OUT` for files to keep, `$FLEET_JOB_ID` and, with `--sync`, the path of the copy in `$FLEET_WORK_DIR`. [How jobs work](operations.md)
 
+### Use a task template
+
+Fleet CLI 0.29.0+ reads [templates saved in Fleet Next Live](fleet-settings.md#task-templates) next to the active worker catalog. With the default catalog, the file is `~/.config/fleet/hosts.templates.json`.
+
+```sh
+fleet templates --json
+fleet run --template Build --dry-run --json -- cargo build
+```
+
+`fleet templates` prints one name per line. With `--json`, a list with one template looks like `{"ok":true,"templates":["Build"]}`. Neither format shows paths, commands or other settings.
+
+Pass the exact name from the list to `--template NAME`. **Supply a command after `--` even for a preview.** The CLI never runs a saved command.
+
+| Template setting | Effect on `fleet run --template NAME` |
+| --- | --- |
+| Name, worker, primary group | Set defaults for `--label`, `--host` and `--group`. An explicit `--host auto` removes the worker pin. |
+| Project folder or folder on worker | Supplies `--sync DIR` or `--cwd DIR`. Check the source and its [project profile](operations.md#project-defaults) before launching. |
+| Resource names or whole worker | An explicit `--lock` list or `--exclusive` replaces the entire template reservation. Project locks still apply. |
+| Rex | A template can disable Rex. To run in the background, always add `--bg`. |
+
+Explicit options override template defaults. An unknown name or invalid template file stops the launch with exit code 2. If the template sets the primary group to `home`, you can pass `--fallback-group office` without repeating `--group home`.
+
+**Check which project Fleet will copy.** The preview shows the local source in `sync.local`. To use the saved source, run from that folder or a subfolder of the same project. Fleet resolves symbolic links and treats nested Git repositories and worktrees as separate projects. From another project, the preview still works, but the launch exits with code 2 before copying. Specify the intended source with `--sync DIR` and preview again.
+
+A project profile with `"cwd":"backend"` starts the command in `backend` inside the copy, even when the template supplies the source. You can also set both paths explicitly.
+
+```sh
+fleet run --template Build --sync . --cwd backend --dry-run --json -- cargo build
+```
+
+If `--sync` and a nonempty `--cwd` are combined and either comes from the template, Fleet exits with code 2. To run at the root of the copy, use `--cwd ''`. Check the final plan before removing `--dry-run`.
+
+On older clients, pass the verified settings as explicit flags only if the client supports every requirement. Otherwise upgrade before launching.
+
 ### Choose the machine
 
 | Option | Effect |
 | --- | --- |
 | `--host NAME` | Use this machine. The default `auto` lets Fleet pick one. |
-| `--group NAME` | Limit this task to machines with the `group:NAME` label. Without this option Fleet ignores groups. |
-| `--fallback-group NAME` | Allow one other group if no machine in the first group qualifies. Requires `--group`. |
+| `--group NAME` | Limit this task to machines with the `group:NAME` label. If neither the command nor the template sets a group, Fleet ignores groups. |
+| `--fallback-group NAME` | Allow one other group if no machine in the primary group qualifies. Supply a distinct primary group via `--group` or the template. |
 | `--need LABEL` | Accept only machines with this label, for example `linux`, `macos` or `docker`. Repeat it for each requirement. |
 | `--min-ram-gb N` | Require this much free memory. |
 | `--fast-single` | Prefer a machine with the label `fast-single-core`, for example for linters. |
@@ -184,7 +219,7 @@ These commands change nothing.
 | `fleet doctor [HOST]` | Compares tool versions and the labels in `hosts.json` with the machines. |
 | `fleet diagnose HOST` | Checks SSH, the daemon, the agent, the disk, Docker and rsync of one machine. |
 | `fleet stats [HOST]` | Shows the statistics of this computer for `--days 1`, `7` or `30`. `--compare` adds the previous period. |
-| `fleet stats HOST --job ID [--local-seconds N]` | Shows phase durations and counts `--join` requests. Supply a [comparable local measurement](fleet-settings.md#job-analytics) to estimate savings including waiting and transfers. |
+| `fleet stats HOST --job ID [--local-seconds N]` | Shows phase durations and counts `--join` requests. Supply a [comparable local measurement](fleet-settings.md#compare-one-job) to estimate savings including waiting and transfers. |
 
 ## Local MCP server
 

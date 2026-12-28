@@ -20,8 +20,15 @@ function createGallery({ $, $$, t, pressed, version }) {
     ['integrations', 414, 'Интеграции', 'Integrations'],
     ['updates', 454, 'Обновления', 'Updates'],
   ];
+  const statsTabs = [
+    ['statistics-analytics', 'Статистика · Аналитика', 'Statistics · Analytics'],
+    ['statistics-savings', 'Статистика · Сравнение', 'Statistics · Compare'],
+  ];
   for (const [name, y] of sections) {
     $('setting').add(new Option(name, name));
+    if (name === 'statistics') {
+      for (const [tab] of statsTabs) $('setting').add(new Option(tab, tab));
+    }
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.section = name;
@@ -83,8 +90,11 @@ function createGallery({ $, $$, t, pressed, version }) {
                        'Both alerts are off by default. Enable Machine back online separately. Task completion covers jobs lasting at least 20 seconds.'),
       monitoring: t('Проверьте состояние агента и откройте управление подключением.',
                     'Check agent status and manage the connection.'),
-      settings: t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.'),
-    }[settings && name !== 'notifications' ? view : name];
+      'statistics-analytics': t('Выберите период, чтобы посмотреть, сколько времени заняли подготовка и выполнение задач.',
+                                'Choose a period to see how long jobs spent on preparation and execution.'),
+      'statistics-savings': t('Укажите, сколько секунд та же задача заняла на вашем компьютере. Fleet учтёт время отправки задачи.',
+                              'Enter the time in seconds for the same job on your computer. Fleet includes the time spent sending the job.'),
+    }[name] ?? t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.');
     pressed('view', view);
     preview.classList.toggle('dark', dark);
     $('dashboard').hidden = view !== 'main';
@@ -98,11 +108,15 @@ function createGallery({ $, $$, t, pressed, version }) {
     $('caption').textContent = text;
     if (view === 'main') refreshDashboard();
     else {
-      for (const [i, [, , ru, en]] of sections.entries()) {
-        $('setting').options[i].text = t(ru, en);
+      for (const [i, [key, , ru, en]] of sections.entries()) {
+        $('setting').querySelector('[value="' + key + '"]').text = t(ru, en);
         $('settings-nav').children[i].setAttribute('aria-label', t(ru, en));
       }
-      pressed('section', settings ? name : '');
+      for (const [key, ru, en] of statsTabs) {
+        $('setting').querySelector('[value="' + key + '"]').text = t(ru, en);
+      }
+      const section = name.startsWith('statistics-') ? 'statistics' : name;
+      pressed('section', settings ? section : '');
       $('screen').src = src;
       $('screen').alt = settings ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
     }

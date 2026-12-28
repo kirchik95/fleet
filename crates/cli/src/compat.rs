@@ -30,6 +30,10 @@ pub fn configure(mut cli: Command) -> Result<Command> {
         .subcommand(crate::diagnostics::command())
         .subcommand(crate::update::command())
         .subcommand(
+            Command::new("templates")
+                .about("List local task template names without contacting workers"),
+        )
+        .subcommand(
             Command::new("version")
                 .about("Show the version, commit and platform of this build without contacting workers"),
         )
@@ -86,7 +90,19 @@ pub fn configure(mut cli: Command) -> Result<Command> {
             })
         })
         .mut_subcommand("run", |s| {
-            s.mut_arg("label", |a| {
+            s.arg(
+                Arg::new("template")
+                    .long("template")
+                    .value_name("NAME")
+                    .help("Use local task defaults. Supply your own command after --. Explicit options win"),
+            )
+            // Only a live run can supply the primary group through a template.
+            // Check the actual group again after merging the saved options.
+            .group(clap::ArgGroup::new("group-source").args(["group", "template"]).multiple(true))
+            .mut_arg("fallback-group", |a| {
+                a.requires(clap::builder::Resettable::Reset).requires("group-source")
+            })
+            .mut_arg("label", |a| {
                 let a = a
                     .visible_alias("task")
                     .help("Short display title, without command arguments or private data");
