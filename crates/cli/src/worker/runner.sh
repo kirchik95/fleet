@@ -140,7 +140,12 @@ cleanup() {
   SIG_RC=$?
   [ "$CLEANED" = "1" ] && return
   CLEANED=1
-  if [ ! -f "$RC_FILE" ]; then
+  # `fleet kill` can stop the writer of the code after it opened the file. An empty file is
+  # no code. A job without a recorded code did not succeed.
+  FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || true)"
+  if [ -z "$FINAL_RC" ]; then
+    FINAL_RC="$SIG_RC"
+    if [ "$FINAL_RC" = 0 ]; then FINAL_RC=1; fi
     if [ -f "$PGID_FILE" ]; then
       CPGID="$(cat "$PGID_FILE" 2>/dev/null || true)"
       if [ -n "$CPGID" ]; then
@@ -154,11 +159,7 @@ cleanup() {
       fi
     fi
   fi
-  FINAL_RC="$SIG_RC"
-  if [ -f "$RC_FILE" ]; then
-    FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo "$SIG_RC")"
-    rm -f "$RC_FILE" 2>/dev/null || true
-  fi
+  rm -f "$RC_FILE" 2>/dev/null || true
   FAILED_STAGE=""
   STAGE_JSON=""
   if [ -f "$SETUP_MARK" ]; then
@@ -285,7 +286,8 @@ rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
   fl_stop_rest "$2"
 ) 2>&1 | (umask 077; tee "$LOG_FILE")
 
-FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || echo 1)"
+FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || true)"
+FINAL_RC="${FINAL_RC:-1}"
 if [ "$TIMEOUT_S" -gt 0 ] && [ "$FINAL_RC" = "124" ] && command -v docker >/dev/null 2>&1; then
   DCIDS="$(docker ps -q --filter "label=fleet.job=$JOB_ID" 2>/dev/null || true)"
   if [ -n "$DCIDS" ]; then
