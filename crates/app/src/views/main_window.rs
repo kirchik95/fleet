@@ -9,6 +9,7 @@ mod header;
 mod live_log;
 mod overview;
 mod processes;
+mod queue;
 mod sidebar;
 mod stop_job;
 mod test_results;
@@ -107,6 +108,15 @@ impl MainWindowView {
         ] {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_queue_example(&mut self, window: &mut Window, cx: &mut App) {
+        self.fill_example(window, cx);
+        self.run_form.queue_priority = Some("high");
+        self.run_form
+            .cwd_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     pub fn new(
@@ -221,6 +231,7 @@ impl MainWindowView {
                     // A second group must be explicitly permitted for each new task.
                     this.run_form.groups.truncate(1);
                     this.run_form.capture_changes = false;
+                    this.run_form.queue_priority = None;
                     this.run_form.target_host =
                         this.controller.read(cx).run_task_default_host.clone();
                     this.check_project(true, cx);

@@ -152,6 +152,12 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("design-system", ThemePreference::Light,ActiveModal::None),
                     ("design-system-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("priority", ThemePreference::Light, ActiveModal::RunTask),
+                    ("priority-dark", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("queue-errors", ThemePreference::Light, ActiveModal::None),
+                    ("queue-errors-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("queue", ThemePreference::Light, ActiveModal::None),
+                    ("queue-dark", ThemePreference::Dark, ActiveModal::None),
                     ("history", ThemePreference::Light,ActiveModal::None),
                     ("history-dark", ThemePreference::Dark,ActiveModal::None),
                     ("test-results", ThemePreference::Light,ActiveModal::None),
@@ -481,6 +487,21 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                                 status: "Up 2 days".into(),
                                 ..Default::default()
                             }];
+                        if file.contains("queue") {
+                            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                            let demo = |host: &str, priority: &str, ru, en, elapsed| fleet_core::QueueEntry {
+                                id: format!("q-{elapsed:016x}"),
+                                host: host.into(),
+                                project: "catalog".into(),
+                                label: fleet_core::L10n::pick(lang, ru, en).into(),
+                                priority: priority.into(),
+                                status: "waiting".into(),
+                                queued_at: now - elapsed,
+                                timeout_s: 600,
+                            };
+                            ctrl.queue = vec![demo("studio","high","Проверка сборки","Build verification", 33u64),demo("auto","normal","Модульные тесты","Unit tests", 76),demo("studio","low","Проверка документации","Documentation checks", 102)];
+                            ctrl.dock_tab=crate::controller::DockTab::Queue;
+                        }
                         if file.starts_with("history"){ctrl.dock_tab=crate::controller::DockTab::History;}
                         if file.starts_with("rex"){
                             ctrl.dock_tab=crate::controller::DockTab::RexTabs;
@@ -518,6 +539,26 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         }
                         ctrl
                     });
+                    if file.starts_with("queue-errors") {
+                        controller.update(cx, |ctrl, cx| {
+                            let text = |ru, en| fleet_core::L10n::pick(lang, ru, en).to_owned();
+                            ctrl.queue.truncate(1);
+                            ctrl.report_launch_error(
+                                Some(("auto".into(), text("Сборка приложения", "App build"))),
+                                fleet_core::cli::QueueEnd::Expired.into(),
+                                cx,
+                            );
+                            ctrl.report_launch_error(
+                                Some(("studio".into(), text("Проверка каталога", "Catalog check"))),
+                                anyhow::Error::msg(text(
+                                    "Нет связи с машиной. Проверьте подключение по SSH.",
+                                    "Worker offline. Check the SSH connection.",
+                                )),
+                                cx,
+                            );
+                            ctrl.toast = None;
+                        });
+                    }
                     capture(&folder, file, controller, cx).expect("render screenshot");
                 }
             }
@@ -571,6 +612,11 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_example(window, cx))
             })?;
         }
+        if file.starts_with("priority") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_queue_example(window, cx))
+            })?;
+        }
         if file.starts_with("rename-worker") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_rename_example(window, cx))
@@ -588,7 +634,7 @@ fn capture(
                 view.update(cx, |v, cx| v.show_filter_example(window, cx))
             })?;
         }
-        if file.starts_with("main-expanded") {
+        if file.starts_with("main-expanded") || file.starts_with("queue") {
             view.update(cx, |v, _| v.enlarge_log_example());
         }
         save_canvas(handle, canvas, path, cx)

@@ -124,6 +124,12 @@ impl MainWindowView {
                 .unwrap_or_else(|| {
                     L10n::pick(lang, "нет активного лога", "no active log").to_string()
                 }),
+            DockTab::Queue => L10n::pick(
+                lang,
+                "этот Mac · до конца ожидания",
+                "this Mac · wait time left",
+            )
+            .to_owned(),
             DockTab::History => L10n::pick(
                 lang,
                 "все хосты · последние запуски",
@@ -165,6 +171,7 @@ impl MainWindowView {
                 }
                 log.into_any_element()
             }
+            DockTab::Queue => self.queue_list(theme, cx),
             DockTab::History => {
                 if ctrl.history.is_empty() {
                     div()
@@ -396,6 +403,41 @@ impl MainWindowView {
                                     L10n::pick(lang, "История", "History")
                                 ),
                             ))
+                            .when(
+                                !ctrl.client.is_demo()
+                                    || !ctrl.queue.is_empty()
+                                    || !ctrl.queue_state.failures.is_empty()
+                                    || active_tab == DockTab::Queue,
+                                |el| {
+                                    let count = ctrl.queue_state.failures.len();
+                                    let button = tab(
+                                        "dock-tab-queue",
+                                        DockTab::Queue,
+                                        format!(
+                                            "{} ({})",
+                                            L10n::pick(lang, "Очередь", "Queue"),
+                                            ctrl.queue.len()
+                                        ),
+                                    );
+                                    el.child(button.when(count > 0, |button| {
+                                        let hint =
+                                            L10n::pick(lang, "Ошибки запуска", "Launch errors");
+                                        button
+                                            .child(
+                                                div()
+                                                    .px(px(5.))
+                                                    .rounded_full()
+                                                    .text_size(px(11.))
+                                                    .text_color(theme.orange.fg)
+                                                    .bg(theme.orange.bg)
+                                                    .child(format!("! {count}")),
+                                            )
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(hint).build(window, cx)
+                                            })
+                                    }))
+                                },
+                            )
                             .when(ctrl.rex, |el| {
                                 el.child(tab(
                                     "dock-tab-rex",

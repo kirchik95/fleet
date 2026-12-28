@@ -10,7 +10,9 @@ pub mod settings;
 pub mod test_summary;
 pub mod workers;
 
-pub use cli::{FleetClient, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix};
+pub use cli::{
+    FleetClient, QueueEntry, RunTaskRequest, RunTaskResponse, StatusSnapshot, take_utf8_prefix,
+};
 pub use format::{compact_cmd, format_duration, format_duration_compact, format_menu_bar_summary};
 pub use hosts_config::{
     HostConfig, HostProbeInfo, add_host_config_to, default_capabilities, derive_short_name,

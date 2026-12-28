@@ -300,6 +300,12 @@ impl FleetController {
             self.toast = None;
             cx.notify();
         }
+        if self.main_window_open()
+            && (self.auto_refresh || self.queue_state.pending > 0)
+            && !self.queue_state.loading
+        {
+            self.refresh_queue(cx);
+        }
         if !self.auto_refresh {
             return;
         }
@@ -339,6 +345,7 @@ impl FleetController {
     }
 
     pub fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        self.refresh_queue(cx);
         if self.is_polling {
             // Coalesce explicit requests. Timer ticks never add extra work.
             self.monitor.queued = QueuedPoll::Explicit;

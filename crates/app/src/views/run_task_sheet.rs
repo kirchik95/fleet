@@ -29,6 +29,7 @@ pub struct RunTaskFormState {
     pub(super) project: ProjectAccess,
     show_reasons: bool,
     pub capture_changes: bool,
+    pub(super) queue_priority: Option<&'static str>,
 }
 
 fn lock_names(text: &str) -> Vec<String> {
@@ -105,6 +106,7 @@ impl RunTaskFormState {
             project: ProjectAccess::NoCopy,
             show_reasons: false,
             capture_changes: false,
+            queue_priority: None,
         }
     }
 
@@ -159,6 +161,14 @@ impl RunTaskFormState {
         if let Some(reason) = self.project.error(lang) {
             return Some(reason);
         }
+        let queued = self.queue_priority.is_some();
+        if queued && self.sync_before_run && !self.cwd_input.read(cx).value().trim().is_empty() {
+            return Some(L10n::pick(
+                lang,
+                "Для очереди оставьте поле «Папка на машине» пустым.",
+                "Leave Folder on worker empty to queue a project sync.",
+            ));
+        }
         if self.target_host != "auto" {
             let Some(host) = ctrl.hosts.iter().find(|h| h.name == self.target_host) else {
                 return Some(L10n::pick(
@@ -167,10 +177,10 @@ impl RunTaskFormState {
                     "Worker unavailable. Choose Auto.",
                 ));
             };
-            if let Some(reason) = unavailable(host, lang, requirements, &self.project) {
+            if let Some(reason) = worker_block(host, lang, requirements, &self.project, queued) {
                 return Some(reason);
             }
-            if self.exclusive && host.occupied_slots() > 0 {
+            if !queued && self.exclusive && host.occupied_slots() > 0 {
                 return Some(L10n::pick(
                     lang,
                     "На машине есть задачи. Выберите «Авто» или отключите «Зарезервировать машину».",
@@ -183,7 +193,19 @@ impl RunTaskFormState {
                 "Ни одна машина не разрешает копировать этот проект.",
                 "No worker allows copying this project.",
             ));
-        } else if !requirements.groups.is_empty()
+        } else if queued
+            && !ctrl
+                .hosts
+                .iter()
+                .any(|h| worker_block(h, lang, requirements, &self.project, true).is_none())
+        {
+            return Some(L10n::pick(
+                lang,
+                "Нет подходящей машины в сети.",
+                "No eligible worker online.",
+            ));
+        } else if !queued
+            && !requirements.groups.is_empty()
             && self.project.pick(requirements, &ctrl.hosts).is_none()
         {
             return Some(L10n::pick(
@@ -191,7 +213,8 @@ impl RunTaskFormState {
                 "В выбранных группах нет подходящей машины.",
                 "No eligible worker in the selected groups.",
             ));
-        } else if !requirements.locks.is_empty()
+        } else if !queued
+            && !requirements.locks.is_empty()
             && self.project.pick(requirements, &ctrl.hosts).is_none()
         {
             return Some(L10n::pick(
@@ -231,6 +254,7 @@ impl RunTaskFormState {
             locks: self.requirements(cx).locks,
             sync_local_dir: sync_dir,
             capture_changes: self.sync_before_run && self.capture_changes,
+            queue_priority: self.queue_priority.map(str::to_owned),
         }
     }
 }
@@ -258,6 +282,12 @@ pub fn render_run_task_sheet(
                 lang,
                 "Демо. Fleet не запустит команду на машине.",
                 "Demo. Fleet will not run the command on a worker.",
+            )
+        } else if form.queue_priority.is_some() {
+            L10n::pick(
+                lang,
+                "Fleet подождёт до 10 минут. Отменить можно в очереди.",
+                "Wait up to 10 minutes. Cancel from the queue.",
             )
         } else if form.target_host == "auto" {
             L10n::pick(
@@ -300,6 +330,9 @@ pub fn render_run_task_sheet(
                         .flex_col()
                         .gap(px(14.))
                         .children(super::groups::selector(form, ctrl, theme, cx))
+                        .when(!demo || form.queue_priority.is_some(), |el| {
+                            el.child(priority_selector(form, lang, theme, cx))
+                        })
                         .child(host_selector(form, &requirements, ctrl, theme, cx))
                         .child(
                             div()
@@ -428,6 +461,8 @@ pub fn render_run_task_sheet(
                                 L10n::pick(lang, "Подождите…", "Please wait…")
                             } else if demo {
                                 L10n::pick(lang, "Запустить в демо", "Simulate run")
+                            } else if form.queue_priority.is_some() {
+                                L10n::pick(lang, "В очередь", "Queue task")
                             } else {
                                 L10n::pick(lang, "▶  Запустить", "▶  Run")
                             }),
@@ -488,11 +523,55 @@ fn command_preview(
         .child(design::console(preview, theme))
 }
 
+fn priority_selector(
+    form: &RunTaskFormState,
+    lang: Language,
+    theme: &FleetTheme,
+    cx: &Context<MainWindowView>,
+) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .child(design::label(L10n::pick(lang, "Приоритет", "Priority"), theme).w(px(144.)))
+        .children(
+            [
+                (None, L10n::pick(lang, "Без очереди", "Skip queue")),
+                (Some("low"), L10n::pick(lang, "Низкий", "Low")),
+                (Some("normal"), L10n::pick(lang, "Обычный", "Normal")),
+                (Some("high"), L10n::pick(lang, "Высокий", "High")),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (priority, text))| {
+                design::choice(("run-priority", i), form.queue_priority == priority, theme)
+                    .debug_selector(move || format!("run-priority-{i}"))
+                    .child(text)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.run_form.queue_priority = priority;
+                        cx.notify();
+                    }))
+            }),
+        )
+}
+
 fn unavailable(
     host: &HostStatus,
     lang: Language,
     requirements: &Requirements,
     project: &ProjectAccess,
+) -> Option<&'static str> {
+    worker_block(host, lang, requirements, project, false)
+}
+
+fn worker_block(
+    host: &HostStatus,
+    lang: Language,
+    requirements: &Requirements,
+    project: &ProjectAccess,
+    queued: bool,
 ) -> Option<&'static str> {
     if project.denied(host) {
         Some(L10n::pick(
@@ -514,6 +593,8 @@ fn unavailable(
             "Нет связи с машиной. Выберите «Авто».",
             "Worker offline. Choose Auto.",
         ))
+    } else if queued {
+        None
     } else if reservation::exclusive(host) {
         Some(L10n::pick(
             lang,
@@ -704,7 +785,14 @@ fn host_selector(
                 .children(hosts.iter().enumerate().map(|(i, h)| {
                     let selected = form.target_host == h.name;
                     let name = h.name.clone();
-                    let enabled = unavailable(h, lang, requirements, project).is_none();
+                    let enabled = worker_block(
+                        h,
+                        lang,
+                        requirements,
+                        project,
+                        form.queue_priority.is_some(),
+                    )
+                    .is_none();
                     let max = h.effective_max_jobs() as usize;
                     let free = max.saturating_sub(h.occupied_slots());
                     let (status, color) = if project.denied(h) {

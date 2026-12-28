@@ -1,0 +1,604 @@
+use super::*;
+use std::process::Child;
+
+#[test]
+fn pinned_queue_respects_normal_and_strict_limits() {
+    let p = pool();
+    let run = [
+        "run",
+        "--host",
+        "w1",
+        "--queue",
+        "--wait-lock",
+        "2",
+        "--",
+        "true",
+    ];
+    p.ok(&["policy", "w1", "--disk", "1000000", "--limits", "normal"]);
+    assert_eq!(p.ok(&run)["host"], "w1");
+    p.ok(&["policy", "w1", "--limits", "strict"]);
+    let timeout = p.get(&run, 75);
+    assert_eq!(timeout["last_refusal"], "w1: policy: disk");
+    assert_eq!(timeout["queue_status"], "timeout");
+}
+
+#[test]
+fn pinned_queue_ignores_auto_selection_hints_from_the_profile() {
+    let p = pool();
+    fs::write(
+        p.root().join(".fleet.json"),
+        r#"{"need":["docker"],"min_ram_gb":1000000}"#,
+    )
+    .unwrap();
+    let run = [
+        "run",
+        "--host",
+        "w1",
+        "--queue",
+        "--wait-lock",
+        "3",
+        "--",
+        "true",
+    ];
+    assert_eq!(p.ok(&run)["host"], "w1");
+    p.get(
+        &[
+            "run",
+            "--host",
+            "auto",
+            "--queue",
+            "--wait-lock",
+            "3",
+            "--",
+            "true",
+        ],
+        1,
+    );
+}
+
+fn pool() -> Pool {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1", "aliases":["first"], "ssh":"w1", "max_jobs":1, "capabilities":["linux"],
+         "min_free_disk_gb":0.001, "min_free_ram_gb":0.001, "busy_cpu_pct":100000.0},
+        {"name":"w2", "ssh":"w2", "max_jobs":1, "capabilities":["macos"],
+         "min_free_disk_gb":0.001, "min_free_ram_gb":0.001, "busy_cpu_pct":100000.0}
+    ]));
+    p
+}
+
+fn spawn(p: &Pool, options: &[&str], command: &str) -> Child {
+    p.cmd(CLI)
+        .args(["run", "--queue", "--bg", "--json", "--no-rex"])
+        .args(options)
+        .args(["--", command])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn answer(mut child: Child, code: i32) -> Value {
+    eventually(|| child.try_wait().unwrap());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn queued(p: &Pool, expected: usize) -> Vec<Value> {
+    eventually(|| {
+        let list = p.ok(&["queue"]);
+        let queue = list["queue"].as_array().unwrap();
+        (queue.len() == expected).then(|| queue.clone())
+    })
+}
+
+#[test]
+fn priorities_and_fifo_control_real_starts_without_blocking_a_different_worker() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    let start = |host, label, priority| {
+        spawn(
+            &p,
+            &[
+                "--host",
+                host,
+                "--label",
+                label,
+                "--priority",
+                priority,
+                "--wait-lock",
+                "30",
+            ],
+            &format!(r#"echo {label} >> "$HOME/order""#),
+        )
+    };
+    let low = start("first", "last", "low");
+    queued(&p, 1);
+    let first = start("w1", "a", "high");
+    queued(&p, 2);
+    let second = start("first", "b", "high");
+    let list = queued(&p, 3);
+    assert_eq!(
+        list.iter()
+            .map(|r| r["label"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "b", "last"]
+    );
+    assert!(list.iter().all(|r| r["status"] == "waiting"));
+    assert!(list.iter().all(|r| r["host"] == "w1"));
+    // A lower priority automatic selection can use w2, even while w1 has a backlog.
+    let other = p.ok(&[
+        "run",
+        "--queue",
+        "--priority",
+        "low",
+        "--wait-lock",
+        "10",
+        "--",
+        "true",
+    ]);
+    assert_eq!(other["host"], "w2");
+    p.ok(&["kill", "w1", &hold]);
+    for child in [first, second, low] {
+        let job = answer(child, 0);
+        assert_eq!(job["host"], "w1");
+        p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+    }
+    assert_eq!(
+        fs::read_to_string(p.worker().join("order")).unwrap(),
+        "a\nb\nlast\n"
+    );
+    queued(&p, 0);
+}
+
+#[test]
+fn cancellation_is_catalog_local_and_waiting_tickets_do_not_store_commands() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    let child = spawn(
+        &p,
+        &["--need", "linux", "--project", "demo"],
+        "touch private-command",
+    );
+    let list = queued(&p, 1);
+    let row = &list[0];
+    let id = row["id"].as_str().unwrap();
+    assert_eq!(row["host"], "auto");
+    assert_eq!(row["project"], "demo");
+    assert_eq!(row["priority"], "normal");
+    assert_eq!(row["timeout_s"], 600);
+    assert_eq!(row["label"], "");
+    let path = p.root().join("state/queue").join(format!("{id}.json"));
+    assert!(!fs::read_to_string(path).unwrap().contains("private"));
+    let other = p.root().join("other.json");
+    fs::copy(p.root().join("hosts.json"), &other).unwrap();
+    let other = other.to_str().unwrap();
+    assert_eq!(p.ok(&["--config", other, "queue"])["queue"], json!([]));
+    p.get(&["--config", other, "queue", "cancel", id], 1);
+    p.get(&["queue", "cancel", "../hosts"], 1);
+    let cancel = p.raw(&["queue", "cancel", id, "--json"], 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&cancel.stdout).unwrap(),
+        json!({"ok":true,"id":id,"status":"cancelled"})
+    );
+    let result = answer(child, 130);
+    assert_eq!(result["stage"], "queue");
+    assert_eq!(result["status"], "cancelled");
+    assert_eq!(result["queue_id"], id);
+    p.ok(&["kill", "w1", &hold]);
+    assert!(!p.worker().join("private-command").exists());
+    queued(&p, 0);
+}
+
+#[test]
+fn expired_and_abandoned_requests_do_not_survive_the_waiting_process() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    let mut child = spawn(&p, &["--host", "w1"], "touch abandoned");
+    queued(&p, 1);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    queued(&p, 0);
+    let timeout = p.get(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--queue",
+            "--wait-lock",
+            "1",
+            "--",
+            "touch expired",
+        ],
+        75,
+    );
+    assert_eq!(timeout["stage"], "queue");
+    assert_eq!(timeout["status"], "busy");
+    assert_eq!(timeout["queue_status"], "timeout");
+    assert!(timeout["queue_id"].is_string());
+    assert!(timeout.get("job_id").is_none());
+    p.raw(&["run", "--priority", "high", "--", "true"], 2);
+    p.raw(&["run", "--queue", "--join", "--", "true"], 2);
+    p.raw(
+        &["run", "--queue", "--force", "--host", "w1", "--", "true"],
+        2,
+    );
+    p.raw(&["run", "--queue", "--priority", "urgent", "--", "true"], 2);
+    p.get(&["run", "--queue", "--wait-lock", "0", "--", "true"], 1);
+    p.ok(&["kill", "w1", &hold]);
+    queued(&p, 0);
+    assert!(!p.worker().join("abandoned").exists());
+    assert!(!p.worker().join("expired").exists());
+}
+
+#[test]
+fn desktop_launch_syncs_only_after_selection_and_retries_a_confirmed_refusal() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    fs::create_dir(p.root().join("project")).unwrap();
+    fs::write(p.root().join("project/input"), "ready").unwrap();
+    let ssh = include_str!("../fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"case "$*" in
+    *"exec sh -s"*)
+        if [ ! -f "$root/refused" ]; then
+            cat >/dev/null
+            touch "$root/refused"
+            echo 'slots full' >&2
+            exit 75
+        fi ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let rsync = p.root().join("rsync");
+    executable(
+        &rsync,
+        r#"#!/bin/sh
+[ "$1" != --version ] || exit 0
+while [ "$#" -gt 2 ]; do shift; done
+echo sync >> "$HOME/syncs"
+case "$2" in
+    w1:fleet-work/*) cp -R "$1." "$FLEET_FAKE_ROOT/w1/${2#w1:}" ;;
+    *) exit 1 ;;
+esac
+"#,
+    );
+    let child = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", rsync)
+        .args([
+            "run",
+            "--queue",
+            "--priority",
+            "normal",
+            "--host",
+            "w1",
+            "--fast-single",
+            "--sync",
+            "project",
+            "--bg",
+            "--json",
+            "--caller",
+            "fleet-next",
+            "--no-rex",
+            "--",
+            "test -f input",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(queued(&p, 1)[0]["status"], "waiting");
+    let syncs = p.root().join("syncs");
+    assert!(!syncs.exists());
+    p.ok(&["kill", "w1", &hold]);
+    let job = answer(child, 0);
+    assert_eq!(job["host"], "w1");
+    assert_eq!(job["caller"], "fleet-next");
+    p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+    assert!(p.worker().join("refused").exists());
+    assert_eq!(fs::read_to_string(syncs).unwrap(), "sync\nsync\n");
+    queued(&p, 0);
+}
+
+#[test]
+fn a_submission_cannot_be_cancelled_or_repeated_after_an_uncertain_reply() {
+    let p = pool();
+    let ssh = include_str!("../fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"case "$*" in
+    *"exec sh -s"*)
+        cat >/dev/null
+        echo attempt >> "$root/attempts"
+        while [ -d "$root" ] && [ ! -e "$root/go" ]; do sleep 0.05; done
+        exit 255 ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let child = spawn(
+        &p,
+        &["--host", "w1", "--fast-single", "--caller", "fleet-next"],
+        "true",
+    );
+    let attempts = p.worker().join("attempts");
+    eventually(|| attempts.is_file().then_some(()));
+    let list = queued(&p, 1);
+    assert_eq!(list[0]["status"], "submitting");
+    let id = list[0]["id"].as_str().unwrap();
+    assert_eq!(p.get(&["queue", "cancel", id], 1)["ok"], false);
+    fs::write(p.worker().join("go"), "").unwrap();
+    let error = answer(child, 1);
+    assert_eq!(error["queue_id"], id);
+    assert_eq!(error["unconfirmed"], true);
+    assert_eq!(error["host"], "w1");
+    assert!(error["job_id"].is_string());
+    assert_eq!(fs::read_to_string(attempts).unwrap(), "attempt\n");
+    queued(&p, 0);
+}
+
+#[test]
+fn a_large_request_leaves_an_idle_worker_available_for_smaller_jobs() {
+    for (first, next) in [("auto", "first"), ("first", "auto")] {
+        let p = pool();
+        let large = spawn(
+            &p,
+            &[
+                "--host",
+                first,
+                "--priority",
+                "high",
+                "--min-ram-gb",
+                "1000000",
+                "--wait-lock",
+                "30",
+            ],
+            "touch too-large",
+        );
+        let tickets = queued(&p, 1);
+        let small = p.ok(&[
+            "run",
+            "--host",
+            next,
+            "--need",
+            "linux",
+            "--priority",
+            "low",
+            "--queue",
+            "--wait-lock",
+            "7",
+            "--",
+            "true",
+        ]);
+        assert_eq!(small["host"], "w1");
+        p.ok(&["queue", "cancel", tickets[0]["id"].as_str().unwrap()]);
+        answer(large, 130);
+        assert!(!p.worker().join("too-large").exists());
+    }
+}
+
+#[test]
+fn queue_timeout_reports_the_last_refusal_and_backs_off_remote_probes() {
+    let p = pool();
+    let output = p.raw(
+        &[
+            "run",
+            "--queue",
+            "--wait-lock",
+            "2",
+            "--min-ram-gb",
+            "1000000",
+            "--json",
+            "--",
+            "true",
+        ],
+        75,
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let timeout: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let cause = timeout["last_refusal"].as_str().unwrap();
+    assert!(cause.contains("avail RAM"), "{timeout}");
+    assert!(timeout["error"].as_str().unwrap().contains(cause));
+    assert_eq!(timeout["queue_status"], "timeout");
+    executable(
+        &p.root().join("ssh"),
+        "#!/bin/sh\necho probe >> \"$FLEET_FAKE_ROOT/probes\"\nexit 255\n",
+    );
+    let offline = p.raw(
+        &[
+            "run",
+            "--queue",
+            "--host",
+            "first",
+            "--wait-lock",
+            "3",
+            "--",
+            "true",
+        ],
+        75,
+    );
+    let stderr = String::from_utf8_lossy(&offline.stderr);
+    assert_eq!(stderr.matches("waiting up to").count(), 1, "{stderr}");
+    assert!(stderr.contains("w1: offline"), "{stderr}");
+    // First probe at 0s, then a 1s delay followed by 2s plus jitter.
+    let probes = fs::read_to_string(p.root().join("workers/probes")).unwrap();
+    assert!((1..=2).contains(&probes.lines().count()), "{probes}");
+}
+
+#[test]
+fn a_temporary_catalog_error_keeps_the_ticket_but_never_authorizes_a_launch() {
+    let p = pool();
+    let path = p.root().join("hosts.json");
+    let original = fs::read(&path).unwrap();
+    let ssh = include_str!("../fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"if [ ! -e "$root/probed" ]; then
+            touch "$root/probed"
+            exit 255
+        fi
+        export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let mut child = spawn(
+        &p,
+        &["--need", "linux", "--wait-lock", "20"],
+        "touch started",
+    );
+    let ticket = queued(&p, 1);
+    eventually(|| p.worker().join("probed").is_file().then_some(()));
+    // Interrupt at least one selection round, then restore the catalog.
+    fs::write(&path, "[").unwrap();
+    thread::sleep(Duration::from_millis(2200));
+    assert!(child.try_wait().unwrap().is_none());
+    assert!(!p.worker().join("started").exists());
+    assert!(
+        p.root()
+            .join("state/queue")
+            .join(format!("{}.json", ticket[0]["id"].as_str().unwrap()))
+            .is_file()
+    );
+    fs::write(&path, &original).unwrap();
+    let job = answer(child, 0);
+    p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+    assert!(p.worker().join("started").exists());
+    queued(&p, 0);
+}
+
+#[test]
+fn waiting_for_a_named_resource_keeps_fifo_only_for_conflicting_requests() {
+    for (first, next) in [("auto", "first"), ("first", "auto")] {
+        let p = pool();
+        p.catalog(json!([{
+            "name":"w1", "aliases":["first"], "ssh":"w1", "max_jobs":3,
+            "min_free_disk_gb":0.001, "min_free_ram_gb":0.001, "busy_cpu_pct":100000.0
+        }]));
+        let holder = p.ok(&[
+            "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 60",
+        ]);
+        let id = holder["job_id"].as_str().unwrap();
+        p.started(id);
+        let a = spawn(
+            &p,
+            &["--host", first, "--lock", "db", "--lock", "cache"],
+            r#"echo a >> "$HOME/order""#,
+        );
+        queued(&p, 1);
+        // Only db is held on the worker. The queue must preserve A's place for cache too.
+        let mut b = spawn(
+            &p,
+            &["--host", next, "--lock", "cache"],
+            r#"echo b >> "$HOME/order""#,
+        );
+        queued(&p, 2);
+        for extra in [&[][..], &["--lock", "build"]] {
+            let mut args = vec!["run", "--queue", "--host", next, "--wait-lock", "7"];
+            args.extend_from_slice(extra);
+            args.extend(["--", "true"]);
+            assert_eq!(p.ok(&args)["host"], "w1");
+        }
+        assert!(b.try_wait().unwrap().is_none());
+        assert!(!p.worker().join("order").exists());
+
+        // A whole-worker reservation still takes precedence over later independent work.
+        let exclusive = spawn(&p, &["--host", "w1", "--exclusive"], "true");
+        let tickets = queued(&p, 3);
+        p.get(
+            &[
+                "run",
+                "--queue",
+                "--host",
+                next,
+                "--wait-lock",
+                "1",
+                "--",
+                "true",
+            ],
+            75,
+        );
+        p.ok(&["queue", "cancel", tickets[2]["id"].as_str().unwrap()]);
+        answer(exclusive, 130);
+        p.ok(&["kill", "w1", id]);
+        for child in [a, b] {
+            let job = answer(child, 0);
+            p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+        }
+        assert_eq!(
+            fs::read_to_string(p.worker().join("order")).unwrap(),
+            "a\nb\n"
+        );
+        queued(&p, 0);
+    }
+}
+
+#[test]
+fn quitting_the_app_cancels_waiting_requests_but_preserves_submissions() {
+    for submitting in [false, true] {
+        let p = pool();
+        let hold = if submitting {
+            let ssh = include_str!("../fixtures/ssh.sh").replace(
+                "export HOME=",
+                r#"case "$*" in
+    *"exec sh -s"*)
+        touch "$root/submitting"
+        while [ -d "$root" ] && [ ! -e "$root/go" ]; do sleep 0.05; done ;;
+esac
+export HOME="#,
+            );
+            executable(&p.root().join("ssh"), &ssh);
+            None
+        } else {
+            let id = p.launch("sleep 40");
+            p.started(&id);
+            Some(id)
+        };
+        // A separate parent process plays the part of the app. Collect the reply
+        // in a file so the test can inspect it after that process has exited.
+        let script = r#"export FLEET_APP_QUEUE_PARENT=$$
+"$1" run --host w1 --caller fleet-next --label pending --queue --bg --no-rex --json --wait-lock 30 -- 'echo once >> count' > result.json 2> stderr.log &
+while [ -d "$HOME" ] && [ ! -f can-exit ]; do sleep 0.05; done
+"#;
+        let mut parent = p
+            .cmd("/bin/sh")
+            .args(["-c", script, "sim-app", CLI])
+            .spawn()
+            .unwrap();
+        if submitting {
+            eventually(|| p.worker().join("submitting").exists().then_some(()));
+        }
+        let ticket = queued(&p, 1);
+        assert_eq!(
+            ticket[0]["status"],
+            if submitting { "submitting" } else { "waiting" }
+        );
+        fs::write(p.root().join("can-exit"), "").unwrap();
+        assert!(parent.wait().unwrap().success());
+        fs::write(p.worker().join("go"), "").unwrap();
+        let reply = eventually(|| {
+            serde_json::from_slice::<Value>(&fs::read(p.root().join("result.json")).ok()?).ok()
+        });
+        queued(&p, 0);
+        if let Some(id) = hold {
+            assert_eq!(reply["status"], "cancelled", "{reply}");
+            assert_eq!(reply["queue_id"], ticket[0]["id"]);
+            p.ok(&["kill", "w1", &id]);
+            assert!(!p.worker().join("count").exists());
+        } else {
+            assert_eq!(reply["host"], "w1", "{reply}");
+            p.ok(&[
+                "wait",
+                "w1",
+                reply["job_id"].as_str().unwrap(),
+                "--timeout",
+                "10",
+            ]);
+            assert_eq!(
+                fs::read_to_string(p.worker().join("count")).unwrap(),
+                "once\n"
+            );
+        }
+    }
+}

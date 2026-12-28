@@ -272,7 +272,48 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         locks: Vec::new(),
         sync_local_dir: None,
         capture_changes: false,
+        queue_priority: None,
     }
+}
+
+#[tokio::test]
+async fn dashboard_can_cancel_an_actual_waiting_cli_request_and_keep_the_active_job() {
+    use std::time::Duration;
+    let fleet = FakeFleet::new();
+    let client = &fleet.client;
+    assert!(client.queue().await.unwrap().is_empty());
+    let active = client.run_task(&task("w1", "sleep 30")).await.unwrap();
+    let mut request = task("w1", "echo queued");
+    request.queue_priority = Some("high".into());
+    assert!(client.preview(&request).contains("--queue --priority high"));
+    let pending = client.run_task(&request);
+    tokio::pin!(pending);
+    let cancel = async {
+        loop {
+            if let Some(ticket) = client.queue().await.unwrap().first() {
+                assert_eq!(ticket.status, "waiting");
+                assert_eq!(ticket.host, "w1");
+                assert_eq!(ticket.priority, "high");
+                assert_eq!(ticket.label, "contract");
+                client.cancel_queued(&ticket.id).await.unwrap();
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(&mut pending, cancel)
+    })
+    .await
+    .expect("waiting CLI must reply after cancellation");
+    assert_eq!(
+        result
+            .unwrap_err()
+            .downcast_ref::<fleet_core::cli::QueueEnd>(),
+        Some(&fleet_core::cli::QueueEnd::Cancelled)
+    );
+    assert!(client.queue().await.unwrap().is_empty());
+    client.kill_job("w1", &active.job_id).await.unwrap();
 }
 
 #[tokio::test]

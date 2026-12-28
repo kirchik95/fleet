@@ -110,9 +110,20 @@ impl FleetController {
         if self.busy_action {
             return;
         }
-        self.busy_action = true;
-        cx.notify();
-
+        let queued = req.queue_priority.is_some();
+        let queue_target = queued.then(|| (req.host.clone(), req.label.clone()));
+        if queued {
+            // The CLI stays alive until admission. Do not block unrelated actions or
+            // steal focus when a worker becomes available several minutes later.
+            self.queue_state.pending += 1;
+            if self.active_modal == ActiveModal::RunTask {
+                self.close_modal(cx);
+            }
+            self.open_queue(cx);
+        } else {
+            self.busy_action = true;
+            cx.notify();
+        }
         let client = self.client.clone();
         let estimate = preview.clone();
         let work = async move {
@@ -121,16 +132,22 @@ impl FleetController {
                 .await
         };
         self.background(work, cx, move |ctrl, result, cx| {
-            ctrl.busy_action = false;
+            if queued {
+                ctrl.queue_state.pending -= 1;
+                ctrl.refresh_queue(cx);
+            } else {
+                ctrl.busy_action = false;
+            }
             match result {
                 Ok(resp) => {
-                    // A copy can take long. Leave a sheet that was opened in the meantime.
-                    if ctrl.active_modal == ActiveModal::RunTask {
-                        ctrl.active_modal = ActiveModal::None;
-                    }
-                    ctrl.reset_log();
-                    if !resp.host.is_empty() {
-                        ctrl.selected_host = resp.host.clone();
+                    if !queued {
+                        if ctrl.active_modal == ActiveModal::RunTask {
+                            ctrl.active_modal = ActiveModal::None;
+                        }
+                        ctrl.reset_log();
+                        if !resp.host.is_empty() {
+                            ctrl.selected_host = resp.host.clone();
+                        }
                     }
                     let host = ctrl.title(&resp.host);
                     let mut msg = match ctrl.language {
@@ -148,20 +165,7 @@ impl FleetController {
                     ctrl.set_toast(msg, false, cx);
                     ctrl.refresh_status(cx);
                 }
-                Err(err) => {
-                    let message = err
-                        .downcast_ref::<fleet_core::cli::UnconfirmedLaunch>()
-                        .map_or_else(|| err.to_string(), |launch| launch.message(ctrl.language));
-                    let reason = message.replace(
-                        fleet_core::hosts_config::PROJECT_DENIED,
-                        L10n::pick(
-                            ctrl.language,
-                            "Список allowed_projects запрещает передачу этой папки.",
-                            "The allowed_projects list blocks sync for this folder.",
-                        ),
-                    );
-                    ctrl.set_toast(reason, true, cx);
-                }
+                Err(err) => ctrl.report_launch_error(queue_target, err, cx),
             }
         });
     }

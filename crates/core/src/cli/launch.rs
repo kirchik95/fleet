@@ -89,6 +89,9 @@ impl LaunchPlan {
             run.push("--no-rex".into());
         }
         reservation(&mut run);
+        if let Some(priority) = &req.queue_priority {
+            run.extend(["--queue".into(), "--priority".into(), priority.clone()]);
+        }
         if host == "auto" {
             run.push("--fast-single".into());
         }
@@ -186,12 +189,23 @@ impl FleetClient {
             .await
             .with_context(|| format!("Cannot start fleet {action}"))?;
         if !out.status.success() {
-            if action == "run"
-                && let Some(launch) = super::UnconfirmedLaunch::from_json(&out.stdout)
-            {
-                return Err(anyhow::anyhow!(reason(&out)).context(launch));
+            let message = format!("fleet {action} failed ({}): {}", out.status, reason(&out));
+            if action == "run" {
+                let ticket = super::QueueDetails::from_json(&out.stdout);
+                let end = ticket.as_ref().and_then(|t| t.end);
+                let error = match ticket {
+                    Some(details) => anyhow::Error::new(details).context(message),
+                    None => anyhow::anyhow!(message),
+                };
+                if let Some(launch) = super::UnconfirmedLaunch::from_json(&out.stdout) {
+                    return Err(error.context(launch));
+                }
+                if let Some(end) = end {
+                    return Err(error.context(end));
+                }
+                return Err(error);
             }
-            bail!("fleet {action} failed ({}): {}", out.status, reason(&out));
+            bail!(message);
         }
         serde_json::from_slice(&out.stdout)
             .with_context(|| format!("Invalid response from fleet {action}"))
@@ -215,6 +229,18 @@ impl FleetClient {
                         .is_some_and(|s| !s.trim().is_empty())),
             "Capturing changes requires a local project and an empty worker folder"
         );
+        if let Some(priority) = &req.queue_priority {
+            anyhow::ensure!(!self.is_demo(), "The simulator cannot queue tasks");
+            anyhow::ensure!(
+                matches!(priority.as_str(), "low" | "normal" | "high"),
+                "Invalid queue priority"
+            );
+            // A standalone sync would pick a worker and modify its files before admission.
+            anyhow::ensure!(
+                req.cwd.trim().is_empty() || req.sync_local_dir.is_none(),
+                "Queued project sync requires an empty worker folder"
+            );
+        }
         if req.cmd.trim().is_empty() {
             bail!("command is empty");
         }
@@ -269,6 +295,12 @@ impl FleetClient {
             let _: serde_json::Value = self.request_json(args).await?;
         }
         let mut runner = self.clone();
+        if req.queue_priority.is_some() {
+            runner.extra_env.push((
+                "FLEET_APP_QUEUE_PARENT".into(),
+                std::process::id().to_string(),
+            ));
+        }
         if let Some(name) = preview.filter(|_| req.host.trim() == "auto") {
             runner
                 .extra_env
