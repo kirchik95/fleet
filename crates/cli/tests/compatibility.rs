@@ -6660,6 +6660,1419 @@ fn base_apply_rejects_a_generation_removed_after_the_initial_check() {
 }
 
 #[test]
+fn directory_inline_base_apply_recovers_from_retired_generation_and_respects_omit_cap() {
+    let p = Pool::new();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let source = p.state().join("sync/bases/base-a/g-1");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("tracked"), "important").unwrap();
+    let meta = p.state().join("sync/bases/base-a.meta");
+    fs::write(&meta, format!("DIR=g-1\nCOMMIT={commit}\n")).unwrap();
+
+    // Part A: If GC retires the generation while cp is running, directory.sh cleans up its
+    // temporary copy, drains stdin, and leaves an empty RDIR ready for a full rsync.
+    let dest = p.worker().join("fleet-work/race-010203-abcd");
+    let script = format!(
+        "cp() {{ command cp \"$@\" || return $?; [ ! -d \"$src\" ] || mv \"$src\" \"$HOME/expired\"; }}\n{}",
+        include_str!("../src/worker/directory.sh")
+    );
+    let mut child = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest)
+        .env("ISOLATED", "1")
+        .env("DRY", "0")
+        .env("CACHE", "0")
+        .env("MKEY", "")
+        .env("BKEY", "base-a")
+        .env("BCOMMIT", commit)
+        .env("BMAX_OMITS", "10")
+        .args(["-c", &script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"gone.txt\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(p.worker().join("expired/tracked").is_file(), "{stdout}");
+    assert!(
+        stdout.contains(&format!("FLEET_RDIR={}", dest.display())),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("FLEET_BASE_APPLIED="), "{stdout}");
+    assert!(!stdout.contains("FLEET_BASE_DIR="), "{stdout}");
+    assert!(dest.is_dir(), "full rsync needs the prepared directory");
+    assert!(
+        fs::read_dir(&dest).unwrap().next().is_none(),
+        "prepared directory must stay empty after inline apply failure"
+    );
+    let leftovers: Vec<_> = fs::read_dir(dest.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".base."))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+
+    // Part B: When OMIT entries exceed BMAX_OMITS, directory.sh skips inline apply and returns
+    // the full metadata so the client can check exact overlap before falling back to base_apply.
+    fs::rename(p.worker().join("expired"), &source).unwrap();
+    fs::write(
+        &meta,
+        format!("DIR=g-1\nCOMMIT={commit}\nOMIT=a.txt\nOMIT=b.txt\n"),
+    )
+    .unwrap();
+    let dest2 = p.worker().join("fleet-work/omits-010203-abcd");
+    let mut child = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest2)
+        .env("ISOLATED", "1")
+        .env("DRY", "0")
+        .env("CACHE", "0")
+        .env("MKEY", "")
+        .env("BKEY", "base-a")
+        .env("BCOMMIT", commit)
+        .env("BMAX_OMITS", "1")
+        .args(["-c", include_str!("../src/worker/directory.sh")])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"gone.txt\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("FLEET_BASE_DIR=g-1"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("FLEET_BASE_COMMIT={commit}")),
+        "{stdout}"
+    );
+    assert!(stdout.contains("FLEET_BASE_OMIT=a.txt"), "{stdout}");
+    assert!(stdout.contains("FLEET_BASE_OMIT=b.txt"), "{stdout}");
+    assert!(!stdout.contains("FLEET_BASE_APPLIED="), "{stdout}");
+    assert!(dest2.is_dir() && fs::read_dir(&dest2).unwrap().next().is_none());
+}
+
+#[test]
+fn warm_isolated_git_sync_applies_same_commit_base_in_one_ssh_round_trip() {
+    let p = Pool::new();
+    let repo = p.root().join("fastrepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    fs::write(repo.join(".gitignore"), "ignored.txt\n").unwrap();
+    fs::write(repo.join("edit.txt"), "before\n").unwrap();
+    fs::write(repo.join("drop.txt"), "remove-me\n").unwrap();
+    fs::write(repo.join("replace_unstaged.txt"), "regular-1\n").unwrap();
+    fs::write(repo.join("replace_staged.txt"), "regular-2\n").unwrap();
+    fs::write(repo.join("uncached.txt"), "tracked-first\n").unwrap();
+    fs::create_dir(repo.join("nested")).unwrap();
+    fs::write(repo.join("nested/leaf.txt"), "leaf\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+    fs::write(repo.join("ignored.txt"), "skip-me\n").unwrap();
+
+    let ssh_log = p.root().join("ssh-calls.log");
+    let spy_ssh = p.root().join("spy-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) echo rsync >> '{}' ;;
+  *) echo ssh >> '{}' ;;
+esac
+exec '{}' "$@"
+"#,
+            ssh_log.display(),
+            ssh_log.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = |extra_args: &[&str]| -> (Value, Vec<String>) {
+        let _ = fs::remove_file(&ssh_log);
+        let mut args = vec![
+            "--json",
+            "sync",
+            repo.to_str().unwrap(),
+            "w1:~/fleet-work/fastrepo",
+            "--isolated",
+        ];
+        args.extend_from_slice(extra_args);
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let calls: Vec<String> = fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (reply, calls)
+    };
+
+    // 1. Cold isolated git sync: prepare + rsync + base_seed.
+    let (cold, cold_calls) = run_sync(&["--git"]);
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+    assert_eq!(cold_calls, vec!["ssh", "rsync", "ssh"], "{cold_calls:?}");
+
+    // 2. Clean warm hit at the same commit: single SSH call, no base_apply, no rsync.
+    let (clean, clean_calls) = run_sync(&["--git"]);
+    assert_eq!(clean["base_hit"], true, "{clean}");
+    assert!(
+        clean["stats"]
+            .as_str()
+            .unwrap()
+            .contains("0 files transferred"),
+        "{clean}"
+    );
+    assert_eq!(clean_calls, vec!["ssh"], "{clean_calls:?}");
+    let clean_dir = PathBuf::from(clean["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(clean_dir.join("edit.txt")).unwrap(),
+        "before\n"
+    );
+    assert!(!clean_dir.join(".env").exists());
+    assert!(!clean_dir.join("ignored.txt").exists());
+
+    // 3. Dirty warm hit at the same commit: inline base apply + delta rsync only.
+    fs::write(repo.join("edit.txt"), "after\n").unwrap();
+    fs::remove_file(repo.join("drop.txt")).unwrap();
+    fs::remove_file(repo.join("nested/leaf.txt")).unwrap();
+    fs::remove_file(repo.join("replace_unstaged.txt")).unwrap();
+    symlink("f000.txt", repo.join("replace_unstaged.txt")).unwrap();
+    git(&["rm", "-q", "replace_staged.txt"]);
+    symlink("f001.txt", repo.join("replace_staged.txt")).unwrap();
+    fs::write(repo.join(".gitignore"), "ignored.txt\nuncached.txt\n").unwrap();
+    git(&["rm", "-q", "--cached", "uncached.txt"]);
+    fs::write(repo.join("brand_new.txt"), "fresh\n").unwrap();
+
+    let (dirty, dirty_calls) = run_sync(&["--git"]);
+    assert_eq!(dirty["base_hit"], true, "{dirty}");
+    assert_eq!(dirty_calls, vec!["ssh", "rsync"], "{dirty_calls:?}");
+    let dirty_dir = PathBuf::from(dirty["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(dirty_dir.join("edit.txt")).unwrap(),
+        "after\n"
+    );
+    assert!(!dirty_dir.join("drop.txt").exists());
+    assert!(!dirty_dir.join("nested").exists());
+    assert_eq!(
+        fs::read_link(dirty_dir.join("replace_unstaged.txt")).unwrap(),
+        PathBuf::from("f000.txt")
+    );
+    assert_eq!(
+        fs::read_link(dirty_dir.join("replace_staged.txt")).unwrap(),
+        PathBuf::from("f001.txt")
+    );
+    assert!(!dirty_dir.join("uncached.txt").exists());
+    assert_eq!(
+        fs::read_to_string(dirty_dir.join("brand_new.txt")).unwrap(),
+        "fresh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dirty_dir.join("f123.txt")).unwrap(),
+        "v1-123\n"
+    );
+    assert!(!dirty_dir.join(".env").exists());
+    assert!(!dirty_dir.join("ignored.txt").exists());
+
+    // 4. Moved commit (< refresh threshold) falls back cleanly to prepare + base_apply + rsync.
+    git(&[
+        "add",
+        "-A",
+        "--",
+        "edit.txt",
+        "drop.txt",
+        "nested",
+        "replace_unstaged.txt",
+        "replace_staged.txt",
+        ".gitignore",
+        "brand_new.txt",
+    ]);
+    git(&["commit", "-qm", "second"]);
+    let (moved, moved_calls) = run_sync(&["--git"]);
+    assert_eq!(moved["base_hit"], true, "{moved}");
+    assert_eq!(moved_calls, vec!["ssh", "ssh", "rsync"], "{moved_calls:?}");
+    let moved_dir = PathBuf::from(moved["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(moved_dir.join("edit.txt")).unwrap(),
+        "after\n"
+    );
+    assert!(!moved_dir.join("drop.txt").exists());
+    assert!(!moved_dir.join("uncached.txt").exists());
+    assert_eq!(
+        fs::read_link(moved_dir.join("replace_staged.txt")).unwrap(),
+        PathBuf::from("f001.txt")
+    );
+
+    // 5. --ref stays isolated from working-tree edits and does not use the warm base path.
+    fs::write(repo.join("edit.txt"), "uncommitted\n").unwrap();
+    let (by_ref, by_ref_calls) = run_sync(&["--ref", "HEAD"]);
+    assert_eq!(by_ref["mode"], "ref", "{by_ref}");
+    assert!(by_ref.get("base_hit").is_none(), "{by_ref}");
+    assert_eq!(by_ref_calls, vec!["ssh", "rsync"], "{by_ref_calls:?}");
+    let ref_dir = PathBuf::from(by_ref["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(ref_dir.join("edit.txt")).unwrap(),
+        "after\n"
+    );
+    assert!(!ref_dir.join(".env").exists());
+    assert!(!ref_dir.join("ignored.txt").exists());
+}
+
+#[test]
+fn base_scripts_preserve_existing_temp_directory_when_mkdir_fails() {
+    let p = Pool::new();
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let source = p.state().join("sync/bases/base-a/g-1");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("tracked"), "important").unwrap();
+    fs::write(
+        p.state().join("sync/bases/base-a.meta"),
+        format!("DIR=g-1\nCOMMIT={commit}\n"),
+    )
+    .unwrap();
+
+    // Part A: base_apply.sh must not delete a pre-existing $RDIR.base.$$ when mkdir fails.
+    let dest = p.worker().join("fleet-work/existing-tmp-010203-abcd");
+    fs::create_dir_all(&dest).unwrap();
+    let sentinel = p.worker().join("sentinel-apply-path");
+    let apply_script = format!(
+        "mkdir \"$RDIR.base.$$\"\nprintf 'keep\\n' > \"$RDIR.base.$$/sentinel\"\nprintf '%s' \"$RDIR.base.$$/sentinel\" > '{}'\n{}",
+        sentinel.display(),
+        include_str!("../src/worker/base_apply.sh")
+    );
+    let out = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest)
+        .env("BKEY", "base-a")
+        .env("BGEN", "g-1")
+        .args(["-c", &apply_script])
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "{out:?}");
+    let apply_sentinel = PathBuf::from(fs::read_to_string(&sentinel).unwrap());
+    assert_eq!(fs::read_to_string(&apply_sentinel).unwrap(), "keep\n");
+    assert!(dest.is_dir());
+
+    // Part B: directory.sh inline base apply must not delete a pre-existing $RDIR.base.$$ either.
+    let dest2 = p.worker().join("fleet-work/existing-dir-010203-abcd");
+    let sentinel2 = p.worker().join("sentinel-dir-path");
+    let dir_script = format!(
+        "mkdir -p \"${{RDIR%/*}}\"\nmkdir \"$RDIR.base.$$\"\nprintf 'keep\\n' > \"$RDIR.base.$$/sentinel\"\nprintf '%s' \"$RDIR.base.$$/sentinel\" > '{}'\n{}",
+        sentinel2.display(),
+        include_str!("../src/worker/directory.sh")
+    );
+    let mut child = p
+        .cmd("sh")
+        .env("HOME", p.worker())
+        .env("RDIR", &dest2)
+        .env("ISOLATED", "1")
+        .env("DRY", "0")
+        .env("CACHE", "0")
+        .env("MKEY", "")
+        .env("BKEY", "base-a")
+        .env("BCOMMIT", commit)
+        .env("BMAX_OMITS", "10")
+        .args(["-c", &dir_script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"gone.txt\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(!stdout.contains("FLEET_BASE_APPLIED="), "{stdout}");
+    assert!(!stdout.contains("FLEET_BASE_DIR="), "{stdout}");
+    assert!(dest2.is_dir() && fs::read_dir(&dest2).unwrap().next().is_none());
+    let dir_sentinel = PathBuf::from(fs::read_to_string(&sentinel2).unwrap());
+    assert_eq!(fs::read_to_string(&dir_sentinel).unwrap(), "keep\n");
+}
+
+#[test]
+fn warm_isolated_git_sync_detects_local_edits_made_before_directory_prepare() {
+    let p = Pool::new();
+    let repo = p.root().join("racerepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let ssh_log = p.root().join("race-ssh.log");
+    let trigger_edit = p.root().join("trigger-edit");
+    let trigger_delete = p.root().join("trigger-delete");
+    let trigger_commit = p.root().join("trigger-commit");
+    let spy_ssh = p.root().join("race-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) echo rsync >> '{}' ;;
+  *)
+    if [ -f '{}' ]; then
+      rm -f '{}'
+      printf 'edited-before-directory\n' > '{}/f010.txt'
+    elif [ -f '{}' ]; then
+      rm -f '{}'
+      rm -f '{}/f011.txt'
+    elif [ -f '{}' ]; then
+      rm -f '{}'
+      printf 'committed-during-ssh\n' > '{}/f012.txt'
+      printf 'new-in-commit\n' > '{}/added_in_commit.txt'
+      rm -f '{}/f013.txt'
+      git -C '{}' add -A -- f012.txt added_in_commit.txt f013.txt
+      git -C '{}' commit -qm 'during-ssh'
+    fi
+    echo ssh >> '{}'
+    ;;
+esac
+exec '{}' "$@"
+"#,
+            ssh_log.display(),
+            trigger_edit.display(),
+            trigger_edit.display(),
+            repo.display(),
+            trigger_delete.display(),
+            trigger_delete.display(),
+            repo.display(),
+            trigger_commit.display(),
+            trigger_commit.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            ssh_log.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = |expected_code: i32| -> (Value, Vec<String>) {
+        let _ = fs::remove_file(&ssh_log);
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/racerepo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected_code), "{out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let calls: Vec<String> = fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (reply, calls)
+    };
+    let work_dir = p.worker().join("fleet-work");
+    let list_work_dirs = || -> std::collections::BTreeSet<_> {
+        fs::read_dir(&work_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect()
+    };
+
+    // 1. Cold seed builds the base mirror on w1.
+    let (cold, _) = run_sync(0);
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+
+    // Keep an unrelated isolated copy on w1 to confirm retry cleanup never touches it.
+    let other_job = work_dir.join("other-010203-beef");
+    fs::create_dir(&other_job).unwrap();
+    fs::write(other_job.join("keep"), "stay\n").unwrap();
+
+    // 2. A clean tracked file edited after git status and before directory.sh must be delivered
+    // without adding a second SSH base_apply round trip.
+    fs::write(&trigger_edit, "").unwrap();
+    let (edited, edit_calls) = run_sync(0);
+    assert_eq!(edited["base_hit"], true, "{edited}");
+    assert_eq!(edited["dirty"], true, "{edited}");
+    assert_eq!(edit_calls, vec!["ssh", "rsync"], "{edit_calls:?}");
+    let edited_dir = PathBuf::from(edited["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(edited_dir.join("f010.txt")).unwrap(),
+        "edited-before-directory\n"
+    );
+    assert_eq!(
+        fs::read_to_string(edited_dir.join("f000.txt")).unwrap(),
+        "v1-0\n"
+    );
+
+    // 3. A clean tracked file deleted before directory.sh triggers one clean retry without
+    // inline base, removing the stale first directory and succeeding without losing a queue slot.
+    git(&["checkout", "--", "f010.txt"]);
+    let before_del = list_work_dirs();
+    fs::write(&trigger_delete, "").unwrap();
+    let (deleted, _) = run_sync(0);
+    assert_eq!(deleted["base_hit"], true, "{deleted}");
+    assert_eq!(deleted["dirty"], true, "{deleted}");
+    let deleted_dir = PathBuf::from(deleted["remote"].as_str().unwrap());
+    assert!(!deleted_dir.join("f011.txt").exists());
+    assert_eq!(
+        fs::read_to_string(deleted_dir.join("f010.txt")).unwrap(),
+        "v1-10\n"
+    );
+    let after_del = list_work_dirs();
+    let added_del: Vec<_> = after_del.difference(&before_del).cloned().collect();
+    assert_eq!(
+        added_del,
+        vec![deleted_dir.file_name().unwrap().to_os_string()],
+        "stale isolated copy from the first attempt must be cleaned up"
+    );
+
+    // 4. A commit made before directory.sh also retries once without inline base, using a fresh
+    // snapshot and fresh isolated directory, and matches the new commit.
+    git(&["checkout", "--", "f011.txt"]);
+    let before_commit = list_work_dirs();
+    fs::write(&trigger_commit, "").unwrap();
+    let (committed, _) = run_sync(0);
+    let head_after = git(&["rev-parse", "HEAD"]);
+    assert_eq!(committed["commit"], head_after, "{committed}");
+    assert_eq!(committed["dirty"], false, "{committed}");
+    assert_eq!(committed["base_hit"], true, "{committed}");
+    let committed_dir = PathBuf::from(committed["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(committed_dir.join("f012.txt")).unwrap(),
+        "committed-during-ssh\n"
+    );
+    assert_eq!(
+        fs::read_to_string(committed_dir.join("added_in_commit.txt")).unwrap(),
+        "new-in-commit\n"
+    );
+    assert!(!committed_dir.join("f013.txt").exists());
+    let after_commit = list_work_dirs();
+    let added_commit: Vec<_> = after_commit.difference(&before_commit).cloned().collect();
+    assert_eq!(
+        added_commit,
+        vec![committed_dir.file_name().unwrap().to_os_string()],
+        "stale isolated copy from the first attempt must be cleaned up"
+    );
+    assert_eq!(
+        fs::read_to_string(other_job.join("keep")).unwrap(),
+        "stay\n"
+    );
+}
+
+#[test]
+fn warm_isolated_git_sync_detects_commit_during_second_snapshot() {
+    let p = Pool::new();
+    let repo = p.root().join("p1repo");
+    fs::create_dir(&repo).unwrap();
+    let real_git = String::from_utf8(
+        p.cmd("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert!(!real_git.is_empty());
+
+    let git = |args: &[&str]| {
+        let out = p
+            .cmd(&real_git)
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    let head_x = git(&["rev-parse", "HEAD"]);
+
+    let armed = p.root().join("p1-armed");
+    let after_prepare = p.root().join("p1-after-prepare");
+    let triggered = p.root().join("p1-triggered");
+    executable(
+        &p.root().join("bin/git"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+real_git='{}'
+if [ -f '{}' ]; then
+  case " $* " in
+    *" status "*)
+      rm -f '{}'
+      "$real_git" -C '{}' add -- f010.txt g.txt
+      "$real_git" -C '{}' commit -qm 'during-second-snapshot'
+      : > '{}'
+      exec "$real_git" "$@"
+      ;;
+  esac
+fi
+exec "$real_git" "$@"
+"#,
+            real_git,
+            after_prepare.display(),
+            after_prepare.display(),
+            repo.display(),
+            repo.display(),
+            triggered.display(),
+        ),
+    );
+    let spy_ssh = p.root().join("p1-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ -f '{}' ]; then
+  case "$*" in
+    *"rsync --server"*) ;;
+    *)
+      rm -f '{}'
+      : > '{}'
+      ;;
+  esac
+fi
+exec '{}' "$@"
+"#,
+            armed.display(),
+            armed.display(),
+            after_prepare.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = || -> Value {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/p1repo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 1. Cold seed builds the base at commit X.
+    let cold = run_sync();
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+
+    // 2. Edit f010.txt and add untracked g.txt; commit them right between rev-parse and status
+    // of the post-prepare snapshot. Sync must detect the torn read and deliver both files.
+    fs::write(repo.join("f010.txt"), "edited-f\n").unwrap();
+    fs::write(repo.join("g.txt"), "new-g\n").unwrap();
+    let work_dir = p.worker().join("fleet-work");
+    let before_dirs: std::collections::BTreeSet<_> = fs::read_dir(&work_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    fs::write(&armed, "").unwrap();
+    let synced = run_sync();
+    assert!(
+        triggered.is_file(),
+        "commit must have triggered during second snapshot"
+    );
+    let head_y = git(&["rev-parse", "HEAD"]);
+    assert_ne!(head_y, head_x);
+    assert_eq!(synced["commit"], head_y, "{synced}");
+    assert_eq!(synced["dirty"], false, "{synced}");
+    assert_eq!(synced["base_hit"], true, "{synced}");
+    let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("f010.txt")).unwrap(),
+        "edited-f\n"
+    );
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("g.txt")).unwrap(),
+        "new-g\n"
+    );
+    let after_dirs: std::collections::BTreeSet<_> = fs::read_dir(&work_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    let added: Vec<_> = after_dirs.difference(&before_dirs).cloned().collect();
+    assert_eq!(
+        added,
+        vec![synced_dir.file_name().unwrap().to_os_string()],
+        "stale isolated copy from the first attempt must be cleaned up"
+    );
+}
+
+#[test]
+fn warm_isolated_git_sync_detects_commit_during_prepare_with_old_base() {
+    let p = Pool::new();
+    let repo = p.root().join("oldbaserepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base-x"]);
+
+    let trigger_z = p.root().join("trigger-z");
+    let spy_ssh = p.root().join("oldbase-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) ;;
+  *)
+    if [ -f '{}' ]; then
+      rm -f '{}'
+      printf 'from-z\n' > '{}/f002.txt'
+      printf 'new-in-z\n' > '{}/added_in_z.txt'
+      rm -f '{}/f003.txt'
+      git -C '{}' add -A -- f002.txt added_in_z.txt f003.txt
+      git -C '{}' commit -qm 'commit-z'
+    fi
+    ;;
+esac
+exec '{}' "$@"
+"#,
+            trigger_z.display(),
+            trigger_z.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = || -> Value {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/oldbaserepo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 1. Seed base on commit X.
+    let cold = run_sync();
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+
+    // 2. Advance local HEAD to Y so worker base X is from a different commit.
+    fs::write(repo.join("f001.txt"), "from-y\n").unwrap();
+    git(&["add", "f001.txt"]);
+    git(&["commit", "-qm", "commit-y"]);
+    let head_y = git(&["rev-parse", "HEAD"]);
+
+    // 3. During prepare, another agent commits Z (edits f002, adds added_in_z, deletes f003).
+    // Sync must refresh after prepare before diffing against base X and report commit Z.
+    fs::write(&trigger_z, "").unwrap();
+    let synced = run_sync();
+    assert!(!trigger_z.exists());
+    let head_z = git(&["rev-parse", "HEAD"]);
+    assert_ne!(head_z, head_y);
+    assert_eq!(synced["ok"], true, "{synced}");
+    assert_eq!(synced["base_hit"], true, "{synced}");
+    assert_eq!(synced["commit"], head_z, "{synced}");
+    assert_eq!(synced["dirty"], false, "{synced}");
+    let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("f000.txt")).unwrap(),
+        "v1-0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("f001.txt")).unwrap(),
+        "from-y\n"
+    );
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("f002.txt")).unwrap(),
+        "from-z\n"
+    );
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("added_in_z.txt")).unwrap(),
+        "new-in-z\n"
+    );
+    assert!(!synced_dir.join("f003.txt").exists());
+}
+
+#[test]
+fn warm_isolated_git_sync_outside_fleet_work_defers_base_and_reuses_directory() {
+    let p = Pool::new();
+    let repo = p.root().join("outrepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let trigger_delete = p.root().join("out-delete");
+    let spy_ssh = p.root().join("out-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) ;;
+  *)
+    if [ -f '{}' ]; then
+      rm -f '{}'
+      rm -f '{}/f015.txt'
+    fi
+    ;;
+esac
+exec '{}' "$@"
+"#,
+            trigger_delete.display(),
+            trigger_delete.display(),
+            repo.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = || -> Value {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/build/outrepo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 1. Cold sync seeds the base mirror while targeting ~/build outside ~/fleet-work.
+    let cold = run_sync();
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+
+    let build_dir = p.worker().join("build");
+    let before_dirs: std::collections::BTreeSet<_> = fs::read_dir(&build_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+
+    // 2. Deleting a tracked file during prepare must reuse the same ~/build directory
+    // without creating a second uncollectable copy.
+    fs::write(&trigger_delete, "").unwrap();
+    let synced = run_sync();
+    assert!(!trigger_delete.exists());
+    assert_eq!(synced["ok"], true, "{synced}");
+    assert_eq!(synced["base_hit"], true, "{synced}");
+    assert_eq!(synced["dirty"], true, "{synced}");
+    let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
+    assert!(!synced_dir.join("f015.txt").exists());
+    assert_eq!(
+        fs::read_to_string(synced_dir.join("f000.txt")).unwrap(),
+        "v1-0\n"
+    );
+    let after_dirs: std::collections::BTreeSet<_> = fs::read_dir(&build_dir)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    let added: Vec<_> = after_dirs.difference(&before_dirs).cloned().collect();
+    assert_eq!(
+        added,
+        vec![synced_dir.file_name().unwrap().to_os_string()],
+        "deferred base apply outside ~/fleet-work must leave only one isolated directory"
+    );
+}
+
+#[test]
+fn prepare_falls_back_to_unpacked_directory_script_when_worker_lacks_gzip() {
+    let p = Pool::new();
+    let repo = p.root().join("nogziprepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let no_gzip_bin = p.root().join("no-gzip-bin");
+    fs::create_dir(&no_gzip_bin).unwrap();
+    executable(&no_gzip_bin.join("gzip"), "#!/bin/sh\nexit 127\n");
+
+    let no_gzip_flag = p.root().join("disable-gzip");
+    fs::write(&no_gzip_flag, "").unwrap();
+    let ssh_log = p.root().join("nogzip-ssh.log");
+    let spy_ssh = p.root().join("nogzip-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) echo rsync >> '{}' ;;
+  *"FLEET_NO_PACK"*) echo packed >> '{}' ;;
+  *) echo plain >> '{}' ;;
+esac
+if [ -f '{}' ]; then
+  PATH='{}:'"$PATH" exec '{}' "$@"
+fi
+exec '{}' "$@"
+"#,
+            ssh_log.display(),
+            ssh_log.display(),
+            ssh_log.display(),
+            no_gzip_flag.display(),
+            no_gzip_bin.display(),
+            p.root().join("ssh").display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync_code = |args: &[&str], code: i32| -> (Value, Vec<String>) {
+        let _ = fs::remove_file(&ssh_log);
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let calls: Vec<String> = fs::read_to_string(&ssh_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        (reply, calls)
+    };
+    let run_sync = |args: &[&str]| run_sync_code(args, 0);
+
+    // 1. Seed a warm base on a worker without gzip: packed prepare falls back to plain script.
+    let (cold, cold_calls) = run_sync(&[
+        "--json",
+        "sync",
+        repo.to_str().unwrap(),
+        "w1:~/fleet-work/nogziprepo",
+        "--git",
+        "--isolated",
+    ]);
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+    assert_eq!(
+        cold_calls,
+        vec!["packed", "plain", "rsync", "plain"],
+        "{cold_calls:?}"
+    );
+
+    // 2. Warm inline hit with a deleted file (non-empty stdin) still falls back cleanly without
+    // Broken pipe and delivers the exact deletion.
+    fs::remove_file(repo.join("f010.txt")).unwrap();
+    fs::write(repo.join("f011.txt"), "edited-nogzip\n").unwrap();
+    let (warm, warm_calls) = run_sync(&[
+        "--json",
+        "sync",
+        repo.to_str().unwrap(),
+        "w1:~/fleet-work/nogziprepo",
+        "--git",
+        "--isolated",
+    ]);
+    assert_eq!(warm["base_hit"], true, "{warm}");
+    assert_eq!(
+        warm_calls,
+        vec!["packed", "plain", "rsync"],
+        "{warm_calls:?}"
+    );
+    let warm_dir = PathBuf::from(warm["remote"].as_str().unwrap());
+    assert!(!warm_dir.join("f010.txt").exists());
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("f011.txt")).unwrap(),
+        "edited-nogzip\n"
+    );
+    assert_eq!(
+        fs::read_to_string(warm_dir.join("f000.txt")).unwrap(),
+        "v1-0\n"
+    );
+
+    // 3. Plain non-git sync also works seamlessly through packed fallback without gzip.
+    let plain_dir = p.root().join("plain-src");
+    fs::create_dir(&plain_dir).unwrap();
+    fs::write(plain_dir.join("note.txt"), "plain-content\n").unwrap();
+    let (plain, plain_calls) = run_sync(&[
+        "--json",
+        "sync",
+        plain_dir.to_str().unwrap(),
+        "w1:~/plain-dst",
+    ]);
+    assert_eq!(plain["ok"], true, "{plain}");
+    assert_eq!(plain["mode"], "rsync", "{plain}");
+    assert_eq!(
+        plain_calls,
+        vec!["packed", "plain", "rsync"],
+        "{plain_calls:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(p.worker().join("plain-dst/note.txt")).unwrap(),
+        "plain-content\n"
+    );
+
+    // 4. An ordinary directory.sh failure must not retry with an unpacked fallback.
+    fs::remove_file(&no_gzip_flag).unwrap();
+    symlink(p.worker().join("plain-dst"), p.worker().join("linked-dst")).unwrap();
+    let (failed, fail_calls) = run_sync_code(
+        &[
+            "--json",
+            "sync",
+            plain_dir.to_str().unwrap(),
+            "w1:~/linked-dst",
+        ],
+        1,
+    );
+    assert_eq!(failed["ok"], false, "{failed}");
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("Refusing linked directory"),
+        "{failed}"
+    );
+    assert_eq!(fail_calls, vec!["packed"], "{fail_calls:?}");
+}
+
+#[test]
+fn warm_isolated_git_sync_falls_back_to_full_rsync_after_inline_prepare_timeout() {
+    let p = Pool::new();
+    let repo = p.root().join("timeoutrepo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let trigger_timeout = p.root().join("trigger-timeout");
+    let timed_out_name = p.root().join("timed-out-name");
+    let work_dir = p.worker().join("fleet-work");
+    let spy_ssh = p.root().join("timeout-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+case "$*" in
+  *"rsync --server"*) ;;
+  *)
+    if [ -f '{}' ]; then
+      rm -f '{}'
+      rm -f '{}/f020.txt'
+      name=$(printf '%s\n' "$*" | sed -n 's/.*\(timeoutrepo-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]\).*/\1/p')
+      [ -n "$name" ]
+      mkdir -p '{}/'"$name" '{}/'"$name.base.777"
+      printf 'keep-rdir\n' > '{}/'"$name/foreign-rdir"
+      printf 'keep-777\n' > '{}/'"$name.base.777/foreign-base"
+      printf '%s' "$name" > '{}'
+      exec sleep 5
+    fi
+    ;;
+esac
+exec '{}' "$@"
+"#,
+            trigger_timeout.display(),
+            trigger_timeout.display(),
+            repo.display(),
+            work_dir.display(),
+            work_dir.display(),
+            work_dir.display(),
+            work_dir.display(),
+            timed_out_name.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    let run_sync = |timeout_s: Option<&str>| -> Value {
+        let mut cmd = p.cmd(CLI);
+        cmd.env("FLEET_SSH", &spy_ssh).env("FLEET_RSYNC", &rsync);
+        if let Some(secs) = timeout_s {
+            cmd.env("FLEET_INLINE_BASE_TIMEOUT_S", secs);
+        }
+        let out = cmd
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/timeoutrepo",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // 1. Cold seed builds the base mirror on w1.
+    let cold = run_sync(None);
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+
+    let other_job = work_dir.join("other-010203-cafe");
+    fs::create_dir(&other_job).unwrap();
+    fs::write(other_job.join("keep"), "untouched\n").unwrap();
+
+    // 2. Inline prepare times out while a foreign existing RDIR and foreign RDIR.base.777
+    // exist under the attempted name, and f020.txt is removed concurrently. Sync must NOT
+    // delete unconfirmed paths and must succeed once via full rsync under a new name.
+    fs::write(&trigger_timeout, "").unwrap();
+    let recovered = run_sync(Some("1"));
+    assert!(!trigger_timeout.exists());
+    assert_eq!(recovered["ok"], true, "{recovered}");
+    assert!(recovered.get("base_hit").is_none(), "{recovered}");
+    assert_eq!(recovered["dirty"], true, "{recovered}");
+    let attempted = fs::read_to_string(&timed_out_name).unwrap();
+    let recovered_dir = PathBuf::from(recovered["remote"].as_str().unwrap());
+    assert_ne!(
+        recovered_dir.file_name().unwrap().to_str().unwrap(),
+        attempted,
+        "retry must pick a new isolated directory name"
+    );
+    assert_eq!(
+        fs::read_to_string(recovered_dir.join("f000.txt")).unwrap(),
+        "v1-0\n"
+    );
+    assert_eq!(
+        fs::read_to_string(recovered_dir.join("f259.txt")).unwrap(),
+        "v1-259\n"
+    );
+    assert!(!recovered_dir.join("f020.txt").exists());
+    assert_eq!(
+        fs::read_to_string(work_dir.join(&attempted).join("foreign-rdir")).unwrap(),
+        "keep-rdir\n",
+        "timeout fallback must never delete an unconfirmed existing RDIR"
+    );
+    assert_eq!(
+        fs::read_to_string(
+            work_dir
+                .join(format!("{attempted}.base.777"))
+                .join("foreign-base")
+        )
+        .unwrap(),
+        "keep-777\n",
+        "timeout fallback must never delete a foreign RDIR.base.777 directory"
+    );
+    assert_eq!(
+        fs::read_to_string(other_job.join("keep")).unwrap(),
+        "untouched\n"
+    );
+}
+
+#[test]
+fn git_sync_handles_unborn_repo_and_fails_on_repeatedly_moving_head() {
+    let p = Pool::new();
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    // Part A: An unborn Git repository (no commits yet) is stable and syncs cleanly.
+    let unborn = p.root().join("unborn");
+    fs::create_dir(&unborn).unwrap();
+    let init = p
+        .cmd("git")
+        .current_dir(&unborn)
+        .args(["init", "-q"])
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{init:?}");
+    fs::write(unborn.join("hello.txt"), "unborn\n").unwrap();
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", &rsync)
+        .args([
+            "--json",
+            "sync",
+            unborn.to_str().unwrap(),
+            "w1:~/fleet-work/unborn",
+            "--git",
+            "--isolated",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let unborn_reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(unborn_reply["ok"], true, "{unborn_reply}");
+    assert!(unborn_reply.get("commit").is_none(), "{unborn_reply}");
+    assert!(unborn_reply.get("base_hit").is_none(), "{unborn_reply}");
+    let unborn_dir = PathBuf::from(unborn_reply["remote"].as_str().unwrap());
+    assert_eq!(
+        fs::read_to_string(unborn_dir.join("hello.txt")).unwrap(),
+        "unborn\n"
+    );
+
+    // Part B: If HEAD changes during both snapshot attempts, sync must fail with a clear error
+    // instead of syncing a potentially stale file list.
+    let real_git = String::from_utf8(
+        p.cmd("sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    assert!(!real_git.is_empty());
+
+    let repo = p.root().join("moving");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p
+            .cmd(&real_git)
+            .current_dir(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    fs::write(repo.join("moving.txt"), "initial\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let moves_left = p.root().join("moves-left");
+    let arm_after_prepare = p.root().join("arm-after-prepare");
+    executable(
+        &p.root().join("bin/git"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+real_git='{}'
+if [ -f '{}' ]; then
+  case " $* " in
+    *" status "*)
+      n=$(cat '{}')
+      if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > '{}'
+        printf 'rev-%s\n' "$n" > '{}/moving.txt'
+        "$real_git" -C '{}' add -- moving.txt
+        "$real_git" -C '{}' commit -qm "move-$n"
+      fi
+      ;;
+  esac
+fi
+exec "$real_git" "$@"
+"#,
+            real_git,
+            moves_left.display(),
+            moves_left.display(),
+            moves_left.display(),
+            repo.display(),
+            repo.display(),
+            repo.display(),
+        ),
+    );
+    let spy_ssh = p.root().join("moving-ssh");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ -f '{}' ]; then
+  case "$*" in
+    *"rsync --server"*) ;;
+    *)
+      rm -f '{}'
+      printf '2\n' > '{}'
+      ;;
+  esac
+fi
+exec '{}' "$@"
+"#,
+            arm_after_prepare.display(),
+            arm_after_prepare.display(),
+            moves_left.display(),
+            p.root().join("ssh").display(),
+        ),
+    );
+
+    let sync_moving = |expected_code: i32| -> Value {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_SSH", &spy_ssh)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "sync",
+                repo.to_str().unwrap(),
+                "w1:~/fleet-work/moving",
+                "--git",
+                "--isolated",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(expected_code), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    let work_dir = p.worker().join("fleet-work");
+    let list_work_dirs = || -> std::collections::BTreeSet<_> {
+        fs::read_dir(&work_dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect()
+    };
+
+    // Initial snapshot sees HEAD move on both attempts -> fail before prepare.
+    let before_dirs = list_work_dirs();
+    fs::write(&moves_left, "2\n").unwrap();
+    let reply = sync_moving(1);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("HEAD changed repeatedly"),
+        "{reply}"
+    );
+    assert_eq!(fs::read_to_string(&moves_left).unwrap().trim(), "0");
+    assert_eq!(list_work_dirs(), before_dirs);
+
+    // Seed a warm base once HEAD settles, then trigger repeated HEAD moves after prepare.
+    let cold = sync_moving(0);
+    assert!(cold.get("base_hit").is_none(), "{cold}");
+    let before_post = list_work_dirs();
+    fs::write(&arm_after_prepare, "").unwrap();
+    let post_fail = sync_moving(1);
+    assert_eq!(post_fail["ok"], false, "{post_fail}");
+    assert!(
+        post_fail["error"]
+            .as_str()
+            .unwrap()
+            .contains("HEAD changed repeatedly"),
+        "{post_fail}"
+    );
+    assert_eq!(fs::read_to_string(&moves_left).unwrap().trim(), "0");
+    assert_eq!(
+        list_work_dirs(),
+        before_post,
+        "confirmed isolated directory must be cleaned up when post-prepare snapshot fails"
+    );
+}
+
+#[test]
 fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
     let r = SyncRepo::new();
     let all = &["one", "two"];
