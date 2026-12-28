@@ -19,7 +19,7 @@ use gpui_kit::*;
 
 pub use main_window::MainWindowView;
 pub use menu_bar_popover::MenuBarPopoverView;
-pub(crate) const MENU_HEIGHT: f32 = 544.;
+pub(crate) const MENU_HEIGHT: f32 = 576.;
 
 /// Localize only the number. Worker names and command arguments may contain dots.
 pub(crate) fn number(lang: Language, value: impl std::fmt::Display) -> String {

@@ -67,7 +67,7 @@ impl MainWindowView {
                     .rounded(px(8.))
                     .border_1()
                     .border_color(if focused {
-                        theme.amber.border
+                        theme.amber.fg
                     } else {
                         theme.border_strong
                     })
@@ -83,6 +83,7 @@ impl MainWindowView {
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.machine_search)
+                                .aria_label(L10n::pick(lang, "Найти машину", "Find machine"))
                                 .appearance(false)
                                 .px_0()
                                 .py_0()
@@ -97,6 +98,8 @@ impl MainWindowView {
                         row.child(
                             div()
                                 .id("clear-machine-search")
+                                .role(Role::Button)
+                                .aria_label(L10n::pick(lang, "Очистить поиск", "Clear search"))
                                 .size(px(20.))
                                 .flex()
                                 .items_center()

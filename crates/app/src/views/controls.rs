@@ -245,6 +245,7 @@ pub(super) fn render_input_field(
                 .child(
                     div().flex_1().min_w_0().font_family(MONO_FONT).child(
                         Input::new(state)
+                            .aria_label(label.to_owned())
                             .appearance(false)
                             .px_0()
                             .py_0()

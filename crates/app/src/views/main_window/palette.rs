@@ -383,6 +383,7 @@ impl MainWindowView {
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.palette.query)
+                        .aria_label(L10n::pick(lang, "Найти команду", "Search commands"))
                         .appearance(false)
                         .px_0()
                         .py_0()
@@ -393,6 +394,9 @@ impl MainWindowView {
             .child(
                 div()
                     .id("palette-escape")
+                    .role(Role::Button)
+                    .aria_label(L10n::pick(lang, "Закрыть палитру", "Close command palette"))
+                    .aria_keyshortcuts("Escape")
                     .cursor_pointer()
                     .child(key("Esc", t))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -404,6 +408,8 @@ impl MainWindowView {
 
         let list = div()
             .id("palette-commands")
+            .role(Role::ListBox)
+            .aria_label(L10n::pick(lang, "Команды", "Commands"))
             .mx(px(8.))
             .my(px(8.))
             .max_h(px(400.))
@@ -428,6 +434,14 @@ impl MainWindowView {
                 let command = row.command;
                 div()
                     .id(("command", command as usize))
+                    .role(Role::ListBoxOption)
+                    .aria_label(row.label)
+                    .aria_selected(active)
+                    .aria_position_in_set(i + 1)
+                    .aria_size_of_set(count)
+                    .when(!row.shortcut.is_empty(), |el| {
+                        el.aria_keyshortcuts(row.shortcut)
+                    })
                     .debug_selector(move || format!("command-{command:?}"))
                     .flex()
                     .items_center()

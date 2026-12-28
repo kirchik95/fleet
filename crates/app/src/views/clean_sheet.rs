@@ -474,8 +474,8 @@ fn inspected_lines(text: &str, lang: Language) -> String {
 fn disks(ctrl: &FleetController, theme: &FleetTheme) -> Div {
     let lang = ctrl.language;
     let free = |gb: f64| match lang {
-        Language::Ru => format!("Свободно {gb:.0} ГБ"),
-        Language::En => format!("{gb:.0} GB free"),
+        Language::Ru => format!("Свободно {gb:.0} {}", super::gib(lang)),
+        Language::En => format!("{gb:.0} {} free", super::gib(lang)),
     };
     div()
         .flex_shrink_0()
