@@ -1,18 +1,7 @@
-use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
 use std::process::Command;
 
 pub fn reduce_motion() -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
-}
-
-pub fn activate_app() {
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    let app = NSApplication::sharedApplication(mtm);
-    #[allow(deprecated)]
-    app.activateIgnoringOtherApps(true);
 }
 
 /// Blocks until Terminal answers. macOS can ask the user for permission first.
