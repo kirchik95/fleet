@@ -141,6 +141,32 @@ esac
             );
         }
     }
+    /// Two probes on the test runner can see different load and active processes.
+    /// Keep the worker's own image stamps, affinity and job records, but fix its capacity and load.
+    fn fixed_worker_metrics(&self) {
+        let ssh = include_str!("fixtures/ssh.sh").replace(
+            "exec /bin/sh",
+            r#"case "$*" in
+  *"===META==="*)
+    probe=$(/bin/sh -c "$*") || exit $?
+    printf '%s\n' "$probe" | awk '
+      /^===META===$/ {
+        print
+        print "CORES=8\nCPU_SUM=0\nLOAD=0.25 0.25 0.25"
+        print "MemTotal: 16777216\nMemAvailable: 8388608"
+        print "DISK=67108864 33554432 33554432 50%"
+        next
+      }
+      /^===JOBS===$/ { jobs = 1 }
+      /^===PROCS===$/ { print; exit }
+      jobs || /^(NOW|IMAGES|AFFINITY)=/ { print }
+    '
+    exit $? ;;
+esac
+exec /bin/sh"#,
+        );
+        executable(&self.root().join("ssh"), &ssh);
+    }
     fn install(&self) {
         let s = self.ok(&["agent", "install", "w1", "--binary", AGENT]);
         assert_eq!(s["installed_version"], env!("CARGO_PKG_VERSION"));
@@ -1932,10 +1958,11 @@ fn cpus_hint_reaches_the_job_and_yields_to_the_profile_env() {
 #[test]
 fn auto_selection_prefers_the_worker_that_holds_the_images() {
     let p = Pool::new();
+    p.fixed_worker_metrics();
     // Without an image the lower overflow priority decides, so w1 wins a tie.
     let worker = |name: &str, priority: u32| {
         json!({"name":name,"ssh":name,"max_jobs":2,"capabilities":["linux","docker"],
-            "overflow_priority":priority,"min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000})
+            "overflow_priority":priority})
     };
     p.catalog(json!([worker("w1", 1), worker("w2", 20)]));
     p.fake_docker();
@@ -1966,13 +1993,19 @@ fn auto_selection_prefers_the_worker_that_holds_the_images() {
             args.push("--dry-run");
         }
         args.extend(["--", "echo \"tag=$FLEET_IMAGE_APP\""]);
-        p.ok(&args)
+        let plan = p.ok(&args);
+        if dry {
+            let reason = plan["pick_reason"].as_str().unwrap();
+            assert!(reason.contains("load=0.25/8c"), "{plan}");
+        }
+        plan
     };
     let builds = |name: &str| {
         fs::read_to_string(p.root().join("workers").join(name).join("builds"))
             .map_or(0, |s| s.lines().count())
     };
-    assert_eq!(run("auto", true)["host"], "w1");
+    let plan = run("auto", true);
+    assert_eq!(plan["host"], "w1", "{plan}");
     // The image now exists on w2 only.
     assert_eq!(run("w2", false)["exit_code"], 0);
     assert_eq!((builds("w1"), builds("w2")), (0, 1));
@@ -1986,7 +2019,7 @@ fn auto_selection_prefers_the_worker_that_holds_the_images() {
         "{plan}"
     );
     let again = run("auto", false);
-    assert_eq!(again["host"], "w2");
+    assert_eq!(again["host"], "w2", "{again}");
     assert_eq!((builds("w1"), builds("w2")), (0, 1));
     // Changed inputs need a new image everywhere, so the tie rule applies again.
     fs::write(dir.join("lib/a.rb"), "b").unwrap();
