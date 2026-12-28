@@ -12,15 +12,17 @@ grep -Fq "/v$version/fleet-$version-macos-arm64.zip" ../docs/quick-start.ru.md
 if [[ ! -x docs/node_modules/.bin/astro || docs/package-lock.json -nt docs/node_modules/.package-lock.json ]]; then
   (cd docs && npm ci --ignore-scripts --no-audit --no-fund)
 fi
-mkdir -p "$out/changelog" "$out/fonts"
-cp index.html 404.html install.sh social.png fleet.svg machines.svg fleet.css fleet.js "$out/"
+mkdir -p "$out/changelog" "$out/fonts" "$out/machines"
+cp index.html 404.html install.sh social.png fleet.svg machines.svg fleet.css fleet.js gallery.css gallery.js "$out/"
+cp ../crates/app/src/views/main_window/art/{pc,studio,mini,rack}.svg "$out/machines/"
 awk -v version="$version" -f changelog.awk ../CHANGELOG.ru.md ../CHANGELOG.md index.html changelog.html > "$out/changelog/index.html"
 cp changelog.css changelog.js "$out/changelog/"
 cp fonts/*.woff2 fonts/*-OFL.txt "$out/fonts/"
 # The documentation needs the pages above: its last step checks the links between them.
 (cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run --silent build)
 # The home page and the changelog use the WebP screenshots of the documentation.
-for frame in main-dark main-light map-dark map-light run-task run-task-light monitoring monitoring-light menu-bar-popover-light; do
+for frame in main-dark main-light map-dark map-light run-task run-task-light monitoring monitoring-light menu-bar-popover-light \
+             {workers,statistics,appearance,notifications,integrations,updates}{,-dark}; do
   for file in "$out/docs/screenshots/$frame.webp" "$out/docs/screenshots/ru/$frame.webp"; do
     [[ -f "$file" ]] || { echo "Missing $file" >&2; exit 1; }
   done

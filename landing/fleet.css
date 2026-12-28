@@ -223,7 +223,6 @@ h1 em { font-style: normal; color: #c66100 }
 .icons button { border: 1px solid #d0d3d9 }
 .icons button[hidden] { display: none }
 .showcase { position: relative; border-radius: clamp(8px,1.3vw,19px); box-shadow: 0 18px 48px -16px #11182a35, 0 0 0 1px #1218221c; overflow: hidden }
-.showcase img { width: 100%; height: auto; display: block }
 .traffic { display: flex; position: absolute; top: 3%; left: 1.55%; gap: .62%; width: 100%; pointer-events: none }
 .traffic i { aspect-ratio: 1; width: 1%; background: #ff6059; border-radius: 50% }
 .traffic i:nth-child(2) { background: #ffbd44 }
@@ -234,7 +233,6 @@ dialog::backdrop { background: #080b10e8 }
 body:has(dialog[open]) { overflow: hidden }
 .dismiss { margin: 0 0 .55rem auto; background-color: #fff; color: var(--ink) }
 #zoom-port { overflow: auto; max-width: 96vw; max-height: calc(94dvh - 56px); border-radius: 7px }
-#zoom-image { width: min(95vw, 130dvh, 1740px); min-width: 1160px; display: block; height: auto }
 .how { padding-bottom: clamp(56px, 6vw, 100px); scroll-margin-top: 40px }
 .how h2 { font-size: clamp(2rem, 3.35vw, 3.3rem); line-height: 1.1; letter-spacing: -.04em }
 .how ol { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3.35vw; padding: 0; margin: 2.7rem 0 0; list-style: none }

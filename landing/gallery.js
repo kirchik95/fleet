@@ -1,0 +1,281 @@
+'use strict';
+
+// The preview uses local examples only. Never send searches or SSH addresses to a worker.
+function createGallery({ $, $$, t, pressed, version }) {
+  const preview = $('preview');
+  const dialog = $('gallery-zoom');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+  const refreshDashboard = createDashboard({ $, $$, t, pressed });
+  let view = 'main';
+  let dark = false;
+  let paused = false;
+
+  // Centers of the sidebar rows in the 1160 x 800 demo window.
+  const sections = [
+    ['workers', 172, 'Машины', 'Machines'],
+    ['monitoring', 212, 'Мониторинг', 'Monitoring'],
+    ['statistics', 252, 'Статистика', 'Statistics'],
+    ['appearance', 334, 'Интерфейс', 'Appearance'],
+    ['notifications', 374, 'Уведомления', 'Notifications'],
+    ['integrations', 414, 'Интеграции', 'Integrations'],
+    ['updates', 454, 'Обновления', 'Updates'],
+  ];
+  for (const [name, y] of sections) {
+    $('setting').add(new Option(name, name));
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.section = name;
+    button.style.top = (y - 19) / 8 + '%';
+    button.onclick = () => {
+      $('setting').value = name;
+      update();
+    };
+    $('settings-nav').append(button);
+  }
+
+  function showView(name) {
+    view = name;
+    update();
+    if (dialog.open) centerZoom();
+  }
+
+  function motion() {
+    const stopped = paused || reduced.matches;
+    $('map-motion').classList.toggle('paused', stopped);
+    $('motion-toggle').hidden = reduced.matches;
+    $('motion-toggle').setAttribute('aria-label', stopped
+      ? t('Включить анимацию', 'Play animation') : t('Приостановить анимацию', 'Pause animation'));
+    $('motion-toggle').querySelector('path').setAttribute('d', stopped ? 'M6 4v16l13-8z' : 'M8 5v14m8-14v14');
+  }
+
+  function update() {
+    const settings = view === 'settings';
+    const name = settings ? $('setting').value : view;
+    const frame = name === 'main' || name === 'map' ? name + (dark ? '-dark' : '-light')
+      : name === 'run-task' || name === 'monitoring' ? name + (dark ? '' : '-light')
+      : name + (dark ? '-dark' : '');
+    const src = 'docs/screenshots/' + t('ru/', '') + frame + '.webp?v=' + version;
+    const text = {
+      main: t('Найдите машину или выберите фильтр. Потяните разделитель над журналом, чтобы изменить его высоту.',
+              'Search or filter the machines. Drag the divider above the log to resize it.'),
+      map: t('На forge и studio выполняются задачи. Машина mini свободна.',
+             'Jobs are running on forge and studio. The mini is available.'),
+      'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',
+                    'Name a shared resource, such as test-db. Only one job at a time can reserve that name on each worker.'),
+      monitoring: t('Проверьте состояние агента и откройте управление подключением.',
+                    'Check agent status and manage the connection.'),
+      settings: t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.'),
+    }[view];
+    pressed('view', view);
+    preview.classList.toggle('dark', dark);
+    $('dashboard').hidden = view !== 'main';
+    $('gallery-shot').hidden = view === 'main';
+    $('map-motion').hidden = view !== 'map';
+    $('settings-nav').hidden = $('setting-picker').hidden = !settings;
+    $('native-shot').hidden = view !== 'main';
+    $('native-shot').href = src;
+    $('caption').textContent = text;
+    if (view === 'main') refreshDashboard();
+    else {
+      for (const [i, [, , ru, en]] of sections.entries()) {
+        $('setting').options[i].text = t(ru, en);
+        $('settings-nav').children[i].setAttribute('aria-label', t(ru, en));
+      }
+      pressed('section', name);
+      $('screen').src = src;
+      $('screen').alt = settings ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
+    }
+    motion();
+    $('appearance').setAttribute('aria-label', dark ? t('Светлая тема', 'Light theme') : t('Тёмная тема', 'Dark theme'));
+    $('appearance').querySelector('use').setAttribute('href', dark ? '#sun' : '#moon');
+    $('fullscreen').setAttribute('aria-label', t('Увеличить', 'Enlarge preview'));
+    dialog.querySelector('.dismiss').setAttribute('aria-label', t('Закрыть', 'Close'));
+  }
+
+  function centerZoom() {
+    const port = $('zoom-port');
+    port.scrollLeft = view === 'map' || view === 'settings' ? 0 : (port.scrollWidth - port.clientWidth) / 2;
+    port.scrollTop = 0;
+  }
+
+  for (const el of $$('[data-view], [data-open]')) el.onclick = () => showView(el.dataset.view || el.dataset.open);
+  $('setting').onchange = update;
+  $('appearance').onclick = () => { dark = !dark; update(); };
+  $('motion-toggle').onclick = () => { paused = !paused; motion(); };
+  reduced.addEventListener('change', motion);
+  // Move the same controls into the dialog so search, selection and log height survive zoom.
+  $('fullscreen').onclick = () => {
+    const frame = $('gallery-frame');
+    frame.style.height = frame.offsetHeight + 'px';
+    $('zoom-port').append(preview);
+    dialog.showModal();
+    centerZoom();
+  };
+  dialog.onclick = event => { if (event.target === dialog) dialog.close(); };
+  dialog.onclose = () => {
+    $('gallery-frame').append(preview);
+    $('gallery-frame').style.height = '';
+  };
+  return update;
+}
+
+function createDashboard({ $, $$, t, pressed }) {
+  const machines = [
+    { name: 'forge', code: 'LNX', icon: 'pc', model: 'Linux · Ryzen 9', ssh: 'build@forge',
+      free: 3, slots: 4, cpu: 35, memory: 41, disk: 60, task: 'catalog',
+      command: 'cargo test --release --test integration -- --nocapture',
+      processes: [['integration --nocapture', 94, '1.3 GB'], ['postgres catalog_test', 27, '524 MB'], ['docker compose', 8, '192 MB']],
+      log: ['Running tests/integration.rs', 'running 12 tests',
+        ...['search_by_category', 'sort_by_price', 'apply_discount', 'update_stock', 'find_by_sku', 'load_page',
+            'filter_by_brand', 'load_cart', 'reserve_items', 'confirm_order'].map(test => `test catalog::${test} ... ok`)] },
+    { name: 'studio', code: 'M4', icon: 'studio', model: 'macOS · M4 Max', ssh: 'ci@studio',
+      free: 0, slots: 2, cpu: 78, memory: 66, disk: 79, task: 'search',
+      command: 'cargo bench --bench index',
+      processes: [['index --bench', 98, '4.1 GB'], ['search-worker', 64, '820 MB'], ['cargo bench', 7, '95 MB']],
+      log: ['Running benches/index.rs', 'Indexing 128,000 documents', 'Building index ... ok',
+        'Warming up for 3 s', 'Collecting 100 samples', 'Analyzing query latency', 'lookup ... 0.7 ms', 'prefix ... 2.4 ms', 'batch ... 7.3 ms'] },
+    { name: 'mini', code: 'M2', icon: 'mini', model: 'macOS · M2', ssh: 'ci@mini',
+      free: 2, slots: 2, cpu: 5, memory: 27, disk: 44,
+      processes: [['WindowServer', 3, '142 MB'], ['fleet-agent', 1, '18 MB']] },
+    { name: 'atlas', code: 'ATL', icon: 'rack', model: 'Linux · EPYC', ssh: 'build@atlas', offline: true },
+  ];
+  let selected = machines[0];
+  let filter = 'all';
+  const search = $('machine-search');
+  const cards = machines.map(machine => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.machine = machine.name;
+    button.onclick = () => {
+      selected = machine;
+      pressed('machine', selected.name);
+      detail();
+      $('machine-log').scrollTop = 0;
+      $('machine-processes').scrollTop = 0;
+    };
+    $('machine-cards').append(button);
+    return button;
+  });
+
+  function filterMachines() {
+    const query = search.value.trim().toLowerCase();
+    let count = 0;
+    machines.forEach((m, i) => {
+      const match = filter === 'all' || (filter === 'available' && m.free > 0) ||
+        (filter === 'running' && m.task) || (filter === 'offline' && m.offline);
+      cards[i].hidden = !match || ![m.name, m.code, m.ssh].some(s => s.toLowerCase().includes(query));
+      if (!cards[i].hidden) count++;
+    });
+    $('machine-count').textContent = t(`${count} из ${machines.length}`, `${count} of ${machines.length}`);
+    $('no-machines').hidden = count !== 0;
+    pressed('filter', filter);
+  }
+
+  function detail() {
+    const m = selected;
+    const online = !m.offline;
+    const state = online ? t('В сети', 'Online') : t('Нет связи', 'Offline');
+    $('machine-name').textContent = m.name;
+    $('machine-status').textContent = state;
+    $('machine-status').classList.toggle('offline', !online);
+    $('machine-ssh').textContent = m.ssh;
+    $('machine-model').textContent = m.model;
+    $('machine-metrics').innerHTML = [['CPU', m.cpu], [t('Память', 'Memory'), m.memory], [t('Диск', 'Disk'), m.disk]]
+      .map(([label, percent]) => `<div>${label}<b>${online ? percent + '%' : '—'}</b><i style="--level:${percent || 0}%"></i></div>`).join('');
+    const idle = online ? t('Нет активных задач', 'No active jobs') : t('Машина недоступна', 'Machine unavailable');
+    const title = m.task === 'catalog' ? t('Тесты каталога', 'Integration tests') : t('Замер скорости поиска', 'Index benchmark');
+    $('machine-job').innerHTML = m.task
+      ? `<strong>${m.task} / ${title}</strong><code>${m.command}</code>`
+      : `<strong>${idle}</strong>`;
+    $('machine-processes').innerHTML = `<div><strong>${t('Процессы', 'Processes')}</strong><span>CPU</span><span>${t('Память','Memory')}</span></div>` +
+      (m.processes || []).map(([name, cpu, memory]) =>
+        `<div><span>${name}</span><span>${cpu}%</span><span>${t(memory.replace('GB','ГБ').replace('MB','МБ').replace('.',','), memory)}</span></div>`).join('');
+    $('log-file').textContent = m.task ? `${m.name} · ${m.task}.log` : m.name;
+    $('machine-log').replaceChildren(...(m.log || [idle]).map(line => {
+      const row = document.createElement('div');
+      row.textContent = line;
+      if (line.endsWith('... ok')) row.className = 'log-success';
+      return row;
+    }));
+  }
+
+  search.oninput = filterMachines;
+  search.onkeydown = event => {
+    if (event.key === 'Escape' && search.value) {
+      event.preventDefault();
+      search.value = '';
+      filterMachines();
+    }
+  };
+  for (const button of $$('[data-filter]')) button.onclick = () => {
+    filter = button.dataset.filter;
+    filterMachines();
+  };
+  $('no-machines').querySelector('button').onclick = () => {
+    search.value = '';
+    filter = 'all';
+    filterMachines();
+    search.focus();
+  };
+
+  const resize = logDivider($, t);
+  return function refresh() {
+    const label = t('Имя, код или SSH', 'Name, code or SSH');
+    search.placeholder = label;
+    search.setAttribute('aria-label', label);
+    document.querySelector('.machine-filters').setAttribute('aria-label', t('Состояние машин', 'Machine status'));
+    machines.forEach((m, i) => {
+      const status = m.offline ? t('Нет связи', 'Offline') : m.free
+        ? t(`${m.free} из ${m.slots}`, `${m.free} of ${m.slots}`) : t('Резерв', 'Reserved');
+      cards[i].innerHTML = `<img loading="lazy" src="machines/${m.icon}.svg" alt="">
+        <strong>${m.name}</strong><span class="slot-status">${status}</span>
+        <span class="card-model">${m.model}</span>
+        <span class="card-load">CPU ${m.offline ? '—' : m.cpu + '%'}<i style="--level:${m.cpu || 0}%"></i>${m.code}</span>`;
+    });
+    pressed('machine', selected.name);
+    filterMachines();
+    detail();
+    resize();
+  };
+}
+
+function logDivider($, t) {
+  const handle = $('log-handle');
+  const pane = $('machine-split');
+  const initial = 54;
+  let height = initial;
+  let drag;
+  function setHeight(value = height) {
+    height = Math.round(Math.max(+handle.ariaValueMin, Math.min(+handle.ariaValueMax, value)));
+    pane.style.setProperty('--log-height', height + '%');
+    handle.ariaValueNow = String(height);
+    handle.ariaValueText = t(`Журнал занимает ${height}%`, `Log height ${height}%`);
+    handle.title = t('Потяните или нажмите ↑ и ↓. Двойной щелчок вернёт исходную высоту.',
+                     'Drag or use ↑ and ↓. Double-click to reset.');
+    handle.setAttribute('aria-label', t('Высота журнала', 'Log height'));
+    $('machine-log').setAttribute('aria-label', t('Журнал', 'Log'));
+    $('log-size').title = height > initial ? t('Вернуть исходную высоту', 'Reset height') : t('Увеличить журнал', 'Expand log');
+    $('log-size').classList.toggle('expanded', height > initial);
+  }
+  handle.onpointerdown = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    drag = { y: event.clientY, height };
+    handle.setPointerCapture(event.pointerId);
+  };
+  handle.onpointermove = event => {
+    if (drag && handle.hasPointerCapture(event.pointerId)) {
+      setHeight(drag.height + 100 * (drag.y - event.clientY) / pane.clientHeight);
+    }
+  };
+  handle.onlostpointercapture = () => { drag = null; };
+  handle.ondblclick = () => setHeight(initial);
+  handle.onkeydown = event => {
+    const value = { ArrowUp: height + 5, ArrowDown: height - 5, Home: 25, End: 77, Enter: initial }[event.key];
+    if (value !== undefined) {
+      event.preventDefault();
+      setHeight(value);
+    }
+  };
+  $('log-size').onclick = () => setHeight(height > initial ? initial : 77);
+  return setHeight;
+}
