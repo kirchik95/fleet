@@ -267,7 +267,6 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         bg: false,
         exclusive: false,
         locks: Vec::new(),
-        fast_single: false,
         sync_local_dir: None,
     }
 }

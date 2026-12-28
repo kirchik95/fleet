@@ -52,10 +52,7 @@ impl LaunchPlan {
             }
         };
         let pick = needs_pick.then(|| {
-            let mut args = vec!["pick".into(), "--json".into()];
-            if req.fast_single {
-                args.push("--fast-single".into());
-            }
+            let mut args = vec!["pick".into(), "--json".into(), "--fast-single".into()];
             reservation(&mut args);
             args
         });
@@ -81,7 +78,7 @@ impl LaunchPlan {
             run.push("--no-rex".into());
         }
         reservation(&mut run);
-        if host == "auto" && req.fast_single {
+        if host == "auto" {
             run.push("--fast-single".into());
         }
         if !req.label.trim().is_empty() {
@@ -198,7 +195,7 @@ impl FleetClient {
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {
             let candidates = self.monitor.direct().snapshot(Default::default()).await?;
             let needs = crate::monitor::Requirements {
-                fast_single: req.fast_single,
+                fast_single: true,
                 exclusive: req.exclusive,
                 locks: req.locks.clone(),
                 ..Default::default()

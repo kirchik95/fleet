@@ -23,7 +23,6 @@ pub struct RunTaskFormState {
     pub bg_in_rex: bool,
     pub exclusive: bool,
     pub sync_before_run: bool,
-    pub fast_single: bool,
 }
 
 fn lock_names(text: &str) -> Vec<String> {
@@ -96,7 +95,6 @@ impl RunTaskFormState {
             bg_in_rex: true,
             exclusive: false,
             sync_before_run: false,
-            fast_single: true,
         }
     }
 
@@ -109,7 +107,7 @@ impl RunTaskFormState {
 
     fn requirements(&self, cx: &App) -> Requirements {
         Requirements {
-            fast_single: self.fast_single,
+            fast_single: true,
             exclusive: self.exclusive,
             locks: lock_names(&self.locks_input.read(cx).value()),
             ..Default::default()
@@ -193,7 +191,6 @@ impl RunTaskFormState {
             bg: self.bg_in_rex,
             exclusive: self.exclusive,
             locks: self.requirements(cx).locks,
-            fast_single: self.fast_single,
             sync_local_dir: sync_dir,
         }
     }

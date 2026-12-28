@@ -19,7 +19,6 @@ pub struct RunTaskRequest {
     pub bg: bool,
     pub exclusive: bool,
     pub locks: Vec<String>,
-    pub fast_single: bool,
     pub sync_local_dir: Option<String>,
 }
 
@@ -420,7 +419,6 @@ mod tests {
             bg: true,
             exclusive: false,
             locks: Vec::new(),
-            fast_single: true,
             sync_local_dir: sync.map(str::to_string),
         }
     }

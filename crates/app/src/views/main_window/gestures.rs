@@ -446,7 +446,6 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
                 bg: true,
                 exclusive: false,
                 locks: vec![],
-                fast_single: false,
                 sync_local_dir: None,
             };
             c.submit_run_task(req, cx);
