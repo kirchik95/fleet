@@ -1,7 +1,5 @@
 use crate::hosts_config::{HostProbeInfo, parse_new_host_probe, validate_ssh_target};
-use crate::models::{
-    CleanAuditResponse, FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue,
-};
+use crate::models::{FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue};
 use crate::monitor::{Monitor, Query, timestamp};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -49,14 +47,6 @@ pub struct RunTaskResponse {
     pub launched_via: String,
     #[serde(default)]
     pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SyncResponse {
-    #[serde(default)]
-    pub ok: bool,
-    #[serde(default)]
-    error: Option<String>,
 }
 
 /// Takes the longest valid UTF-8 prefix out of `buf`.
@@ -176,9 +166,6 @@ pub fn parse_mutagen_issues(text: &str) -> Vec<MutagenIssue> {
     sessions.retain(|item| item.conflicts > 0 || !item.connected);
     sessions
 }
-
-/// Arguments of the `fleet clean` audit. Contract tests run the same list.
-pub const CLEAN_AUDIT_ARGS: [&str; 4] = ["clean", "--json", "--timeout", "6"];
 
 impl FleetClient {
     pub fn discover() -> Self {
@@ -346,10 +333,6 @@ impl FleetClient {
         Ok(String::from_utf8_lossy(&out.stdout).to_string())
     }
 
-    pub async fn fetch_clean_audit(&self) -> Result<CleanAuditResponse> {
-        self.audit(&CLEAN_AUDIT_ARGS).await
-    }
-
     pub async fn fetch_mutagen_issues(&self) -> Result<Vec<MutagenIssue>> {
         // The simulator has no Mutagen sessions. Avoid launching a process on a timer.
         if self.monitor.is_demo() {
@@ -362,23 +345,6 @@ impl FleetClient {
         };
         let text = self.read_tool(&bin, &["sync", "list"]).await?;
         Ok(parse_mutagen_issues(&text))
-    }
-
-    async fn audit(&self, args: &[&str]) -> Result<CleanAuditResponse> {
-        let out = self
-            .fleet_cmd()
-            .args(args)
-            .output()
-            .await
-            .context("Failed to execute `fleet clean --json`")?;
-
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            bail!("fleet clean failed: {}", err.trim());
-        }
-        let parsed: CleanAuditResponse =
-            serde_json::from_slice(&out.stdout).context("Invalid JSON from `fleet clean`")?;
-        Ok(parsed)
     }
 
     pub async fn kill_job(&self, host: &str, job_id: &str) -> Result<()> {
@@ -495,12 +461,14 @@ mod tests {
 
     #[test]
     fn preview_without_rex_still_runs_detached() {
-        let mut req = request("", None);
+        let mut req = request("~/work/app", None);
         req.bg = false;
         req.label = "two words".into();
         let preview = req.cli_preview();
         assert!(preview.contains("--bg --json --no-rex"));
         assert!(preview.contains("--label 'two words'"));
+        assert!(preview.contains("--fast-single"));
+        assert!(preview.contains("--cwd '~/work/app' -- 'bundle exec rspec'"));
     }
 
     #[test]

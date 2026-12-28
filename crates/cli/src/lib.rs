@@ -116,10 +116,7 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
             }
             Ok(0)
         }
-        "status" => match args::query(cmd) {
-            Ok(query) => status(output, &monitor, cmd, query).await,
-            Err(msg) => error(output, as_json, msg, 2),
-        },
+        "status" => status(output, &monitor, cmd, args::query(cmd)).await,
         "pick" => match args::requirements(cmd) {
             Ok(req) => pick(output, &monitor, as_json, req).await,
             Err(msg) => error(output, as_json, msg, 2),
@@ -134,20 +131,7 @@ async fn status(
     args: &ArgMatches,
     query: Query,
 ) -> Result<u8> {
-    let mut poll = monitor.start(query).await?;
-    if args.get_flag("stream") {
-        let mut count = 0;
-        while let Some((index, row)) = poll.next().await? {
-            let event = json!({"type":"host","index":index,"host":row.to_json()});
-            writeln!(output, "{event}")?;
-            output.flush()?;
-            count += 1;
-        }
-        let done = json!({"type":"done","ok":true,"timestamp":timestamp(),"count":count});
-        writeln!(output, "{done}")?;
-        return Ok(0);
-    }
-    let rows = poll.ordered().await?;
+    let rows = monitor.snapshot(query).await?;
     if args.get_flag("json") {
         let compact = args.get_flag("compact");
         let encode = if compact {

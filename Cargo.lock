@@ -1829,7 +1829,6 @@ dependencies = [
  "globset",
  "libc",
  "memchr",
- "memmap2",
  "regex",
  "serde",
  "serde_json",

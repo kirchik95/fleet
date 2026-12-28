@@ -30,6 +30,8 @@ impl Pool {
             fs::create_dir_all(root.join("workers").join(host)).unwrap();
         }
         fs::create_dir(root.join("bin")).unwrap();
+        let identity = "[user]\nname = Test\nemail = test@example.invalid\n";
+        fs::write(root.join(".gitconfig"), identity).unwrap();
         executable(&root.join("ssh"), include_str!("fixtures/ssh.sh"));
         for program in ["python", "python3"] {
             executable(
@@ -85,6 +87,50 @@ impl Pool {
     fn ok(&self, args: &[&str]) -> Value {
         self.get(args, 0)
     }
+    fn isolated_sync(&self, repo: &Path, target: &str, rsync: &Path) -> Value {
+        let repo = repo.to_str().unwrap();
+        let out = self
+            .cmd(CLI)
+            .env("FLEET_RSYNC", rsync)
+            .args(["--json", "sync", repo, target, "--git", "--isolated"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+    /// Stands in for Docker on both workers. A file per tag is the image store.
+    /// The runner searches this directory first, ahead of a real Docker on the test machine.
+    fn fake_docker(&self) {
+        for worker in ["w1", "w2"] {
+            let bin = self
+                .root()
+                .join("workers")
+                .join(worker)
+                .join(".local/share/mise/shims");
+            fs::create_dir_all(&bin).unwrap();
+            executable(
+                &bin.join("docker"),
+                r#"#!/bin/sh
+store="$HOME/docker-images"
+mkdir -p "$store"
+case "$1 $2" in
+  "image inspect")
+    for last; do :; done
+    test -f "$store/$last" || exit 1
+    case "$*" in *Size*) echo 2048000 ;; esac ;;
+  "image rm") rm "$store/$3" ;;
+  "build -f")
+    test -f "$3" || exit 9
+    for last; do :; done
+    test -f "$last/Gemfile" && test -f "$last/lib/a.rb" && test ! -e "$last/secret" || exit 8
+    echo build >> "$HOME/builds"
+    : > "$store/$5" ;;
+  *) exit 7 ;;
+esac
+"#,
+            );
+        }
+    }
     fn install(&self) {
         let s = self.ok(&["agent", "install", "w1", "--binary", AGENT]);
         assert_eq!(s["installed_version"], env!("CARGO_PKG_VERSION"));
@@ -108,6 +154,11 @@ impl Pool {
             .as_str()
             .unwrap()
             .into()
+    }
+    /// Wait until the runner records its process group.
+    fn started(&self, id: &str) {
+        let group = self.state().join(format!("jobs/{id}.pgid"));
+        eventually(|| group.is_file().then_some(()));
     }
     /// Hold each new runner after it claims its start marker and before it publishes its PID.
     /// A runner that outlives its test sees that its home is gone and ends.
@@ -515,14 +566,6 @@ fn dashboard_controls_only_the_selected_agent() {
     let p = Pool::new();
     let root = p.root();
     p.catalog(json!([{"name":"w2","ssh":"w2","custom":"keep"}]));
-    // The form probes before persisting a worker. That probe invokes SSH directly.
-    executable(
-        &root.join("ssh"),
-        &include_str!("fixtures/ssh.sh").replace(
-            "#!/bin/sh",
-            "#!/bin/sh\nexport FLEET_FAKE_ROOT=\"$(dirname \"$0\")/workers\"",
-        ),
-    );
     let cli = root.join("Test App/Resources/cli");
     let agents = cli.join("agents");
     fs::create_dir_all(&agents).unwrap();
@@ -1247,8 +1290,7 @@ fn a_result_tells_a_stop_from_a_command_that_ended_by_itself() {
 fn kill_accepts_a_runner_that_ends_during_the_check() {
     let p = Pool::new();
     let id = p.launch("sleep 60");
-    let group = p.state().join(format!("jobs/{id}.pgid"));
-    eventually(|| group.is_file().then_some(()));
+    p.started(&id);
     let bin = p.worker().join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     // The runner is alive before this check and gone after it.
@@ -1380,37 +1422,7 @@ fn profile_images_build_once_per_input_set_and_gc_removes_them() {
         {"name":"w1","ssh":"w1","max_jobs":2,"capabilities":["linux"]},
         {"name":"w2","ssh":"w2","max_jobs":2,"capabilities":["linux","docker"]}
     ]));
-    // Stands in for Docker on both workers. A file per tag is the image store.
-    // The runner searches this directory first, ahead of a real Docker on the test machine.
-    for worker in ["w1", "w2"] {
-        let bin = p
-            .root()
-            .join("workers")
-            .join(worker)
-            .join(".local/share/mise/shims");
-        fs::create_dir_all(&bin).unwrap();
-        executable(
-            &bin.join("docker"),
-            r#"#!/bin/sh
-store="$HOME/docker-images"
-mkdir -p "$store"
-case "$1 $2" in
-  "image inspect")
-    for last; do :; done
-    test -f "$store/$last" || exit 1
-    case "$*" in *Size*) echo 2048000 ;; esac ;;
-  "image rm") rm "$store/$3" ;;
-  "build -f")
-    test -f "$3" || exit 9
-    for last; do :; done
-    test -f "$last/Gemfile" && test -f "$last/lib/a.rb" && test ! -e "$last/secret" || exit 8
-    echo build >> "$HOME/builds"
-    : > "$store/$5" ;;
-  *) exit 7 ;;
-esac
-"#,
-        );
-    }
+    p.fake_docker();
     let dir = p.root().join("project");
     fs::create_dir_all(dir.join("lib")).unwrap();
     for (file, text) in [
@@ -1597,38 +1609,19 @@ fn auto_selection_prefers_the_worker_that_holds_the_images() {
             "overflow_priority":priority,"min_free_ram_gb":0,"min_free_disk_gb":0,"busy_cpu_pct":100000})
     };
     p.catalog(json!([worker("w1", 1), worker("w2", 20)]));
-    for name in ["w1", "w2"] {
-        let bin = p
-            .root()
-            .join("workers")
-            .join(name)
-            .join(".local/share/mise/shims");
-        fs::create_dir_all(&bin).unwrap();
-        executable(
-            &bin.join("docker"),
-            r#"#!/bin/sh
-store="$HOME/docker-images"
-mkdir -p "$store"
-case "$1 $2" in
-  "image inspect") for last; do :; done; test -f "$store/$last" ;;
-  "build -f") echo build >> "$HOME/builds"; : > "$store/$5" ;;
-  *) exit 7 ;;
-esac
-"#,
-        );
-    }
+    p.fake_docker();
     let dir = p.root().join("project");
     fs::create_dir_all(dir.join("lib")).unwrap();
     for (file, text) in [
         ("Dockerfile", "FROM scratch"),
-        ("lock", "one"),
-        ("lib/a", "a"),
+        ("Gemfile", "one"),
+        ("lib/a.rb", "a"),
     ] {
         fs::write(dir.join(file), text).unwrap();
     }
     fs::write(
         dir.join(".fleet.json"),
-        r#"{"images":[{"name":"app","inputs":["lock","lib"]}]}"#,
+        r#"{"images":[{"name":"app","inputs":["Gemfile","lib"]}]}"#,
     )
     .unwrap();
     let run = |host: &'static str, dry: bool| {
@@ -1667,7 +1660,7 @@ esac
     assert_eq!(again["host"], "w2");
     assert_eq!((builds("w1"), builds("w2")), (0, 1));
     // Changed inputs need a new image everywhere, so the tie rule applies again.
-    fs::write(dir.join("lib/a"), "b").unwrap();
+    fs::write(dir.join("lib/a.rb"), "b").unwrap();
     let plan = run("auto", true);
     assert_eq!(plan["host"], "w1", "{plan}");
     assert!(!plan["pick_reason"].as_str().unwrap().contains("images"));
@@ -1679,8 +1672,7 @@ fn join_ignores_a_job_whose_runner_is_gone() {
     let repo = p.root().join("repo");
     fs::create_dir(&repo).unwrap();
     let git = |args: &[&str]| {
-        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
-        let result = p.cmd("git").current_dir(&repo).args(id).args(args).output();
+        let result = p.cmd("git").current_dir(&repo).args(args).output();
         assert!(result.as_ref().unwrap().status.success(), "{result:?}");
     };
     git(&["init", "-q"]);
@@ -1754,15 +1746,7 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     git(&["init", "-q"]);
     fs::write(repo.join("input"), "committed\n").unwrap();
     git(&["add", "input"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "fixture",
-    ]);
+    git(&["commit", "-qm", "fixture"]);
     p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":6,"capabilities":["linux"]}]));
     let long = "sleep 40; echo long";
     let slow = "sleep 3; echo finished";
@@ -1903,8 +1887,7 @@ fn join_from_a_subdirectory_compares_the_files_of_that_directory() {
     let p = Pool::new();
     let repo = p.root().join("repo");
     let git = |dir: &Path, args: &[&str]| {
-        let id = ["-c", "user.name=Test", "-c", "user.email=t@example.invalid"];
-        let result = p.cmd("git").current_dir(dir).args(id).args(args).output();
+        let result = p.cmd("git").current_dir(dir).args(args).output();
         assert!(result.as_ref().unwrap().status.success(), "{result:?}");
     };
     // Two directories with one name give the same directory on the worker.
@@ -2629,7 +2612,7 @@ fn a_job_keeps_its_slot_and_locks_while_its_command_outlives_the_runner() {
             let head = ["run", "--host", "w1", "--bg", "--no-rex"];
             let launch = p.ok(&[&head[..], args].concat());
             let id = launch["job_id"].as_str().unwrap().to_owned();
-            eventually(|| jobs.join(format!("{id}.pgid")).is_file().then_some(()));
+            p.started(&id);
             let job = fs::read(jobs.join(format!("{id}.json"))).unwrap();
             let job: Value = serde_json::from_slice(&job).unwrap();
             let runner = job["pid"].as_i64().unwrap().to_string();
@@ -2715,12 +2698,7 @@ fn named_locks_block_only_matching_jobs_and_release_on_kill_or_failure() {
         ]);
         let id = launch["job_id"].as_str().unwrap();
         assert_eq!(launch["locks"], json!(["db", "port-8080"]));
-        eventually(|| {
-            p.state()
-                .join(format!("jobs/{id}.pgid"))
-                .is_file()
-                .then_some(())
-        });
+        p.started(id);
         let status = p.ok(&["status", "w1", "--direct", "--compact", "--no-rex"]);
         assert_eq!(status["hosts"][0]["jobs"][0]["locks"], launch["locks"]);
         assert_eq!(status["hosts"][0]["slots"], "1/2");
@@ -3101,12 +3079,7 @@ fn check_simultaneous_lock_requests(p: &Pool) {
         }
         panic!("Expected one admission, got {ids:?} with jobs {jobs}");
     }
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{}.pgid", ids[0]))
-            .is_file()
-            .then_some(())
-    });
+    p.started(&ids[0]);
     assert_eq!(p.ok(&["pick", "--lock", "db"])["host"], "w2");
     assert_eq!(p.ok(&["run", "--lock", "db", "--", "true"])["host"], "w2");
     p.ok(&["kill", "w1", &ids[0]]);
@@ -3905,15 +3878,7 @@ fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
     git(&["init", "-q"]);
     fs::write(repo.join("input"), "committed\n").unwrap();
     git(&["add", "input"]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.invalid",
-        "commit",
-        "-qm",
-        "fixture",
-    ]);
+    git(&["commit", "-qm", "fixture"]);
     let sha = git(&["rev-parse", "HEAD"]);
     fs::write(repo.join(".env"), "excluded").unwrap();
     let run = [
@@ -4380,12 +4345,7 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
     assert_eq!(result["stage"], "run");
     let id = p.launch("sleep 8");
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{id}.pgid"))
-            .is_file()
-            .then_some(())
-    });
+    p.started(&id);
     let blocked = p.get(
         &["run", "--host", "w1", "--exclusive", "--", "touch repeated"],
         75,
@@ -5180,21 +5140,10 @@ fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
         &p.root().join("ssh"),
         "#!/bin/sh\necho 'rsync=rsync version 3.2.7'\n",
     );
-    let real_rsync = [
-        "opt/homebrew/bin/rsync",
-        "usr/local/bin/rsync",
-        "usr/bin/rsync",
-    ]
-    .into_iter()
-    .map(|s| format!("/{s}"))
-    .find(|s| Path::new(s).is_file())
-    .unwrap_or_else(|| "rsync".into());
     let fake_open = p.root().join("fake-openrsync");
     executable(
         &fake_open,
-        &format!(
-            "#!/bin/sh\nif [ \"${{1:-}}\" = \"--version\" ]; then\n  printf 'openrsync: protocol version 29\\nrsync version 2.6.9 compatible\\n'\n  exit 0\nfi\nexec {real_rsync} \"$@\"\n"
-        ),
+        "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'openrsync: protocol version 29\\nrsync version 2.6.9 compatible\\n'\n  exit 0\nfi\nexec rsync \"$@\"\n",
     );
     let report = p.ok(&["--rsync-bin", fake_open.to_str().unwrap(), "doctor"]);
     let local = &report["client"]["rsync"];
@@ -5223,12 +5172,7 @@ fn pinned_host_checks_admission_before_syncing_and_cleans_orphan_on_race() {
         "run", "--host", "w1", "--lock", "db", "--bg", "--no-rex", "--", "sleep 40",
     ]);
     let holder_id = holder["job_id"].as_str().unwrap();
-    eventually(|| {
-        p.state()
-            .join(format!("jobs/{holder_id}.pgid"))
-            .is_file()
-            .then_some(())
-    });
+    p.started(holder_id);
     let spy_log = p.root().join("rsync-called.log");
     let spy_rsync = p.root().join("spy-rsync");
     executable(
@@ -5337,27 +5281,11 @@ fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
     fs::create_dir(repo.join("sub")).unwrap();
     fs::write(repo.join("sub/nested.txt"), "nested\n").unwrap();
     git(&["add", "."]);
-    git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "initial",
-    ]);
+    git(&["commit", "-qm", "initial"]);
     fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
     // Dirty one tracked file before the cold seed so it is omitted from the base mirror.
     fs::write(repo.join("dirty_at_seed.txt"), "dirty-seed\n").unwrap();
 
-    let real_rsync = [
-        "/opt/homebrew/bin/rsync",
-        "/usr/local/bin/rsync",
-        "/usr/bin/rsync",
-    ]
-    .into_iter()
-    .find(|s| Path::new(s).is_file())
-    .unwrap_or("rsync");
     let count_log = p.root().join("rsync-files.log");
     let spy_rsync = p.root().join("spy-rsync");
     executable(
@@ -5366,7 +5294,7 @@ fn warm_base_mirror_accelerates_isolated_git_sync_and_gc_reclaims_it() {
             r#"#!/bin/sh
 set -eu
 if [ "${{1:-}}" = "--version" ]; then
-  exec {real_rsync} --version
+  exec rsync --version
 fi
 for arg in "$@"; do
   if [ "$arg" = "--files-from=-" ]; then
@@ -5374,34 +5302,18 @@ for arg in "$@"; do
     cat > "$tmp"
     cnt=$(tr -cd '\0' < "$tmp" | wc -c | tr -d ' ')
     echo "$cnt" >> '{}'
-    {real_rsync} "$@" < "$tmp"
+    rsync "$@" < "$tmp"
     rc=$?
     rm -f "$tmp"
     exit $rc
   fi
 done
-exec {real_rsync} "$@"
+exec rsync "$@"
 "#,
             count_log.display()
         ),
     );
-    let sync = || {
-        let out = p
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &spy_rsync)
-            .args([
-                "--json",
-                "sync",
-                repo.to_str().unwrap(),
-                "w1:~/fleet-work/bigrepo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        serde_json::from_slice::<Value>(&out.stdout).unwrap()
-    };
+    let sync = || p.isolated_sync(&repo, "w1:~/fleet-work/bigrepo", &spy_rsync);
 
     // 1. Cold seed sync transfers all 265 files and seeds the base mirror.
     let cold = sync();
@@ -5532,15 +5444,7 @@ impl SyncRepo {
             fs::write(fixture.repo.join(dir).join("active"), dir).unwrap();
         }
         fixture.git(&["add", "."]);
-        fixture.git(&[
-            "-c",
-            "user.name=Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "-qm",
-            "initial",
-        ]);
+        fixture.git(&["commit", "-qm", "initial"]);
         fixture
     }
 
@@ -5558,22 +5462,9 @@ impl SyncRepo {
 
     fn sync(&self, expected: &[&str]) -> bool {
         assert!(self.git(&["status", "--porcelain"]).is_empty());
-        let out = self
+        let result = self
             .pool
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &self.rsync)
-            .args([
-                "--json",
-                "sync",
-                self.repo.to_str().unwrap(),
-                "w1:~/fleet-work/repo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            .isolated_sync(&self.repo, "w1:~/fleet-work/repo", &self.rsync);
         let remote = Path::new(result["remote"].as_str().unwrap());
         for dir in ["one", "two"] {
             let path = Path::new(dir).join("active");
@@ -5598,36 +5489,15 @@ fn isolated_sync_builds_a_base_for_a_tree_with_many_untracked_files() {
         fs::write(r.repo.join("more").join(format!("t{i}")), "tracked").unwrap();
     }
     r.git(&["add", "."]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "more",
-    ]);
+    r.git(&["commit", "-qm", "more"]);
     fs::create_dir(r.repo.join("scratch")).unwrap();
     for i in 0..300 {
         fs::write(r.repo.join("scratch").join(format!("f{i}")), "tmp").unwrap();
     }
     let sync = || {
-        let out = r
+        let result = r
             .pool
-            .cmd(CLI)
-            .env("FLEET_RSYNC", &r.rsync)
-            .args([
-                "--json",
-                "sync",
-                r.repo.to_str().unwrap(),
-                "w1:~/fleet-work/repo",
-                "--git",
-                "--isolated",
-            ])
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{out:?}");
-        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            .isolated_sync(&r.repo, "w1:~/fleet-work/repo", &r.rsync);
         let remote = Path::new(result["remote"].as_str().unwrap()).to_owned();
         assert!(remote.join("root255").is_file());
         assert_eq!(fs::read(remote.join("scratch/f299")).unwrap(), b"tmp");
@@ -5790,15 +5660,7 @@ fn isolated_sync_copies_filtered_bytes_even_when_git_reports_no_changes() {
     )
     .unwrap();
     r.git(&["add", ".gitattributes"]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "filter generated digits",
-    ]);
+    r.git(&["commit", "-qm", "filter generated digits"]);
 
     let index = r.git(&["write-tree"]);
     for content in ["one1", "one22"] {
@@ -5837,15 +5699,7 @@ fn isolated_sync_preserves_crlf_despite_a_clean_text_diff() {
     let path = r.repo.join("one/active");
     fs::write(&path, "a\nb\n").unwrap();
     r.git(&["add", ".gitattributes", "one/active"]);
-    r.git(&[
-        "-c",
-        "user.name=Test",
-        "-c",
-        "user.email=test@example.com",
-        "commit",
-        "-qm",
-        "use text normalization",
-    ]);
+    r.git(&["commit", "-qm", "use text normalization"]);
     let index = r.git(&["write-tree"]);
     assert!(!r.sync(&["one", "two"]));
     fs::write(&path, "a\r\nb\r\n").unwrap();

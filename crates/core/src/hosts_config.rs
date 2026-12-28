@@ -222,15 +222,6 @@ pub struct HostProbeInfo {
     pub suggested_max_jobs: u32,
 }
 
-/// Fleet Next has its own catalog, regardless of inherited production variables.
-pub fn hosts_config_path() -> PathBuf {
-    crate::next::next_config_dir().join("hosts.json")
-}
-
-pub fn load_host_configs() -> Result<Vec<HostConfig>> {
-    load_host_configs_from(&hosts_config_path())
-}
-
 pub fn load_host_configs_from(path: &Path) -> Result<Vec<HostConfig>> {
     Ok(read_catalog(path)?.1)
 }
@@ -378,10 +369,6 @@ pub fn update_policy(path: &Path, original: &HostConfig, next: &HostConfig) -> R
     write_catalog(path, &raw)
 }
 
-pub fn add_host_config(new_host: HostConfig) -> Result<Vec<HostConfig>> {
-    add_host_config_to(&hosts_config_path(), new_host)
-}
-
 pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostConfig>> {
     let _guard = edit_lock(path)?;
     host.name = host.name.trim().to_string();
@@ -458,10 +445,6 @@ pub fn add_host_config_to(path: &Path, mut host: HostConfig) -> Result<Vec<HostC
     hosts.push(host);
     write_catalog(path, &rows)?;
     Ok(hosts)
-}
-
-pub fn remove_host_config(name: &str) -> Result<Vec<HostConfig>> {
-    remove_host_config_from(&hosts_config_path(), name)
 }
 
 pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig>> {
@@ -616,16 +599,9 @@ pub fn validate_ssh_target(ssh: &str) -> Result<()> {
 /// Examples: `mac4` -> `M4`, `worker-3` -> `W3`, `gpu-box` -> `GPU`, `homepc` -> `HOM`.
 pub fn derive_short_name(name: &str) -> String {
     let trimmed = name.trim();
-    let trailing_digits: String = trimmed
-        .chars()
-        .rev()
-        .take_while(|c| c.is_ascii_digit())
-        .collect::<String>()
-        .chars()
-        .rev()
-        .collect();
-    if !trailing_digits.is_empty()
-        && trailing_digits.len() <= 2
+    let digits_at = trimmed.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let trailing_digits = &trimmed[digits_at..];
+    if (1..=2).contains(&trailing_digits.len())
         && let Some(first_alpha) = trimmed.chars().find(|c| c.is_ascii_alphabetic())
     {
         return format!("{}{}", first_alpha.to_ascii_uppercase(), trailing_digits);
@@ -663,27 +639,27 @@ pub fn default_capabilities(os: &str, arch: &str, docker: &str, ram_total_gb: f6
     caps
 }
 
+/// Arguments of every `key` line in SSH config text.
+fn directive<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> {
+    text.lines()
+        .filter_map(move |line| {
+            let mut words = line.split('#').next()?.split_whitespace();
+            words.next()?.eq_ignore_ascii_case(key).then_some(words)
+        })
+        .flatten()
+}
+
 /// Parses concrete (non-wildcard, non-negated) `Host` aliases from SSH config text.
 pub fn parse_ssh_config_aliases(content: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
-    for raw_line in content.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        let mut parts = line.split_whitespace();
-        let Some(key) = parts.next() else {
-            continue;
-        };
-        if !key.eq_ignore_ascii_case("Host") {
+    for token in directive(content, "Host") {
+        if token.starts_with('!') || token.contains('*') || token.contains('?') {
             continue;
         }
-        for token in parts {
-            if token.starts_with('!') || token.contains('*') || token.contains('?') {
-                continue;
-            }
-            let lower = token.to_ascii_lowercase();
-            if seen.insert(lower) {
-                out.push(token.to_string());
-            }
+        let lower = token.to_ascii_lowercase();
+        if seen.insert(lower) {
+            out.push(token.to_string());
         }
     }
     out
@@ -727,30 +703,20 @@ pub(crate) fn live_ssh_aliases(configured: &[HostConfig]) -> Vec<String> {
     let mut aliases = parse_ssh_config_aliases(&main_text);
 
     // Also inspect simple `Include <path>` directives inside ~/.ssh/config.
-    for raw_line in main_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        let mut parts = line.split_whitespace();
-        if !parts
-            .next()
-            .is_some_and(|k| k.eq_ignore_ascii_case("Include"))
-        {
-            continue;
-        }
-        for pattern in parts {
-            let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
-                if let Some(rest) = pattern.strip_prefix("~/") {
-                    home.join(rest)
-                } else {
-                    PathBuf::from(pattern)
-                }
+    for pattern in directive(&main_text, "Include") {
+        let resolved = if pattern.starts_with('/') || pattern.starts_with('~') {
+            if let Some(rest) = pattern.strip_prefix("~/") {
+                home.join(rest)
             } else {
-                ssh_dir.join(pattern)
-            };
-            if resolved.is_file()
-                && let Ok(inc_text) = fs::read_to_string(&resolved)
-            {
-                aliases.extend(parse_ssh_config_aliases(&inc_text));
+                PathBuf::from(pattern)
             }
+        } else {
+            ssh_dir.join(pattern)
+        };
+        if resolved.is_file()
+            && let Ok(inc_text) = fs::read_to_string(&resolved)
+        {
+            aliases.extend(parse_ssh_config_aliases(&inc_text));
         }
     }
 
@@ -950,38 +916,32 @@ mod tests {
         assert_eq!(host.misspelled_keys(), [("max_job", "max_jobs")]);
     }
 
-    fn temp_config_path(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "fleet-hosts-config-test-{}-{}",
-            std::process::id(),
-            tag
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        dir.join("hosts.json")
+    fn temp_config() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts.json");
+        (dir, path)
     }
 
     #[test]
     fn refuses_linked_catalog_and_staging_file_without_touching_target() {
-        let path = temp_config_path("links");
-        let dir = path.parent().unwrap();
-        fs::create_dir_all(dir).unwrap();
-        let other = dir.join("other");
+        let (dir, path) = temp_config();
+        let other = dir.path().join("other");
         fs::write(&other, "[]").unwrap();
         std::os::unix::fs::symlink(&other, &path).unwrap();
         assert!(load_host_configs_from(&path).is_err());
         assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
         fs::remove_file(&path).unwrap();
-        let temp = dir.join(format!(".hosts.json.tmp.{}", std::process::id()));
+        let temp = dir
+            .path()
+            .join(format!(".hosts.json.tmp.{}", std::process::id()));
         std::os::unix::fs::symlink(&other, &temp).unwrap();
         assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
         assert_eq!(fs::read_to_string(other).unwrap(), "[]");
-        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn add_and_remove_hosts_preserves_extra_fields_and_blocks_last_removal() {
-        let path = temp_config_path("crud");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         fs::write(
             &path,
             r#"[
@@ -1046,14 +1006,13 @@ mod tests {
 
         // Last remaining host cannot be removed
         assert!(remove_host_config_from(&path, "homepc").is_err());
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn a_new_catalog_is_private_and_ranks_a_worker_after_the_others() {
         use std::os::unix::fs::PermissionsExt;
-        let path = temp_config_path("private");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new/hosts.json");
         let host = |name: &str| HostConfig {
             name: name.into(),
             ..Default::default()
@@ -1066,13 +1025,11 @@ mod tests {
         let hosts = add_host_config_to(&path, host("w2")).unwrap();
         let ranks: Vec<_> = hosts.iter().map(|h| h.overflow_priority).collect();
         assert_eq!(ranks, [5, 6]);
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn unrelated_catalog_edits_preserve_absent_fields() {
-        let path = temp_config_path("sparse");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([{"name":"old", "custom":{"a":1}, "min_free_disk_gb":0}]);
         fs::write(&path, initial.to_string()).unwrap();
         add_host_config_to(
@@ -1087,13 +1044,11 @@ mod tests {
         let updated: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(initial, updated);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn labels_keep_worker_names_and_never_become_ambiguous() {
-        let path = temp_config_path("rename");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([
             {"name":"mac1", "short_name":"M1", "aliases":["mini1"], "custom":1},
             {"name":"mac2", "short_name":"M2", "rex":"Mac mini 2"}
@@ -1136,13 +1091,11 @@ mod tests {
             rename_host_config_to(&path, "mac1", reset, "").unwrap();
             assert_eq!(raw(), initial);
         }
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn a_new_worker_never_shares_a_name_with_another_one() {
-        let path = temp_config_path("spelling");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let initial = serde_json::json!([
             {"name":"mac1", "ssh":"mac1.local", "rex":"Studio", "aliases":["mini1"]}
         ]);
@@ -1169,13 +1122,11 @@ mod tests {
         assert_eq!(kept, initial);
         // Two workers may share a connection while their names differ.
         add_host_config_to(&path, worker("mac2", "mac1.local", "")).unwrap();
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
     fn reordering_moves_whole_entries_and_keeps_unknown_ones() {
-        let path = temp_config_path("order");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (_dir, path) = temp_config();
         let row = |name: &str| serde_json::json!({"name":name, "custom":name});
         let write = |names: &[&str]| {
             let rows: Vec<_> = names.iter().map(|n| row(n)).collect();
@@ -1201,7 +1152,6 @@ mod tests {
         let before = fs::read_to_string(&path).unwrap();
         order(&["c", "d", "a"]);
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
-        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -1210,6 +1160,9 @@ mod tests {
         assert_eq!(derive_short_name("worker-12"), "W12");
         assert_eq!(derive_short_name("gpu-box"), "GPU");
         assert_eq!(derive_short_name("homepc"), "HOM");
+        assert_eq!(derive_short_name("a123"), "A12");
+        assert_eq!(derive_short_name("12"), "12");
+        assert_eq!(derive_short_name(""), "HST");
     }
 
     #[test]
@@ -1229,6 +1182,11 @@ Host gpu-box
             parse_ssh_config_aliases(cfg),
             vec!["homepc", "mac1", "gpu-box"]
         );
+        let included = directive(
+            "include a ~/b # c\n#Include d\nHost e\n\tInclude f",
+            "Include",
+        );
+        assert_eq!(included.collect::<Vec<_>>(), ["a", "~/b", "f"]);
     }
 
     #[test]
@@ -1272,7 +1230,8 @@ Host gpu-box
 
     #[test]
     fn generated_host_round_trips_through_the_worker_catalog() {
-        let path = temp_config_path("cli-compat");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing/hosts.json");
         add_host_config_to(
             &path,
             HostConfig {
@@ -1292,7 +1251,5 @@ Host gpu-box
         assert_eq!(hosts.len(), 1);
         assert_eq!(hosts[0].name, "gpu-box");
         assert_eq!(hosts[0].short_name, "GPU");
-
-        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 }

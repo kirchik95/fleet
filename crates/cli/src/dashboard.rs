@@ -41,7 +41,7 @@ pub fn init(
     let contents = if monitor.is_demo() {
         include_str!("../../../cli/next-hosts.json")
     } else {
-        include_str!("example-hosts.json")
+        include_str!("../../../hosts.example.json")
     };
     std::fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;

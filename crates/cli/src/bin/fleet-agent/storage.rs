@@ -316,11 +316,7 @@ impl Store {
         let path = self.caches.join(name);
         let mut digest = Sha256::new();
         let bytes = measure(&path, None, Some(&mut digest))?;
-        let token: String = digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let token = super::stage::hex(digest.finalize());
         Ok(json!({"name":name,"bytes":bytes,"token":token}))
     }
     fn report(&self, limit: Duration) -> Result<Value> {

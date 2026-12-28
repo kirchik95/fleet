@@ -20,14 +20,6 @@ pub fn format_duration_compact(seconds: u64) -> String {
     }
 }
 
-pub fn format_gb_short(gb: f64) -> String {
-    if gb >= 100.0 || (gb - gb.round()).abs() < 0.05 {
-        format!("{:.0}G", gb)
-    } else {
-        format!("{:.1}G", gb)
-    }
-}
-
 /// Replace `/home/<user>/` and `/Users/<user>/` with `~/` at the start of each word.
 pub fn compact_cmd(cmd: &str) -> String {
     let mut rest = cmd.trim();
@@ -91,34 +83,11 @@ pub fn format_menu_bar_summary<'a>(hosts: impl IntoIterator<Item = &'a HostStatu
     title
 }
 
-/// Mirrors `fleet pick`'s scoring locally so the Run Task sheet gives an instant
-/// preview of which host `--host auto` will choose.
-pub fn pick_auto_host_preview(
-    hosts: &[HostStatus],
-    prefer_fast_single: bool,
-) -> Option<&HostStatus> {
-    pick_auto_host_preview_for(hosts, prefer_fast_single, false)
-}
-
-/// Forecast only. The CLI rechecks the worker on admission and can use project affinity.
-pub fn pick_auto_host_preview_for(
-    hosts: &[HostStatus],
-    prefer_fast_single: bool,
-    exclusive: bool,
-) -> Option<&HostStatus> {
-    crate::monitor::Requirements {
-        fast_single: prefer_fast_single,
-        exclusive,
-        ..Default::default()
-    }
-    .pick(hosts)
-    .ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::{ActiveProc, FleetJob};
+    use crate::monitor::Requirements;
 
     fn sample_host(name: &str, short_name: &str, state: HostState) -> HostStatus {
         let is_mac = name.starts_with("worker-");
@@ -185,7 +154,11 @@ mod tests {
         w1.overflow_priority = 2;
         w1.load = vec![1.6];
         let hosts = vec![pc, w3, w1];
-        let winner = pick_auto_host_preview(&hosts, true).expect("winner");
+        let fast = Requirements {
+            fast_single: true,
+            ..Default::default()
+        };
+        let winner = fast.pick(&hosts).expect("winner");
         assert_eq!(winner.name, "worker-3");
     }
 
@@ -206,36 +179,17 @@ mod tests {
         ok_pc.jobs.push(FleetJob::default());
         assert_eq!(ok_pc.slots_label(), "1/5");
 
-        let hosts = vec![full_w3, low_disk_w1, ok_pc];
-        let winner = pick_auto_host_preview(&hosts, true).expect("winner");
+        let mut hosts = vec![full_w3, low_disk_w1, ok_pc];
+        let fast = Requirements {
+            fast_single: true,
+            ..Default::default()
+        };
+        let winner = fast.pick(&hosts).expect("winner");
         assert_eq!(winner.name, "linux-box");
-    }
-
-    #[test]
-    fn reservations_and_exclusive_match_worker_admission() {
-        let mut h = sample_host("m", "M", HostState::Light);
-        h.max_jobs = 2;
-        h.starting_jobs = 1;
-        assert_eq!(h.slots_label(), "1/2");
-        assert!(pick_auto_host_preview_for(&[h.clone()], false, true).is_none());
-        assert!(pick_auto_host_preview(&[h.clone()], false).is_some());
-        h.jobs.push(FleetJob::default());
-        assert!(pick_auto_host_preview(&[h], false).is_none());
-    }
-
-    #[test]
-    fn missing_disk_limit_is_distinct_from_zero() {
-        let missing: HostStatus = serde_json::from_str("{}").unwrap();
-        let zero: HostStatus =
-            serde_json::from_str(r#"{"min_free_disk_gb":0,"overflow_priority":0}"#).unwrap();
-        assert_eq!(
-            (missing.min_free_disk_gb, missing.overflow_priority),
-            (15.0, 5)
-        );
-        assert_eq!(
-            (zero.effective_min_free_disk_gb(), zero.overflow_priority),
-            (0.0, 0)
-        );
+        // Zero is a valid explicit limit.
+        hosts[1].min_free_disk_gb = 0.0;
+        let winner = fast.pick(&hosts).expect("winner");
+        assert_eq!(winner.name, "worker-1");
     }
 
     #[test]

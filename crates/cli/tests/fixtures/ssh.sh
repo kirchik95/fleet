@@ -9,7 +9,9 @@ while [ $# -gt 0 ]; do
 done
 host="$1"
 shift
-root="${FLEET_FAKE_ROOT:?}/$host"
+# The app starts ssh without the environment of the test. The workers are next to this file.
+export FLEET_FAKE_ROOT="${FLEET_FAKE_ROOT:-$(dirname "$0")/workers}"
+root="$FLEET_FAKE_ROOT/$host"
 if [ ! -d "$root" ]; then
   echo "ssh: Could not resolve hostname $host" >&2
   exit 255

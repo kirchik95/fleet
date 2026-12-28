@@ -9,28 +9,14 @@
 
 use fleet_core::{
     CleanAuditResponse, FleetClient, FleetStatusResponse, RunTaskRequest, RunTaskResponse,
-    cli::{CLEAN_AUDIT_ARGS, SyncResponse},
     monitor::Monitor,
 };
-use serde::Deserialize;
-use std::path::PathBuf;
-use std::process::Stdio;
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct PickResponse {
-    #[serde(default)]
-    ok: bool,
-    #[serde(default)]
-    host: String,
-    #[serde(default)]
-    error: Option<String>,
-}
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 const WORKERS: [&str; 2] = ["w1", "w2"];
 
@@ -66,18 +52,12 @@ echo 'Conflicts: 2'
 "#;
 
 fn fake_ssh_script() -> String {
-    include_str!("fixtures/ssh.sh")
-        .replace(
-            "#!/bin/sh",
-            r#"#!/bin/sh
-export FLEET_FAKE_ROOT="$(dirname "$0")/workers""#,
-        )
-        .replace(
-            r#"exec /bin/sh -c "$*""#,
-            r#"export PATH="$HOME/.fake:$PATH"
+    include_str!("fixtures/ssh.sh").replace(
+        r#"exec /bin/sh -c "$*""#,
+        r#"export PATH="$HOME/.fake:$PATH"
 cmd=$(printf '%s' "$*" | sed 's#/opt/homebrew/bin:/usr/local/bin:#$HOME/.fake:&#g')
 exec /bin/sh -c "$cmd""#,
-        )
+    )
 }
 
 fn write_exec(path: &Path, body: &str) {
@@ -89,22 +69,15 @@ fn write_exec(path: &Path, body: &str) {
 
 /// Two fake workers and a `FleetClient` that talks to them. Drop stops jobs and removes files.
 struct FakeFleet {
+    _dir: tempfile::TempDir,
     root: PathBuf,
     client: FleetClient,
 }
 
 impl FakeFleet {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "fleet-contract-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = std::env::temp_dir().join(name);
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
-        let root = root.canonicalize().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
 
         for w in WORKERS {
             write_exec(&root.join("workers").join(w).join(".fake/ps"), FAKE_PS);
@@ -148,13 +121,16 @@ impl FakeFleet {
                 ("HOME".into(), s(root.clone())),
                 ("FLEET_CONFIG".into(), s(root.join("hosts.json"))),
                 ("FLEET_SSH".into(), s(root.join("fake-ssh"))),
-                ("FLEET_FAKE_ROOT".into(), s(root.join("workers"))),
                 ("FLEET_STATE_DIR".into(), s(root.join("client-state"))),
                 ("FLEET_SESSION".into(), "contract".into()),
                 ("NO_COLOR".into(), "1".into()),
             ],
         );
-        Self { root, client }
+        Self {
+            _dir: dir,
+            root,
+            client,
+        }
     }
 
     /// Runs `fleet` with `args` and returns its stdout as JSON. Fails on a non-zero exit code.
@@ -200,7 +176,6 @@ impl Drop for FakeFleet {
                 }
             }
         }
-        let _ = std::fs::remove_dir_all(&self.root);
     }
 }
 
@@ -357,24 +332,18 @@ async fn status_output_matches_rust_types() {
 #[tokio::test]
 async fn clean_audit_output_matches_rust_types() {
     let fleet = FakeFleet::new();
-    let cli = fleet.raw_json(CLEAN_AUDIT_ARGS).await;
+    let cli = fleet.raw_json(["clean", "--json", "--timeout", "6"]).await;
     for pointer in ["/stale_containers", "/disk_warnings", "/mutagen_issues"] {
         assert_non_empty("fleet clean", &cli, pointer);
     }
     let parsed: CleanAuditResponse = assert_contract("fleet clean", &cli, &[]);
     assert!(parsed.ok);
     assert!(!parsed.stale_containers[0].suggested_cmd.is_empty());
-
-    let audit = fleet
-        .client
-        .fetch_clean_audit()
-        .await
-        .expect("fetch_clean_audit");
-    assert_eq!(audit.disk_warnings.len(), 1);
-    assert_eq!(audit.disk_warnings[0].host, "w2");
+    assert_eq!(parsed.disk_warnings.len(), 1);
+    assert_eq!(parsed.disk_warnings[0].host, "w2");
     let issues = fleet.client.fetch_mutagen_issues().await.unwrap();
     assert_eq!(issues.len(), 1);
-    assert_eq!(issues[0].name, audit.mutagen_issues[0].name);
+    assert_eq!(issues[0].name, parsed.mutagen_issues[0].name);
 }
 
 #[tokio::test]
@@ -385,22 +354,15 @@ async fn run_pick_sync_and_kill_match_rust_types() {
     std::fs::write(src.join("a.txt"), "alpha\n").unwrap();
     let src_dir = src.to_string_lossy().into_owned();
 
-    let pick: PickResponse = assert_contract(
-        "fleet pick",
-        &fleet.raw_json(["pick", "--json"]).await,
-        &["error"],
-    );
-    assert!(pick.ok && !pick.host.is_empty());
+    let pick = fleet.raw_json(["pick", "--json"]).await;
+    let host = pick["host"].as_str().unwrap();
+    assert!(pick["ok"] == true && !host.is_empty());
 
-    let target = format!("{}:~/fleet-work/contract-sync", pick.host);
-    let sync: SyncResponse = assert_contract(
-        "fleet sync",
-        &fleet
-            .raw_json(["sync", src_dir.as_str(), target.as_str(), "--json"])
-            .await,
-        &["error"],
-    );
-    assert!(sync.ok);
+    let target = format!("{host}:~/fleet-work/contract-sync");
+    let sync = fleet
+        .raw_json(["sync", src_dir.as_str(), target.as_str(), "--json"])
+        .await;
+    assert_eq!(sync["ok"], true);
 
     let run: RunTaskResponse = assert_contract(
         "fleet run --bg",
@@ -445,7 +407,15 @@ async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
         assert_eq!(host.transport, "simulation");
         assert!(host.reachable && host.cores > 0 && host.effective_disk_total_gb() > 0.0);
     }
-    assert!(client.fetch_clean_audit().await.unwrap().ok);
+    let clean = client
+        .fleet_cmd()
+        .args(["clean", "--json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(clean.status.success());
+    let audit: CleanAuditResponse = serde_json::from_slice(&clean.stdout).unwrap();
+    assert!(audit.ok);
     let job = client
         .run_task(&task("demo-mac", "echo test"))
         .await

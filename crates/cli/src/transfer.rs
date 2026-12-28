@@ -1,5 +1,6 @@
 //! Use one transfer plan for previews, standalone sync and tracked commands.
 mod artifacts;
+pub(crate) use crate::stage::hex;
 use crate::{
     args,
     client::*,
@@ -16,17 +17,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::process::Command;
-
-pub(crate) fn hex(bytes: impl AsRef<[u8]>) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let bytes = bytes.as_ref();
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
 
 const BASE_MIN_FILES: usize = 256;
 // The worker removes these paths from the base one by one. A tree with a few hundred
@@ -741,27 +731,16 @@ impl CopyPlan {
             include_str!("worker/directory.sh")
         );
         let response = checked(c.remote(h, &script, 10).await?)?;
+        let field = |key: &str| response.lines().find_map(|s| s.strip_prefix(key));
         let exists = response.lines().any(|s| s == "EXISTS");
-        let absolute = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_RDIR="))
-            .context("Missing worker path")?;
+        let absolute = field("FLEET_RDIR=").context("Missing worker path")?;
         ensure!(
             absolute.starts_with('/'),
             "Expected an absolute worker directory"
         );
-        let index_sha = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_INDEX="))
-            .map(str::to_owned);
-        let base_dir = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_BASE_DIR="))
-            .filter(|s| valid_gen(s));
-        let base_commit = response
-            .lines()
-            .find_map(|s| s.strip_prefix("FLEET_BASE_COMMIT="))
-            .filter(|s| valid_commit(s));
+        let index_sha = field("FLEET_INDEX=").map(str::to_owned);
+        let base_dir = field("FLEET_BASE_DIR=").filter(|s| valid_gen(s));
+        let base_commit = field("FLEET_BASE_COMMIT=").filter(|s| valid_commit(s));
         let base = match (base_dir, base_commit) {
             (Some(generation), Some(commit)) => {
                 let omits: Vec<String> = response

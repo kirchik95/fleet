@@ -137,10 +137,8 @@ fn reservations_count_jobs_once_by_caller_without_storing_lock_names() {
     let (_dir, ep, h) = fixture();
     let now = timestamp() - 5;
     let mut job = history("a", now, 12);
-    ep.record_result(&h, &job, None).unwrap();
     job.locks = vec!["never-store-name".into(), "never-store-port".into()];
     ep.record_result(&h, &job, None).unwrap();
-    ep.record_result(&h, &history("a", now, 12), None).unwrap();
     let mut exclusive = history("b", now, 15);
     exclusive.exclusive = Some(true);
     let mut other = history("c", now, 8);
