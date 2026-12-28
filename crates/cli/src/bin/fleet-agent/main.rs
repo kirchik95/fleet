@@ -1,5 +1,8 @@
 //! Worker-side Fleet agent. Only monitoring goes through the socket.
 //! Job helpers run as independent processes with their own lifetime.
+mod changes;
+#[path = "../../exclusions.rs"]
+mod exclusions;
 mod monitor;
 mod reads;
 mod relay;
@@ -31,6 +34,18 @@ async fn main() -> Result<ExitCode> {
             println!("{info}");
         }
         ["protocol"] => println!("{PROTOCOL}"),
+        ["capture-changes"] => println!("1"),
+        ["capture-changes", work, out, excludes, limit, pgid, command] => {
+            return changes::run(
+                work.as_ref(),
+                out.as_ref(),
+                excludes,
+                limit.parse()?,
+                pgid,
+                command,
+            )
+            .await;
+        }
         ["supervise", limit, pgid, command] => {
             let seconds = limit.parse::<u64>().context("Invalid time limit")?;
             return runtime::supervise(seconds, pgid, command).await;

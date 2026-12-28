@@ -1,8 +1,30 @@
 //! Local settings shared by the real-worker CLI and desktop client.
+use anyhow::{Context, Result, ensure};
 use std::env;
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+
+pub fn expand_local_path(path: &str) -> Result<PathBuf> {
+    if path == "~" || path.starts_with("~/") {
+        Ok(PathBuf::from(env::var_os("HOME").context("Missing HOME")?)
+            .join(path.get(2..).unwrap_or("")))
+    } else {
+        Ok(PathBuf::from(path))
+    }
+}
+
+/// Use the same physical directory for worker selection, access rules and transfer.
+pub fn project_source(path: &str) -> Result<PathBuf> {
+    let dir = expand_local_path(path)?
+        .canonicalize()
+        .context("Missing local directory")?;
+    ensure!(
+        dir.is_dir() && dir.file_name().is_some() && dir.to_str().is_some(),
+        "Invalid source directory"
+    );
+    Ok(dir)
+}
 
 pub fn setting(key: &str) -> Option<String> {
     env::var(key)

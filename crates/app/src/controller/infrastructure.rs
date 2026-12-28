@@ -11,6 +11,7 @@ pub(crate) enum Section {
     #[default]
     Hours,
     Limits,
+    Projects,
     Disk,
 }
 
@@ -93,6 +94,73 @@ impl FleetController {
             && self.editor.tab == HostsTab::Infrastructure
     }
 
+    pub(crate) fn choose_projects(&mut self, cx: &mut Context<Self>) {
+        if !self.rules_open() || self.infra.section != Section::Projects {
+            return;
+        }
+        let Some(initial) = self.infra.draft.clone() else {
+            return;
+        };
+        let picker = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some(L10n::pick(self.language, "Добавить", "Add").into()),
+        });
+        self.background(
+            async move {
+                let mut selected = Vec::new();
+                for path in picker.await??.unwrap_or_default() {
+                    let path = path
+                        .to_str()
+                        .ok_or_else(|| anyhow::anyhow!("Invalid path"))?;
+                    selected.push(fleet_core::workers::project_source(path)?);
+                }
+                Ok(selected)
+            },
+            cx,
+            move |c, result, cx| {
+                if !c.rules_open()
+                    || c.infra.section != Section::Projects
+                    || c.infra.draft.as_ref() != Some(&initial)
+                {
+                    return;
+                }
+                let Some(paths) = c
+                    .infra
+                    .draft
+                    .as_mut()
+                    .and_then(|s| s.allowed_projects.as_mut())
+                else {
+                    return;
+                };
+                match result {
+                    Ok(selected) => {
+                        if selected.is_empty() {
+                            return;
+                        }
+                        for path in selected {
+                            if !paths.contains(&path) {
+                                paths.push(path);
+                            }
+                        }
+                        c.infra.error = None;
+                        c.infra.saved = false;
+                    }
+                    Err(_) => {
+                        let error = L10n::pick(
+                            c.language,
+                            "Fleet не смог открыть папку проекта. Проверьте путь и права доступа.",
+                            "Fleet could not open the project folder. Check the path and permissions.",
+                        );
+                        c.infra.error = Some(error.into());
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
     pub(crate) fn request_rules(&mut self, save: bool, cx: &mut Context<Self>) {
         if !self.rules_open() {
             return;
@@ -128,6 +196,14 @@ impl FleetController {
             c.infra.busy = false;
             match result {
                 Ok(data) if data.ssh == ssh => {
+                    if let Some(host) = c
+                        .editor
+                        .configs
+                        .iter_mut()
+                        .find(|h| h.name == data.name && h.ssh == data.ssh)
+                    {
+                        host.allowed_projects.clone_from(&data.allowed_projects);
+                    }
                     c.infra.storage = None;
                     c.infra.minutes = None;
                     c.infra.original = Some(data.clone());

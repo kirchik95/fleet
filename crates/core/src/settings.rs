@@ -24,10 +24,24 @@ pub fn rex(catalog: &Path) -> bool {
     read(catalog).map_or(true, |s| s.get("rex") != Some(&Value::Bool(false)))
 }
 
+/// MCP requires explicit consent. Missing, linked or damaged settings grant nothing.
+pub fn mcp(catalog: &Path) -> bool {
+    !path(catalog).is_symlink()
+        && read(catalog).is_ok_and(|s| s.get("mcp") == Some(&Value::Bool(true)))
+}
+
+pub fn save_mcp(catalog: &Path, enabled: bool) -> Result<()> {
+    save_switch(catalog, "mcp", enabled)
+}
+
 /// Keeps every other key. A damaged file stays as it is.
 pub fn save_rex(catalog: &Path, enabled: bool) -> Result<()> {
+    save_switch(catalog, "rex", enabled)
+}
+
+fn save_switch(catalog: &Path, key: &str, enabled: bool) -> Result<()> {
     let mut settings = read(catalog)?;
-    settings.insert("rex".into(), enabled.into());
+    settings.insert(key.into(), enabled.into());
     replace_file(&path(catalog), &settings)
 }
 
@@ -35,6 +49,27 @@ pub fn save_rex(catalog: &Path, enabled: bool) -> Result<()> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn mcp_requires_explicit_consent_and_preserves_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = dir.path().join("hosts.json");
+        assert!(!mcp(&catalog));
+        for text in ["{", "{}", r#"{"mcp":"true"}"#, r#"{"rex":false}"#] {
+            fs::write(path(&catalog), text).unwrap();
+            assert!(!mcp(&catalog));
+        }
+        save_mcp(&catalog, true).unwrap();
+        assert!(mcp(&catalog));
+        assert!(!rex(&catalog));
+        save_mcp(&catalog, false).unwrap();
+        assert!(!mcp(&catalog));
+        let linked = dir.path().join("linked.json");
+        fs::write(&linked, r#"{"mcp":true}"#).unwrap();
+        fs::remove_file(path(&catalog)).unwrap();
+        std::os::unix::fs::symlink(linked, path(&catalog)).unwrap();
+        assert!(!mcp(&catalog));
+    }
 
     #[test]
     fn rex_stays_on_until_the_file_turns_it_off() {

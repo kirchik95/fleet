@@ -58,6 +58,16 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
+### Check automatic selection
+
+> **In development.** Version 0.24.0 supports **Auto**. The **Why this worker?** button requires a build from this branch.
+
+With **Auto** selected, click **Why this worker?** to see a score for each eligible worker and a reason for each rejection. Hover over a worker on the map for its estimate.
+
+If no worker qualifies, Fleet shows the reasons immediately. For example, all slots may be full or another job may hold a requested resource. Click a worker name with an arrow to inspect its jobs. The estimate updates with each status check and does not reserve a slot.
+
+Fleet checks again at launch. Project requirements and access rules can also affect the choice. If Fleet starts the job on a different worker, the launch message explains the change.
+
 ### Resource reservations
 
 In **New task**, enter resource names separated by commas, such as `test-db, port-8080`. All jobs using the same service on that worker must request the same name. Other jobs can use the remaining slots. Use **Reserve entire worker** when a job needs the machine to itself.
@@ -230,12 +240,14 @@ Use `--compare` with `--days 1` or `--days 7` for two adjacent periods. JSON con
 
 With the local monitor running, use `fleet stats --days 7 --compare --schedule --json` to save a single fleet-wide text report in one week. The response includes the Unix timestamp `due`, future report path `output` and request path `pending`. Remove only the pending file to cancel. Each catalog and SSH program can have one pending report. A sleeping Mac can save the report when monitoring resumes, using the original time boundary. This does not enable login items.
 
-**Remote runs** shows mean wait, sync and remote runtime for the same successful jobs (`analytics.offload`). Each needs one accepted launch with measured sync and submission, and one result on the same worker in the period. `joined_requests` counts observed attachments via `--join` separately, even if a caller later detaches. Older clients did not record attachments. A stopped job can lead to a separate launch.
-
 Pass `--local-seconds` only after timing the same successful command with equivalent inputs, setup and cache state locally. Fleet uses your measurement once. For a successful job, `execution_delta_s` is local runtime minus remote runtime. It excludes waiting and transfers.
-
-For a matched synced job, `observed_total_ms` adds selection, wait, sync, submission, remote runtime including setup and the first verified download if recorded. This phase sum is approximate. Submission can overlap execution. It excludes gaps between commands and unobserved transfers. `estimated_savings_ms` subtracts this sum from your local measurement in milliseconds. A negative value means the remote run took longer by this estimate. Without both measurements the estimate is `null`. Fleet never adds estimates across jobs.
 
 The CLI records submissions, results from `wait` and verified `pull` downloads even with the daemon off. Monitoring collects other background completions. Repeated observations of the same job count once.
 
 The local database also stores caller categories, constraints, phase durations and downloaded byte counts. The new metrics exclude commands, program output, environment variables and session IDs. Earlier jobs may have an unknown caller.
+
+> **In development.** In 0.24.0, `--local-seconds` compares execution time only. The metrics below require a build from this branch.
+
+**Remote runs** shows mean wait, sync and remote runtime for the same successful jobs (`analytics.offload`). Each needs one accepted launch with measured sync and submission, and one result on the same worker in the period. `joined_requests` counts observed attachments via `--join` separately, even if a caller later detaches. Older clients did not record attachments. A stopped job can lead to a separate launch.
+
+For a matched synced job, `observed_total_ms` adds selection, wait, sync, submission, remote runtime including setup and the first verified download if recorded. This phase sum is approximate. Submission can overlap execution. It excludes gaps between commands and unobserved transfers. `estimated_savings_ms` subtracts this sum from your local measurement in milliseconds. A negative value means the remote run took longer by this estimate. Without both measurements the estimate is `null`. Fleet never adds estimates across jobs.

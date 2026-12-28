@@ -184,10 +184,18 @@ pub async fn pull(
         &manifest,
         (!reused).then(|| (started.elapsed(), total)),
     );
-    Ok(
-        json!({"ok":true,"host":h.name,"job_id":id,"dest":target,"files":items.len(),
-        "bytes":total,"reused":reused,"manifest":receipt}),
-    )
+    let mut result = json!({"ok":true,"host":h.name,"job_id":id,"dest":target,"files":items.len(),
+        "bytes":total,"reused":reused,"manifest":receipt});
+    // A reused directory may contain extra files. Only point the UI at a verified preview.
+    if manifest["capture_changes"] == true
+        && items
+            .iter()
+            .any(|f| f.path == "changes/preview.diff" && f.size <= 256 * 1024)
+        && items.iter().any(|f| f.path == "changes/manifest.json")
+    {
+        result["changes_preview"] = json!(target.join("changes/preview.diff"));
+    }
+    Ok(result)
 }
 
 #[cfg(test)]

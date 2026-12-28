@@ -53,6 +53,10 @@ pub fn save(c: &Client<'_>, data: &Value) -> Result<()> {
 }
 pub async fn start(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let a = c.a;
+    ensure!(
+        !a.get_flag("capture-changes"),
+        "--capture-changes requires a live worker"
+    );
     let cmd = args::strings(a, "cmd").join(" ");
     ensure!(!cmd.trim().is_empty(), "A simulated command is required");
     let req = args::requirements(a).map_err(anyhow::Error::msg)?;
@@ -75,6 +79,11 @@ pub async fn start(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     } else {
         &rows.first().context("Unknown simulated host")?.host
     };
+    ensure!(
+        req.allows_group(&h.capabilities),
+        "{}: outside selected groups",
+        h.name
+    );
     ensure!(
         h.reachable
             && !h.reserved()

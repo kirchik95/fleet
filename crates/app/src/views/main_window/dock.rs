@@ -239,6 +239,41 @@ impl MainWindowView {
                                             )
                                         }),
                                 )
+                                .when(
+                                    j.capture_changes == Some(true) && !ctrl.client.is_demo(),
+                                    |el| {
+                                        let controller = self.controller.clone();
+                                        let host = j.host.clone();
+                                        let id = j.id.clone();
+                                        el.child(
+                                            div()
+                                                .id(("history-changes", idx))
+                                                .flex_shrink_0()
+                                                .cursor_pointer()
+                                                .rounded(px(5.))
+                                                .px(px(6.))
+                                                .py(px(2.))
+                                                .bg(theme.amber.bg)
+                                                .text_color(theme.amber.fg)
+                                                .text_size(px(12.))
+                                                .child(L10n::pick(
+                                                    lang,
+                                                    "Скачать и открыть diff",
+                                                    "Download & view diff",
+                                                ))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    controller.update(cx, |c, cx| {
+                                                        c.review_changes(
+                                                            host.clone(),
+                                                            id.clone(),
+                                                            cx,
+                                                        )
+                                                    });
+                                                }),
+                                        )
+                                    },
+                                )
                                 .child(
                                     div()
                                         .flex_shrink_0()

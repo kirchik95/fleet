@@ -14,6 +14,8 @@ pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 pub(crate) struct Stage {
     pub meta: Value,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture_excludes: Option<Vec<String>>,
     pub max_jobs: u32,
     pub force: bool,
     pub detach: bool,
@@ -85,6 +87,23 @@ impl Stage {
         )
         .to_string();
         let force = u8::from(self.force).to_string();
+        // Save the original directories before exporting any profile variables.
+        let supervisor = if let Some(excludes) = &self.capture_excludes {
+            ensure!(
+                meta["capture_changes"] == true && !self.work.is_empty(),
+                "Missing capture metadata"
+            );
+            format!(
+                r#"readonly __fleet_work="$WORK_DIR" __fleet_out="$OUT_DIR"
+fl_supervise() {{
+  "$__fleet_agent" capture-changes "$__fleet_work" "$__fleet_out" {} "$@"
+}}
+"#,
+                quote(&serde_json::to_string(excludes)?)
+            )
+        } else {
+            supervise()
+        };
         let wrapper = expand(
             include_str!("worker/runner.sh"),
             &[
@@ -101,7 +120,7 @@ impl Stage {
                 // Cleanup removes the job's containers, so it needs the same Docker.
                 ("docker_env", self.exports("DOCKER_")?),
                 ("q_cmd", quote(&self.job())),
-                ("helpers", supervise() + &artifacts()),
+                ("helpers", supervisor + &artifacts()),
             ],
         )?;
         let mut reserve = meta.clone();
@@ -307,6 +326,7 @@ mod tests {
             let copy = home.path().join("fleet-work").join(name);
             std::fs::create_dir_all(&copy).unwrap();
             let stage = Stage {
+                capture_excludes: None,
                 meta: json!({"id": id, "exclusive": false}),
                 command: "true".into(),
                 max_jobs: 4,
@@ -446,6 +466,7 @@ esac
             let state = home.path().join(".local/state/fleet");
             let lock = state.join("exclusive.lock");
             let stage = Stage {
+                capture_excludes: None,
                 meta: json!({"id": "a", "exclusive": true}),
                 command: "touch \"$HOME/ran\"".into(),
                 max_jobs: 4,
@@ -517,6 +538,7 @@ case "$1" in *exclusive.lock) echo b > "$1/job_id"; echo b > "$1/claim" ;; esac"
     #[test]
     fn worker_scripts_have_valid_syntax() {
         let stage = Stage {
+            capture_excludes: None,
             meta: json!({"id": "job", "exclusive": true, "locks": ["db"], "cwd": "~/x y",
                 "project": "it's"}),
             command: "echo 'a b' \"$HOME\" @@q_cmd@@".into(),
@@ -593,6 +615,7 @@ case "$1" in *exclusive.lock) echo b > "$1/job_id"; echo b > "$1/claim" ;; esac"
         // or the SSH fallback has claimed the marker.
         let reserve = |id: &str, locks: &[&str], force| {
             let stage = Stage {
+                capture_excludes: None,
                 meta: json!({"id": id, "exclusive": false, "locks": locks}),
                 command: "true".into(),
                 max_jobs: 4,

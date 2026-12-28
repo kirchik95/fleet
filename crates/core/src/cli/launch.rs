@@ -43,7 +43,13 @@ impl LaunchPlan {
         } else {
             req.host.trim()
         });
+        let groups = |args: &mut Vec<String>| {
+            for (key, name) in ["--group", "--fallback-group"].into_iter().zip(&req.groups) {
+                args.extend([key.into(), name.clone()]);
+            }
+        };
         let reservation = |args: &mut Vec<String>| {
+            groups(args);
             if req.exclusive {
                 args.push("--exclusive".into());
             }
@@ -57,16 +63,21 @@ impl LaunchPlan {
             args
         });
         let sync = target.map(|dir| {
-            vec![
+            let mut args = vec![
                 "sync".into(),
                 dir.into(),
                 format!("{host}:{cwd}"),
                 "--json".into(),
-            ]
+            ];
+            groups(&mut args);
+            args
         });
         let mut run = vec!["run".into(), "--host".into(), host.to_owned()];
         if let Some(dir) = local.filter(|_| cwd.is_empty()) {
             run.extend(["--sync".into(), dir.into()]);
+            if req.capture_changes {
+                run.extend(["--isolated".into(), "--capture-changes".into()]);
+            }
         }
         run.extend([
             "--caller".into(),
@@ -187,6 +198,23 @@ impl FleetClient {
     }
 
     pub async fn run_task(&self, req: &RunTaskRequest) -> Result<RunTaskResponse> {
+        self.run_task_with_preview(req, None).await
+    }
+
+    pub async fn run_task_with_preview(
+        &self,
+        req: &RunTaskRequest,
+        preview: Option<&str>,
+    ) -> Result<RunTaskResponse> {
+        anyhow::ensure!(
+            !req.capture_changes
+                || (req.cwd.trim().is_empty()
+                    && req
+                        .sync_local_dir
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())),
+            "Capturing changes requires a local project and an empty worker folder"
+        );
         if req.cmd.trim().is_empty() {
             bail!("command is empty");
         }
@@ -194,26 +222,62 @@ impl FleetClient {
             crate::monitor::valid_locks(&req.locks) && (!req.exclusive || req.locks.is_empty()),
             "Invalid resource locks or incompatible reservation"
         );
+        anyhow::ensure!(
+            crate::monitor::valid_groups(&req.groups),
+            "Invalid worker groups"
+        );
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
         let mut plan = LaunchPlan::build(req, None);
+        let mut change = None;
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {
-            let candidates = self.monitor.direct().snapshot(Default::default()).await?;
+            let project_dir = req
+                .sync_local_dir
+                .as_deref()
+                .filter(|_| !self.monitor.is_demo())
+                .map(|dir| crate::workers::project_source(dir.trim()))
+                .transpose()?;
+            let candidates = self
+                .monitor
+                .direct()
+                .snapshot(crate::monitor::Query {
+                    project_dir,
+                    groups: req.groups.clone(),
+                    ..Default::default()
+                })
+                .await?;
             let needs = crate::monitor::Requirements {
                 fast_single: true,
                 exclusive: req.exclusive,
+                groups: req.groups.clone(),
                 locks: req.locks.clone(),
                 ..Default::default()
             };
             let host = needs
                 .pick(candidates.iter().map(|r| &r.host))
                 .map_err(|why| anyhow::anyhow!("fleet pick: {why}"))?;
+            if let Some(name) = preview.filter(|name| *name != host.name) {
+                let previous = candidates
+                    .iter()
+                    .map(|r| &r.host)
+                    .find(|row| row.name == name);
+                change = Some(needs.explain_change(host, previous));
+            }
             plan = LaunchPlan::build(req, Some(&host.name));
         }
         if let Some(args) = &plan.sync {
             let _: serde_json::Value = self.request_json(args).await?;
         }
-        let result: RunTaskResponse = self.request_json(&plan.run).await?;
+        let mut runner = self.clone();
+        if let Some(name) = preview.filter(|_| req.host.trim() == "auto") {
+            runner
+                .extra_env
+                .push(("FLEET_APP_PREVIEW_WORKER".into(), name.into()));
+        }
+        let mut result: RunTaskResponse = runner.request_json(&plan.run).await?;
+        if change.is_some() {
+            result.pick_change = change;
+        }
         if !self.is_demo() && result.launched_via == "simulation" {
             bail!("The live dashboard received a simulated launch");
         }

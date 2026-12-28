@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::task::JoinSet;
 
@@ -94,7 +94,7 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     Ok(0)
 }
 
-fn index(c: &Client<'_>) -> Result<PathBuf> {
+pub(crate) fn index(c: &Client<'_>) -> Result<PathBuf> {
     let root = if let Some(dir) = c.path("state-dir") {
         dir.to_owned()
     } else {
@@ -112,7 +112,12 @@ fn index(c: &Client<'_>) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn record(c: &Client<'_>, host: &HostConfig, meta: &Value) -> Result<()> {
+pub fn record(
+    c: &Client<'_>,
+    host: &HostConfig,
+    meta: &Value,
+    sync_dir: Option<&Path>,
+) -> Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let path = index(c)?;
     std::fs::create_dir_all(path.parent().unwrap())?;
@@ -126,6 +131,13 @@ pub fn record(c: &Client<'_>, host: &HostConfig, meta: &Value) -> Result<()> {
     let mut row = json!({"id":meta["id"],"host":host.name,"ssh":host.ssh,
         "caller":c.caller(),"project":meta["project"],"label":meta["label"],"bg":meta["bg"],
         "session":c.session(),"ts":timestamp(),"config":c.monitor.path().canonicalize()?});
+    // The local path belongs only in this private index. Neither the worker nor the
+    // editable --project label can grant MCP access. Attachments grant no new access.
+    if let Some(dir) = sync_dir.and_then(Path::to_str)
+        && fleet_core::settings::mcp(c.monitor.path())
+    {
+        row["sync_dir"] = dir.into();
+    }
     // `join` names a job that an identical launch may attach to. `joined` marks such an attachment.
     for key in ["join", "joined"] {
         if let Some(v) = meta.get(key) {
@@ -165,7 +177,7 @@ pub(crate) fn joinable(
         .map(|h| (h, id.to_owned())))
 }
 
-fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
+pub(crate) fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
     if c.monitor.is_demo() {
         let mut state = demo::state(c)?;
         return Ok(std::mem::take(state["jobs"].as_array_mut().unwrap()));

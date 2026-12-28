@@ -3,6 +3,7 @@ mod agents;
 pub(crate) use agents::{AgentIntent, AgentPanel};
 mod cleanup;
 mod daemon;
+mod forward;
 mod hosts;
 mod infrastructure;
 pub(crate) use infrastructure::Section as WorkerSection;
@@ -100,8 +101,10 @@ pub struct FleetController {
     pub show_protected_containers: bool,
     /// Shared with the commands. Turned off, neither opens nor reads Rex tabs.
     pub(crate) rex: bool,
+    pub(crate) mcp: bool,
 
     pub(crate) log: logs::LogSession,
+    pub(crate) forward: Option<forward::Preview>,
 
     // History cache (arrives with every status poll)
     pub history: Vec<HistoryJob>,
@@ -143,6 +146,7 @@ impl FleetController {
             },
             icon_picker: None,
             rex: fleet_core::settings::rex(client.catalog()),
+            mcp: !client.is_demo() && fleet_core::settings::mcp(client.catalog()),
             client,
             status_bar,
             hosts: Vec::new(),
@@ -162,6 +166,7 @@ impl FleetController {
             editor: Default::default(),
             cleanup: Default::default(),
             log: logs::LogSession::default(),
+            forward: None,
             history: Vec::new(),
             active_modal: ActiveModal::None,
             run_task_default_host: "auto".to_string(),
@@ -262,6 +267,19 @@ impl FleetController {
         }
         self.editor.error = None;
         self.set_rex(on, cx);
+    }
+
+    pub(crate) fn toggle_mcp(&mut self, cx: &mut Context<Self>) {
+        let on = !self.mcp;
+        if !self.client.is_demo()
+            && let Err(e) = fleet_core::settings::save_mcp(self.client.catalog(), on)
+        {
+            self.editor.error = Some(format!("{e:#}"));
+        } else {
+            self.editor.error = None;
+            self.mcp = on;
+        }
+        cx.notify();
     }
 
     fn set_rex(&mut self, on: bool, cx: &mut Context<Self>) {

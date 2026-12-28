@@ -5,6 +5,8 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+pub const PROJECT_DENIED: &str = "policy: project sync not allowed by allowed_projects";
+
 fn default_max_jobs() -> u32 {
     2
 }
@@ -42,6 +44,7 @@ pub const HOST_KEYS: &[&str] = &[
     "capabilities",
     "protected_containers",
     "protected_services",
+    "allowed_projects",
     "max_jobs",
     "fleet_policy",
     "busy_cpu_pct",
@@ -123,6 +126,13 @@ pub struct HostConfig {
     pub protected_containers: Vec<String>,
     #[serde(default)]
     pub protected_services: Vec<String>,
+    /// Omitted permits every local source. An explicit empty list disables all project copies.
+    #[serde(
+        default,
+        deserialize_with = "project_paths",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allowed_projects: Option<Vec<PathBuf>>,
     #[serde(default = "default_max_jobs")]
     pub max_jobs: u32,
     #[serde(default, skip_serializing_if = "crate::policy::Policy::is_default")]
@@ -141,6 +151,19 @@ pub struct HostConfig {
 }
 
 impl HostConfig {
+    /// Compare physical source directories, never labels, basenames, Git remotes or prefixes.
+    /// Stored paths are fixed. If a folder becomes a symlink, its target gets no new access.
+    pub fn allows_project(&self, source: &Path) -> bool {
+        let Some(allowed) = &self.allowed_projects else {
+            return true;
+        };
+        !allowed.is_empty()
+            && source.is_absolute()
+            && source
+                .canonicalize()
+                .is_ok_and(|dir| dir.is_dir() && allowed.contains(&dir))
+    }
+
     /// Custom keys of this entry that look like a misspelled Fleet key, with that key.
     pub fn misspelled_keys(&self) -> Vec<(&str, &'static str)> {
         let mut keys: Vec<_> = self
@@ -180,6 +203,26 @@ fn optional_alias<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::E
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
 
+// An explicit null must never become unrestricted access. A missing volume, on the
+// other hand, must not prevent monitoring or looking up existing jobs.
+fn project_paths<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<PathBuf>>, D::Error> {
+    use serde::de::Error as _;
+    let paths = Vec::<PathBuf>::deserialize(d)
+        .map_err(|e| D::Error::custom(format!("Invalid allowed_projects: {e}")))?;
+    if paths.iter().any(|path| {
+        !path.is_absolute()
+            || path.file_name().is_none()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+    }) {
+        return Err(D::Error::custom(
+            "allowed_projects requires absolute project directories",
+        ));
+    }
+    Ok(Some(paths))
+}
+
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
@@ -198,6 +241,7 @@ impl Default for HostConfig {
             capabilities: Vec::new(),
             protected_containers: Vec::new(),
             protected_services: Vec::new(),
+            allowed_projects: None,
             max_jobs: default_max_jobs(),
             fleet_policy: Default::default(),
             busy_cpu_pct: default_busy_cpu_pct(),
@@ -356,7 +400,18 @@ pub fn update_policy(path: &Path, original: &HostConfig, next: &HostConfig) -> R
     }
     next.fleet_policy.validate()?;
     let row = &mut raw[i];
-    row["fleet_policy"] = serde_json::to_value(&next.fleet_policy)?;
+    if original.fleet_policy != next.fleet_policy {
+        row["fleet_policy"] = serde_json::to_value(&next.fleet_policy)?;
+    }
+    if original.allowed_projects != next.allowed_projects {
+        if let Some(paths) = &next.allowed_projects {
+            row["allowed_projects"] = serde_json::to_value(paths)?;
+        } else {
+            row.as_object_mut()
+                .context("Invalid host entry")?
+                .remove("allowed_projects");
+        }
+    }
     if original.max_jobs != next.max_jobs {
         row["max_jobs"] = next.max_jobs.into();
     }
@@ -468,6 +523,36 @@ pub fn remove_host_config_from(path: &Path, name: &str) -> Result<Vec<HostConfig
             .is_some_and(|n| n.eq_ignore_ascii_case(target))
     });
     write_catalog(path, &rows)?;
+    Ok(hosts)
+}
+
+/// Apply only this membership change to the latest catalog, retaining other labels and keys.
+pub fn set_worker_group(
+    path: &Path,
+    name: &str,
+    group: &str,
+    member: bool,
+) -> Result<Vec<HostConfig>> {
+    if !crate::monitor::valid_groups(&[group.to_owned()]) {
+        bail!("Invalid worker group");
+    }
+    let _guard = edit_lock(path)?;
+    let (mut rows, mut hosts) = read_catalog(path)?;
+    let i = hosts
+        .iter()
+        .position(|h| h.name == name)
+        .with_context(|| format!("Host '{name}' not found in hosts.json"))?;
+    let label = format!("group:{group}");
+    let capabilities = &mut hosts[i].capabilities;
+    if capabilities.contains(&label) != member {
+        if member {
+            capabilities.push(label);
+        } else {
+            capabilities.retain(|cap| cap != &label);
+        }
+        rows[i]["capabilities"] = serde_json::to_value(capabilities)?;
+        write_catalog(path, &rows)?;
+    }
     Ok(hosts)
 }
 
@@ -900,6 +985,7 @@ mod tests {
         for key in HOST_KEYS {
             entry[*key] = match *key {
                 "primary" => true.into(),
+                "allowed_projects" => serde_json::json!(["/tmp/fleet-project"]),
                 "aliases" | "capabilities" | "protected_containers" | "protected_services" => {
                     serde_json::json!(["x"])
                 }
@@ -923,6 +1009,62 @@ mod tests {
     }
 
     #[test]
+    fn project_access_pins_physical_directories_and_round_trips_empty_rules() {
+        use std::os::unix::fs::symlink;
+        let (tmp, catalog) = temp_config();
+        let root = tmp.path().canonicalize().unwrap();
+        let allowed = root.join("app");
+        let other = root.join("other/app");
+        let link = root.join("shortcut");
+        fs::create_dir_all(allowed.join("sub")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        symlink(&allowed, &link).unwrap();
+        let rows = serde_json::json!([
+            {"name":"free"},
+            {"name":"closed", "allowed_projects":[]},
+            {"name":"limited", "allowed_projects":[allowed, root.join("offline")], "custom":9}
+        ]);
+        fs::write(&catalog, rows.to_string()).unwrap();
+        let hosts = load_host_configs_from(&catalog).unwrap();
+        assert!(hosts[0].allows_project(&other));
+        assert!(!hosts[1].allows_project(&allowed));
+        let limited = &hosts[2];
+        assert!(limited.allows_project(&link));
+        assert!(limited.allows_project(&other.join("../../app")));
+        assert!(!limited.allows_project(&other));
+        assert!(!limited.allows_project(&allowed.join("sub")));
+        assert!(!limited.allows_project(&root.join("offline")));
+        fs::rename(&allowed, root.join("old")).unwrap();
+        symlink(&other, &allowed).unwrap();
+        assert!(!limited.allows_project(&link));
+        assert!(!limited.allows_project(&allowed));
+        save_host_configs_to(&catalog, &hosts).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&catalog).unwrap()).unwrap();
+        assert!(saved[0].get("allowed_projects").is_none());
+        assert_eq!(saved[1]["allowed_projects"], rows[1]["allowed_projects"]);
+        assert_eq!(saved[2]["allowed_projects"], rows[2]["allowed_projects"]);
+        assert_eq!(saved[2]["custom"], 9);
+    }
+
+    #[test]
+    fn malformed_project_rules_never_grant_access() {
+        for invalid in [
+            "null",
+            r#""foo""#,
+            r#"["app"]"#,
+            r#"["/a/../b"]"#,
+            r#"["/"]"#,
+        ] {
+            let raw = format!(r#"{{"name":"host","allowed_projects":{invalid}}}"#);
+            assert!(
+                serde_json::from_str::<HostConfig>(&raw).is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn refuses_linked_catalog_and_staging_file_without_touching_target() {
         let (dir, path) = temp_config();
         let other = dir.path().join("other");
@@ -937,6 +1079,26 @@ mod tests {
         std::os::unix::fs::symlink(&other, &temp).unwrap();
         assert!(save_host_configs_to(&path, &[HostConfig::default()]).is_err());
         assert_eq!(fs::read_to_string(other).unwrap(), "[]");
+    }
+
+    #[test]
+    fn editing_a_group_preserves_other_labels_and_unrelated_fields() {
+        let (_dir, path) = temp_config();
+        let original =
+            r#"[{"name":"w1","custom":3,"capabilities":["gpu","group:lab"]},{"name":"w2"}]"#;
+        fs::write(&path, original).unwrap();
+        for _ in 0..2 {
+            let hosts = set_worker_group(&path, "w1", "home", true).unwrap();
+            assert_eq!(hosts[0].capabilities, ["gpu", "group:lab", "group:home"]);
+        }
+        assert!(set_worker_group(&path, "w1", "", true).is_err());
+        assert!(set_worker_group(&path, "missing", "office", true).is_err());
+        set_worker_group(&path, "w1", "home", false).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            saved,
+            serde_json::from_str::<serde_json::Value>(original).unwrap()
+        );
     }
 
     #[test]

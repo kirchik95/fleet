@@ -150,6 +150,18 @@ pub async fn wait(
     Ok(result)
 }
 
+/// Read a finished job without recording a local observation or returning log lines.
+pub(crate) async fn completed(c: &Client<'_>, h: &HostConfig, id: &str) -> Result<Value> {
+    validate_id(id)?;
+    Watcher {
+        tests: true,
+        limit: 1,
+        ..Default::default()
+    }
+    .observe(c, h, id, &mut std::io::sink())
+    .await
+}
+
 fn include_tests(result: &mut Value, tests: Option<TestSummary>) {
     if result["timed_out"] != true
         && result["stopped"] != true

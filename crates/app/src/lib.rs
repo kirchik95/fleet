@@ -3,6 +3,7 @@ pub mod assets;
 pub mod controller;
 #[cfg(feature = "screenshots")]
 pub mod screenshots;
+mod selection;
 pub mod theme;
 pub mod views;
 

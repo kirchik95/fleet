@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 #[derive(Debug, Clone)]
 pub struct RunTaskRequest {
     pub host: String,
+    pub groups: Vec<String>,
     pub label: String,
     pub cwd: String,
     pub cmd: String,
@@ -20,12 +21,14 @@ pub struct RunTaskRequest {
     pub exclusive: bool,
     pub locks: Vec<String>,
     pub sync_local_dir: Option<String>,
+    pub capture_changes: bool,
 }
 
 mod agent;
 mod diagnostics;
 mod results;
 pub use results::FinishedLog;
+mod forward;
 pub mod infrastructure;
 mod job_issue;
 mod updates;
@@ -48,8 +51,21 @@ pub struct RunTaskResponse {
     pub label: String,
     #[serde(default)]
     pub launched_via: String,
+    #[serde(
+        default,
+        deserialize_with = "pick_change",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pick_change: Option<crate::monitor::PickChange>,
     #[serde(default)]
     pub error: Option<String>,
+}
+
+// An unfamiliar explanation from a newer CLI must not hide an accepted job ID.
+fn pick_change<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<crate::monitor::PickChange>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
 }
 
 /// Takes the longest valid UTF-8 prefix out of `buf`.
@@ -346,6 +362,46 @@ impl FleetClient {
         Ok(parse_mutagen_issues(&text))
     }
 
+    /// Only an explicit user action fetches the job. A previous download is never overwritten.
+    pub async fn pull_changes(&self, host: &str, job_id: &str) -> Result<PathBuf> {
+        anyhow::ensure!(
+            !host.starts_with('-') && !host.contains('/'),
+            "Invalid worker name"
+        );
+        crate::monitor::daemon::protocol::validate_id(job_id)?;
+        let result: serde_json::Value = self
+            .request_json(&[
+                "pull".into(),
+                host.into(),
+                job_id.into(),
+                "--to".into(),
+                "~/Downloads/Fleet".into(),
+                "--json".into(),
+            ])
+            .await?;
+        anyhow::ensure!(
+            result["host"] == host && result["job_id"] == job_id,
+            "Unexpected job"
+        );
+        let preview = PathBuf::from(
+            result["changes_preview"]
+                .as_str()
+                .context("No verified preview available")?,
+        );
+        let dest = PathBuf::from(
+            result["dest"]
+                .as_str()
+                .context("Missing download directory")?,
+        );
+        anyhow::ensure!(
+            preview == dest.join("changes/preview.diff")
+                && preview.canonicalize()? == preview
+                && preview.is_file(),
+            "Invalid changes preview"
+        );
+        Ok(preview)
+    }
+
     pub async fn kill_job(&self, host: &str, job_id: &str) -> Result<()> {
         let out = self
             .fleet_cmd()
@@ -397,6 +453,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unknown_selection_reason_never_loses_the_job_reference() {
+        let reply: RunTaskResponse = serde_json::from_value(serde_json::json!({
+            "ok": true, "host": "worker", "job_id": "job", "pick_change": {"new_constraint": {}}
+        }))
+        .unwrap();
+        assert_eq!(
+            (reply.host.as_str(), reply.job_id.as_str()),
+            ("worker", "job")
+        );
+        assert!(reply.ok && reply.pick_change.is_none());
+    }
+
+    #[test]
     fn a_failed_command_gives_its_reason_and_not_its_json() {
         use std::os::unix::process::ExitStatusExt;
         let reply = |stdout: &str, stderr: &str| {
@@ -417,6 +486,7 @@ mod tests {
     fn request(cwd: &str, sync: Option<&str>) -> RunTaskRequest {
         RunTaskRequest {
             host: "auto".to_string(),
+            groups: Vec::new(),
             label: "rspec".to_string(),
             cwd: cwd.to_string(),
             cmd: "bundle exec rspec".to_string(),
@@ -424,6 +494,7 @@ mod tests {
             exclusive: false,
             locks: Vec::new(),
             sync_local_dir: sync.map(str::to_string),
+            capture_changes: false,
         }
     }
 
@@ -433,6 +504,36 @@ mod tests {
         assert!(preview.starts_with("fleet-next run --host auto --sync /path/to/my-repo"));
         assert!(!preview.contains("fleet sync"));
         assert!(!preview.contains("--cwd"));
+    }
+
+    #[test]
+    fn groups_limit_pick_copy_and_launch_for_an_explicit_destination() {
+        let mut req = request("~/work/app", Some("/path/to/my-repo"));
+        req.groups = vec!["home".into(), "office".into()];
+        let preview = req.cli_preview();
+        assert_eq!(
+            preview
+                .matches("--group home --fallback-group office")
+                .count(),
+            3
+        );
+        req.host = "signer".into();
+        req.groups.truncate(1);
+        let preview = req.cli_preview();
+        assert_eq!(preview.matches("--group home").count(), 2);
+        assert!(preview.contains("run --host signer"));
+        assert!(!preview.contains("fallback") && !preview.contains("pick"));
+    }
+
+    #[test]
+    fn capture_is_explicit_and_uses_a_one_off_copy() {
+        let mut req = request("", Some("/path/to/my-repo"));
+        assert!(!req.cli_preview().contains("--capture-changes"));
+        req.capture_changes = true;
+        assert!(
+            req.cli_preview()
+                .contains("--sync /path/to/my-repo --isolated --capture-changes")
+        );
     }
 
     #[test]

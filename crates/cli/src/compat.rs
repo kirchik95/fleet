@@ -18,7 +18,9 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     let rex = fleet_core::settings::rex(&catalog);
     cli = cli
         .name("fleet")
+        .subcommand(crate::forward::command())
         .subcommand(crate::daemon::command())
+        .subcommand(crate::mcp::command())
         .subcommand(crate::policy::command())
         .subcommand(crate::storage::command())
         .subcommand(crate::autostart::command())

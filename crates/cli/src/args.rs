@@ -166,6 +166,17 @@ pub fn query(args: &ArgMatches) -> Query {
     }
 }
 
+pub fn groups(args: &ArgMatches) -> Result<Vec<String>, &'static str> {
+    let groups = ["group", "fallback-group"]
+        .into_iter()
+        .filter_map(|key| args.get_one::<String>(key).cloned())
+        .collect::<Vec<_>>();
+    if !fleet_core::monitor::valid_groups(&groups) {
+        return Err("Use distinct group names matching [a-z0-9][a-z0-9._-]{0,63}");
+    }
+    Ok(groups)
+}
+
 pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
     let min_ram_gb = *args.get_one::<f64>("min-ram-gb").unwrap();
     if !min_ram_gb.is_finite() {
@@ -181,7 +192,9 @@ pub fn requirements(args: &ArgMatches) -> Result<Requirements, &'static str> {
         return Err("Use up to 16 unique --lock names matching [a-z0-9][a-z0-9._-]{0,63}");
     }
     Ok(Requirements {
+        project_dir: None,
         locks,
+        groups: groups(args)?,
         needs: strings(args, "need"),
         fast_single: args.get_flag("fast-single"),
         exclusive: args.get_flag("exclusive"),

@@ -5,7 +5,10 @@ mod parse;
 mod pick;
 mod transport;
 
-pub use pick::{Requirements, selection_reason, valid_locks};
+pub use pick::{
+    PickChange, PickRejection, Requirements, selection_reason, valid_groups, valid_locks,
+    worker_groups,
+};
 
 use crate::{HostConfig, HostStatus, hosts_config::read_catalog};
 use anyhow::{Context, Result, bail, ensure};
@@ -63,6 +66,10 @@ impl Machine {
 #[derive(Debug, Clone)]
 pub struct Query {
     pub names: Vec<String>,
+    /// Local only. Check the current catalog before probing for a directory or image.
+    pub project_dir: Option<PathBuf>,
+    /// Optional local filter. Never send group names to a worker.
+    pub groups: Vec<String>,
     pub history: usize,
     pub affinity_dir: String,
     /// Stamp names of the profile images, one set per CPU architecture.
@@ -77,6 +84,8 @@ impl Default for Query {
     fn default() -> Self {
         Self {
             names: Vec::new(),
+            project_dir: None,
+            groups: Vec::new(),
             history: 0,
             affinity_dir: String::new(),
             image_sets: Vec::new(),
@@ -247,7 +256,15 @@ impl Monitor {
             Ok((workers, Arc::new(source)))
         })
         .await??;
-        let selected = select(workers, &query.names)?;
+        let mut selected = select(workers, &query.names)?;
+        if let Some(dir) = &query.project_dir {
+            selected.retain(|w| w.config.allows_project(dir));
+            ensure!(!selected.is_empty(), crate::hosts_config::PROJECT_DENIED);
+        }
+        if !query.groups.is_empty() {
+            selected
+                .retain(|w| pick::group_priority(&query.groups, &w.config.capabilities).is_some());
+        }
         let mut tasks = JoinSet::new();
         let query = Arc::new(query);
         for (index, worker) in selected.into_iter().enumerate() {

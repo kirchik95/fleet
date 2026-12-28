@@ -188,6 +188,7 @@ pub async fn dispatch(
         );
     }
     let result = match name {
+        "mcp" => crate::mcp::run(&c, out).await,
         "agent" => crate::agent::dispatch(&c, out).await,
         "update" => crate::update::run(&c, out).await,
         "diagnose" => crate::diagnostics::show(&c, out).await,
@@ -197,10 +198,15 @@ pub async fn dispatch(
         "autostart" => crate::autostart::run(&c, out),
         "skill" => crate::skill::run(&c, out),
         "toolchain" => crate::toolchain::run(&mut c, out).await,
+        "forward" => crate::forward::run(&mut c, out).await,
         "jobs" => jobs::list(&c, out).await,
         "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,
         "run" if monitor.is_demo() => demo::start(&c, out).await,
         "sync" if monitor.is_demo() => {
+            if a.contains_id("group") {
+                let target = value(a, "target");
+                transfer::sync_host(&c, target.split_once(':').map_or(target, |(host, _)| host))?;
+            }
             writeln!(out, "{}", json!({"ok":true,"simulated":true}))?;
             Ok(0)
         }

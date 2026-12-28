@@ -6,6 +6,8 @@
 
 **New in 0.24.0** · [Machine search and settings in groups](docs/fleet-settings.md#settings) · [Fixes in the app and the CLI](CHANGELOG.md) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
+> **In development.** [Test summaries, worker groups and other upcoming features](CHANGELOG.md#unreleased) require a build from this branch. They are unavailable in 0.24.0.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/map-dark.png">
   <img alt="Fleet map with two jobs running and a Mac mini ready for work" src="docs/screenshots/map-light.png" width="100%">
@@ -40,6 +42,8 @@ On Fleet 0.8.0 through 0.23.0, open **Settings → Updates**. For 0.7.0 or earli
    [{ "name": "builder", "ssh": "linux-box", "os": "linux", "max_jobs": 2, "capabilities": ["linux", "docker"] }]
    ```
 
+   By default the worker accepts any project. To [limit project sync](docs/infrastructure.md#project-sync), open **Manage → Projects** or run `fleet policy builder --allow-project "$PWD"` in the project directory.
+
 3. **Run a command.** Start the last one in a project directory.
 
    ```sh
@@ -69,6 +73,8 @@ Install with `--skill` to register the skill. After upgrading through an older a
 3. For `custom` with `local=false`, run `fleet skill migrate`. Fleet backs up the old guide, copies its text to a new `LOCAL.md` and installs the shared guide. Keep only personal rules in the local file.
 
 For `custom` with `local=true`, migration stops and preserves both files. Back them up separately. Merge your rules into `LOCAL.md`, move the edited `SKILL.md` to a separate backup path, then run `fleet skill sync`. Future upgrades refresh stock guides and preserve local files and per-agent overrides.
+
+[Local MCP access](docs/commands.md#local-mcp-server) lets an AI client read machine status, jobs and test counts for one project. Enable **Settings → Integrations → MCP** and configure the client to run `fleet mcp --project DIR`. Sharing log tails requires the additional `--logs` option.
 
 ## Keep track of a job
 
@@ -111,10 +117,13 @@ If the SSH connection drops during launch, `fleet run --json` returns `"unconfir
 | Check slots and memory | `fleet status --compact --json` |
 | Run a clean copy of a commit | `fleet run --sync --ref HEAD -- cargo test` |
 | Require Docker | `fleet run --sync --need docker -- docker compose build` |
+| Build only on workers assigned to Home in Settings → Machines | `fleet run --group home --sync -- cargo build` |
 | Reserve a worker for a benchmark | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
 | Reserve a local shared database | `fleet run --sync --isolated --lock test-db --wait-lock 120 -- cargo test` |
+| [Review remote formatting](docs/commands.md#review-source-changes) in a separate folder | `fleet run --sync --isolated --capture-changes --pull -- cargo fmt` |
 | Check disk space without occupying a slot | `fleet exec --host builder -- df -h` |
 | List active jobs | `fleet jobs --json` |
+| Open a running job's web service on this computer | `fleet forward HOST JOB_ID 5173` |
 | Stop one job and its process group | `fleet kill HOST JOB_ID` |
 | Inspect old containers and disk usage | `fleet clean` |
 | Preview old job data eligible for removal | `fleet gc` |

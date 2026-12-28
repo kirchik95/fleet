@@ -104,6 +104,36 @@ fn picker_ranks_ties_preferences_and_warm_copies() {
 }
 
 #[test]
+fn groups_limit_selection_before_ranking_and_never_override_admission() {
+    let mut home = machine("home").initial();
+    home.reachable = true;
+    home.disk_free_gb = 120.0;
+    home.state = HostState::Busy;
+    home.capabilities = vec!["group:home".into()];
+    let mut office = home.clone();
+    office.name = "office".into();
+    office.state = HostState::Idle;
+    office.capabilities = vec!["group:office".into(), "docker".into()];
+    let mut req = Requirements::default();
+    assert_eq!(req.pick([&office, &home]).unwrap().name, "office");
+    req.groups.push("home".into());
+    assert!(req.pick([&office]).is_err());
+    assert!(!req.allows_group(&["home".into(), "group:home-2".into()]));
+    req.groups.push("office".into());
+    assert_eq!(req.pick([&office, &home]).unwrap().name, "home");
+    req.needs.push("docker".into());
+    assert_eq!(req.pick([&office, &home]).unwrap().name, "office");
+    req.needs.clear();
+    home.admission_blocked = Some("drain".into());
+    assert_eq!(req.pick([&office, &home]).unwrap().name, "office");
+    office.reachable = false;
+    assert!(req.pick([&office, &home]).is_err());
+    assert!(valid_groups(&req.groups));
+    assert!(!valid_groups(&["home".into(), "home".into()]));
+    assert!(!valid_groups(&["home,office".into()]));
+}
+
+#[test]
 fn concurrent_startup_never_replaces_an_existing_catalog() {
     let home = tempfile::tempdir().unwrap();
     let monitor = Monitor::demo_at(home.path().to_path_buf());
@@ -138,4 +168,48 @@ async fn stream_preserves_source_indices_and_defers_only_an_exact_pair() {
     assert_eq!(index, 0);
     assert!(last.host.reachable);
     assert!(poll.next().await.unwrap().is_none());
+}
+
+#[test]
+fn preview_and_picker_report_the_same_constraints_without_leaking_ssh_output() {
+    let req = Requirements {
+        needs: vec!["Docker".into(), "linux".into()],
+        min_ram_gb: 8.,
+        ..Default::default()
+    };
+    let mut previous = HostStatus {
+        name: "preview".into(),
+        reachable: true,
+        state: HostState::Idle,
+        capabilities: vec!["linux".into()],
+        ..Default::default()
+    };
+    let check = |host: &HostStatus, expected: &str| {
+        assert_eq!(req.evaluate(host).unwrap_err().to_string(), expected);
+        assert_eq!(
+            req.pick([host]).unwrap_err(),
+            format!("preview: {expected}")
+        );
+    };
+    check(&previous, "missing docker");
+    previous.capabilities.push("docker".into());
+    previous.min_free_disk_gb = 5.;
+    check(&previous, "low disk 0.0G < 5.0G");
+    previous.disk_free_gb = 5.;
+    check(&previous, "avail RAM 0.0G < 8.0G");
+    previous.ram_avail_gb = 16.;
+    let mut chosen = previous.clone();
+    chosen.name = "chosen".into();
+    chosen.images_ready = true;
+    let winner = req.pick([&previous, &chosen]).unwrap();
+    assert_eq!(winner.name, "chosen");
+    assert!(matches!(req.explain_change(winner, Some(&previous)),
+        PickChange::Ranked { chosen, previous } if chosen < previous));
+    previous.reachable = false;
+    previous.error = Some("private SSH warning".into());
+    check(&previous, "offline");
+    assert_eq!(
+        req.explain_change(&chosen, Some(&previous)),
+        PickChange::Rejected(PickRejection::Offline)
+    );
 }

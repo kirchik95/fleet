@@ -281,26 +281,7 @@ impl Profile {
     }
 }
 
-pub fn expand(path: &str) -> Result<PathBuf> {
-    if path == "~" || path.starts_with("~/") {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").context("Missing HOME")?)
-                .join(path.get(2..).unwrap_or("")),
-        )
-    } else {
-        Ok(PathBuf::from(path))
-    }
-}
-pub fn source(path: &str) -> Result<PathBuf> {
-    let dir = expand(path)?
-        .canonicalize()
-        .context("Missing local directory")?;
-    ensure!(
-        dir.is_dir() && dir.file_name().is_some(),
-        "Invalid source directory"
-    );
-    Ok(dir)
-}
+pub use fleet_core::workers::{expand_local_path as expand, project_source as source};
 pub async fn git_output(dir: &Path, args: &[&str]) -> Result<std::process::Output> {
     let mut cmd = Command::new("git");
     cmd.arg("-C").arg(dir).args(args);

@@ -6,6 +6,8 @@
 
 **Новое в 0.24.0** · [Поиск машин и настройки по разделам](docs/fleet-settings.ru.md#настройки) · [Исправления приложения и CLI](CHANGELOG.ru.md) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
+> **В разработке.** [Сводки тестов, группы машин и другие новые функции](CHANGELOG.ru.md#ещё-не-выпущено) доступны при сборке этой ветки из исходников. Версия 0.24.0 их не включает.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/ru/map-dark.png">
   <img alt="На схеме Fleet две машины выполняют задачи, а Mac mini свободен" src="docs/screenshots/ru/map-light.png" width="100%">
@@ -39,6 +41,8 @@ fleet run --host auto --sync --isolated -- cargo test --workspace
    ```json
    [{ "name": "builder", "ssh": "linux-box", "os": "linux", "max_jobs": 2, "capabilities": ["linux", "docker"] }]
    ```
+
+   По умолчанию машина принимает любые проекты. Для [ограничения передачи проектов](docs/infrastructure.ru.md#передача-проектов) откройте «Управление → Проекты». В CLI выполните `fleet policy builder --allow-project "$PWD"` из каталога проекта.
 
 3. **Запустите команду.** Последнюю команду выполните в каталоге проекта.
 
@@ -82,6 +86,8 @@ Fleet хранит общие инструкции в `~/.agents/skills/remote-h
 
 При `state=custom` и `local=true` Fleet прервёт перенос и сохранит оба файла без изменений. [Как объединить правила](MIGRATION.md#навык-remote-hosts).
 При следующих обновлениях Fleet заменит только неизменённый общий файл. Fleet сохранит личные файлы и отдельные навыки других агентов.
+
+[Локальный сервер MCP](docs/commands.ru.md#локальный-сервер-mcp) даёт ИИ-агенту доступ к состоянию машин, задачам одного проекта и итогам тестов. Включите **Настройки → Интеграции → MCP**. Укажите в клиенте команду `fleet mcp --project DIR`. Для доступа к последним строкам журналов добавьте `--logs`.
 
 ## Как получить результат задачи
 
@@ -131,10 +137,13 @@ Fleet сверит контрольные суммы SHA-256. В этом при
 | Проверить загрузку машин | `fleet status --compact --json` |
 | Запустить тесты на последнем коммите | `fleet run --sync --ref HEAD -- cargo test` |
 | Выбрать машину с Docker | `fleet run --sync --need docker -- docker compose build` |
+| Выполнить сборку только в группе «Дом» из раздела «Настройки → Машины» | `fleet run --group home --sync -- cargo build` |
 | Занять всю машину для замера | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
 | Зарезервировать общую базу на машине | `fleet run --sync --isolated --lock test-db --wait-lock 120 -- cargo test` |
+| [Проверить изменения после форматирования](docs/commands.ru.md#проверка-изменений-исходников) в отдельной папке | `fleet run --sync --isolated --capture-changes --pull -- cargo fmt` |
 | Проверить свободное место без регистрации задачи | `fleet exec --host builder -- df -h` |
 | Получить список задач | `fleet jobs --json` |
+| Открыть веб-сервис работающей задачи на этом компьютере | `fleet forward HOST JOB_ID 5173` |
 | Остановить одну задачу и её дочерние процессы | `fleet kill HOST JOB_ID` |
 | Проверить старые контейнеры и свободное место | `fleet clean` |
 | Посмотреть список старых данных перед удалением | `fleet gc` |

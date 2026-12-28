@@ -16,7 +16,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
-    monitor::{Query, Requirements, selection_reason},
+    monitor::{PickChange, Query, Requirements, selection_reason},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -107,6 +107,17 @@ impl Plan {
             "--pull and --tail require foreground mode"
         );
         let sync = a.contains_id("sync");
+        let capture_changes = a.get_flag("capture-changes");
+        if capture_changes {
+            ensure!(
+                sync && a.get_flag("isolated"),
+                "--capture-changes requires --sync --isolated"
+            );
+            ensure!(
+                !a.get_flag("join"),
+                "--capture-changes cannot share a job with --join"
+            );
+        }
         ensure!(
             sync || !(a.get_flag("isolated") || a.contains_id("ref")),
             "--isolated and --ref require --sync"
@@ -159,6 +170,7 @@ impl Plan {
             Vec::new()
         };
         let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
+        req.project_dir = sync.then(|| local.clone());
         req.locks.append(&mut profile.locks);
         stage::validate_locks(&req.locks)?;
         ensure!(
@@ -198,6 +210,13 @@ impl Plan {
             "branch":a.get_one::<String>("branch").unwrap_or(&project.branch),"worktree":project.worktree,
             "caller":c.caller(),"session":c.session(),"exclusive":req.exclusive,"bg":a.get_flag("bg"),
             "cmd":command.chars().take(300).collect::<String>()});
+        if capture_changes {
+            ensure!(
+                !cwd.starts_with(['/', '~', '$']) && !cwd.split('/').any(|p| p == ".."),
+                "--capture-changes requires a working directory inside the isolated copy"
+            );
+            meta["capture_changes"] = true.into();
+        }
         if !req.locks.is_empty() {
             meta["locks"] = json!(req.locks);
         }
@@ -274,6 +293,9 @@ impl Plan {
             }
             if self.copy.is_some() {
                 transfer::show(out, copy)?;
+                if data["capture_changes"] == true {
+                    writeln!(out, "  capture changes: $FLEET_OUT/changes")?;
+                }
             }
             for image in &self.profile.images {
                 writeln!(out, "  image: {} -> ${}", image.name, image.env())?;
@@ -327,6 +349,9 @@ impl Plan {
         Ok(Stage {
             meta: meta.clone(),
             command: cmd,
+            capture_excludes: a
+                .get_flag("capture-changes")
+                .then(|| self.copy.as_ref().unwrap().excludes.clone()),
             force: a.get_flag("force"),
             max_jobs: h.max_jobs,
             detach: !rex::requested(c, h),
@@ -348,7 +373,8 @@ async fn submit(
     // Select the wire format before sending anything. Never retry a submission on transport failure.
     // Older helpers ignore named locks and can miss the starting-to-running
     // handoff. Ship the matching admission script for either reservation type.
-    if stage.meta.get("locks").is_none()
+    if stage.capture_excludes.is_none()
+        && stage.meta.get("locks").is_none()
         && stage.meta["exclusive"] == false
         && let Some(endpoint) = c.endpoint()
         && endpoint.supports_stage(h).await
@@ -387,7 +413,7 @@ async fn choose(
     dir: &str,
     image_sets: &[Vec<String>],
     check_pinned_busy: bool,
-) -> Result<(HostConfig, String)> {
+) -> Result<(HostConfig, String, Option<PickChange>)> {
     let target = value(c.a, "host");
     if target != "auto" {
         let host = c.host(target).map_err(|error| {
@@ -398,9 +424,27 @@ async fn choose(
                 error
             }
         })?;
+        if !req.allows_project(&host) {
+            return Err(Unsatisfiable(format!(
+                "{}: {}",
+                host.name,
+                fleet_core::hosts_config::PROJECT_DENIED
+            ))
+            .into());
+        }
+        if !req.allows_group(&host.capabilities) {
+            return Err(Unsatisfiable(format!("{}: outside selected groups", host.name)).into());
+        }
         crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req)).await?;
-        return Ok((host, "explicit".into()));
+        return Ok((host, "explicit".into(), None));
     }
+    // Advisory only. Never let a cached GUI preview affect worker selection.
+    let preview = if c.json && c.caller() == "fleet-next" {
+        std::env::var("FLEET_APP_PREVIEW_WORKER").ok()
+    } else {
+        None
+    };
+    let mut excluded = None;
     let catalog = c.monitor.hosts()?;
     let mut candidates = Vec::new();
     let mut static_rejected = Vec::new();
@@ -409,8 +453,11 @@ async fn choose(
             continue;
         }
         let name = &machine.config.name;
-        if let Some(why) = req.static_rejection(&machine.config) {
+        if let Some(why) = req.catalog_rejection(&machine.config) {
             static_rejected.push(format!("{name}: {why}"));
+            if preview.as_ref() == Some(name) {
+                excluded = Some(PickChange::Rejected(why));
+            }
         } else if catalog
             .iter()
             .any(|other| other.config.name != *name && other.matches(name))
@@ -430,9 +477,11 @@ async fn choose(
         };
         // Skipped workers count too: a rejection there was about load, not capabilities.
         if !catalog.is_empty()
-            && catalog
-                .iter()
-                .all(|m| !req.missing_capabilities(&m.config.capabilities).is_empty())
+            && catalog.iter().all(|m| {
+                !req.allows_project(&m.config)
+                    || !req.allows_group(&m.config.capabilities)
+                    || !req.missing_capabilities(&m.config.capabilities).is_empty()
+            })
         {
             return Err(anyhow::Error::new(Unsatisfiable(reason)));
         }
@@ -442,6 +491,8 @@ async fn choose(
         .monitor
         .snapshot(Query {
             names: candidates,
+            project_dir: req.project_dir.clone(),
+            groups: req.groups.clone(),
             affinity_dir: dir.into(),
             image_sets: image_sets.to_vec(),
             skip_docker: true,
@@ -467,7 +518,16 @@ async fn choose(
         .find(|m| m.config.name == h.name)
         .map(|m| m.config)
         .context("Missing worker")?;
-    Ok((host, selection_reason(h)))
+    let change = preview.filter(|name| name != &h.name).map(|name| {
+        if skip.contains(&name) {
+            PickChange::RefusedAtLaunch
+        } else {
+            excluded.unwrap_or_else(|| {
+                req.explain_change(h, rows.iter().map(|r| &r.host).find(|row| row.name == name))
+            })
+        }
+    });
+    Ok((host, selection_reason(h), change))
 }
 
 async fn exec(c: &Client<'_>) -> Result<u8> {
@@ -480,7 +540,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
             "fleet: `exec` does not reserve the worker, other jobs can start on it. Use `fleet run --exclusive`"
         );
     }
-    let (h, _) = choose(
+    let (h, _, _) = choose(
         c,
         &args::requirements(c.a).map_err(anyhow::Error::msg)?,
         &HashSet::new(),
@@ -532,7 +592,7 @@ async fn run_tracked(
         .map_or("", |p| &p.remote);
     let mut shared = join::prepare(c, &plan).await?;
     if let Some(key) = shared.as_ref().map(|s| s.key.clone())
-        && let Some((h, id, home)) = join::running(c, &key).await
+        && let Some((h, id, home)) = join::running(c, &key, &plan.req).await
     {
         // The next identical launch finds the same job in the index.
         if let Some(shared) = &mut shared {
@@ -578,12 +638,12 @@ async fn run_tracked(
                 obs.host = c.host(value(a, "host")).ok();
             }
         }
-        let (h, reason) = match choice {
+        let (h, reason, change) = match choice {
             Ok(result) => result,
             Err(e) if e.is::<Unsatisfiable>() => {
                 if auto && !limit.is_zero() {
                     eprintln!(
-                        "fleet: not waiting: no worker in the catalog has the requested capabilities"
+                        "fleet: not waiting: no worker in the catalog meets the requirements"
                     );
                 }
                 return Err(e);
@@ -634,6 +694,21 @@ async fn run_tracked(
             && !copies.contains_key(&key)
         {
             let start = Instant::now();
+            if a.get_flag("capture-changes") {
+                // Refuse an unsupported helper before copying the project, even in a dry run.
+                let probe = c
+                    .remote(
+                        &h,
+                        r#""$HOME/.local/share/fleet/agent/fleet-agent" capture-changes"#,
+                        10,
+                    )
+                    .await?;
+                ensure!(
+                    probe.status.success() && text(&probe.stdout) == "1",
+                    "--capture-changes requires a compatible fleet-agent on {}. Install or update the agent first",
+                    h.name
+                );
+            }
             let sent = copy.send(c, &h).await;
             *obs.timing.sync.get_or_insert(Duration::ZERO) += start.elapsed();
             copies.insert(key.clone(), sent?);
@@ -711,7 +786,8 @@ async fn run_tracked(
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };
         obs.started(c, &id);
-        if let Err(e) = jobs::record(c, &h, &meta) {
+        let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
+        if let Err(e) = jobs::record(c, &h, &meta, sync_dir) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
         }
         if let Some(shared) = &mut shared {
@@ -719,6 +795,9 @@ async fn run_tracked(
         }
         if a.get_flag("bg") {
             let mut answer = background_answer(&h, &id, home, &meta);
+            if let Some(change) = change {
+                answer["pick_change"] = json!(change);
+            }
             add_hint(c, &mut answer);
             if rex::requested(c, &h) {
                 rex::launch(c, &h, &id, &mut answer).await?;
@@ -788,7 +867,7 @@ async fn attach(
     {
         eprintln!("Fleet statistics: {err}");
     }
-    if let Err(e) = jobs::record(c, h, &meta) {
+    if let Err(e) = jobs::record(c, h, &meta, None) {
         eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
     }
     if c.a.get_flag("bg") {

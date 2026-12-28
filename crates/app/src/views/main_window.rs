@@ -2,6 +2,7 @@ mod active_job;
 pub(super) mod art;
 mod dock;
 mod filters;
+mod forward;
 #[cfg(all(test, feature = "screenshots"))]
 mod gestures;
 mod header;
@@ -42,6 +43,7 @@ pub struct MainWindowView {
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     machine_search: Entity<InputState>,
+    service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
@@ -119,7 +121,14 @@ impl MainWindowView {
                 .placeholder(placeholder)
                 .clean_on_escape()
         });
+        let service_port = cx.new(|cx| InputState::new(window, cx).placeholder("5173"));
         let mut subscriptions = Vec::new();
+        subscriptions.extend(subscribe_inputs(
+            [&service_port],
+            window,
+            cx,
+            Self::submit_forward,
+        ));
         subscriptions.push(cx.subscribe_in(
             &machine_search,
             window,
@@ -197,6 +206,9 @@ impl MainWindowView {
                     cx.notify();
                 }
                 AppEvent::ModalOpened(ActiveModal::RunTask) => {
+                    // A second group must be explicitly permitted for each new task.
+                    this.run_form.groups.truncate(1);
+                    this.run_form.capture_changes = false;
                     this.run_form.target_host =
                         this.controller.read(cx).run_task_default_host.clone();
                     cx.notify();
@@ -229,6 +241,7 @@ impl MainWindowView {
             focus_handle,
             run_form,
             machine_search,
+            service_port,
             machine_filter: filters::MachineFilter::All,
             dock_height: None,
             add_host_form,
@@ -254,8 +267,45 @@ impl MainWindowView {
             return;
         }
         let req = self.run_form.build_request(cx);
+        let preview = (req.host == "auto")
+            .then(|| {
+                self.run_form
+                    .requirements(cx)
+                    .pick(&self.controller.read(cx).hosts)
+                    .ok()
+                    .map(|h| h.name.clone())
+            })
+            .flatten();
         self.controller
-            .update(cx, |ctrl, cx| ctrl.submit_run_task(req, cx));
+            .update(cx, |ctrl, cx| ctrl.submit_run_task(req, preview, cx));
+    }
+
+    pub(super) fn inspect_candidate(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ctrl = self.controller.read(cx);
+        let Some(host) = ctrl.hosts.iter().find(|h| h.name == name) else {
+            return;
+        };
+        if ctrl.active_modal != ActiveModal::RunTask {
+            return;
+        }
+        if !self.machine_filter.matches(
+            host,
+            &self.machine_search.read(cx).value().trim().to_lowercase(),
+        ) {
+            self.machine_filter = filters::MachineFilter::All;
+            self.machine_search
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        self.controller.update(cx, |c, cx| {
+            c.close_modal(cx);
+            c.select_host(name.into(), cx);
+        });
+        self.set_dashboard(Dashboard::Machines, cx);
     }
 
     fn on_host_ssh_edited(&mut self, cx: &mut Context<Self>) {
@@ -314,6 +364,7 @@ impl MainWindowView {
                             .to_string()
                         }),
                 )
+                .children(self.render_forward(theme, cx))
                 .when(has_error, |el| {
                     el.child(
                         div()
@@ -344,6 +395,7 @@ impl MainWindowView {
             .flex_col()
             .child(self.render_host_header(host, lang, theme, height < px(710.), ctrl.rex))
             .child(self.render_active_job_section(host, lang, theme, ctrl))
+            .children(self.render_forward(theme, cx))
             .child(self.render_split_pane(host, lang, theme, height, cx))
     }
 }

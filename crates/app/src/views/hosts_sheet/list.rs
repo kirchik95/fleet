@@ -123,6 +123,9 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
             .gap(px(5.))
             .child(identity)
             .child(design::hint(meta_line, theme))
+            .child(crate::views::groups::membership(
+                controller, ctrl, idx, theme,
+            ))
             .when(!cfg.role.is_empty(), |el| {
                 el.child(design::hint(cfg.role.clone(), theme))
             });

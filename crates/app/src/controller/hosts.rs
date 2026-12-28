@@ -33,6 +33,11 @@ impl HostEditor {
 enum ConfigEdit {
     Add(Box<HostConfig>),
     Remove(String),
+    Group {
+        name: String,
+        group: String,
+        member: bool,
+    },
     Rename {
         name: String,
         label: String,
@@ -44,6 +49,7 @@ enum ConfigEdit {
 enum Edited {
     Added(String),
     Removed(String),
+    Group(String),
     Renamed(String),
     Ordered,
 }
@@ -95,6 +101,26 @@ impl FleetController {
         self.icon_picker = None;
         self.set_machine_icon(name, id);
         cx.notify();
+    }
+
+    pub(crate) fn set_worker_group(
+        &mut self,
+        name: &str,
+        group: &str,
+        member: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.can_edit_row(name) && self.editor.renaming.is_none() {
+            self.editor.error = None;
+            self.edit_host_config(
+                ConfigEdit::Group {
+                    name: name.into(),
+                    group: group.into(),
+                    member,
+                },
+                cx,
+            );
+        }
     }
 
     pub(crate) fn toggle_rename(&mut self, name: &str, cx: &mut Context<Self>) {
@@ -173,6 +199,7 @@ impl FleetController {
         self.start_tab(tab, cx);
         if !self.client.is_demo() {
             // The file can change outside the app.
+            self.mcp = fleet_core::settings::mcp(self.client.catalog());
             let on = fleet_core::settings::rex(self.client.catalog());
             self.set_rex(on, cx);
         }
@@ -343,6 +370,14 @@ impl FleetController {
                 ConfigEdit::Remove(name) => {
                     (remove_host_config_from(path, &name)?, Edited::Removed(name))
                 }
+                ConfigEdit::Group {
+                    name,
+                    group,
+                    member,
+                } => (
+                    fleet_core::hosts_config::set_worker_group(path, &name, &group, member)?,
+                    Edited::Group(name),
+                ),
                 ConfigEdit::Rename { name, label, code } => (
                     rename_host_config_to(path, &name, &label, &code)?,
                     Edited::Renamed(name),
@@ -431,6 +466,14 @@ impl FleetController {
                     Language::Ru => format!("Удалена машина {name}"),
                     Language::En => format!("Removed machine {name}"),
                 }
+            }
+            Edited::Group(name) => {
+                if let Some(config) = self.editor.configs.iter().find(|h| h.name == name)
+                    && let Some(host) = self.hosts.iter_mut().find(|h| h.name == name)
+                {
+                    host.capabilities.clone_from(&config.capabilities);
+                }
+                return;
             }
             Edited::Renamed(name) => {
                 self.editor.renaming = None;

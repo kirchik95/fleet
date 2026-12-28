@@ -17,13 +17,7 @@ impl MainWindowView {
         theme: &FleetTheme,
         ctrl: &FleetController,
     ) -> Div {
-        let selected = ctrl
-            .log
-            .key
-            .as_ref()
-            .filter(|(name, _)| name == &host.name)
-            .and_then(|(_, id)| host.jobs.iter().find(|job| &job.id == id));
-        let Some(job) = selected.or_else(|| host.jobs.first()) else {
+        let Some(job) = ctrl.active_job(host) else {
             let ready = ctrl.last_error.is_none()
                 && super::sidebar::free_slots(host) > 0
                 && host.starting_jobs == 0;
