@@ -425,6 +425,7 @@ impl FleetController {
     ) {
         // Never reinterpret a click on "Result unknown" as "Run again" after a refresh.
         if self.dock_tab != DockTab::History
+            || self.queue_state.confirming_quit
             || !shown.enabled
             || !self
                 .rerun_button(host, id)
@@ -437,7 +438,7 @@ impl FleetController {
             self.reruns.manual_check(&origin, job, cancel);
             cx.notify();
         } else if !cancel && let Some(request) = self.reruns.begin(&origin) {
-            self.submit_run_task_inner(request, None, Some(origin), cx);
+            self.submit_run_task_inner(request, None, Some(origin), None, cx);
         }
     }
 }

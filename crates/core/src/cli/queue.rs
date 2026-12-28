@@ -1,7 +1,9 @@
 //! Queue operations use the bundled CLI, which checks ownership and serializes cancellation.
 use super::FleetClient;
-use anyhow::{Result, ensure};
+use crate::settings::drafts::QueueDraft;
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
+use tokio::io::AsyncWriteExt;
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 pub struct QueueEntry {
@@ -76,6 +78,81 @@ impl QueueDetails {
 }
 
 impl FleetClient {
+    /// Scope the ID and optional restore to one child process, never to queue polling.
+    pub fn queued_launch(&self, id: &str, restore: Option<&QueueDraft>) -> Result<Self> {
+        let mut client = self.clone();
+        client
+            .extra_env
+            .push(("FLEET_APP_QUEUE_ID".into(), id.into()));
+        if let Some(draft) = restore {
+            ensure!(draft.remaining() > 0, "Queue draft expired");
+            client.extra_env.push((
+                "FLEET_APP_QUEUE_RESTORE".into(),
+                serde_json::to_string(draft)?,
+            ));
+        }
+        Ok(client)
+    }
+
+    // Older CLIs ignore private environment variables. Refuse to cancel or launch
+    // through one that cannot transfer ownership of a desktop draft.
+    pub(super) async fn draft_queue(&self) -> Result<Vec<QueueEntry>> {
+        ensure!(!self.is_demo(), "The simulator cannot save queue requests");
+        let mut client = self.clone();
+        client
+            .extra_env
+            .push(("FLEET_APP_QUEUE_PROBE".into(), "1".into()));
+        let list: serde_json::Value = client
+            .request_json(&["queue".into(), "--json".into()])
+            .await?;
+        ensure!(
+            list["ok"] == true && list["drafts"] == 1,
+            "The bundled CLI does not support queue drafts"
+        );
+        Ok(serde_json::from_value(list["queue"].clone())?)
+    }
+
+    /// Hand off a single batch without exposing paths in process arguments or
+    /// relying on the OS environment size limit. An old CLI rejects this non-ticket ID.
+    pub async fn save_waiting(&self, pending: &[QueueDraft]) -> Result<()> {
+        let live = self.draft_queue().await?;
+        let mut waiting = Vec::new();
+        for draft in pending {
+            let ticket = live
+                .iter()
+                .find(|row| row.id == draft.id)
+                .context("Queue changed during quit")?;
+            match ticket.status.as_str() {
+                "submitting" => continue,
+                "waiting" => waiting.push(draft),
+                _ => anyhow::bail!("Unexpected queue state"),
+            }
+        }
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&waiting)?;
+        let mut child = self
+            .fleet_cmd()
+            .args(["queue", "cancel", "desktop-drafts", "--json"])
+            .env("FLEET_APP_QUEUE_DRAFT", "2")
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let mut input = child.stdin.take().context("Missing draft input")?;
+        let sent = input.write_all(&payload).await;
+        drop(input);
+        let output = child.wait_with_output().await?;
+        sent?;
+        ensure!(output.status.success(), "Queue drafts were not saved");
+        let receipt: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        let ids = waiting.iter().map(|d| &d.id).collect::<Vec<_>>();
+        ensure!(
+            receipt["ok"] == true && receipt["saved"] == serde_json::json!(ids),
+            "Draft transfer was not confirmed"
+        );
+        Ok(())
+    }
+
     pub async fn queue(&self) -> Result<Vec<QueueEntry>> {
         ensure!(
             !self.is_demo(),

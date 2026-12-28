@@ -48,7 +48,7 @@ struct LaunchPlan {
 }
 
 impl LaunchPlan {
-    fn build(req: &RunTaskRequest, resolved: Option<&str>) -> Self {
+    fn build(req: &RunTaskRequest, resolved: Option<&str>, wait: Option<u64>) -> Self {
         let cwd = req.cwd.trim();
         let local = req
             .sync_local_dir
@@ -116,6 +116,9 @@ impl LaunchPlan {
         reservation(&mut run);
         if let Some(priority) = &req.queue_priority {
             run.extend(["--queue".into(), "--priority".into(), priority.clone()]);
+            if let Some(seconds) = wait {
+                run.extend(["--wait-lock".into(), seconds.to_string()]);
+            }
         }
         if host == "auto" {
             run.push("--fast-single".into());
@@ -147,11 +150,11 @@ pub(super) fn display_arg(value: &str) -> String {
 
 impl RunTaskRequest {
     pub fn cli_preview(&self) -> String {
-        self.preview_with("fleet-next")
+        self.preview_with("fleet-next", None)
     }
 
-    fn preview_with(&self, program: &str) -> String {
-        let mut plan = LaunchPlan::build(self, None);
+    fn preview_with(&self, program: &str, wait: Option<u64>) -> String {
+        let mut plan = LaunchPlan::build(self, None, wait);
         if self.cmd.trim().is_empty() {
             *plan.run.last_mut().unwrap() = "<command>".into();
         }
@@ -213,12 +216,16 @@ impl FleetClient {
     }
 
     pub fn preview(&self, request: &RunTaskRequest) -> String {
+        self.preview_with_wait(request, None)
+    }
+
+    pub fn preview_with_wait(&self, request: &RunTaskRequest, wait: Option<u64>) -> String {
         if self.is_demo() {
             return request.cli_preview();
         }
         let config = display_arg(&self.catalog().to_string_lossy());
         let cli = display_arg(&self.fleet_bin.to_string_lossy());
-        request.preview_with(&format!("FLEET_CONFIG={config} {cli}"))
+        request.preview_with(&format!("FLEET_CONFIG={config} {cli}"), wait)
     }
 
     pub async fn set_daemon_running(&self, enable: bool) -> Result<()> {
@@ -274,7 +281,7 @@ impl FleetClient {
         self.run_task_observed(req, preview, |_| {}).await
     }
 
-    fn validated_plan(&self, req: &RunTaskRequest) -> Result<LaunchPlan> {
+    fn validated_plan(&self, req: &RunTaskRequest, wait: Option<u64>) -> Result<LaunchPlan> {
         anyhow::ensure!(
             !req.capture_changes
                 || (req.cwd.trim().is_empty()
@@ -307,11 +314,11 @@ impl FleetClient {
             crate::monitor::valid_groups(&req.groups),
             "Invalid worker groups"
         );
-        Ok(LaunchPlan::build(req, None))
+        Ok(LaunchPlan::build(req, None, wait))
     }
 
     pub(super) fn dry_run_args(&self, req: &RunTaskRequest) -> Result<Vec<String>> {
-        let mut plan = self.validated_plan(req)?;
+        let mut plan = self.validated_plan(req, None)?;
         anyhow::ensure!(
             req.host.trim() == "auto" && plan.pick.is_none() && plan.sync.is_none(),
             "This launch does not use automatic selection in fleet run"
@@ -329,7 +336,21 @@ impl FleetClient {
     ) -> Result<RunTaskResponse> {
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
-        let mut plan = self.validated_plan(req)?;
+        let wait = self
+            .extra_env
+            .iter()
+            .find(|(k, _)| k == "FLEET_APP_QUEUE_RESTORE")
+            .map(|(_, text)| serde_json::from_str::<crate::settings::drafts::QueueDraft>(text))
+            .transpose()?
+            .map(|draft| draft.remaining());
+        if let Some(seconds) = wait {
+            anyhow::ensure!(
+                seconds > 0 && req.queue_priority.is_some(),
+                "Queue draft expired"
+            );
+            self.draft_queue().await?;
+        }
+        let mut plan = self.validated_plan(req, wait)?;
         if req.prefer_measured && req.host.trim() == "auto" {
             anyhow::ensure!(!self.is_demo(), "The simulator cannot compare past runs");
             anyhow::ensure!(
@@ -375,7 +396,7 @@ impl FleetClient {
                 change = Some(needs.explain_change(host, previous));
             }
             target.clone_from(&host.name);
-            plan = LaunchPlan::build(req, Some(&target));
+            plan = LaunchPlan::build(req, Some(&target), wait);
         }
         if let Some(args) = &plan.sync {
             report(LaunchStep::Syncing(target));

@@ -1,4 +1,5 @@
 use super::*;
+use fleet_core::settings::drafts::QueueDraft;
 use std::process::Child;
 
 #[test]
@@ -601,4 +602,202 @@ while [ -d "$HOME" ] && [ ! -f can-exit ]; do sleep 0.05; done
             );
         }
     }
+}
+
+fn desktop(p: &Pool, id: &str, restore: Option<&Value>) -> Child {
+    let mut cmd = p.cmd(CLI);
+    cmd.env("FLEET_APP_QUEUE_PARENT", std::process::id().to_string())
+        .env("FLEET_APP_QUEUE_ID", id)
+        .args([
+            "run",
+            "--caller",
+            "fleet-next",
+            "--queue",
+            "--host",
+            "w1",
+            "--label",
+            "build",
+            "--wait-lock",
+            if restore.is_some() { "600" } else { "40" },
+            "--bg",
+            "--json",
+            "--no-rex",
+            "--",
+            "echo private-command >> count",
+        ]);
+    if let Some(draft) = restore {
+        cmd.env("FLEET_APP_QUEUE_RESTORE", draft.to_string());
+    }
+    cmd.stdout(Stdio::piped()).spawn().unwrap()
+}
+
+fn draft(id: &str) -> QueueDraft {
+    QueueDraft {
+        id: id.into(),
+        expires_at: 0,
+        host: "w1".into(),
+        label: "build".into(),
+        priority: "normal".into(),
+        groups: vec![],
+        cwd: String::new(),
+        sync_local_dir: None,
+        locks: vec![],
+        exclusive: false,
+        bg: false,
+        capture_changes: false,
+        prefer_measured: false,
+    }
+}
+
+fn save(p: &Pool, pending: &[QueueDraft]) -> anyhow::Result<()> {
+    use fleet_core::{FleetClient, monitor::Monitor};
+    let root = p.root();
+    let client = FleetClient::configured(
+        Monitor::read_only(root.join("hosts.json"), root.join("ssh"), None),
+        CLI.into(),
+        std::env::var("PATH").unwrap(),
+        [
+            ("HOME", root.to_owned()),
+            ("FLEET_CONFIG", root.join("hosts.json")),
+            ("FLEET_STATE_DIR", root.join("state")),
+            ("FLEET_SSH", root.join("ssh")),
+            ("FLEET_RSYNC", root.join("disabled-rsync")),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.display().to_string()))
+        .collect(),
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(client.save_waiting(pending))
+}
+
+#[test]
+fn desktop_saves_only_its_waiting_ticket_and_consumes_the_draft_once() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    let path = p.root().join("hosts.queue-drafts.json");
+    let terminal = spawn(&p, &["--host", "w1", "--label", "build"], "true");
+    let rows = queued(&p, 1);
+    let other = rows[0]["id"].as_str().unwrap();
+    assert!(save(&p, &[draft(other)]).is_err());
+    assert!(!path.exists());
+    let first = "q-0101010101010101";
+    let caller = desktop(&p, first, None);
+    let live = queued(&p, 2);
+    assert_eq!(live[1]["id"], first);
+    assert!(live[1].get("app_parent").is_none());
+    let deadline = live[1]["queued_at"].as_u64().unwrap() + 40;
+    // Refuse to overwrite an existing damaged file. The waiting caller retains its place.
+    fs::write(&path, "broken").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(save(&p, &[draft(first)]).is_err());
+    assert_eq!(queued(&p, 2), live);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "broken");
+    fs::remove_file(&path).unwrap();
+    save(&p, &[draft(first)]).unwrap();
+    assert_eq!(answer(caller, 130)["status"], "cancelled");
+    assert_eq!(queued(&p, 1)[0]["id"], other);
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("private-command"));
+    let saved = serde_json::from_str::<Value>(&text).unwrap()[0].clone();
+    assert_eq!(saved["expires_at"], deadline);
+    let next = "q-0202020202020202";
+    let resumed = desktop(&p, next, Some(&saved));
+    let live = queued(&p, 2);
+    assert_eq!(live[1]["id"], next);
+    assert_eq!(
+        live[1]["queued_at"].as_u64().unwrap() + live[1]["timeout_s"].as_u64().unwrap(),
+        deadline
+    );
+    assert!(
+        serde_json::from_slice::<Vec<Value>>(&fs::read(&path).unwrap())
+            .unwrap()
+            .is_empty()
+    );
+    let replay = desktop(&p, "q-0303030303030303", Some(&saved));
+    assert!(!replay.wait_with_output().unwrap().status.success());
+    let mut expired = saved;
+    expired["expires_at"] = json!(1);
+    assert!(
+        !desktop(&p, "q-0404040404040404", Some(&expired))
+            .wait_with_output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(queued(&p, 2), live);
+    p.ok(&["queue", "cancel", other]);
+    answer(terminal, 130);
+    p.ok(&["kill", "w1", &hold]);
+    let job = answer(resumed, 0);
+    p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "private-command\n"
+    );
+    assert!(save(&p, &[draft(next)]).is_err());
+    queued(&p, 0);
+}
+
+#[test]
+fn desktop_saves_waiting_tickets_together_or_keeps_both_in_place() {
+    let p = pool();
+    let hold = p.launch("sleep 60");
+    p.started(&hold);
+    let path = p.root().join("hosts.queue-drafts.json");
+    let a = "q-0505050505050505";
+    let b = "q-0606060606060606";
+    let first = desktop(&p, a, None);
+    queued(&p, 1);
+    let second = desktop(&p, b, None);
+    let live = queued(&p, 2);
+    assert_eq!(live[0]["id"], a);
+    assert_eq!(live[1]["id"], b);
+    let mut sensitive = draft(b);
+    sensitive.label = "run --token value".into();
+    for invalid in [sensitive, draft("q-0000000000000000"), draft(a)] {
+        assert!(save(&p, &[draft(a), invalid]).is_err());
+        assert_eq!(queued(&p, 2), live);
+        assert!(!path.exists());
+    }
+    // Force replace_file to fail after both tickets have moved. The exclusive
+    // temporary file is named after the CLI pid, which we know before sending stdin.
+    let pending = [draft(a), draft(b)];
+    let mut failing = p
+        .cmd(CLI)
+        .env("FLEET_APP_QUEUE_DRAFT", "2")
+        .args(["queue", "cancel", "desktop-drafts", "--json"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let collision = p
+        .root()
+        .join(format!(".hosts.queue-drafts.json.tmp.{}", failing.id()));
+    fs::write(&collision, "keep").unwrap();
+    failing
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&serde_json::to_vec(&pending).unwrap())
+        .unwrap();
+    assert!(!failing.wait_with_output().unwrap().status.success());
+    assert_eq!(fs::read_to_string(collision).unwrap(), "keep");
+    assert_eq!(queued(&p, 2), live);
+    assert!(!path.exists());
+    save(&p, &pending).unwrap();
+    for child in [first, second] {
+        assert_eq!(answer(child, 130)["status"], "cancelled");
+    }
+    queued(&p, 0);
+    let saved: Vec<QueueDraft> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].id, a);
+    assert_eq!(saved[1].id, b);
+    p.ok(&["kill", "w1", &hold]);
+    assert!(!p.worker().join("count").exists());
 }

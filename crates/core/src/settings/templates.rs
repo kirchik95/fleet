@@ -11,7 +11,7 @@ use std::path::Path;
 
 pub const MAX_TEMPLATES: usize = 32;
 pub const MAX_NAME_CHARS: usize = 80;
-const MAX_BYTES: u64 = 512 * 1024;
+pub(super) const MAX_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -68,47 +68,49 @@ impl TaskTemplate {
             .into_iter()
             .chain(self.sync_local_dir.iter())
             .chain(self.command.iter())
-            .any(|value| {
-                // Match both environment names (AWS_SECRET_ACCESS_KEY) and CLI flags.
-                let text = value.to_ascii_lowercase().replace('_', "-");
-                [
-                    "password=",
-                    "passwd=",
-                    "token=",
-                    "secret=",
-                    "api-key=",
-                    "apikey=",
-                    "access-key=",
-                    "access-key-id=",
-                    "private-key=",
-                    "secret-key=",
-                    "--password ",
-                    "--passwd ",
-                    "--token ",
-                    "--access-token ",
-                    "--api-key ",
-                    "--apikey ",
-                    "--access-key ",
-                    "--secret-access-key ",
-                    "--private-key ",
-                    "--secret ",
-                    "--secret-key ",
-                    "--client-secret ",
-                    "authorization:",
-                    "bearer ",
-                    "private key-----",
-                ]
-                .iter()
-                .any(|key| text.contains(key))
-                    || text.split_whitespace().any(|word| {
-                        word.split_once("://").is_some_and(|(_, url)| {
-                            url.split('/')
-                                .next()
-                                .is_some_and(|authority| authority.contains('@'))
-                        })
-                    })
-            })
+            .any(|value| private_text(value))
     }
+}
+
+pub(super) fn private_text(value: &str) -> bool {
+    // Match both environment names (AWS_SECRET_ACCESS_KEY) and CLI flags.
+    let text = value.to_ascii_lowercase().replace('_', "-");
+    [
+        "password=",
+        "passwd=",
+        "token=",
+        "secret=",
+        "api-key=",
+        "apikey=",
+        "access-key=",
+        "access-key-id=",
+        "private-key=",
+        "secret-key=",
+        "--password ",
+        "--passwd ",
+        "--token ",
+        "--access-token ",
+        "--api-key ",
+        "--apikey ",
+        "--access-key ",
+        "--secret-access-key ",
+        "--private-key ",
+        "--secret ",
+        "--secret-key ",
+        "--client-secret ",
+        "authorization:",
+        "bearer ",
+        "private key-----",
+    ]
+    .iter()
+    .any(|key| text.contains(key))
+        || text.split_whitespace().any(|word| {
+            word.split_once("://").is_some_and(|(_, url)| {
+                url.split('/')
+                    .next()
+                    .is_some_and(|authority| authority.contains('@'))
+            })
+        })
 }
 
 fn check(items: &[TaskTemplate]) -> Result<()> {
@@ -126,6 +128,12 @@ fn check(items: &[TaskTemplate]) -> Result<()> {
 
 pub fn load(catalog: &Path) -> Result<Vec<TaskTemplate>> {
     let path = catalog.with_extension("templates.json");
+    let items = read_private(&path)?;
+    check(&items)?;
+    Ok(items)
+}
+
+pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
     ensure!(
         !path.parent().is_some_and(Path::is_symlink),
         "Linked directory"
@@ -146,14 +154,12 @@ pub fn load(catalog: &Path) -> Result<Vec<TaskTemplate>> {
             && meta.uid() == unsafe { libc::geteuid() }
             && meta.mode() & 0o077 == 0
             && meta.len() <= MAX_BYTES,
-        "Expected a private template file"
+        "Expected a private file"
     );
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_BYTES, "Template file too large");
-    let items: Vec<TaskTemplate> = serde_json::from_slice(&bytes)?;
-    check(&items)?;
-    Ok(items)
+    ensure!(bytes.len() as u64 <= MAX_BYTES, "File too large");
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 /// Leave room for the newline added by replace_file. The simulator shares this limit.

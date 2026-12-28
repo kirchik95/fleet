@@ -309,6 +309,7 @@ impl MainWindowView {
                     this.run_form.prefer_measured = false;
                     this.run_form.capture_changes = false;
                     this.run_form.queue_priority = None;
+                    this.run_form.restore = None;
                     this.run_form.target_host =
                         this.controller.read(cx).run_task_default_host.clone();
                     this.check_project(true, cx);
@@ -467,7 +468,7 @@ impl MainWindowView {
                 // The draft stays with this window, independent of dashboard switches.
                 ctrl.active_modal = ActiveModal::None;
             }
-            ctrl.submit_run_task(req, preview, cx);
+            ctrl.submit_run_task_inner(req, preview, None, self.run_form.restore.as_ref(), cx);
         });
     }
 

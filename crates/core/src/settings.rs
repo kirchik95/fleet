@@ -1,4 +1,5 @@
 //! Choices that the app and the commands share. The file lives next to the worker catalog.
+pub mod drafts;
 pub mod templates;
 
 use crate::hosts_config::replace_file;
