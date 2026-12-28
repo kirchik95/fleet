@@ -5,6 +5,9 @@ use fleet_core::{HostState, HostStatus, monitor::Requirements};
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 
+#[path = "predict_pick/measured.rs"]
+mod measured;
+
 const NAMES: [&str; 2] = ["A", "B"];
 const FIXTURE: &str = include_str!("predict_pick.json");
 
@@ -203,10 +206,11 @@ fn main() -> Result<()> {
             println!("Synthetic paired replay.");
             parse(FIXTURE)?
         }
+        (Some(flag), None) if flag == "--measured" => return measured::run(),
         (Some(flag), None) if flag == "--stdin" => {
             parse(&std::io::read_to_string(std::io::stdin())?)?
         }
-        _ => bail!("Usage: predict_pick [--stdin]"),
+        _ => bail!("Usage: predict_pick [--stdin|--measured]"),
     };
     println!("Workers and outcomes are ordered [A, B].");
     let report = replay(&trials, |trial, decision| {
