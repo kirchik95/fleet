@@ -115,11 +115,12 @@ struct Tunnel {
 }
 
 impl Tunnel {
-    fn open(p: &Pool, lost: bool) -> Self {
-        let mut cli = p
+    fn start(p: &Pool, lost: bool, flags: &[&str]) -> (Child, UnixListener) {
+        let cli = p
             .cmd(CLI)
             .args(FORWARD)
-            .args(["--json", "--close-on-stdin"])
+            .arg("--close-on-stdin")
+            .args(flags)
             .env("TEST_WAIT_FOR_SOCKET", "1")
             .env("TEST_LOST", if lost { "1" } else { "" })
             .stdin(Stdio::piped())
@@ -131,6 +132,11 @@ impl Tunnel {
         fs::remove_file(path).unwrap();
         let bridge = UnixListener::bind(socket.trim()).unwrap();
         bridge.set_nonblocking(true).unwrap();
+        (cli, bridge)
+    }
+
+    fn open(p: &Pool, lost: bool) -> Self {
+        let (mut cli, bridge) = Self::start(p, lost, &["--json"]);
         let mut reader = BufReader::new(cli.stdout.take().unwrap());
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
@@ -179,11 +185,55 @@ impl Tunnel {
 }
 
 #[test]
+fn opening_a_tunnel_reports_no_service_readiness_and_sends_no_probe() {
+    let p = fixture();
+    let (mut cli, bridge) = Tunnel::start(&p, false, &[]);
+    let mut reader = BufReader::new(cli.stdout.take().unwrap());
+    let mut message = String::new();
+    reader.read_line(&mut message).unwrap();
+    assert!(message.starts_with("SSH tunnel open at http://127.0.0.1:"));
+    assert!(message.contains("service may not be ready yet"));
+    assert_eq!(
+        bridge.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    drop(cli.stdin.take());
+    assert!(eventually(|| cli.try_wait().unwrap()).success());
+}
+
+#[test]
+fn a_service_can_start_after_the_first_browser_connection_fails() {
+    let p = fixture();
+    let tunnel = Tunnel::open(&p, false);
+    let limit = Some(Duration::from_secs(3));
+    let mut first = TcpStream::connect(&tunnel.address).unwrap();
+    first.set_read_timeout(limit).unwrap();
+    // OpenSSH closes this channel when the worker refuses the connection.
+    drop(eventually(|| tunnel.bridge.accept().ok()));
+    assert_eq!(first.read(&mut [0]).unwrap(), 0);
+    drop(first);
+
+    let mut retry = TcpStream::connect(&tunnel.address).unwrap();
+    retry.set_read_timeout(limit).unwrap();
+    let (mut worker, _) = eventually(|| tunnel.bridge.accept().ok());
+    worker.set_nonblocking(false).unwrap();
+    worker.write_all(b"ready").unwrap();
+    let mut reply = [0; 5];
+    retry.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"ready");
+    fs::remove_file(p.state().join("jobs/preview.json")).unwrap();
+    tunnel.finish(0);
+}
+
+#[test]
 fn job_completion_closes_the_tunnel_even_with_an_open_request() {
     let p = fixture();
     let tunnel = Tunnel::open(&p, false);
     let mut browser = TcpStream::connect(&tunnel.address).unwrap();
     let (mut worker, _) = eventually(|| tunnel.bridge.accept().ok());
+    // macOS can inherit the listener's nonblocking mode on an accepted socket.
+    // Use blocking reads with a timeout on both sides of the test.
+    worker.set_nonblocking(false).unwrap();
     let limit = Some(Duration::from_secs(3));
     browser.set_read_timeout(limit).unwrap();
     worker.set_read_timeout(limit).unwrap();
