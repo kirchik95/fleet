@@ -6,7 +6,7 @@ use objc2_app_kit::{
     NSBezierPath, NSCellImagePosition, NSColor, NSImage, NSImageScaling, NSScreen,
     NSSquareStatusItemLength, NSStatusBar, NSStatusItem,
 };
-use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, ns_string};
 use tokio::sync::mpsc;
 
 /// Logical canvas size in points for the monochrome macOS template menu bar icon.
@@ -15,9 +15,9 @@ const STATUS_BAR_ICON_SIZE_PT: f64 = 18.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StatusBarAnchor {
-    /// Center X in GPUI top-left display coordinates.
+    /// The display with the clicked menu bar. All coordinates count from its top left corner.
+    pub display: Option<u32>,
     pub center_x: f64,
-    /// Bottom Y of the menu bar item in GPUI top-left display coordinates.
     pub bottom_y: f64,
     /// Display bounds width/height for clamping.
     pub screen_width: f64,
@@ -55,6 +55,7 @@ impl StatusBarTarget {
 
 fn anchor_from_sender(sender: Option<&AnyObject>) -> StatusBarAnchor {
     let mut anchor = StatusBarAnchor {
+        display: None,
         center_x: 1100.0,
         bottom_y: 30.0,
         screen_width: 1440.0,
@@ -74,18 +75,27 @@ fn anchor_from_sender(sender: Option<&AnyObject>) -> StatusBarAnchor {
         unsafe {
             let window: Option<Retained<objc2_app_kit::NSWindow>> = msg_send![btn, window];
             if let Some(win) = window {
-                let win_frame = win.frame();
-                anchor.center_x = win_frame.origin.x + win_frame.size.width / 2.0;
-                anchor.bottom_y = primary_frame.size.height - win_frame.origin.y + 4.0;
-                if let Some(screen) = win.screen() {
-                    let sf = screen.frame();
-                    anchor.screen_width = sf.origin.x + sf.size.width;
-                    anchor.screen_height = sf.size.height;
-                }
+                let screen = win.screen().unwrap_or(primary_screen);
+                anchor = anchor_below(win.frame(), screen.frame());
+                anchor.display = screen
+                    .deviceDescription()
+                    .objectForKey(ns_string!("NSScreenNumber"))
+                    .map(|number| msg_send![&*number, unsignedIntValue]);
             }
         }
     }
     anchor
+}
+
+/// AppKit counts from the bottom left corner of the primary display, also for other displays.
+fn anchor_below(item: NSRect, screen: NSRect) -> StatusBarAnchor {
+    StatusBarAnchor {
+        display: None,
+        center_x: item.origin.x + item.size.width / 2.0 - screen.origin.x,
+        bottom_y: screen.origin.y + screen.size.height - item.origin.y + 4.0,
+        screen_width: screen.size.width,
+        screen_height: screen.size.height,
+    }
 }
 
 fn build_status_bar_icon() -> Retained<NSImage> {
@@ -227,5 +237,23 @@ mod tests {
             .TIFFRepresentation()
             .expect("drawing handler should rasterize to TIFF");
         assert!(!tiff.is_empty());
+    }
+
+    #[test]
+    fn the_panel_opens_on_the_display_of_the_click() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        // The menu bar item is 24 points high and ends at the top of its display.
+        let place = |item, screen| {
+            let a = anchor_below(item, screen);
+            (a.center_x, a.bottom_y, a.screen_width, a.screen_height)
+        };
+        let primary = rect(0., 0., 1440., 900.);
+        let expected = (1000., 28., 1440., 900.);
+        assert_eq!(place(rect(990., 876., 20., 24.), primary), expected);
+        let left = rect(-1920., 100., 1920., 1080.);
+        let expected = (1000., 28., 1920., 1080.);
+        assert_eq!(place(rect(-930., 1156., 20., 24.), left), expected);
+        let above = rect(0., 900., 1920., 1080.);
+        assert_eq!(place(rect(990., 1956., 20., 24.), above), expected);
     }
 }

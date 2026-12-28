@@ -18,9 +18,9 @@ impl MainWindowView {
         show_rex: bool,
     ) -> Div {
         let ctrl_rex = self.controller.clone();
+        let ctrl_ssh = self.controller.clone();
         let cpu = host.display_cpu_pct();
         let ssh = host.ssh.clone();
-        let rex = host.rex.clone();
         let rex_ssh = ssh.clone();
         let connect = host.reachable
             && fleet_core::hosts_config::validate_ssh_target(&ssh).is_ok()
@@ -236,7 +236,9 @@ impl MainWindowView {
                         )
                         .child("SSH")
                         .when(connect, |el| {
-                            el.on_click(move |_, _, _| fleet_macos::open_ssh_in_terminal(&ssh))
+                            el.on_click(move |_, _, cx| {
+                                ctrl_ssh.update(cx, |c, cx| c.open_terminal(ssh.clone(), false, cx))
+                            })
                         }),
                     )
                     .when(show_rex, |el| {
@@ -249,13 +251,13 @@ impl MainWindowView {
                                     L10n::pick(lang, "Вкладки Rex", "Rex tabs")
                                 })
                                 .on_click(move |_, _, cx| {
-                                    if connect {
-                                        fleet_macos::open_rex_for_host(rex.as_deref(), &rex_ssh);
-                                    } else {
-                                        ctrl_rex.update(cx, |c, cx| {
+                                    ctrl_rex.update(cx, |c, cx| {
+                                        if connect {
+                                            c.open_terminal(rex_ssh.clone(), true, cx)
+                                        } else {
                                             c.set_dock_tab(DockTab::RexTabs, cx)
-                                        });
-                                    }
+                                        }
+                                    });
                                 }),
                         )
                     }),

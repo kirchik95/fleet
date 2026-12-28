@@ -48,6 +48,26 @@ impl FleetController {
         .detach();
     }
 
+    /// Open the machine in Rex or Terminal. The call blocks, so it runs off the UI thread.
+    pub fn open_terminal(&self, ssh: String, rex: bool, cx: &mut Context<Self>) {
+        let open = if rex {
+            fleet_macos::open_rex_for_host
+        } else {
+            fleet_macos::open_ssh_in_terminal
+        };
+        let task = self.runtime.spawn_blocking(move || open(&ssh));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = task.await {
+                let _ = this.update(cx, |c, cx| {
+                    let text =
+                        L10n::pick(c.language, "Терминал не открылся", "Terminal did not open");
+                    c.set_toast(format!("{text}: {error}"), true, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub fn submit_run_task(&mut self, req: RunTaskRequest, cx: &mut Context<Self>) {
         if self.busy_action || self.launch_blocked(&req.host).is_some() {
             return;

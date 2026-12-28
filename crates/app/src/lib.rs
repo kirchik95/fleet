@@ -291,6 +291,7 @@ fn toggle_menu_bar_popover(
 
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        display_id: anchor.display.map(|id| DisplayId::new(id.into())),
         titlebar: None,
         kind: WindowKind::PopUp,
         is_movable: false,
