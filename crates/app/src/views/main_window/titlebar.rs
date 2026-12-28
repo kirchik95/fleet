@@ -90,6 +90,7 @@ impl MainWindowView {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let (online, total) = ctrl.online_count();
+        let configured = !ctrl.needs_first_worker();
         let hygiene = ctrl.total_hygiene_issues();
         let ctrl_lang = self.controller.clone();
         let ctrl_refresh = self.controller.clone();
@@ -140,7 +141,7 @@ impl MainWindowView {
                             .child("Fleet"),
                     )
                     .child(mode_badge(ctrl.client.is_demo(), lang, theme))
-                    .child(
+                    .children(configured.then(|| {
                         button("titlebar-monitoring")
                             .tooltip(move |window, cx| {
                                 Tooltip::new(L10n::pick(
@@ -167,10 +168,10 @@ impl MainWindowView {
                                 ctrl_monitor.update(cx, |c, cx| {
                                     c.open_hosts_modal(HostsTab::Monitoring, cx)
                                 })
-                            }),
-                    ),
+                            })
+                    })),
             )
-            .child(self.view_switch(theme, cx))
+            .children(configured.then(|| self.view_switch(theme, cx)))
             .child(
                 div()
                     .flex()
@@ -201,7 +202,7 @@ impl MainWindowView {
                                 })
                             }),
                     )
-                    .child(
+                    .children(configured.then(|| {
                         button("titlebar-clean-btn")
                             .text_color(theme.text)
                             .child(L10n::pick(lang, "Очистка", "Clean"))
@@ -218,8 +219,8 @@ impl MainWindowView {
                             })
                             .on_click(move |_, _, cx| {
                                 ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx))
-                            }),
-                    )
+                            })
+                    }))
                     .child(
                         button("titlebar-lang-btn")
                             .tooltip(move |window, cx| {
@@ -276,8 +277,10 @@ impl MainWindowView {
                                     .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx))
                             }),
                     )
-                    .child(div().mx(px(7.)).w(px(1.)).h(px(22.)).bg(theme.border))
-                    .child(
+                    .children(
+                        configured.then(|| div().mx(px(7.)).w(px(1.)).h(px(22.)).bg(theme.border)),
+                    )
+                    .children(configured.then(|| {
                         design::button("titlebar-run-btn", Action::Primary, theme)
                             .child(
                                 svg()
@@ -292,8 +295,8 @@ impl MainWindowView {
                             })
                             .on_click(move |_, _, cx| {
                                 ctrl_run.update(cx, |c, cx| c.open_run_task_modal(None, cx))
-                            }),
-                    ),
+                            })
+                    })),
             )
     }
 }

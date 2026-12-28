@@ -14,6 +14,7 @@ pub(crate) struct HostEditor {
     pub(super) ordering: bool,
     pub(crate) renaming: Option<String>,
     pub(crate) setup_agent: bool,
+    pub(crate) first_worker: bool,
     pub(super) generation: u64,
     pub(crate) aliases: Vec<String>,
     pub(crate) tab: HostsTab,
@@ -26,7 +27,10 @@ pub(crate) struct HostEditor {
 
 impl HostEditor {
     pub(crate) fn needs_setup_probe(&self) -> bool {
-        self.setup_agent && !matches!(self.probe_result, Some(Ok(_)))
+        // The guided flow checks SSH first. A failed check still permits
+        // manual entry unless installing the agent was explicitly requested.
+        (self.first_worker && self.probe_result.is_none())
+            || (self.setup_agent && !matches!(self.probe_result, Some(Ok(_))))
     }
 }
 
@@ -191,8 +195,14 @@ impl FleetController {
         self.clear_host_probe(cx);
         self.editor.tab = tab;
         self.editor.setup_agent = false;
+        self.editor.first_worker = false;
         self.editor.confirm_delete = None;
         self.editor.renaming = None;
+    }
+
+    pub(crate) fn open_first_worker(&mut self, cx: &mut Context<Self>) {
+        self.open_hosts_modal(HostsTab::Add, cx);
+        self.editor.first_worker = true;
     }
 
     pub fn open_hosts_modal(&mut self, tab: HostsTab, cx: &mut Context<Self>) {
@@ -504,7 +514,21 @@ impl FleetController {
 
 #[cfg(test)]
 mod tests {
-    use super::moved;
+    use super::{HostEditor, moved};
+
+    #[test]
+    fn first_worker_checks_ssh_without_requiring_an_agent() {
+        assert!(!HostEditor::default().needs_setup_probe());
+        let mut editor = HostEditor {
+            first_worker: true,
+            ..Default::default()
+        };
+        assert!(editor.needs_setup_probe());
+        editor.probe_result = Some(Err("offline".into()));
+        assert!(!editor.needs_setup_probe());
+        editor.setup_agent = true;
+        assert!(editor.needs_setup_probe());
+    }
 
     #[test]
     fn a_moved_machine_takes_the_place_of_the_target() {

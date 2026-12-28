@@ -20,6 +20,37 @@ fn probe(data: &str) -> Result<Reading> {
 }
 
 #[test]
+fn only_a_missing_or_empty_catalog_can_start_first_worker_setup() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("hosts.json");
+    let monitor = Monitor::read_only(path.clone(), root.path().join("ssh"), None);
+    let missing = monitor.hosts().unwrap_err();
+    assert!(missing.is::<EmptyCatalog>());
+    assert_eq!(
+        missing.to_string(),
+        format!(
+            "Config {} must be a non-empty JSON array of host objects.",
+            path.display()
+        )
+    );
+    assert!(!path.exists());
+    fs::write(&path, "[]").unwrap();
+    assert!(monitor.hosts().unwrap_err().is::<EmptyCatalog>());
+    for data in [
+        "",
+        "{",
+        "null",
+        r#"[{"name":""}]"#,
+        r#"[{"name":"a"},{"name":"a"}]"#,
+    ] {
+        fs::write(&path, data).unwrap();
+        assert!(!monitor.hosts().unwrap_err().is::<EmptyCatalog>(), "{data}");
+    }
+    fs::write(&path, r#"[{"name":"a"}]"#).unwrap();
+    assert_eq!(monitor.hosts().unwrap().len(), 1);
+}
+
+#[test]
 fn reservations_and_exclusive_locks_are_not_free_capacity() {
     let mut row=probe("===META===\nCORES=8\nMemTotal: 10485760\nMemAvailable: 5242880\nDISK=80000000 0 70000000 10%\n===JOBS===\nSTARTING_COUNT=1").unwrap();
     assert_eq!(row.host.state, HostState::Light);

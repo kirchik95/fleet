@@ -80,6 +80,13 @@ pub fn render_hosts_sheet<V: 'static>(
             _ => "fleet stats --days 7",
         },
         HostsTab::Updates => "github.com/kirchik95/fleet/releases",
+        HostsTab::Add if ctrl.editor.first_worker && ctrl.editor.probe_result.is_none() => {
+            L10n::pick(
+                lang,
+                "После проверки вы сможете изменить данные перед сохранением.",
+                "You can edit the detected settings before saving.",
+            )
+        }
         _ if ctrl.client.is_demo() => L10n::pick(lang, "Тестовые машины", "Demo machines"),
         _ => L10n::pick(
             lang,
@@ -163,6 +170,7 @@ pub fn render_hosts_sheet<V: 'static>(
                                     },
                                     theme,
                                 )
+                                .debug_selector(|| "hosts-submit-add-btn".into())
                                 .when(!disabled, |el| {
                                     el.on_click(
                                         cx.listener(move |this, _, w, cx| on_submit(this, w, cx)),
@@ -176,6 +184,10 @@ pub fn render_hosts_sheet<V: 'static>(
                                     L10n::pick(lang, "Проверить SSH", "Check SSH")
                                 } else if ctrl.editor.setup_agent {
                                     L10n::pick(lang, "Добавить и настроить", "Add and set up")
+                                } else if ctrl.editor.first_worker
+                                    && matches!(ctrl.editor.probe_result, Some(Err(_)))
+                                {
+                                    L10n::pick(lang, "Добавить вручную", "Add manually")
                                 } else {
                                     L10n::pick(lang, "Добавить машину", "Add machine")
                                 }),

@@ -15,6 +15,34 @@ config="$HOME/.config/fleet/hosts.json"
 mkdir -p "$skill" "$FLEET_HOMEBREW_BIN" "$HOME"/{.claude,.codex,.cursor,.gemini,.grok,.zcode,.omp/agent}
 echo "Local instructions" > "$skill/SKILL.md"
 
+# A CLI-only install still creates starter machines, unless the user chose another file.
+(
+  export HOME="$temp/cli user"
+  export CFFIXED_USER_HOME="$HOME" FLEET_HOMEBREW_BIN=""
+  FLEET_CONFIG="$temp/alternate.json" ./install.sh --from-dist
+  test ! -e "$temp/alternate.json"
+  test ! -e "$HOME/.config/fleet/hosts.json"
+  ./install.sh --from-dist
+  cmp hosts.example.json "$HOME/.config/fleet/hosts.json"
+)
+
+# The app must reject linked destinations even before the first worker exists.
+reject_linked_catalog() {
+  if ./install.sh --from-dist --app > "$temp/log" 2>&1; then exit 1; fi
+  grep -Fq 'Refusing a linked catalog' "$temp/log"
+  test ! -e "$temp/other/hosts.json"
+  test ! -e "$cli"
+}
+mkdir -p "$HOME/.config" "$temp/other"
+ln -s "$temp/other" "$HOME/.config/fleet"
+reject_linked_catalog
+unlink "$HOME/.config/fleet"
+mkdir "$HOME/.config/fleet"
+ln -s "$temp/other/hosts.json" "$config"
+reject_linked_catalog
+unlink "$config"
+rmdir "$HOME/.config/fleet"
+
 ./install.sh --from-dist --app --skill
 cmp "$cli" dist/compat/fleet
 cmp "$cli" "$app/Contents/Resources/cli/fleet"
@@ -30,7 +58,12 @@ if [ -d "$agents" ]; then
     done
   fi
 fi
-[ -f "$config" ]
+test -d "$HOME/.config/fleet"
+test "$(stat -f %Lp "$HOME/.config/fleet")" = 700
+test ! -e "$config"
+test ! -L "$config"
+"$cli" init
+cmp hosts.example.json "$config"
 "$cli" hosts --json >/dev/null
 
 # Exercise the installed path, including the space in the test user's home.
@@ -58,18 +91,19 @@ unlink "$custom"
 mkdir "$custom"
 echo 'Grok only' > "$custom/SKILL.md"
 echo '[{"name":"mine","ssh":"mine.invalid"}]' > "$config"
+cp "$config" "$temp/custom.json"
 echo keep > "$temp/expected"
 mkdir -p "$HOME/.local/state/fleet"
 index="$HOME/.local/state/fleet/client-jobs.jsonl"
 cp "$temp/expected" "$index"
-./install.sh --from-dist --update-skill
+./install.sh --from-dist --app --update-skill
 cmp skill/SKILL.md "$skill/SKILL.md"
 grep -Fxq 'Grok only' "$custom/SKILL.md"
 cmp "$HOME/.omp/agent/skills/remote-hosts/SKILL.md" "$skill/SKILL.md"
 grep -Fxq 'Local instructions' "$skill"/SKILL.md.bak.*
 cmp "$skill"/SKILL.md.bak.* "$skill/LOCAL.md"
 "$cli" skill status --json | grep -F '"state":"current"' >/dev/null
-grep -Fq mine.invalid "$config"
+cmp "$temp/custom.json" "$config"
 cmp "$temp/expected" "$index"
 "$cli" autostart status --json | grep -F '"enabled":true' >/dev/null
 "$cli" autostart disable --json | grep -F '"enabled":false' >/dev/null

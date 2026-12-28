@@ -171,6 +171,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("rex", ThemePreference::Light,ActiveModal::None),
                     ("rex-dark", ThemePreference::Dark,ActiveModal::None),
                     ("idle", ThemePreference::Light,ActiveModal::None),
+                    ("onboarding", ThemePreference::Light, ActiveModal::None),
+                    ("onboarding-dark", ThemePreference::Dark, ActiveModal::None),
                     ("offline", ThemePreference::Dark,ActiveModal::None),
                     ("remove-worker", ThemePreference::Light,ActiveModal::ManageHosts),
                     ("clean-confirm", ThemePreference::Light,ActiveModal::Clean),
@@ -279,6 +281,12 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     let controller = cx.new(|_| {
                         let mut ctrl =
                             FleetController::new(rt.clone(), None, FleetClient::discover());
+                        if file.starts_with("onboarding") {
+                            ctrl.language = lang;
+                            ctrl.theme_preference = theme;
+                            ctrl.show_demo_onboarding();
+                            return ctrl;
+                        }
                         let workers = include_str!("screenshots/workers.json");
                         ctrl.hosts = serde_json::from_str(workers).unwrap();
                         ctrl.editor.configs = serde_json::from_str(workers).unwrap();

@@ -355,6 +355,12 @@ impl FleetController {
     }
 
     pub fn open_run_task_modal(&mut self, default_host: Option<String>, cx: &mut Context<Self>) {
+        if self.needs_first_worker() {
+            if self.active_modal == ActiveModal::None {
+                self.open_first_worker(cx);
+            }
+            return;
+        }
         self.run_task_default_host = default_host.unwrap_or_else(|| "auto".to_string());
         self.icon_picker = None;
         self.active_modal = ActiveModal::RunTask;

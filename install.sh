@@ -39,12 +39,16 @@ fi
 home_bin="$HOME/.local/bin"
 brew_bin="${FLEET_HOMEBREW_BIN-/opt/homebrew/bin}"
 skill_dir="$HOME/.agents/skills/remote-hosts"
+config_dir="$HOME/.config/fleet"
 store="$HOME/.local/share/fleet"
 bundle="Fleet Next Live.app"
 dest="$HOME/Applications/$bundle"
 package="$ROOT/dist/compat"
 if [ "$app" = 1 ]; then
   [ "$(uname -s)" = Darwin ] || die "Fleet Next Live requires macOS"
+  if [ -z "${FLEET_CONFIG:-}" ] && [ ! -e "$config_dir/hosts.json" ]; then
+    [ ! -L "$config_dir" ] && [ ! -L "$config_dir/hosts.json" ] || die "Refusing a linked catalog"
+  fi
   [ ! -L "$dest" ] || die "Refusing to replace a linked application"
   if [ -e "$dest" ]; then
     id="$(plutil -extract CFBundleIdentifier raw "$dest/Contents/Info.plist")"
@@ -133,8 +137,13 @@ if [ "$skill" = 1 ]; then
     fi
   done
 fi
-if [ ! -e "$HOME/.config/fleet/hosts.json" ] && [ -z "${FLEET_CONFIG:-}" ]; then
-  (umask 077; "$program" init)
+if [ -z "${FLEET_CONFIG:-}" ] && [ ! -e "$config_dir/hosts.json" ]; then
+  if [ "$app" = 1 ]; then
+    # Leave hosts.json for the first worker in the app or an explicit fleet init.
+    (umask 077; mkdir -p "$config_dir")
+  else
+    (umask 077; "$program" init)
+  fi
 fi
 
 # Replace each link with rename(2). Already running clients keep their executable.
