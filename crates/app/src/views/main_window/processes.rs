@@ -269,10 +269,7 @@ impl MainWindowView {
             let ctrl_stop = self.controller.clone();
             let ssh = host.ssh.clone();
             let id = c.id.clone();
-            let can_stop = ctrl.can_change_containers()
-                && !ctrl.busy_action
-                && host.reachable
-                && !id.is_empty();
+            let can_stop = ctrl.can_change_containers() && host.reachable && !id.is_empty();
             rows.push(
                 container(
                     L10n::pick(lang, "Временный", "Temporary"),
@@ -299,20 +296,8 @@ impl MainWindowView {
                             el.cursor_pointer()
                                 .hover(|s| s.text_color(theme.orange.fg))
                                 .on_click(move |_, _, cx| {
-                                    ctrl_stop.update(cx, |ctrl, cx| {
-                                        if ctrl.can_change_containers()
-                                            && !ctrl.busy_action
-                                            && ctrl
-                                                .hosts
-                                                .iter()
-                                                .any(|h| h.ssh == ssh && can_stop_container(h, &id))
-                                        {
-                                            ctrl.stop_containers_on_host(
-                                                ssh.clone(),
-                                                vec![id.clone()],
-                                                cx,
-                                            );
-                                        }
+                                    ctrl_stop.update(cx, |c, cx| {
+                                        c.stop_container(ssh.clone(), id.clone(), cx)
                                     });
                                 })
                         }),
@@ -418,20 +403,8 @@ fn render_row_tag(label: &'static str, pal: StatePalette) -> Div {
         .child(label)
 }
 
-fn can_stop_container(host: &HostStatus, id: &str) -> bool {
-    host.reachable
-        && !id.is_empty()
-        && host
-            .containers
-            .iter()
-            .any(|c| c.id == id && !c.protected && !c.stale)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{HostStatus, can_stop_container};
-    use fleet_core::DockerContainer;
-
     #[test]
     fn elapsed_uses_ps_clock_and_locale() {
         use fleet_core::Language::{En, Ru};
@@ -458,32 +431,5 @@ mod tests {
             assert_eq!(super::container_status(status, Ru), expected);
             assert_eq!(super::container_status(status, En), status);
         }
-    }
-
-    #[test]
-    fn stop_only_targets_the_same_temporary_container() {
-        let mut host = HostStatus {
-            reachable: true,
-            containers: vec![DockerContainer {
-                id: "original".into(),
-                name: "test".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert!(can_stop_container(&host, "original"));
-        host.containers[0].id = "replacement".into();
-        assert!(!can_stop_container(&host, "original"));
-        host.containers[0].protected = true;
-        assert!(!can_stop_container(&host, "replacement"));
-        host.containers[0].protected = false;
-        host.containers[0].stale = true;
-        assert!(!can_stop_container(&host, "replacement"));
-        host.containers[0].stale = false;
-        host.reachable = false;
-        assert!(!can_stop_container(&host, "replacement"));
-        host.reachable = true;
-        host.containers[0].id.clear();
-        assert!(!can_stop_container(&host, ""));
     }
 }

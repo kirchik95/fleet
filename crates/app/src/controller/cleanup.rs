@@ -72,6 +72,15 @@ fn removal_targets(hosts: &[HostStatus], selected: &HashSet<String>) -> Option<T
     (remaining.is_empty() && !by_host.is_empty()).then_some(by_host)
 }
 
+fn can_stop_container(host: &HostStatus, id: &str) -> bool {
+    host.reachable
+        && !id.is_empty()
+        && host
+            .containers
+            .iter()
+            .any(|c| c.id == id && !c.protected && !c.stale)
+}
+
 impl FleetController {
     pub fn can_change_containers(&self) -> bool {
         !self.is_polling
@@ -254,24 +263,12 @@ impl FleetController {
         .detach();
     }
 
-    pub fn stop_containers_on_host(
-        &mut self,
-        host_ssh: String,
-        ids: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn stop_container(&mut self, host_ssh: String, id: String, cx: &mut Context<Self>) {
         if !self.can_change_containers()
-            || ids.is_empty()
-            || !self.hosts.iter().any(|host| {
-                host.reachable
-                    && host.ssh == host_ssh
-                    && ids.iter().all(|id| {
-                        !id.is_empty()
-                            && host.containers.iter().any(|container| {
-                                !container.protected && !container.stale && container.id == *id
-                            })
-                    })
-            })
+            || !self
+                .hosts
+                .iter()
+                .any(|host| host.ssh == host_ssh && can_stop_container(host, &id))
         {
             return;
         }
@@ -283,7 +280,7 @@ impl FleetController {
         cx.spawn(async move |this, cx| {
             let host_label = host_ssh.clone();
             let result = rt
-                .spawn(async move { client.stop_containers(&host_ssh, &ids).await })
+                .spawn(async move { client.stop_containers(&host_ssh, &[id]).await })
                 .await
                 .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
 
@@ -383,5 +380,32 @@ mod tests {
         assert!(state.apply_mutagen_issues(true, Some(vec![issue.clone()])));
         assert!(!state.apply_mutagen_issues(true, Some(vec![issue])));
         assert!(state.apply_mutagen_issues(true, Some(Vec::new())));
+    }
+
+    #[test]
+    fn stop_only_targets_the_same_temporary_container() {
+        let mut host = HostStatus {
+            reachable: true,
+            containers: vec![DockerContainer {
+                id: "original".into(),
+                name: "test".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(can_stop_container(&host, "original"));
+        host.containers[0].id = "replacement".into();
+        assert!(!can_stop_container(&host, "original"));
+        host.containers[0].protected = true;
+        assert!(!can_stop_container(&host, "replacement"));
+        host.containers[0].protected = false;
+        host.containers[0].stale = true;
+        assert!(!can_stop_container(&host, "replacement"));
+        host.containers[0].stale = false;
+        host.reachable = false;
+        assert!(!can_stop_container(&host, "replacement"));
+        host.reachable = true;
+        host.containers[0].id.clear();
+        assert!(!can_stop_container(&host, ""));
     }
 }
