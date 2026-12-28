@@ -68,6 +68,8 @@ Click **Tests** in Fleet Next Live. This requires the app and CLI version 0.27.0
 
 Closing the sheet leaves running jobs alone. Click **Tests** again to see the last batch from this app session. Click a job ID to copy `fleet wait HOST JOB_ID --json`. Check any unknown result before starting the job again.
 
+Click **Retry failed** to preview only the targets marked **Failed**. Review the list and click **Retry**. Fleet copies current project files and keeps the other results. Click **Back** to return without starting anything.
+
 ### Queue or rerun a task
 
 To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.

@@ -160,18 +160,42 @@ fn footer(
     let submit = controller.clone();
     if !plan && batch.request.is_some() {
         let enabled = !batch.busy;
-        return design::footer(theme)
-            .child(
-                design::hint(
-                    L10n::pick(
-                        lang,
-                        "Нажмите ID задачи, чтобы скопировать команду проверки.",
-                        "Click a job ID to copy its status command.",
-                    ),
-                    theme,
-                )
-                .flex_1(),
+        let can_retry = enabled && !demo && !ctrl.updates.applying;
+        let hint = if batch.busy {
+            L10n::pick(lang, "Проверка плана…", "Checking the plan…")
+        } else {
+            L10n::pick(
+                lang,
+                "Нажмите ID задачи, чтобы скопировать команду проверки.",
+                "Click a job ID to copy its status command.",
             )
+        };
+        return design::footer(theme)
+            .child(design::hint(hint, theme).flex_1().min_w_0())
+            .when_some(batch.retry_request(), |footer, failed| {
+                footer.child(
+                    design::button(
+                        "parallel-retry",
+                        if can_retry {
+                            Action::Primary
+                        } else {
+                            Action::Disabled
+                        },
+                        theme,
+                    )
+                    .debug_selector(|| "parallel-retry".into())
+                    .child(L10n::pick(
+                        lang,
+                        "Повторить наборы с ошибками",
+                        "Retry failed",
+                    ))
+                    .when(can_retry, |el| {
+                        el.on_click(move |_, _, cx| {
+                            submit.update(cx, |c, cx| c.preview_parallel(failed.clone(), cx))
+                        })
+                    }),
+                )
+            })
             .child(
                 design::button(
                     "parallel-new",
@@ -190,7 +214,10 @@ fn footer(
                             return;
                         }
                         cancel.update(cx, |c, cx| {
-                            if !c.parallel.busy && c.active_modal == ActiveModal::ParallelTests {
+                            if !c.parallel.busy
+                                && c.parallel.preview.is_none()
+                                && c.active_modal == ActiveModal::ParallelTests
+                            {
                                 c.parallel = Default::default();
                                 cx.notify();
                             }
@@ -200,11 +227,18 @@ fn footer(
             );
     }
     let enabled = !demo && !batch.busy && !ctrl.updates.applying;
+    let retry = plan && batch.request.is_some();
     let hint = if demo {
         L10n::pick(
             lang,
             "Запуск доступен только в Fleet Next Live.",
             "Launches require Fleet Next Live.",
+        )
+    } else if retry {
+        L10n::pick(
+            lang,
+            "Только наборы с ошибками. Fleet скопирует текущие файлы проекта.",
+            "Only failed targets. Fleet will copy your current project files.",
         )
     } else if plan {
         L10n::pick(
@@ -221,6 +255,7 @@ fn footer(
     };
     let label = match (plan, batch.busy) {
         (true, true) => L10n::pick(lang, "Запуск…", "Starting…"),
+        (true, false) if retry => L10n::pick(lang, "Повторить", "Retry"),
         (true, false) => L10n::pick(lang, "Запустить", "Run"),
         (false, true) => L10n::pick(lang, "Проверка…", "Checking…"),
         (false, false) => L10n::pick(lang, "Проверить план", "Check plan"),
@@ -231,7 +266,9 @@ fn footer(
             f.child(
                 design::button("parallel-cancel", Action::Secondary, theme)
                     .debug_selector(|| "parallel-cancel".into())
-                    .child(if plan {
+                    .child(if retry {
+                        L10n::pick(lang, "Назад", "Back")
+                    } else if plan {
                         L10n::pick(lang, "Изменить", "Edit")
                     } else {
                         L10n::pick(lang, "Отмена", "Cancel")
@@ -316,22 +353,24 @@ fn report(
             theme,
         ));
     } else {
-        let mut counts = [0; 4];
+        let mut counts = [0; 6];
         for row in rows {
             counts[match row.state {
                 ParallelState::Passed => 0,
                 ParallelState::Submitted | ParallelState::Running => 1,
-                ParallelState::Failed(_) | ParallelState::Rejected | ParallelState::Interrupted => {
-                    2
-                }
-                _ => 3,
+                ParallelState::Failed(_) => 2,
+                ParallelState::Unknown | ParallelState::Planned => 3,
+                ParallelState::Interrupted => 4,
+                ParallelState::Rejected => 5,
             }] += 1;
         }
         let labels = [
             L10n::pick(lang, "Успешно", "Passed"),
             L10n::pick(lang, "В работе", "Active"),
-            L10n::pick(lang, "Ошибки", "Errors"),
+            L10n::pick(lang, "Ошибки", "Failed"),
             L10n::pick(lang, "Неизвестно", "Unknown"),
+            L10n::pick(lang, "Прервано", "Interrupted"),
+            L10n::pick(lang, "Не запущено", "Not started"),
         ];
         let totals = labels
             .into_iter()

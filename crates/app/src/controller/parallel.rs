@@ -1,3 +1,5 @@
+mod retry;
+
 use super::{ActiveModal, FleetController};
 use fleet_core::{HostStatus, L10n, ParallelRequest, ParallelState, ParallelTarget};
 use gpui_kit::Context;
@@ -37,8 +39,12 @@ impl ParallelTests {
     }
 
     fn finish(&mut self, request: ParallelRequest, rows: Vec<ParallelTarget>) {
-        self.request = Some(request);
-        self.rows = rows;
+        if self.rows.is_empty() {
+            self.request = Some(request);
+            self.rows = rows;
+        } else {
+            self.merge_retry(&request, rows);
+        }
     }
 
     #[cfg(feature = "screenshots")]
@@ -85,7 +91,9 @@ impl FleetController {
     }
 
     pub(crate) fn preview_parallel(&mut self, request: ParallelRequest, cx: &mut Context<Self>) {
-        if self.parallel.preview.is_none() && self.parallel.rows.is_empty() {
+        if self.parallel.preview.is_none()
+            && (self.parallel.rows.is_empty() || self.parallel.can_retry(&request))
+        {
             self.request_parallel(request, true, cx);
         }
     }
@@ -94,7 +102,9 @@ impl FleetController {
         let Some((request, _)) = &self.parallel.preview else {
             return;
         };
-        self.request_parallel(request.clone(), false, cx);
+        if self.parallel.rows.is_empty() || self.parallel.can_retry(request) {
+            self.request_parallel(request.clone(), false, cx);
+        }
     }
 
     fn request_parallel(
