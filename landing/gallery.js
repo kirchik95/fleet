@@ -56,8 +56,8 @@ function createGallery({ $, $$, t, pressed, version }) {
       : name + (dark ? '-dark' : '');
     const src = 'docs/screenshots/' + t('ru/', '') + frame + '.webp?v=' + version;
     const text = {
-      main: t('Найдите машину или выберите фильтр. Потяните разделитель над журналом, чтобы изменить его высоту.',
-              'Search or filter the machines. Drag the divider above the log to resize it.'),
+      main: t('На forge выберите «Ошибка». Нажмите имя теста, чтобы найти ошибку в журнале. В текущей версии Fleet сводки ещё нет.',
+              'Choose Failure on forge. Click the test name to find the error in the log. Test summaries are not yet available in the current release.'),
       map: t('На forge и studio выполняются задачи. Машина mini свободна.',
              'Jobs are running on forge and studio. The mini is available.'),
       'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',
@@ -141,6 +141,10 @@ function createDashboard({ $, $$, t, pressed }) {
   ];
   let selected = machines[0];
   let filter = 'all';
+  const testCase = $('test-case');
+  const log = $('machine-log');
+  const jump = $('test-error');
+  let atError = false;
   const search = $('machine-search');
   const cards = machines.map(machine => {
     const button = document.createElement('button');
@@ -149,8 +153,8 @@ function createDashboard({ $, $$, t, pressed }) {
     button.onclick = () => {
       selected = machine;
       pressed('machine', selected.name);
+      atError = false;
       detail();
-      $('machine-log').scrollTop = 0;
       $('machine-processes').scrollTop = 0;
     };
     $('machine-cards').append(button);
@@ -184,20 +188,56 @@ function createDashboard({ $, $$, t, pressed }) {
       .map(([label, percent]) => `<div>${label}<b>${online ? percent + '%' : '—'}</b><i style="--level:${percent || 0}%"></i></div>`).join('');
     const idle = online ? t('Нет активных задач', 'No active jobs') : t('Машина недоступна', 'Machine unavailable');
     const title = m.task === 'catalog' ? t('Тесты каталога', 'Integration tests') : t('Замер скорости поиска', 'Index benchmark');
+    const tests = m.task === 'catalog' ? testCase.value : 'live';
+    $('test-preview').hidden = m.task !== 'catalog';
     $('machine-job').innerHTML = m.task
-      ? `<strong>${m.task} / ${title}</strong><code>${m.command}</code>`
+      ? `<strong>${m.task} / ${title}</strong><code>${m.command}${tests === 'empty' ? ' archived' : ''}</code>`
       : `<strong>${idle}</strong>`;
     $('machine-processes').innerHTML = `<div><strong>${t('Процессы', 'Processes')}</strong><span>CPU</span><span>${t('Память','Memory')}</span></div>` +
       (m.processes || []).map(([name, cpu, memory]) =>
         `<div><span>${name}</span><span>${cpu}%</span><span>${t(memory.replace('GB','ГБ').replace('MB','МБ').replace('.',','), memory)}</span></div>`).join('');
     $('log-file').textContent = m.task ? `${m.name} · ${m.task}.log` : m.name;
-    $('machine-log').replaceChildren(...(m.log || [idle]).map(line => {
+    $('test-summary').hidden = tests === 'live';
+    $('test-summary').classList.toggle('empty', tests === 'empty');
+    jump.hidden = tests !== 'failed';
+    const lines = tests === 'live' ? m.log || [idle] : testLog(tests, m.log);
+    log.replaceChildren(...lines.map(line => {
       const row = document.createElement('div');
       row.textContent = line;
       if (line.endsWith('... ok')) row.className = 'log-success';
+      if (line.includes('panicked at')) row.className = 'log-error';
       return row;
     }));
+    if (tests === 'failed') positionError();
+    else log.scrollTop = tests === 'live' ? 0 : log.scrollHeight;
   }
+
+  function testLog(tests, live) {
+    const counts = $('test-counts');
+    if (tests === 'empty') {
+      counts.textContent = t('Тесты не запускались · Фильтр исключил 12', 'No tests ran · 12 filtered out');
+      return [live[0], 'running 0 tests', 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out', 'exit code: 0'];
+    }
+    const failed = tests === 'failed' ? 1 : 0;
+    const passed = 11 - failed;
+    counts.textContent = t(`Успешно ${passed} · С ошибкой ${failed} · Пропущено 1`, `${passed} passed · ${failed} failed · 1 skipped`);
+    const lines = [...live, 'test catalog::bulk_order ... ignored'];
+    if (failed) lines.splice(5, 0, "thread 'catalog::tax' panicked at tests/integration.rs:42:5:",
+      'assertion failed: expected 120, got 100', 'test catalog::tax ... FAILED');
+    else lines.push('test catalog::tax ... ok');
+    lines.push(`test result: ${failed ? 'FAILED' : 'ok'}. ${passed} passed; ${failed} failed; 1 ignored; 0 measured; 0 filtered out`);
+    if (failed) lines.push('error: test failed, to rerun pass `--test integration`');
+    return lines;
+  }
+
+  function positionError() {
+    jump.textContent = atError ? t('К концу ↓', 'Back to end ↓') : '↳ catalog::tax';
+    jump.title = atError ? jump.textContent : t('Найти в журнале', 'Show in log');
+    jump.setAttribute('aria-label', atError ? jump.title : jump.title + ' · catalog::tax');
+    log.scrollTop = atError ? log.querySelector('.log-error').offsetTop : log.scrollHeight;
+  }
+  jump.onclick = () => { atError = !atError; positionError(); };
+  testCase.onchange = () => { atError = false; detail(); };
 
   search.oninput = filterMachines;
   search.onkeydown = event => {
