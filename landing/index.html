@@ -21,8 +21,10 @@
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="fleet.css?v=0.24.0">
-  <script defer src="fleet.js?v=0.24.0"></script>
+  <link rel="stylesheet" href="fleet.css?v=0.24.0-2">
+  <link rel="stylesheet" href="gallery.css?v=0.24.0">
+  <script defer src="gallery.js?v=0.24.0"></script>
+  <script defer src="fleet.js?v=0.24.0-2"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -207,20 +209,89 @@
           <button type="button" data-view="map" aria-pressed="false" data-ru="Схема">Map</button>
           <button type="button" data-view="run-task" aria-pressed="false" data-ru="Запуск">Run a job</button>
           <button type="button" data-view="monitoring" aria-pressed="false" data-ru="Агенты">Agents</button>
+          <button type="button" data-view="settings" aria-pressed="false" data-ru="Настройки">Settings</button>
         </div>
         <div class="icons">
           <button type="button" id="appearance" aria-label="Dark theme"><svg aria-hidden="true"><use href="#moon"/></svg></button>
           <button type="button" id="fullscreen" aria-label="Enlarge screenshot"><svg aria-hidden="true"><use href="#expand"/></svg></button>
         </div>
       </div>
-      <div class="showcase">
-        <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
-        <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.24.0" alt="Worker load and test logs. This screenshot uses demo data.">
+      <div class="showcase" id="gallery-frame">
+        <div id="preview">
+          <div id="dashboard" hidden>
+            <div class="demo-titlebar">
+              <span class="demo-brand"><img src="fleet.svg" width="21" height="21" alt="">Fleet</span>
+              <span class="demo-tag" data-ru="Демо">Demo</span>
+              <span class="demo-online" data-ru="3 из 4 в сети">3 of 4 online</span>
+              <button type="button" data-open="map"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8 11l7-5M8 13l7 5"/></svg><span data-ru="Схема">Map</span></button>
+              <button type="button" data-open="settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg><span data-ru="Настройки">Settings</span></button>
+              <button type="button" data-open="run-task"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/></svg><span data-ru="Новая задача">New task</span></button>
+            </div>
+            <div class="machine-list">
+              <div class="list-title"><strong data-ru="Машины">Machines</strong><span id="machine-count" role="status"></span></div>
+              <label class="machine-search">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+                <input type="search" id="machine-search" autocomplete="off" spellcheck="false">
+              </label>
+              <div class="machine-filters" role="group">
+                <button type="button" data-filter="all" data-ru="Все">All</button>
+                <button type="button" data-filter="available" data-ru="Есть слот">Available</button>
+                <button type="button" data-filter="running" data-ru="В работе">Running</button>
+                <button type="button" data-filter="offline" data-ru="Нет связи">Offline</button>
+              </div>
+              <div id="machine-cards"></div>
+              <div id="no-machines" hidden><span data-ru="Машины не найдены">No matching machines</span>
+                <button type="button" data-ru="Сбросить фильтры">Reset filters</button>
+              </div>
+              <div class="machine-total">
+                <span data-ru="Свободно слотов">Free slots</span><strong data-ru="5 из 8">5 of 8</strong>
+                <span data-ru="Доступно памяти">Available RAM</span><strong data-ru="62,3 ГБ">62.3 GB</strong>
+              </div>
+            </div>
+            <div class="machine-pane">
+              <div class="machine-heading" aria-live="polite" aria-atomic="true">
+                <strong id="machine-name"></strong><span id="machine-status"></span><span id="machine-ssh"></span>
+              </div>
+              <div id="machine-model"></div>
+              <div id="machine-metrics"></div>
+              <div id="machine-job"></div>
+              <div id="machine-split">
+                <div id="machine-processes"></div>
+                <div id="log-handle" role="separator" aria-controls="machine-log" aria-orientation="horizontal"
+                     aria-valuemin="25" aria-valuemax="77" aria-valuenow="54" tabindex="0"></div>
+                <div class="machine-console">
+                  <div class="log-bar">
+                    <strong data-ru="Журнал">Log</strong><span id="log-file"></span>
+                    <button type="button" id="log-size"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 14 6-6 6 6"/></svg></button>
+                  </div>
+                  <div id="machine-log" tabindex="0" role="region"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div id="gallery-shot">
+            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.24.0" alt="Worker load and test logs. This screenshot uses demo data.">
+            <div id="map-motion" hidden>
+              <svg viewBox="0 0 1160 800" aria-hidden="true">
+                <path d="M225 426 L265 418" pathLength="100"/>
+                <path d="M328 397 L438 341" pathLength="100"/>
+                <path d="M329 423 L441 474" pathLength="100"/>
+              </svg>
+              <button type="button" id="motion-toggle"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg></button>
+            </div>
+            <div id="settings-nav" hidden></div>
+          </div>
+          <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+        </div>
       </div>
-      <p class="caption" id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</p>
+      <div class="caption">
+        <label id="setting-picker" hidden><span data-ru="Раздел">Section</span> <select id="setting"></select></label>
+        <span id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</span>
+        <a id="native-shot" href="docs/screenshots/main-light.webp" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
+      </div>
       <dialog id="gallery-zoom" aria-labelledby="gallery-title">
         <form method="dialog"><button class="dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
-        <div id="zoom-port"><img id="zoom-image" alt=""></div>
+        <div id="zoom-port"></div>
       </dialog>
     </section>
     <section class="wrap split install" id="install">

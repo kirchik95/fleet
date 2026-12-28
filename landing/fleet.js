@@ -7,8 +7,6 @@ const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
 const version = '0.24.0';
 let english = url.searchParams.get('lang') !== 'ru';
-let view = 'main';
-let light = true;
 let task = 'test';
 let platform = 'mac';
 let sampleTask = 'test';
@@ -22,33 +20,7 @@ function pressed(group, value) {
   });
 }
 
-function updateGallery() {
-  const dark = !light;
-  const frame = {
-    main: dark ? 'main-dark' : 'main-light',
-    monitoring: dark ? 'monitoring' : 'monitoring-light',
-    'run-task': dark ? 'run-task' : 'run-task-light',
-    map: dark ? 'map-dark' : 'map-light',
-  }[view];
-  const text = {
-    map: t('На схеме видно, какие машины подключены и где выполняются задачи.',
-           'See connected machines and where tasks are running.'),
-    main: t('Загрузка машин и журнал тестов. На снимке показаны демонстрационные данные.',
-            'Worker load and test logs. This screenshot uses demo data.'),
-    'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',
-                  'Name a shared resource, such as test-db. Only one job at a time can reserve that name on each worker.'),
-    monitoring: t('Проверьте трафик и состояние агента. Здесь же можно запустить, остановить или перезапустить агент.',
-                  'Check traffic and agent status. Start, stop or restart the agent from this panel.'),
-  }[view];
-  pressed('view', view);
-  $('screen').src = 'docs/screenshots/' + t('ru/', '') + frame + '.webp?v=' + version;
-  $('screen').alt = text;
-  $('caption').textContent = text;
-  $('appearance').setAttribute('aria-label', dark ? t('Светлая тема','Light theme') : t('Тёмная тема','Dark theme'));
-  $('appearance').querySelector('use').setAttribute('href', dark ? '#sun' : '#moon');
-  $('fullscreen').setAttribute('aria-label', t('Увеличить снимок', 'Enlarge screenshot'));
-  document.querySelector('.dismiss').setAttribute('aria-label', t('Закрыть', 'Close'));
-}
+const updateGallery = createGallery({ $, $$, t, pressed, version });
 
 // These workers match the app screenshots. All stages run locally in the page.
 const workers = {
@@ -345,7 +317,6 @@ $('language').onchange = () => {
     history.replaceState(null, '', next);
   }
 };
-for (const el of $$('[data-view]')) el.onclick = () => { view = el.dataset.view; updateGallery(); };
 for (const el of $$('[data-task]')) el.onclick = () => {
   if (task === el.dataset.task) return;
   task = el.dataset.task;
@@ -359,18 +330,6 @@ for (const el of $$('[data-task]')) el.onclick = () => {
 };
 for (const el of $$('[data-os]')) el.onclick = () => { platform = el.dataset.os; updateInstaller(); };
 for (const el of $$('[data-copy]')) el.onclick = () => copyText(el);
-$('appearance').onclick = () => { light = !light; updateGallery(); };
-$('fullscreen').onclick = () => {
-  $('zoom-image').src = $('screen').src;
-  $('zoom-image').alt = $('screen').alt;
-  $('gallery-zoom').showModal();
-  const port = $('zoom-port');
-  port.scrollLeft = view === 'main' ? 0 : (port.scrollWidth - port.clientWidth) / 2;
-  port.scrollTop = 0;
-};
-$('gallery-zoom').onclick = event => {
-  if (event.target === $('gallery-zoom')) $('gallery-zoom').close();
-};
 function menu(open) {
   $('menu').setAttribute('aria-expanded', String(open));
   $('links').classList.toggle('visible', open);

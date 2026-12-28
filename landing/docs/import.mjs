@@ -121,4 +121,10 @@ for (const page of groups.flatMap(group => group.pages)) {
     writeFileSync(target, await convert(file, readFileSync(join(root, file), 'utf8'), page.title?.[index]));
   }
 }
+// The gallery also shows settings screens that have no dark link in the guides.
+for (const dir of ['', 'ru/']) {
+  for (const section of ['workers', 'statistics', 'appearance', 'notifications', 'integrations', 'updates']) {
+    for (const theme of ['', '-dark']) await screenshot('docs/fleet-settings.md', `screenshots/${dir}${section}${theme}.png`);
+  }
+}
 console.log(`Imported ${slugs.size} files and ${images.size} screenshots`);
