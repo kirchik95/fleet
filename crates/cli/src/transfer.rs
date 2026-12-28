@@ -1396,6 +1396,7 @@ impl CopyPlan {
             )
         };
         let mut used_base = false;
+        let mut used_inline_base = false;
         let mut allow_seed = true;
         let mut refreshed_after_prepare = false;
         let mut bkey = bkey_candidate;
@@ -1523,6 +1524,7 @@ impl CopyPlan {
                 }
             };
             used_base = true;
+            used_inline_base = true;
             delta_count = delta_transfer.len() + local.delete.len();
             base_commit_matched = true;
             if !delta_transfer.is_empty() {
@@ -1691,6 +1693,9 @@ impl CopyPlan {
             "stats":stats,"pruned":pruned});
         if used_base {
             data["base_hit"] = true.into();
+        }
+        if used_inline_base {
+            data["base_applied_in_prepare"] = true.into();
         }
         if !commit.is_empty() {
             data["commit"] = json!(commit);

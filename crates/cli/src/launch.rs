@@ -1046,6 +1046,11 @@ async fn run_tracked(
         }
         if a.get_flag("bg") {
             let mut answer = background_answer(&h, &id, home, &meta);
+            if plan.copy.is_some()
+                && let Some(sync) = sync_summary(copy)
+            {
+                answer["sync"] = sync;
+            }
             if let Some(change) = change {
                 answer["pick_change"] = json!(change);
             }
@@ -1089,6 +1094,20 @@ fn add_launch_details(c: &Client<'_>, answer: &mut Value) {
             answer[key] = detail.clone();
         }
     }
+}
+
+/// Compact sync measurements for background launches, without paths or free-form text.
+fn sync_summary(copy: &Value) -> Option<Value> {
+    let mut summary = serde_json::Map::new();
+    if let Some(duration) = copy.get("duration_s").filter(|v| v.is_number()) {
+        summary.insert("duration_s".into(), duration.clone());
+    }
+    for key in ["base_hit", "base_applied_in_prepare"] {
+        if let Some(flag) = copy.get(key).filter(|v| v.is_boolean()) {
+            summary.insert(key.into(), flag.clone());
+        }
+    }
+    (!summary.is_empty()).then_some(Value::Object(summary))
 }
 
 /// The answer of a background launch. A joined launch reports the same fields.
