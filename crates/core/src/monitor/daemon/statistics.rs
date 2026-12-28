@@ -1,6 +1,7 @@
 //! Local samples, never commands, logs or process lists. One private DB per daemon scope.
 mod analytics;
 mod events;
+mod offload;
 #[cfg(test)]
 mod tests_analytics;
 
@@ -10,6 +11,7 @@ use crate::{HistoryJob, HostConfig, HostStatus};
 pub use analytics::{Agent, Analytics, HostChoice, JobTiming, Phase, Reservation};
 use anyhow::{Context, Result, ensure};
 pub use events::{Choice, Launch, Outcome, Pressure};
+pub use offload::Offload;
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -214,6 +216,7 @@ impl Endpoint {
             tx.execute("DELETE FROM capacity WHERE minute<?", [oldest])?;
             tx.execute("DELETE FROM launches WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM launch_choices WHERE at<?", [oldest])?;
+            tx.execute("DELETE FROM joined_requests WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM job_facts WHERE finished<?", [oldest])?;

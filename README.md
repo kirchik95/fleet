@@ -72,19 +72,36 @@ For `custom` with `local=true`, migration stops and preserves both files. Back t
 
 ## Keep track of a job
 
+### Read test results from the job log
+
+```sh
+fleet run --host auto --sync --isolated --json -- cargo test --workspace
+```
+
+The foreground command waits for completion. Check `exit_code` and the optional [`tests` summary](docs/commands.md#test-summary). A filter can exclude every test even when the command exits with 0. If `tests.no_tests` is true, no tests ran. If `tests` is absent, the counts are unknown.
+
+### Save the test output in a file
+
 ```sh
 fleet run --host auto --sync --isolated --bg --json -- \
   'cargo test --workspace > "$FLEET_OUT/tests.log" 2>&1'
 ```
 
-Save `host` and `job_id` from the response. Replace `HOST` and `JOB_ID` below with those values. The remote job keeps running if your laptop sleeps. After reconnecting, check the original job before starting another copy.
+The background response confirms acceptance. Save `host` and `job_id` from that response, including when you use `--join`. Replace `HOST` and `JOB_ID` below with those values. The remote job keeps running if your laptop sleeps. After reconnecting, check the original job before starting another copy.
 
 ```sh
 fleet wait HOST JOB_ID --timeout 600 --json
+```
+
+If `wait` returns `status=timeout`, repeat the wait. Download the file once the job finishes.
+
+```sh
 fleet pull HOST JOB_ID
 ```
 
-Fleet verifies downloaded files with SHA-256 and writes them under `fleet-out/HOST/JOB_ID/`. In this example the test output goes to the artifact. For live output, omit the redirection and use `fleet logs HOST JOB_ID -f`.
+Fleet verifies downloaded files with SHA-256. In this example redirection keeps test output out of the job log. Read `fleet-out/HOST/JOB_ID/tests.log` to verify the counts.
+
+For a summary in the final `wait --json` response, omit the redirection. You can also follow the job with `fleet logs HOST JOB_ID -f`.
 To wait for one line, such as a server's ready message, use `fleet logs HOST JOB_ID --until 'Listening on' --timeout 120`. Exit code 0 means Fleet found the line, 1 means the job ended first, and 124 means the time ran out.
 
 If the SSH connection drops during launch, `fleet run --json` returns `"unconfirmed":true` with `host` and `job_id`. The job may be running. Check it with `fleet wait HOST JOB_ID` before you start it again.

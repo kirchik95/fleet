@@ -673,10 +673,7 @@ async fn run_tracked(
             Ok(result) => result,
             Err(e) => {
                 c.extra = unconfirmed;
-                return Err(e.context(format!(
-                    "Uncertain launch on {}. Check {id} before retrying",
-                    h.name
-                )));
+                return Err(e.context(format!("Uncertain launch of {id} on {}", h.name)));
             }
         };
         let stderr = text(&result.stderr);
@@ -711,10 +708,7 @@ async fn run_tracked(
         }
         let Some(home) = home else {
             c.extra = unconfirmed;
-            bail!(
-                "Launch unconfirmed on {}. Check {id} before retrying: {stderr}",
-                h.name
-            )
+            bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };
         obs.started(c, &id);
         if let Err(e) = jobs::record(c, &h, &meta) {
@@ -789,6 +783,11 @@ async fn attach(
     meta["id"] = json!(id);
     meta["join"] = json!(key);
     meta["joined"] = true.into();
+    if let Some(ep) = c.endpoint()
+        && let Err(err) = ep.record_join(h, id)
+    {
+        eprintln!("Fleet statistics: {err}");
+    }
     if let Err(e) = jobs::record(c, h, &meta) {
         eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
     }
@@ -842,7 +841,9 @@ async fn follow(
     };
     let rc = result["exit_code"].as_u64().context("Missing exit code")? as u8;
     if joined {
-        if join::stopped(rc) {
+        // A command may return a signal-like code itself. Only a confirmed
+        // stop of the shared job permits another submission.
+        if result["stopped"] == true && rc != 0 {
             return Err(join::Stopped.into());
         }
         result["joined"] = true.into();
@@ -864,9 +865,7 @@ async fn follow(
     }
     if !quiet {
         eprintln!("[fleet] {id} exit={rc}{}", jobs::stopped(&result));
-        if result["stage"] == "setup" {
-            eprintln!("fleet: `setup` command failed");
-        }
+        jobs::explain(&result);
         if removed {
             eprintln!(
                 "{}",

@@ -76,6 +76,9 @@ pub struct Analytics {
     pub attempts: u64,
     pub accepted: u64,
     pub waited: u64,
+    /// Observed --join attachments. These are separate from launch attempts.
+    pub joined_requests: u64,
+    pub offload: Option<Offload>,
     pub outcomes: BTreeMap<String, u64>,
     /// Only launches from clients that record the choice. Compare with `accepted`.
     pub host_choices: Vec<HostChoice>,
@@ -115,6 +118,7 @@ pub(super) struct Accumulator {
     setup: Times,
     remote: Times,
     pull: Times,
+    offload: offload::Samples,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -334,6 +338,8 @@ impl Accumulator {
         }
         self.launches(db, hash, from, now)?;
         self.host_choice(db, hash, from, now, &w.name)?;
+        self.report.joined_requests += offload::joined_requests(db, hash, from, now, None)?;
+        self.offload.worker(db, hash, from, now)?;
         let mut stmt = db.prepare_cached(
             "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND at>? AND at<=?",
         )?;
@@ -399,6 +405,7 @@ impl Accumulator {
         r.setup = self.setup.finish();
         r.remote = self.remote.finish();
         r.pull = self.pull.finish();
+        r.offload = self.offload.finish();
         Ok(self.report)
     }
 }
@@ -420,6 +427,8 @@ pub struct JobTiming {
     pub result: Option<String>,
     pub pull_ms: Option<u64>,
     pub bytes: Option<u64>,
+    pub joined_requests: u64,
+    pub observed_total_ms: Option<u64>,
 }
 
 impl Endpoint {
@@ -437,10 +446,12 @@ impl Endpoint {
             ..Default::default()
         };
         let schema = Schema::read(&db)?;
+        let mut unique_launch = false;
         if !matches!(schema, Schema::Base) {
+            job.joined_requests = offload::joined_requests(&db, &hash, from, now, Some(id))?;
             let mut stmt = db.prepare(
-                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms,pressure FROM launches
-              WHERE worker=? AND id=? AND at>? AND at<=? ORDER BY at DESC LIMIT 1",
+                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms,pressure,outcome FROM launches
+              WHERE worker=? AND id=? AND at>? AND at<=? ORDER BY at DESC LIMIT 2",
             )?;
             let mut rows = stmt.query(params![hash, id, from, now])?;
             if let Some(row) = rows.next()? {
@@ -450,6 +461,7 @@ impl Endpoint {
                 job.sync_ms = row.get(3)?;
                 job.submit_ms = row.get(4)?;
                 job.pressure = pressure(row.get(5)?, job.wait_ms.unwrap_or_default());
+                unique_launch = row.get::<_, String>(6)? == "accepted" && rows.next()?.is_none();
             }
             let mut stmt = db.prepare(
                 "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND id=? AND at>? AND at<=?",
@@ -461,7 +473,7 @@ impl Endpoint {
             }
         }
         let sql = format!(
-            "{} WHERE worker=? AND id=? AND finished>? AND finished<=? ORDER BY finished DESC LIMIT 1",
+            "{} WHERE worker=? AND id=? AND finished>? AND finished<=? ORDER BY finished DESC LIMIT 2",
             schema.history()
         );
         let mut stmt = db.prepare(&sql)?;
@@ -475,10 +487,14 @@ impl Endpoint {
             job.result = row.get(4)?;
             job.setup_s = row.get(5)?;
             job.reservation = row.get(7)?;
+            if unique_launch && rows.next()?.is_none() {
+                job.observed_total_ms = job.phase_sum();
+            }
         }
-        Ok(
-            (job.select_ms.is_some() || job.duration_s.is_some() || job.pull_ms.is_some())
-                .then_some(job),
-        )
+        Ok((job.select_ms.is_some()
+            || job.duration_s.is_some()
+            || job.pull_ms.is_some()
+            || job.joined_requests > 0)
+            .then_some(job))
     }
 }

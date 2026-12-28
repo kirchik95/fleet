@@ -1,7 +1,11 @@
 use super::{AppEvent, DockTab, FleetController};
+use fleet_core::test_summary::TestSummary;
 use fleet_core::{L10n, Language};
 use gpui_kit::Context;
 use tokio::task::AbortHandle;
+
+mod failures;
+use failures::FailureFocus;
 
 const LOG_VIEW_MAX_BYTES: usize = 96 * 1024;
 const LOG_TAIL_LINES: usize = 80;
@@ -20,6 +24,8 @@ pub(crate) struct LogSession {
     pub(crate) key: Option<(String, String)>,
     pub(crate) pinned: bool,
     pub(crate) text: String,
+    pub(crate) tests: Option<TestSummary>,
+    pub(crate) focus: Option<FailureFocus>,
     pub(crate) loading: bool,
     window_open: bool,
     dock_hidden: bool,
@@ -38,6 +44,12 @@ impl LogSession {
     }
 
     fn cancel(&mut self) {
+        self.tests = None;
+        self.focus = None;
+        self.cancel_reader();
+    }
+
+    fn cancel_reader(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.loading = false;
         match std::mem::take(&mut self.reader) {
@@ -98,6 +110,15 @@ impl FleetController {
     pub fn refresh_selected_log(&mut self, cx: &mut Context<Self>) {
         if !self.dock_shown() || self.dock_tab != DockTab::LiveLog {
             self.log.cancel();
+            return;
+        }
+        // A missing snapshot must not erase the pair needed to resume the
+        // current job or replace its last output with an empty log.
+        if let Some((name, _)) = &self.log.key
+            && self
+                .selected_host_data()
+                .is_some_and(|h| !h.reachable && &h.name == name)
+        {
             return;
         }
         let target = if self.log.pinned {
@@ -207,9 +228,19 @@ impl FleetController {
         let generation = self.log.generation;
         let client = self.client.clone();
         let (host, job_id) = key;
-        let fetch = self
-            .runtime
-            .spawn(async move { client.fetch_logs(&host, &job_id, LOG_TAIL_LINES).await });
+        let fetch = self.runtime.spawn(async move {
+            if let Some(result) = client.finished_log(&host, &job_id, LOG_TAIL_LINES).await
+                && (!result.tail.is_empty() || result.tests.is_some())
+            {
+                return Ok((result.tail, result.tests));
+            }
+            // Older clients, deleted logs and jobs with no result record still
+            // use the ordinary log reader, including its missing-file handling.
+            client
+                .fetch_logs(&host, &job_id, LOG_TAIL_LINES)
+                .await
+                .map(|text| (text, None))
+        });
         self.log.reader = Reader::Loading(fetch.abort_handle());
         let joined = async {
             fetch
@@ -223,7 +254,8 @@ impl FleetController {
             ctrl.log.loading = false;
             ctrl.log.reader = Reader::Loaded;
             match result {
-                Ok(mut text) => {
+                Ok((mut text, tests)) => {
+                    ctrl.log.tests = tests;
                     trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
                     ctrl.log.text = text;
                 }

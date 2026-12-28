@@ -20,16 +20,10 @@ fn caller(raw: &str) -> &'static str {
 
 impl From<&HistoryJob> for ResultRow {
     fn from(job: &HistoryJob) -> Self {
-        let kind = match job.exit_code {
-            0 => "success",
-            _ if job.failed_stage.as_deref() == Some("setup") => "setup",
-            // A command can return 124 by itself, before the limit.
-            124 if job
-                .timeout_s
-                .is_some_and(|limit| limit > 0 && job.duration_s >= limit) =>
-            {
-                "timeout"
-            }
+        let kind = match job.issue() {
+            None => "success",
+            Some(crate::cli::JobIssue::Setup) => "setup",
+            Some(crate::cli::JobIssue::JobTimeout) => "timeout",
             _ => "exit",
         };
         let seconds = i64::try_from(job.duration_s).unwrap_or(i64::MAX);

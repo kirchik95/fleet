@@ -199,16 +199,29 @@ pub async fn observe(c: &Client<'_>, h: &str, id: &str, logs: bool, out: Writer<
                 "status":if done{"finished"}else{"timeout"},"elapsed_s":elapsed,"tail":lines[from..].join("\n")});
             if done {
                 j["exit_code"] = rc.into();
+                if stopped {
+                    j["stopped"] = true.into();
+                }
                 j["duration_s"] = elapsed.into();
                 j["finished_at"] = finish.into();
                 answer = crate::jobs::summary(h, id, j.clone(), &lines[from..].join("\n"), false)?;
                 answer["simulated"] = true.into();
+            } else {
+                crate::jobs::diagnose(&mut answer, fleet_core::cli::JobIssue::WaitTimeout);
+            }
+            // A simulator hint must not send a user to the live worker catalog.
+            if let Some(step) = answer["diagnostic"]["next_step"].as_str() {
+                answer["diagnostic"]["next_step"] =
+                    step.replacen("fleet ", "fleet-next-rs ", 1).into();
             }
             c.emit(
                 out,
                 &answer,
                 format!("{id} on {h} {} (exit={rc})", answer["status"]),
             )?;
+            if !c.json {
+                crate::jobs::explain(&answer);
+            }
             return Ok(rc);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;

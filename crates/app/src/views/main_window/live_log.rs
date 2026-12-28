@@ -1,6 +1,7 @@
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use fleet_core::L10n;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 const VISIBLE_LINES: usize = 40;
@@ -8,7 +9,11 @@ const VISIBLE_LINES: usize = 40;
 pub(super) fn render(ctrl: &FleetController) -> Div {
     let theme = FleetTheme::dark();
     let lang = ctrl.language;
-    let lines = visible_tail(&ctrl.log.text);
+    let lines = ctrl
+        .log
+        .focus
+        .as_ref()
+        .map_or_else(|| visible_tail(&ctrl.log.text), |focus| focus.text.as_str());
     if lines.trim().is_empty() {
         return div()
             .text_size(px(11.5))
@@ -22,6 +27,12 @@ pub(super) fn render(ctrl: &FleetController) -> Div {
                 )
             } else if ctrl.log.loading {
                 L10n::pick(lang, "Загрузка журнала…", "Loading log…")
+            } else if ctrl.log.tests.is_some() {
+                L10n::pick(
+                    lang,
+                    "Последние строки журнала пусты.",
+                    "The last log lines are blank.",
+                )
             } else {
                 L10n::pick(
                     lang,
@@ -32,9 +43,10 @@ pub(super) fn render(ctrl: &FleetController) -> Div {
     }
 
     let mut body = div().flex().flex_col().gap(px(2.0));
-    let mut rows = lines.lines().peekable();
-    while let Some(line) = rows.next() {
-        let color = if is_error_line(line) {
+    let mut rows = lines.lines().enumerate().peekable();
+    while let Some((index, line)) = rows.next() {
+        let highlighted = index == 0 && ctrl.log.focus.is_some();
+        let color = if highlighted || is_error_line(line) {
             theme.orange.fg
         } else if line.ends_with("ok") {
             theme.green.fg
@@ -49,6 +61,9 @@ pub(super) fn render(ctrl: &FleetController) -> Div {
                 .text_size(px(12.5))
                 .line_height(px(17.0))
                 .text_color(color)
+                .when(highlighted, |row| {
+                    row.bg(theme.orange.bg).font_weight(FontWeight::SEMIBOLD)
+                })
                 .child(line.to_owned()),
         );
     }

@@ -2,7 +2,8 @@ use crate::{args, client::*, demo, transfer, watch};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{
-    HostConfig,
+    HistoryJob, HostConfig, Language,
+    cli::JobIssue,
     monitor::{
         Query,
         daemon::protocol::{ReadQuery, ReadReply},
@@ -380,14 +381,21 @@ pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result
         }
         "logs" => return watch::logs(c, &h, &id, out).await,
         "wait" => {
-            let result = watch::wait(c, &h, &id, out, false).await?;
+            // A failed observation must retain the resolved pair, including for --last.
+            c.extra["host"] = json!(h.name);
+            c.extra["job_id"] = json!(id);
+            let mut result = watch::wait(c, &h, &id, out, false).await?;
             let rc = result["exit_code"].as_u64().unwrap_or(124) as u8;
             let info = if result["status"] == "timeout" {
-                format!("Timeout waiting for {id} on {} (still running)", h.name)
+                diagnose(&mut result, JobIssue::WaitTimeout);
+                format!("Timeout waiting for {id} on {}", h.name)
             } else {
                 format!("Finished {id} on {}: exit={rc}{}", h.name, stopped(&result))
             };
             c.emit(out, &result, info)?;
+            if !c.json {
+                explain(&result);
+            }
             if !c.json
                 && let Some(s) = result["tail"].as_str().filter(|t| !t.is_empty())
             {
@@ -399,6 +407,27 @@ pub async fn action(c: &mut Client<'_>, action: &str, out: Writer<'_>) -> Result
     }
     Ok(0)
 }
+
+pub fn diagnose(data: &mut Value, issue: JobIssue) {
+    if let (Some(host), Some(id)) = (data["host"].as_str(), data["job_id"].as_str()) {
+        data["diagnostic"] = json!({
+            "kind": issue,
+            "message": issue.message(Language::En),
+            "next_step": issue.next_step(host, id),
+        });
+    }
+}
+
+pub fn explain(data: &Value) {
+    let diagnostic = &data["diagnostic"];
+    if let (Some(message), Some(step)) = (
+        diagnostic["message"].as_str(),
+        diagnostic["next_step"].as_str(),
+    ) {
+        eprintln!("fleet: {message}\n  {step}");
+    }
+}
+
 /// `fleet kill` or Ctrl-C ended the job. Workers with an older agent do not report it.
 pub fn stopped(job: &Value) -> &'static str {
     if job["stopped"] == true {
@@ -427,11 +456,21 @@ pub fn summary(h: &str, id: &str, mut job: Value, tail: &str, verbose: bool) -> 
     if rc != 0 {
         data["stage"] = job["failed_stage"].as_str().unwrap_or("run").into();
     }
-    // A command can return 124 by itself. The limit stopped the job only if the job ran for
-    // the whole limit. The worker measures both values with one clock.
-    let limit = job["timeout_s"].as_u64().unwrap_or(0);
-    let ran = job["duration_s"].as_u64();
-    if rc == 124 && limit > 0 && ran.is_none_or(|ran| ran >= limit) {
+    let issue = HistoryJob::deserialize(&job)
+        .map(|job| job.issue())
+        .unwrap_or_else(|_| (rc != 0).then_some(JobIssue::Unknown));
+    if let Some(issue) = issue {
+        diagnose(&mut data, issue);
+    }
+    // Keep timed_out for legacy clients even on records without a duration.
+    // Without that evidence the diagnostic itself must stay inconclusive.
+    if issue == Some(JobIssue::JobTimeout)
+        || (issue == Some(JobIssue::Unknown)
+            && rc == 124
+            && job["timed_out"].is_null()
+            && job["timeout_s"].as_u64().is_some_and(|s| s > 0)
+            && job["duration_s"].is_null())
+    {
         data["timed_out"] = true.into();
     }
     for key in ["commit", "dirty", "stopped"] {
@@ -448,6 +487,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_timeout_marker_disambiguates_a_slow_cleanup_after_exit_124() {
+        let mut job = json!({"id":"a","exit_code":124,"timeout_s":1,"duration_s":3,
+            "failed_stage":"run","timed_out":false});
+        let result = summary("w1", "a", job.clone(), "", false).unwrap();
+        assert_eq!(result["diagnostic"]["kind"], "command");
+        assert!(result.get("timed_out").is_none());
+        job["timed_out"] = true.into();
+        let result = summary("w1", "a", job, "", false).unwrap();
+        assert_eq!(result["diagnostic"]["kind"], "job_timeout");
+        assert_eq!(result["timed_out"], true);
+    }
+
+    #[test]
     fn the_limit_is_the_cause_only_when_the_job_ran_for_the_whole_limit() {
         let report = |seconds: Value, limit: u64, rc: u8| {
             let mut job = json!({"id":"a","exit_code":rc,"timeout_s":limit});
@@ -460,6 +512,10 @@ mod tests {
         assert_eq!(report(json!(41), 30, 124)["timed_out"], true);
         // A record without a duration keeps the former rule.
         assert_eq!(report(Value::Null, 30, 124)["timed_out"], true);
+        assert_eq!(
+            report(Value::Null, 30, 124)["diagnostic"]["kind"],
+            "unknown"
+        );
         for (seconds, limit, rc) in [(29, 30, 124), (0, 30, 124), (30, 0, 124), (30, 30, 1)] {
             let data = report(json!(seconds), limit, rc);
             assert!(data.get("timed_out").is_none(), "{data}");

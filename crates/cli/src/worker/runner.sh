@@ -91,7 +91,7 @@ if [ "$EXCL_REQ" = "1" ] && [ "$LOCK_OWNED" != "1" ]; then
         echo "FLEET_BUSY: job $(basename "$f" .json) (pid=$OPID) is active" >&2
         abort_start
       else
-        rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
+        rm -f "$f" "${f%.json}.pgid" "${f%.json}.pgid.outcome" 2>/dev/null || true
       fi
     done
   fi
@@ -136,16 +136,43 @@ rm -f "$START_MARKER" "$CLAIM" 2>/dev/null || true
 
 @@helpers@@
 
+# Snapshot the stop request with the command's code, before cleaning up
+# its children. A later stop can still target those children.
+fl_record_rc() {
+  if [ -f "$3" ]; then
+    printf '%s stopped\n' "$1" > "$2"
+  else
+    printf '%s finished\n' "$1" > "$2"
+  fi
+}
+
+# A late fleet kill can interrupt an external reader. Read in this shell.
+fl_read_rc() {
+  FINAL_RC=""
+  RC_STATE=""
+  if [ -f "$RC_FILE" ] && [ ! -L "$RC_FILE" ]; then
+    IFS=' ' read -r FINAL_RC RC_STATE < "$RC_FILE" || true
+  fi
+}
+
 cleanup() {
   SIG_RC=$?
+  trap '' INT TERM HUP
   [ "$CLEANED" = "1" ] && return
   CLEANED=1
   # `fleet kill` can stop the writer of the code after it opened the file. An empty file is
   # no code. A job without a recorded code did not succeed.
-  FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || true)"
+  fl_read_rc
   if [ -z "$FINAL_RC" ]; then
-    FINAL_RC="$SIG_RC"
-    if [ "$FINAL_RC" = 0 ]; then FINAL_RC=1; fi
+    # When fleet kill interrupted the writer, report its TERM instead
+    # of the log pipe's status. A recorded command code always wins.
+    if [ -f "$STOP_MARK" ]; then
+      FINAL_RC=143
+    elif [ "$SIG_RC" = 0 ]; then
+      FINAL_RC=1
+    else
+      FINAL_RC="$SIG_RC"
+    fi
     if [ -f "$PGID_FILE" ]; then
       CPGID="$(cat "$PGID_FILE" 2>/dev/null || true)"
       if [ -n "$CPGID" ]; then
@@ -159,20 +186,30 @@ cleanup() {
       fi
     fi
   fi
-  rm -f "$RC_FILE" 2>/dev/null || true
   FAILED_STAGE=""
   STAGE_JSON=""
+  OUTCOME=""
+  if [ "$FINAL_RC" != 0 ] && [ -f "$PGID_FILE.outcome" ] && [ ! -L "$PGID_FILE.outcome" ]; then
+    OUTCOME="$(head -c 8 "$PGID_FILE.outcome" 2>/dev/null)"
+  fi
   if [ -f "$SETUP_MARK" ]; then
     FAILED_STAGE="setup"
     STAGE_JSON=',"failed_stage":"setup"'
     rm -f "$SETUP_MARK" 2>/dev/null || true
+  elif [ "$OUTCOME" = command ]; then
+    STAGE_JSON=',"failed_stage":"run"'
   fi
-  # `fleet kill` leaves this mark before its first signal. The exit code alone does not tell
-  # a stop from a command that the system killed.
-  if [ -f "$STOP_MARK" ]; then
+  if [ "$FINAL_RC" = 124 ]; then
+    case "$OUTCOME" in
+      timeout) STAGE_JSON="$STAGE_JSON,\"timed_out\":true" ;;
+      command) STAGE_JSON="$STAGE_JSON,\"timed_out\":false" ;;
+    esac
+  fi
+  # Only consult the live marker if the writer could not record the state.
+  if [ "$RC_STATE" = stopped ] || { [ -z "$RC_STATE" ] && [ -f "$STOP_MARK" ]; }; then
     STAGE_JSON="$STAGE_JSON,\"stopped\":true"
-    rm -f "$STOP_MARK" 2>/dev/null || true
   fi
+  rm -f "$STOP_MARK" 2>/dev/null || true
   END_TS="$(date +%s)"
   DUR=$((END_TS - START_TS))
   # Measure setup inside the same remote clock as the total. An absent marker is unknown.
@@ -193,7 +230,8 @@ cleanup() {
     ARTIFACT_JSON=$(printf ',"artifacts":%s' "$ARTIFACTS")
   else
     echo "[fleet] Could not hash artifacts" >> "$LOG_FILE"
-    ARTIFACT_JSON=',"artifact_error":true,"artifacts":[]'
+    STAGE_JSON="$STAGE_JSON,\"artifact_error\":true"
+    ARTIFACT_JSON=',"artifacts":[]'
     if [ "$FINAL_RC" = 0 ]; then FINAL_RC=1; fi
   fi
   printf '%s%s,"schema_version":1,"pid":%s,"started_at":%s,"finished_at":%s,"duration_s":%s,"exit_code":%s,"log":"%s","out_dir":"%s","result":"%s"%s}\n' \
@@ -205,7 +243,8 @@ cleanup() {
   if [ "$RM_WORK" = "1" ] && [ "$FINAL_RC" != "0" ] && [ -x "$HOME/.local/share/fleet/agent/fleet-agent" ]; then
     "$HOME/.local/share/fleet/agent/fleet-agent" storage record "$JOB_ID" "$WORK_DIR" >/dev/null 2>&1 || true
   fi
-  rm -f "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
+  # A late stop checks for either the recorded code or the published result.
+  rm -f "$RC_FILE" "$PGID_FILE.outcome" "$JOB_FILE" "$PGID_FILE" "$START_MARKER" "$RUNNER_FILE" "$JDIR/$JOB_ID.locks" 2>/dev/null || true
   if [ "$EXCL_REQ" = "1" ] && [ -d "$EXCL" ]; then
     LJOB="$(cat "$EXCL/job_id" 2>/dev/null || true)"
     if [ "$LJOB" = "$JOB_ID" ]; then
@@ -246,7 +285,11 @@ if [ -n "$TARGET_CWD" ]; then
     "~") TARGET_CWD="$HOME" ;;
     "~/"*) TARGET_CWD="$HOME/${TARGET_CWD#"~/"}" ;;
   esac
-  cd "$TARGET_CWD" || { echo "FLEET_ERROR: cannot cd to $TARGET_CWD" >&2; exit 2; }
+  cd "$TARGET_CWD" || {
+    : > "$SETUP_MARK"
+    echo "FLEET_ERROR: cannot cd to $TARGET_CWD" >> "$LOG_FILE"
+    exit 2
+  }
 fi
 
 if [ -n "$WORK_DIR" ]; then
@@ -274,19 +317,22 @@ fl_stop_rest() {
 }
 
 rm -f "$RC_FILE" "$PGID_FILE" "$SETUP_MARK" "$SETUP_DONE"
+# A supervisor can report the actual cause independently of the exit code.
+# An older supervisor leaves this empty.
+(umask 077; set -C; : > "$PGID_FILE.outcome") 2>/dev/null || true
 (
   # The project's variables stay in this subshell. They can have the same names as the
   # variables above, and cleanup deletes the paths that those hold.
-  set -- "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@ "$RC_FILE"
+  set -- "$TIMEOUT_S" "$PGID_FILE" @@q_cmd@@ "$RC_FILE" "$STOP_MARK"
 @@env_block@@
   fl_supervise "$1" "$2" "$3"
   # Record the exit code first. `fleet kill` can end this subshell at any moment, and a job
   # without a recorded code would get the code of the log pipe.
-  printf '%s' "$?" > "$4"
+  fl_record_rc "$?" "$4" "$5"
   fl_stop_rest "$2"
 ) 2>&1 | (umask 077; tee "$LOG_FILE")
 
-FINAL_RC="$(cat "$RC_FILE" 2>/dev/null || true)"
+fl_read_rc
 FINAL_RC="${FINAL_RC:-1}"
 if [ "$TIMEOUT_S" -gt 0 ] && [ "$FINAL_RC" = "124" ] && command -v docker >/dev/null 2>&1; then
   DCIDS="$(docker ps -q --filter "label=fleet.job=$JOB_ID" 2>/dev/null || true)"

@@ -50,6 +50,87 @@ fn time_bar(t: &FleetTheme, value: Option<f64>, max: f64) -> Div {
         })
 }
 
+fn offload(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
+    let mut body = card(t).gap(px(6.)).child(
+        row()
+            .child(heading(
+                t,
+                L10n::pick(l, "Удалённые запуски", "Remote runs"),
+            ))
+            .child(div().flex_1())
+            .child(note(
+                t,
+                format!(
+                    "{} · {}",
+                    L10n::pick(
+                        l,
+                        "Присоединения через --join",
+                        "Observed --join attachments"
+                    ),
+                    a.joined_requests
+                ),
+            )),
+    );
+    if let Some(s) = &a.offload {
+        body = body
+            .child(
+                row()
+                    .child(name(L10n::pick(
+                        l,
+                        "Успешные задачи с синхронизацией",
+                        "Successful synced jobs",
+                    )))
+                    .child(cell(94., L10n::pick(l, "Ожидание", "Wait")))
+                    .child(cell(116., L10n::pick(l, "Синхронизация", "Sync")))
+                    .child(cell(106., L10n::pick(l, "Выполнение", "Execution"))),
+            )
+            .child(
+                row()
+                    .text_size(px(11.))
+                    .child(name(format!(
+                        "{} · {}",
+                        L10n::pick(l, "Среднее по задачам", "Mean across jobs"),
+                        s.jobs
+                    )))
+                    .child(cell(94., duration(s.avg_wait_ms, l)))
+                    .child(cell(116., duration(s.avg_sync_ms, l)))
+                    .child(cell(106., duration(s.avg_remote_ms, l))),
+            );
+    } else {
+        body = body.child(note(
+            t,
+            L10n::pick(
+                l,
+                "Нет успешных задач с замерами всех трёх этапов.",
+                "No successful jobs with all three phases recorded.",
+            ),
+        ));
+    }
+    if a.completed > 0 {
+        body = body.child(note(
+            t,
+            format!(
+                "{} · {}",
+                L10n::pick(
+                    l,
+                    "Время с активными задачами без двойного учёта",
+                    "Busy time across all jobs, counting overlaps once"
+                ),
+                elapsed(a.busy_seconds, l)
+            ),
+        ));
+    }
+    body.child(note(
+        t,
+        L10n::pick(
+            l,
+            "Для оценки экономии нужен локальный замер той же задачи.",
+            "Estimating savings requires a local measurement of the same job.",
+        ),
+    ))
+    .child(note(t, "fleet stats HOST --job ID --local-seconds N"))
+}
+
 fn timing(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
     let phases = [
         (L10n::pick(l, "Выбор машины", "Selection"), &a.select),
@@ -316,13 +397,11 @@ fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             ),
         ));
     }
-    if a.completed > 0 || a.pull.count > 0 {
+    if a.pull.count > 0 {
         body = body.child(note(
             t,
             format!(
-                "{} {}   ·   {} {:.1} {}",
-                L10n::pick(l, "Время с активными задачами", "Busy time"),
-                elapsed(a.busy_seconds, l),
+                "{} {:.1} {}",
                 L10n::pick(l, "Получено", "Downloaded"),
                 a.downloaded_bytes as f64 / 1048576.,
                 L10n::pick(l, "МиБ", "MiB")
@@ -387,6 +466,7 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
     panel(t)
         .gap(px(8.))
         .child(top)
+        .child(offload(a, l, t))
         .when(!a.pressures.is_empty(), |p| p.child(pressures(a, l, t)))
         .when(a.completed > 0, |p| p.child(reservations(a, l, t)))
         .child(timing(a, l, t))

@@ -89,7 +89,10 @@ impl FleetController {
                     ctrl.refresh_status(cx);
                 }
                 Err(err) => {
-                    ctrl.set_toast(err.to_string(), true, cx);
+                    let message = err
+                        .downcast_ref::<fleet_core::cli::UnconfirmedLaunch>()
+                        .map_or_else(|| err.to_string(), |launch| launch.message(ctrl.language));
+                    ctrl.set_toast(message, true, cx);
                 }
             }
         });

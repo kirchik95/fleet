@@ -88,7 +88,11 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         }
     }
     let exits = exits::Exits::from_workers(&stats.workers);
-    if !stats.workers.is_empty() || stats.analytics.attempts > 0 || stats.analytics.pull.count > 0 {
+    if !stats.workers.is_empty()
+        || stats.analytics.attempts > 0
+        || stats.analytics.pull.count > 0
+        || stats.analytics.joined_requests > 0
+    {
         describe(&mut summary, &stats.analytics, &exits)?;
     } else {
         summary.push_str("\nNo observations. Open Fleet Next Live or enable monitoring.")
@@ -147,6 +151,21 @@ fn describe(text: &mut String, a: &Analytics, exits: &exits::Exits) -> Result<()
         a.pressure_wait_ms.values().sum::<u64>(),
         a.downloaded_bytes
     )?;
+    write!(
+        text,
+        "\n{} observed --join attachments (separate from launches)",
+        a.joined_requests
+    )?;
+    if let Some(s) = &a.offload {
+        write!(
+            text,
+            "\n{} successful synced jobs · mean wait {:.0} ms · sync {:.0} ms · remote {:.0} ms",
+            s.jobs, s.avg_wait_ms, s.avg_sync_ms, s.avg_remote_ms
+        )?;
+    }
+    if a.completed > 0 {
+        text.push_str("\nSavings require a comparable local measurement for one job (--job ID --local-seconds N).");
+    }
     if a.capacity_minutes > 0 {
         write!(
             text,
@@ -269,8 +288,22 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
     if let Some(rc) = job.exit_code {
         write!(text, "\nExit {rc}")?;
     }
+    write!(
+        text,
+        "\nObserved --join attachments · {}",
+        job.joined_requests
+    )?;
+    if let Some(ms) = job.observed_total_ms {
+        let scope = if job.pull_ms.is_some() {
+            "includes first verified pull"
+        } else {
+            "through execution, no pull recorded"
+        };
+        write!(text, "\nObserved phase sum {ms} ms ({scope})")?;
+    }
     let mut json = serde_json::to_value(&job)?;
     json["ok"] = true.into();
+    json["estimated_savings_ms"] = serde_json::Value::Null;
     if let Some(&local) = c.a.get_one::<u64>("local-seconds") {
         ensure!(
             job.exit_code == Some(0),
@@ -284,6 +317,21 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
             text,
             "\nLocal {local} s · local minus remote {delta:+} s (execution only, excludes waiting and transfers)"
         )?;
+        if let Some(ms) = job.observed_total_ms
+            && let Ok(saved) = i64::try_from(i128::from(local) * 1000 - i128::from(ms))
+        {
+            json["estimated_savings_ms"] = saved.into();
+            write!(
+                text,
+                "\nEstimated savings {saved:+} ms (local minus observed phase sum)"
+            )?;
+        } else {
+            text.push_str("\nSavings unavailable. Need one complete, comparable synced run.");
+        }
+    } else {
+        text.push_str(
+            "\nSavings unavailable without a comparable local measurement (--local-seconds N).",
+        );
     }
     c.emit(out, &json, text)?;
     Ok(0)

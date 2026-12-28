@@ -4,6 +4,7 @@ pub mod hosts_config;
 pub mod l10n;
 pub mod models;
 pub mod monitor;
+mod other_tests;
 pub mod policy;
 pub mod settings;
 pub mod test_summary;

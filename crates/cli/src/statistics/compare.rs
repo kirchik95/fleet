@@ -41,6 +41,26 @@ pub(super) fn write_summary(out: Writer<'_>, previous: &Report, current: &Report
         b.attempts.to_string(),
     )?;
     row(
+        "Observed --join attachments",
+        a.joined_requests.to_string(),
+        b.joined_requests.to_string(),
+    )?;
+    if a.offload.is_some() || b.offload.is_some() {
+        let pair = [a.offload.as_ref(), b.offload.as_ref()];
+        let [before, after] = pair.map(|v| v.map_or_else(|| "-".into(), |s| s.jobs.to_string()));
+        row("Successful synced jobs", before, after)?;
+        for (label, [before, after]) in [
+            ("Mean wait · synced", pair.map(|v| v.map(|s| s.avg_wait_ms))),
+            ("Mean sync · synced", pair.map(|v| v.map(|s| s.avg_sync_ms))),
+            (
+                "Mean execution · synced",
+                pair.map(|v| v.map(|s| s.avg_remote_ms)),
+            ),
+        ] {
+            row(label, wait(before), wait(after))?;
+        }
+    }
+    row(
         "Launches that waited",
         a.waited.to_string(),
         b.waited.to_string(),

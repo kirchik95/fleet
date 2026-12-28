@@ -307,6 +307,12 @@ pub struct RexBlock {
 #[serde(default)]
 pub struct HistoryJob {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_error: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_s: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_stage: Option<String>,

@@ -404,6 +404,69 @@ fn shipped_skill_previews_an_isolated_background_job_on_a_matching_worker() {
 }
 
 #[test]
+fn test_result_examples_match_the_job_logs() {
+    use fleet_core::test_summary::parse_tests;
+
+    let passed = "running 3 tests\n\
+                  test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+    let failed = format!(
+        "running 1 test\ntest tests::save ... FAILED\n\
+         test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n{passed}"
+    );
+    let filtered = "running 0 tests\n\
+                    test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\n";
+
+    // The skill quotes only the fields needed to decide what to report.
+    let examples: Vec<Value> = include_str!("../../../skill/SKILL.md")
+        .split("### ")
+        .find(|section| section.starts_with("Reporting test results"))
+        .unwrap()
+        .split('`')
+        .filter(|s| s.starts_with('{'))
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    let cases = [
+        (passed, 0),
+        (failed.as_str(), 101),
+        (filtered, 0),
+        ("", 0), // Both streams went to tests.log.
+        ("Finished dev profile in 0.12s\n", 0),
+    ];
+    assert_eq!(examples.len(), cases.len());
+    for (example, (log, code)) in examples.iter().zip(cases) {
+        assert_eq!(example["exit_code"], code);
+        let actual = parse_tests(log);
+        assert_eq!(
+            example.get("tests").is_some(),
+            actual.is_some(),
+            "{example}"
+        );
+        if let Some(summary) = actual {
+            let fields = json!(summary);
+            for (key, value) in example["tests"].as_object().unwrap() {
+                assert_eq!(fields.get(key), Some(value), "{key} in {example}");
+            }
+        }
+    }
+
+    // Both command references show the complete summary of the second job.
+    let expected =
+        json!({"status":"finished", "exit_code":101, "tests":parse_tests(&failed).unwrap()});
+    for doc in [
+        include_str!("../../../docs/commands.md"),
+        include_str!("../../../docs/commands.ru.md"),
+    ] {
+        let result = doc
+            .split("```json\n")
+            .skip(1)
+            .filter_map(|s| serde_json::from_str::<Value>(s.split("```").next()?).ok())
+            .find(|v| v.get("tests").is_some())
+            .expect("missing test summary example");
+        assert_eq!(result, expected);
+    }
+}
+
+#[test]
 fn automatic_origin_and_explicit_names_survive_the_agent() {
     let p = Pool::new();
     p.install();
@@ -947,6 +1010,8 @@ fn jobs_supervise_groups_signals_and_time_limits_with_and_without_agent() {
             "run timeout: native={native}: {d}"
         );
         assert_eq!(d["timed_out"], true);
+        assert_eq!(d["job"]["timed_out"], true, "native={native}: {d}");
+        assert_eq!(d["diagnostic"]["kind"], "job_timeout");
         assert!(d["tail"].as_str().unwrap().contains("timeout"));
         assert!(
             !d["tail"]
@@ -1099,6 +1164,53 @@ fn a_failed_download_keeps_the_code_of_a_stop_and_never_looks_like_success() {
 }
 
 #[test]
+fn a_recorded_exit_code_survives_an_interrupted_external_reader() {
+    let p = Pool::new();
+    // Model a late `pkill -TERM -P runner` without depending on which child
+    // the scheduler runs first. An external cat of the code returns no bytes.
+    let bin = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("cat"),
+        r#"#!/bin/sh
+case "$1" in */logs/*.rc) exit 143 ;; esac
+exec /bin/cat "$@"
+"#,
+    );
+    for code in [0, 7] {
+        let job = p.get(
+            &["run", "--host", "w1", "--", &format!("exit {code}")],
+            code,
+        );
+        assert_eq!(job["exit_code"], code);
+        assert!(job.get("stopped").is_none());
+    }
+}
+
+#[test]
+fn a_late_stop_marker_cannot_change_a_completed_command() {
+    let p = Pool::new();
+    // The writer closes the pipe after saving the code. Delay the stop
+    // marker until that point, before the runner publishes the result.
+    let bin = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("tee"),
+        r#"#!/bin/sh
+/usr/bin/tee "$@"
+: > "$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.stopped"
+"#,
+    );
+    for code in [0, 7] {
+        let id = p.launch(&format!("exit {code}"));
+        let result = p.get(&["wait", "w1", &id], code);
+        assert_eq!(result["exit_code"], code, "{result}");
+        assert!(result.get("stopped").is_none(), "{result}");
+        assert!(!p.state().join(format!("jobs/{id}.stopped")).exists());
+    }
+}
+
+#[test]
 fn a_code_that_a_stop_cut_off_still_gives_a_readable_result() {
     let p = Pool::new();
     // The writer of the code opened its file and got the signal before the write.
@@ -1107,6 +1219,14 @@ fn a_code_that_a_stop_cut_off_still_gives_a_readable_result() {
     let id = p.launch(cmd);
     let answer = p.get(&["wait", "w1", &id], 1);
     assert_eq!(answer["exit_code"], 1, "{answer}");
+    assert!(answer.get("stopped").is_none(), "{answer}");
+
+    // fleet kill marks the job before sending TERM to the writer.
+    let marked = format!(": > \"$HOME/.local/state/fleet/jobs/$FLEET_JOB_ID.stopped\"; {cmd}");
+    let id = p.launch(&marked);
+    let answer = p.get(&["wait", "w1", &id], 143);
+    assert_eq!(answer["exit_code"], 143, "{answer}");
+    assert_eq!(answer["stopped"], true, "{answer}");
 }
 
 #[test]
@@ -1121,6 +1241,14 @@ fn timeout_waiting_is_distinct_from_cancellation() {
     });
     let d = p.get(&["wait", &id, "--timeout", "1"], 124);
     assert_eq!(d["status"], "timeout");
+    assert_eq!(d["ok"], true);
+    assert!(d.get("stopped").is_none() && d.get("timed_out").is_none());
+    assert!(d.get("exit_code").is_none());
+    assert_eq!(d["diagnostic"]["kind"], "wait_timeout");
+    assert_eq!(
+        d["diagnostic"]["next_step"],
+        format!("fleet wait w1 {id} --json")
+    );
     assert!(d["tail"].as_str().unwrap().contains("active"));
     p.ok(&["kill", "w1", &id]);
     let result = p
@@ -1248,6 +1376,7 @@ fn a_result_tells_a_stop_from_a_command_that_ended_by_itself() {
             let out = waiting.wait_with_output().unwrap();
             let result: Value = serde_json::from_slice(&out.stdout).unwrap();
             assert_eq!(result["stopped"], true, "{result}");
+            assert_eq!(result["diagnostic"]["kind"], "stopped");
             let code = result["exit_code"].as_i64().unwrap() as i32;
             assert!(codes.contains(&code), "{result}");
             assert_eq!(history(&id)["stopped"], true);
@@ -1263,6 +1392,7 @@ fn a_result_tells_a_stop_from_a_command_that_ended_by_itself() {
             let command = format!("kill -{} $$", code - 128);
             let result = p.get(&["run", "--host", "w1", "--", &command], code);
             assert!(result.get("stopped").is_none(), "{result}");
+            assert_eq!(result["diagnostic"]["kind"], "command", "{result}");
             let id = result["job_id"].as_str().unwrap();
             assert!(history(id).get("stopped").is_none());
         }
@@ -1787,6 +1917,10 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     assert_eq!(second["launched_via"], "joined");
     assert_eq!(second["host"], "w1");
     assert_eq!(second["log"], owner["log"]);
+    let stats = p.ok(&["stats", "w1"]);
+    assert_eq!(stats["analytics"]["joined_requests"], 1);
+    assert_eq!(stats["analytics"]["attempts"], 1);
+    assert_eq!(p.ok(&["stats", "w1", "--job", &id])["joined_requests"], 1);
     // Other code, another command or a launch without the flag starts its own job.
     let plain = p.ok(&run(&["--bg"], long));
     assert_ne!(plain["job_id"], id.as_str());
@@ -1841,6 +1975,9 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     assert_eq!(third["exit_code"], 0);
     assert!(third["tail"].as_str().unwrap().contains("finished"));
     assert_eq!(p.ok(&["wait", "--last"])["job_id"], id.as_str());
+    let timing = p.ok(&["stats", "w1", "--job", &id, "--local-seconds", "1"]);
+    assert_eq!(timing["joined_requests"], 1);
+    assert!(timing["estimated_savings_ms"].as_i64().unwrap() < 0);
     // A finished job is not shared. The next launch runs again.
     let fresh = p.ok(&run(&["--join", "--bg"], slow));
     assert_ne!(fresh["job_id"], id.as_str());
@@ -1870,6 +2007,17 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     assert_ne!(own["job_id"], fresh_id.as_str(), "{own}");
     assert!(own.get("joined").is_none());
     assert!(String::from_utf8_lossy(&output.stderr).contains("was stopped. Starting a new one"));
+
+    // A voluntary 137 is not evidence that the owner stopped a job.
+    let command = "echo once >> \"$HOME/join-count\"; sleep 3; exit 137";
+    let owner = p.ok(&run(&["--join", "--bg"], command));
+    let joined = p.get(&run(&["--join"], command), 137);
+    assert_eq!(joined["job_id"], owner["job_id"]);
+    assert_eq!(joined["diagnostic"]["kind"], "command");
+    assert_eq!(
+        fs::read_to_string(p.worker().join("join-count")).unwrap(),
+        "once\n"
+    );
 
     // Without Git there is nothing to compare, so the flag is ignored.
     let dir = p.root().join("plain");
@@ -1985,7 +2133,16 @@ fn profile_validation_setup_and_isolation() {
     fs::write(&profile, r#"{"sync":{"include_env":"false"}}"#).unwrap();
     assert_eq!(p.get(&run, 1)["stage"], "validate");
     fs::write(&profile, r#"{"setup":"exit 6"}"#).unwrap();
-    assert_eq!(p.get(&run, 6)["stage"], "setup");
+    let failure = p.get(&run, 6);
+    assert_eq!(failure["stage"], "setup");
+    assert_eq!(failure["diagnostic"]["kind"], "setup");
+    let id = failure["job_id"].as_str().unwrap();
+    assert_eq!(
+        failure["diagnostic"]["next_step"],
+        format!("fleet logs w1 {id} -n 1000")
+    );
+    let waited = p.raw(&["wait", "w1", id], 6);
+    assert!(String::from_utf8_lossy(&waited.stderr).contains(&format!("fleet logs w1 {id}")));
     assert_eq!(p.ok(&["stats", "w1"])["analytics"]["setup_failures"], 1);
     fs::write(
         &profile,
@@ -2270,10 +2427,14 @@ fn an_exit_code_of_124_before_the_limit_is_not_a_timeout() {
         124,
     );
     assert_eq!(own["exit_code"], 124);
+    assert_eq!(own["job"]["timed_out"], false);
+    assert_eq!(own["diagnostic"]["kind"], "command");
     assert!(own.get("timed_out").is_none(), "{own}");
     let id = own["job_id"].as_str().unwrap();
+    assert!(!p.state().join(format!("jobs/{id}.pgid.outcome")).exists());
     let waited = p.get(&["wait", "w1", id], 124);
     assert_eq!(waited["status"], "finished");
+    assert_eq!(waited["diagnostic"], own["diagnostic"]);
     assert!(waited.get("timed_out").is_none(), "{waited}");
     // The limit stops the job.
     let limit = p.get(
@@ -2557,6 +2718,124 @@ fn verified_result_keeps_exit_code_and_log_selection() {
     assert_eq!(p.get(&["wait", id], 3)["stage"], "run");
 }
 
+const NO_TESTS: &str = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.00s\n";
+
+#[test]
+fn test_summary_uses_the_whole_log_and_preserves_tail_and_exit_code() {
+    let p = Pool::new();
+    // Neither the command nor the last lines identify the test runner.
+    let log = [
+        &"build output\n".repeat(25_000),
+        "running 1 test\ntest model::bad ... FAILED\n",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n",
+        "running 2 tests\ntest api ... ok\ntest slow ... ignored\n",
+        "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 3 filtered out; finished in 0.01s\n",
+        &"cleanup\n".repeat(80),
+        "last\n\n",
+    ].concat();
+    fs::write(p.worker().join("report"), log).unwrap();
+    let command = r#"echo once >> "$HOME/invocations"; cat "$HOME/report"; exit 17"#;
+    let done = p.get(&["run", "--host", "w1", "--tail", "2", "--", command], 17);
+    let id = done["job_id"].as_str().unwrap();
+    assert_eq!(done["host"], "w1");
+    assert_eq!(done["tail"], "last");
+    assert_eq!(done["exit_code"], 17);
+    assert_eq!(
+        done["tests"],
+        json!({
+            "framework": "cargo", "passed": 1, "failed": 1, "skipped": 1,
+            "filtered_out": 3, "no_tests": false, "failures": ["model::bad"]
+        })
+    );
+    let wait = ["wait", "w1", id, "--tail", "0"];
+    let repeat = p.get(&wait, 17);
+    assert_eq!(repeat["tests"], done["tests"]);
+    assert_eq!(repeat["tail"], "");
+    // Another client can still read this job through the shared connection.
+    p.start();
+    p.ok(&["daemon", "start"]);
+    p.online();
+    executable(&p.root().join("ssh"), "#!/bin/sh\nexit 255\n");
+    let shared = p.get(&wait, 17);
+    assert_eq!(shared["tests"], done["tests"]);
+    assert!(shared["job"].get("tests").is_none());
+    assert_eq!(shared["tail"], "");
+    assert_eq!(
+        fs::read_to_string(p.worker().join("invocations")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
+fn test_summary_distinguishes_a_filtered_run_from_redirected_output() {
+    let p = Pool::new();
+    fs::write(p.worker().join("report"), NO_TESTS).unwrap();
+    let receipt = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--bg",
+        "--no-rex",
+        "--",
+        r#"cat "$HOME/report""#,
+    ]);
+    assert!(receipt.get("tests").is_none());
+    let id = receipt["job_id"].as_str().unwrap();
+    let done = p.ok(&["wait", "w1", id, "--tail", "1"]);
+    assert_eq!(done["tests"]["no_tests"], true);
+    assert_eq!(done["tests"]["filtered_out"], 8);
+    assert_eq!(done["tail"], NO_TESTS.lines().last().unwrap());
+    let file = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--",
+        r#"cat "$HOME/report" > "$FLEET_OUT/tests.log" 2>&1"#,
+    ]);
+    assert!(file.get("tests").is_none());
+    assert_eq!(file["artifacts_count"], 1);
+}
+
+#[test]
+fn test_summary_rejects_missing_partial_linked_and_oversized_logs() {
+    let p = Pool::new();
+    for subdir in ["results", "logs"] {
+        fs::create_dir_all(p.state().join(subdir)).unwrap();
+    }
+    let result = p.state().join("results/old.json");
+    let log = p.state().join("logs/old.log");
+    let check = || {
+        let value = p.get(&["wait", "w1", "old", "--tail", "2"], 3);
+        assert_eq!(value["status"], "finished");
+        assert!(value.get("tests").is_none(), "{value}");
+    };
+    fs::write(&result, r#"{"id":"old","exit_code":3,"cmd":"cargo test"}"#).unwrap();
+    check();
+    fs::write(&log, format!("running 1 test\n{NO_TESTS}")).unwrap();
+    check();
+    fs::write(&log, format!("{NO_TESTS}running 3 tests\n")).unwrap();
+    check();
+    fs::write(
+        &log,
+        format!(
+            "{}\n{NO_TESTS}",
+            "x".repeat(fleet_core::test_summary::MAX_LOG_BYTES)
+        ),
+    )
+    .unwrap();
+    check();
+    fs::write(&log, NO_TESTS).unwrap();
+    for extra in [r#""stopped":true"#, r#""failed_stage":"setup""#] {
+        fs::write(&result, format!(r#"{{"id":"old","exit_code":3,{extra}}}"#)).unwrap();
+        check();
+    }
+    fs::write(result, r#"{"id":"old","exit_code":3}"#).unwrap();
+    let other = p.worker().join("other");
+    fs::rename(&log, &other).unwrap();
+    symlink(other, log).unwrap();
+    check();
+}
+
 #[test]
 fn named_locks_validate_before_contact_and_obey_profile_rules() {
     let p = Pool::new();
@@ -2648,6 +2927,7 @@ fn a_job_keeps_its_slot_and_locks_while_its_command_outlives_the_runner() {
         // No result can come without the runner. A waiting client learns that at once, as before.
         let lost = p.get(&["wait", "w1", &id, "--timeout", "8"], 1);
         assert!(lost["error"].as_str().unwrap().ends_with("LOST"), "{lost}");
+        assert_eq!(lost["diagnostic"]["kind"], "result_unknown");
         // The cleanup of old files leaves the log of this job.
         p.ok(&["gc", "w1", "--older-than", "0", "--apply"]);
         assert!(p.state().join(format!("logs/{id}.log")).is_file());
@@ -3709,8 +3989,9 @@ fn a_failed_pull_of_a_joined_job_is_not_an_invalid_launch() {
         (Some(1), &json!("pull")),
         "{answer}"
     );
-    let outcomes = &p.ok(&["stats"])["analytics"]["outcomes"];
-    assert_eq!(outcomes, &json!({"accepted":1}));
+    let stats = p.ok(&["stats"]);
+    assert_eq!(stats["analytics"]["outcomes"], json!({"accepted":1}));
+    assert_eq!(stats["analytics"]["joined_requests"], 1);
 }
 
 #[test]
@@ -4325,12 +4606,44 @@ exec /bin/sh -c "$*""#,
     assert_eq!(result["host"], "w1", "{result}");
     assert_eq!(result["unconfirmed"], true, "{result}");
     let id = result["job_id"].as_str().unwrap();
+    assert_eq!(result["diagnostic"]["kind"], "launch_unconfirmed");
+    assert_eq!(
+        result["diagnostic"]["next_step"],
+        format!("fleet wait w1 {id} --json")
+    );
     assert!(result["error"].as_str().unwrap().contains(id), "{result}");
     eventually(|| p.state().join("history.jsonl").is_file().then_some(()));
+    assert_eq!(p.ok(&["wait", "w1", id])["status"], "finished");
     assert_eq!(
         fs::read_to_string(p.worker().join("submissions")).unwrap(),
         "stage\n"
     );
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
+fn a_lost_ssh_reader_retains_the_original_pair_without_replaying_the_job() {
+    let p = Pool::new();
+    let id = p.launch("echo once >> count; exit 255");
+    let ssh = p.root().join("ssh");
+    executable(&ssh, "#!/bin/sh\necho 'connection reset' >&2\nexit 255\n");
+    let lost = p.get(&["wait", "--last", "--timeout", "1"], 1);
+    assert_eq!(lost["host"], "w1");
+    assert_eq!(lost["job_id"], id);
+    assert_eq!(lost["stage"], "wait");
+    assert_eq!(lost["diagnostic"]["kind"], "connection_lost");
+    assert_eq!(
+        lost["diagnostic"]["next_step"],
+        format!("fleet wait w1 {id} --json")
+    );
+    assert!(lost.get("exit_code").is_none() && lost.get("stopped").is_none());
+    executable(&ssh, include_str!("fixtures/ssh.sh"));
+    let done = p.get(&["wait", "w1", &id], 255);
+    assert_eq!(done["status"], "finished");
+    assert_eq!(done["diagnostic"]["kind"], "command");
     assert_eq!(
         fs::read_to_string(p.worker().join("count")).unwrap(),
         "once\n"
@@ -4808,6 +5121,17 @@ fn stats_track_one_real_launch_with_setup_wait_and_download() {
     let job = p.ok(&["stats", "w1", "--job", id, "--local-seconds", "120"]);
     assert_eq!(job["caller"], "omp");
     assert_eq!(job["result"], "success");
+    let total = job["duration_s"].as_i64().unwrap() * 1000
+        + ["select_ms", "wait_ms", "sync_ms", "submit_ms", "pull_ms"]
+            .iter()
+            .map(|&field| job[field].as_i64().unwrap())
+            .sum::<i64>();
+    assert_eq!(job["observed_total_ms"], total);
+    assert_eq!(job["estimated_savings_ms"], 120_000 - total);
+    // The local measurement is an input to one comparison. Fleet never saves it.
+    let unpaired = p.ok(&["stats", "w1", "--job", id]);
+    assert!(unpaired.get("local_seconds").is_none());
+    assert!(unpaired["estimated_savings_ms"].is_null());
     for key in [
         "setup_s",
         "duration_s",
@@ -4827,6 +5151,8 @@ fn stats_track_one_real_launch_with_setup_wait_and_download() {
     assert_eq!(a["setup"]["count"], 1);
     assert_eq!(a["pull"]["count"], 1);
     assert_eq!(a["downloaded_bytes"], 6);
+    assert_eq!(a["offload"]["jobs"], 1);
+    assert_eq!(a["joined_requests"], 0);
     assert_eq!(a["agents"][0]["name"], "omp");
     assert_eq!(a["agents"][0]["jobs"], 1);
     assert!(!report.to_string().contains("result.txt"));

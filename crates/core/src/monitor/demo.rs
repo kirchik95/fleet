@@ -64,6 +64,9 @@ STARTING_COUNT=0
                 row["finished_at"] = end.into();
                 row["duration_s"] = end.saturating_sub(started).into();
                 row["exit_code"] = if stop.is_some() { 130 } else { 0 }.into();
+                if stop.is_some() {
+                    row["stopped"] = true.into();
+                }
                 finished.push(row);
             }
         }

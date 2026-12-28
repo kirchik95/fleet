@@ -39,6 +39,9 @@ if [ -n "$timer" ]; then
   wait "$timer" || true
 fi
 if [ "$timed_out" = 1 ]; then
+  if [ -n "$pgid" ] && [ -f "$pgid.outcome" ] && [ ! -L "$pgid.outcome" ]; then
+    printf timeout > "$pgid.outcome"
+  fi
   echo "[fleet] timeout after $limit s" >&3
   kill -TERM -- "-$pid" || true
   for i in {1..20}; do
@@ -47,5 +50,8 @@ if [ "$timed_out" = 1 ]; then
   done
   kill -KILL -- "-$pid" || true
   exit 124
+fi
+if [ "$rc" != 0 ] && [ -n "$pgid" ] && [ -f "$pgid.outcome" ] && [ ! -L "$pgid.outcome" ]; then
+  printf command > "$pgid.outcome"
 fi
 exit "$rc"

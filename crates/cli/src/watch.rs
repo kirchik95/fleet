@@ -1,10 +1,16 @@
 //! Worker protocol. stdout is log data. Only stderr can contain control frames.
+mod hints;
+
 use crate::{client::*, jobs};
 use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::{
     HostConfig,
-    monitor::daemon::protocol::{MAX_WAIT_MS, ReadQuery, ReadReply, WatchRequest},
+    monitor::daemon::{
+        Endpoint,
+        protocol::{MAX_WAIT_MS, ReadQuery, ReadReply, WatchRequest},
+    },
+    test_summary::{MAX_LOG_BYTES, TestSummary, parse_tests},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -26,6 +32,15 @@ impl std::fmt::Display for Matched {
 }
 
 impl std::error::Error for Matched {}
+
+#[derive(Debug)]
+pub(crate) struct ConnectionLost(String);
+
+impl std::fmt::Display for ConnectionLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Lost connection to {}", self.0)
+    }
+}
 
 pub async fn logs(c: &Client<'_>, h: &HostConfig, id: &str, out: Writer<'_>) -> Result<u8> {
     let n = number(c.a, "lines", 80).max(1);
@@ -118,6 +133,7 @@ pub async fn wait(
 ) -> Result<Value> {
     let mut watcher = Watcher {
         stream: foreground && !c.json && !c.a.contains_id("tail"),
+        tests: c.json,
         tail: number(c.a, "tail", 20),
         limit: if foreground {
             0
@@ -134,9 +150,95 @@ pub async fn wait(
     Ok(result)
 }
 
+fn include_tests(result: &mut Value, tests: Option<TestSummary>) {
+    if result["timed_out"] != true
+        && result["stopped"] != true
+        && result["stage"] != "setup"
+        && let Some(tests) = tests
+    {
+        result["tests"] = json!(tests);
+    }
+}
+
+// Older agents return only the requested tail. A command or a line in that
+// tail can justify a bounded read, but cannot establish a test count.
+async fn legacy_tests(
+    endpoint: &Endpoint,
+    h: &HostConfig,
+    job: &Value,
+    tail: &str,
+) -> Option<TestSummary> {
+    let command = job["cmd"].as_str().unwrap_or_default();
+    if !hints::likely(tail)
+        && !hints::likely(command)
+        && ![
+            "cargo test",
+            "pytest",
+            "jest",
+            "go test",
+            "npm test",
+            "yarn test",
+            "pnpm test",
+        ]
+        .iter()
+        .any(|marker| command.contains(marker))
+    {
+        return None;
+    }
+    let id = job["id"].as_str()?;
+    let mut log = Vec::new();
+    loop {
+        let query = ReadQuery::Watch(WatchRequest {
+            id: id.into(),
+            stream: true,
+            offset: log.len() as u64,
+            start_tail: 0,
+            tail: 0,
+            wait_ms: 0,
+            final_window: true,
+        });
+        let ReadReply::Progress {
+            job: end,
+            base64,
+            offset,
+            ..
+        } = endpoint.read(h, query).await?
+        else {
+            return None;
+        };
+        let bytes = STANDARD.decode(base64).ok()?;
+        if bytes.is_empty()
+            || offset > MAX_LOG_BYTES as u64
+            || offset != (log.len() + bytes.len()) as u64
+        {
+            return None;
+        }
+        log.extend_from_slice(&bytes);
+        if let Some(end) = end {
+            if end["id"] != id || end["finished_at"] != job["finished_at"] {
+                return None;
+            }
+            return parse_tests(std::str::from_utf8(&log).ok()?);
+        }
+    }
+}
+
+// Match tail -n first. Trimming trailing newlines before slicing loses empty lines.
+fn last_lines(log: &[u8], lines: u64) -> &[u8] {
+    if lines == 0 {
+        return &[];
+    }
+    let rows = log.strip_suffix(b"\n").unwrap_or(log);
+    let start = memchr::memrchr_iter(b'\n', rows)
+        .nth(usize::try_from(lines - 1).unwrap_or(usize::MAX))
+        .map_or(0, |index| index + 1);
+    &log[start..]
+}
+
 #[derive(Default)]
 struct Watcher {
     stream: bool,
+    tests: bool,
     offset: u64,
     start_tail: u64,
     tail: u64,
@@ -236,8 +338,23 @@ impl Watcher {
                     .trim_end_matches('\n')
                     .to_owned();
             }
-            if let Some(job) = job {
-                return jobs::summary(&h.name, id, job, &tail, self.verbose).map(Some);
+            if let Some(mut job) = job {
+                let summary = job.as_object_mut().and_then(|job| job.remove("tests"));
+                let mut result = jobs::summary(&h.name, id, job, &tail, self.verbose)?;
+                if self.tests {
+                    let tests = match summary {
+                        Some(value) => serde_json::from_value(value).ok(),
+                        None => timeout(
+                            Duration::from_secs(3),
+                            legacy_tests(&endpoint, h, &result["job"], &tail),
+                        )
+                        .await
+                        .ok()
+                        .flatten(),
+                    };
+                    include_tests(&mut result, tests);
+                }
+                return Ok(Some(result));
             }
             // In a stream the agent answers as soon as it has new output.
             if final_window && (!self.stream || bytes.is_empty() || remaining.is_zero()) {
@@ -270,12 +387,14 @@ impl Watcher {
             let chunk = remaining.clamp(1, 45);
             let final_chunk = remaining <= chunk;
             let script = format!(
-                "JOB_ID={id}\nW_STREAM={}\nW_OFF={}\nW_START_TAIL={}\nW_TAIL_DONE={}\nW_TAIL_RUN={}\nW_MAX={chunk}\n{}",
+                "JOB_ID={id}\nW_STREAM={}\nW_OFF={}\nW_START_TAIL={}\nW_TAIL_DONE={}\nW_TAIL_RUN={}\nW_MAX={chunk}\nW_TEST_MAX={}\nW_TEST_HINT={}\n{}",
                 u8::from(self.stream),
                 self.offset,
                 self.start_tail,
                 self.tail,
                 if final_chunk { self.tail } else { 0 },
+                if self.tests { MAX_LOG_BYTES } else { 0 },
+                quote(hints::PATTERN),
                 include_str!("worker/watch.sh")
             );
             let mut child = c
@@ -305,11 +424,7 @@ impl Watcher {
                 } else {
                     stdout.read_to_end(&mut tail).await?;
                 }
-                Ok::<_, anyhow::Error>(
-                    String::from_utf8_lossy(&tail)
-                        .trim_end_matches('\n')
-                        .to_owned(),
-                )
+                Ok::<_, anyhow::Error>(tail)
             };
             let finish = async {
                 stderr.read_to_end(&mut control).await?;
@@ -319,9 +434,12 @@ impl Watcher {
                 tokio::try_join!(receive, finish)
             })
             .await;
-            let (tail, stopped) = match reply {
-                Ok(r) => (r?.0, false),
-                Err(_) => (String::new(), true),
+            let (bytes, stopped, success) = match reply {
+                Ok(r) => {
+                    let (bytes, status) = r?;
+                    (bytes, false, status.success())
+                }
+                Err(_) => (Vec::new(), true, false),
             };
             let control = text(&control);
             let (frames, mut errors): (Vec<_>, Vec<_>) = control
@@ -330,6 +448,15 @@ impl Watcher {
             if stopped {
                 errors.push("SSH watchdog timed out");
             }
+            let full = frames
+                .iter()
+                .find_map(|s| s.strip_prefix("__FLEET__ TEST_LOG "));
+            let tail = String::from_utf8_lossy(if full.is_some() {
+                last_lines(&bytes, self.tail)
+            } else {
+                &bytes
+            });
+            let tail = tail.trim_end_matches('\n');
             let mut running = None;
             for frame in frames.iter().filter_map(|l| l.strip_prefix("__FLEET__ ")) {
                 if let Some(raw) = frame.strip_prefix("FROM ") {
@@ -340,13 +467,17 @@ impl Watcher {
                     break;
                 } else if let Some(raw) = frame.strip_prefix("DONE ") {
                     self.emit_chunk(out, &[], true)?;
-                    return jobs::summary(
-                        &h.name,
-                        id,
-                        serde_json::from_str(raw)?,
-                        &tail,
-                        self.verbose,
-                    );
+                    let mut result =
+                        jobs::summary(&h.name, id, serde_json::from_str(raw)?, tail, self.verbose)?;
+                    if self.tests
+                        && success
+                        && bytes.len() <= MAX_LOG_BYTES
+                        && full.and_then(|s| s.parse::<usize>().ok()) == Some(bytes.len())
+                        && let Ok(log) = std::str::from_utf8(&bytes)
+                    {
+                        include_tests(&mut result, parse_tests(log));
+                    }
+                    return Ok(result);
                 } else if let Some(raw) = frame.strip_prefix("OFF ") {
                     self.offset = raw.parse()?;
                     self.start_tail = 0;
@@ -377,12 +508,11 @@ impl Watcher {
                 if self.offset > 0 {
                     self.start_tail = 0;
                 }
-                ensure!(
-                    retries <= 4 && (self.limit == 0 || start.elapsed().as_secs() < self.limit),
-                    "Lost connection to {}: {}",
-                    h.name,
-                    errors.join("\n")
-                );
+                if retries > 4 || (self.limit != 0 && start.elapsed().as_secs() >= self.limit) {
+                    return Err(
+                        anyhow::anyhow!(errors.join("\n")).context(ConnectionLost(h.name.clone()))
+                    );
+                }
                 sleep(Duration::from_secs(retries)).await;
             }
         }

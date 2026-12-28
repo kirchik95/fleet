@@ -1,5 +1,6 @@
 use super::FleetController;
-use fleet_core::HistoryJob;
+use fleet_core::test_summary::TestSummary;
+use fleet_core::{HistoryJob, L10n, Language};
 use fleet_macos::{
     defaults::{job_notifications_enabled, save_job_notifications},
     notifications::{NotificationCenter, Permission},
@@ -78,7 +79,55 @@ impl JobNotifications {
     }
 }
 
+fn notification_body(text: String, tests: Option<&TestSummary>, lang: Language) -> String {
+    let Some(tests) = tests else { return text };
+    let summary = if tests.no_tests {
+        L10n::no_tests(lang).to_owned()
+    } else if tests.measured > 0 {
+        let count = L10n::benchmark_count(lang, tests.measured);
+        if tests.passed == 0 && tests.failed == 0 && tests.skipped == 0 {
+            count
+        } else {
+            format!("{} · {count}", L10n::test_counts(lang, tests).join(" · "))
+        }
+    } else {
+        L10n::test_counts(lang, tests).join(" · ")
+    };
+    format!("{text}\n{summary}")
+}
+
 impl FleetController {
+    pub(super) fn notify_job_result(&self, job: &HistoryJob, text: &str, cx: &mut Context<Self>) {
+        if !self.notifications.enabled || !self.notifications.available() {
+            return;
+        }
+        let client = self.client.clone();
+        let demo = client.is_demo();
+        if demo || job.stopped == Some(true) {
+            self.notifications.post(job, text, demo);
+            return;
+        }
+        let (host, id) = (job.host.clone(), job.id.clone());
+        let job = job.clone();
+        let text = text.to_owned();
+        let lang = self.language;
+        self.background(
+            async move {
+                Ok(client
+                    .finished_log(&host, &id, 0)
+                    .await
+                    .and_then(|result| result.tests))
+            },
+            cx,
+            move |ctrl, result, _| {
+                let tests = result.ok().flatten();
+                let body = notification_body(text, tests.as_ref(), lang);
+                // post() checks again in case the user disabled alerts during the read.
+                ctrl.notifications.post(&job, &body, false);
+            },
+        );
+    }
+
     pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.notifications;
         if state.enabled || state.requesting {
@@ -122,6 +171,41 @@ impl FleetController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_run_with_a_successful_exit_still_warns_in_the_selected_language() {
+        let tests =
+            fleet_core::test_summary::parse_tests(include_str!("../screenshots/test-empty.txt"))
+                .unwrap();
+        assert_eq!(tests.filtered_out, 5);
+        let body = |tests| notification_body("Done".into(), tests, Language::En);
+        assert_eq!(body(None), "Done");
+        assert_eq!(body(Some(&tests)), "Done\nNo tests ran");
+        let tests =
+            fleet_core::test_summary::parse_tests(include_str!("../screenshots/test-failure.txt"))
+                .unwrap();
+        assert_eq!(
+            notification_body("Ошибка".into(), Some(&tests), Language::Ru),
+            "Ошибка\nУспешно 3 · С ошибкой 1 · Пропущено 1"
+        );
+    }
+
+    #[test]
+    fn benchmark_notifications_distinguish_measurements_from_empty_runs() {
+        let tests = TestSummary {
+            framework: "cargo".into(),
+            measured: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            notification_body("Done".into(), Some(&tests), Language::En),
+            "Done\n3 measured"
+        );
+        assert_eq!(
+            notification_body("Готово".into(), Some(&tests), Language::Ru),
+            "Готово\nЗамеров 3"
+        );
+    }
 
     #[test]
     fn only_a_granted_request_turns_on_notifications() {

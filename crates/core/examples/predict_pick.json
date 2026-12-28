@@ -1,0 +1,18 @@
+[
+  {"request":{"workload":"lib/test","workers":["cold","cold"]}, "actual":[{"ok":[1,2,30]},  {"ok":[1,4,50]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,11]}]},
+  {"request":{"workload":"lib/test","workers":["cold","cold"]}, "actual":[{"ok":[1,2,32]},  {"ok":[1,4,50]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,13]}]},
+  {"request":{"workload":"lib/test","workers":["cold","cold"]}, "actual":[{"ok":[1,2,31]},  {"ok":[1,4,50]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,12]}]},
+  {"request":{"workload":"lib/test","workers":["cold","cold"]}, "actual":[{"ok":[1,2,31]},  {"ok":[1,4,50]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,12]}]},
+  {"request":{"workload":"lib/test","workers":["cold","cold"]}, "actual":[{"ok":[1,2,30]},  {"ok":[1,4,50]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,11]}]},
+  {"request":{"workload":"lib/test","workers":["warm","exclusive"]}, "actual":[{"ok":[1,21,5]}, "no_run"]},
+  {"request":{"workload":"lib/test","workers":["offline","exclusive"]}, "actual":["no_run", "no_run"]},
+  {"request":{"workload":"lib/build","workers":["warm","warm"]},"actual":[{"ok":[1,2,50]},  {"ok":[1,1,10]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,40,11]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"failed":[1,1,2]}]},
+  {"request":{"workload":"lib/test","workers":["warm","warm"]}, "actual":[{"ok":[1,21,5]},  {"ok":[1,1,11]}]}
+]

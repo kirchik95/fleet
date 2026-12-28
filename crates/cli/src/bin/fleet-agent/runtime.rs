@@ -23,6 +23,19 @@ pub fn signal_group(pid: u32, signal: i32) {
     }
 }
 
+// Only a new runner creates this file. Older runners and untracked commands
+// have no such channel and must not leave new files on the worker.
+fn report_failure(pgid: &str, outcome: &str) {
+    if !pgid.is_empty()
+        && let Ok(mut file) = OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(format!("{pgid}.outcome"))
+    {
+        let _ = file.write_all(outcome.as_bytes());
+    }
+}
+
 pub async fn supervise(seconds: u64, pgid: &str, command: &str) -> Result<ExitCode> {
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -59,9 +72,13 @@ pub async fn supervise(seconds: u64, pgid: &str, command: &str) -> Result<ExitCo
     let code = tokio::select! {
         result = child.wait() => {
             let status = result?;
+            if !status.success() {
+                report_failure(pgid, "command");
+            }
             return Ok(ExitCode::from(status.code().unwrap_or_else(||128 + status.signal().unwrap_or(1)) as u8))
         },
         _ = sleep(Duration::from_secs(seconds)), if seconds != 0 => {
+            report_failure(pgid, "timeout");
             eprintln!("[fleet] timeout after {seconds} s");
             124
         },

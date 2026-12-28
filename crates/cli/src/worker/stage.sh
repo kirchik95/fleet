@@ -110,7 +110,7 @@ for f in "$JDIR"/*.json; do
       *) ACTIVE_JOBS=$((ACTIVE_JOBS + 1)) ;;
     esac
   else
-    rm -f "$f" "${f%.json}.pgid" 2>/dev/null || true
+    rm -f "$f" "${f%.json}.pgid" "${f%.json}.pgid.outcome" 2>/dev/null || true
   fi
 done
 

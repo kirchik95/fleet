@@ -1,0 +1,22 @@
+     Running tests/search.rs (target/release/deps/search)
+running 5 tests
+test index::accepts_utf8 ... ok
+test index::preserves_order ... ok
+test ranking::exact_match ... FAILED
+test ranking::prefix_match ... ok
+test ranking::large_catalog ... ignored
+
+failures:
+
+---- ranking::exact_match stdout ----
+thread 'ranking::exact_match' panicked at tests/search.rs:42:5:
+assertion `left == right` failed
+  left: "notebook cover"
+ right: "notebook"
+
+failures:
+    ranking::exact_match
+
+test result: FAILED. 3 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+error: test failed, to rerun pass `--test search`

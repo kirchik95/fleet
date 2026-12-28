@@ -1,10 +1,14 @@
 //! Worker reads are scoped to Fleet records. A slow or exceptional case can use direct SSH.
+#[path = "../../watch/hints.rs"]
+mod hints;
+
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::monitor::{
     daemon::protocol::{ReadQuery, ReadReply, WatchRequest, validate_id},
     timestamp,
 };
+use fleet_core::test_summary::{MAX_LOG_BYTES, TestSummary, parse_tests};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
@@ -168,6 +172,26 @@ fn jobs(state: &Path, lines: usize) -> Result<ReadReply> {
     })
 }
 
+// Read the file locally once, only after completion. Never put the whole log
+// in an RPC frame or write test details to the worker's job/history files.
+fn log_tests(log: &Path) -> Option<TestSummary> {
+    let file = open(log).ok()??;
+    let size = file.metadata().ok()?.len();
+    if size == 0 || size > MAX_LOG_BYTES as u64 {
+        return None;
+    }
+    let bytes = range(&file, 0, size).ok()?;
+    if file.metadata().ok()?.len() != size {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    // Avoid running the line parsers over unrelated build output.
+    if !hints::likely(text) {
+        return None;
+    }
+    parse_tests(text)
+}
+
 fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
     let id = &q.id;
     let result = state.join(format!("results/{id}.json"));
@@ -178,7 +202,7 @@ fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
     loop {
         let mut budget = RECORD_LIMIT;
         let running = record(&active, id, &mut budget)?;
-        let job = if running.is_none() {
+        let mut job = if running.is_none() {
             record(&result, id, &mut budget)?
         } else {
             None
@@ -214,6 +238,13 @@ fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
                 data = tail(&file, q.tail, LOG_LIMIT)?.0;
             }
             if done || expired || !data.is_empty() {
+                if !q.stream
+                    && let Some(job) = &mut job
+                {
+                    // Null means the worker checked the file. Older agents omit
+                    // this key altogether, so the client can try a bounded read.
+                    job["tests"] = serde_json::json!(log_tests(&log));
+                }
                 let elapsed_s = running
                     .and_then(|j| j["started_at"].as_i64())
                     .map(|t| timestamp().saturating_sub(t).max(0));

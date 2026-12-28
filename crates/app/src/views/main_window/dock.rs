@@ -138,7 +138,33 @@ impl MainWindowView {
         };
 
         let body = match active_tab {
-            DockTab::LiveLog => super::live_log::render(ctrl).into_any_element(),
+            DockTab::LiveLog => {
+                let mut log = super::live_log::render(ctrl);
+                if !host.reachable
+                    && !matches!(host.transport.as_str(), "disabled" | "deferred")
+                    && let Some((name, id)) = &ctrl.log.key
+                    && name == &host.name
+                {
+                    let issue = fleet_core::cli::JobIssue::ConnectionLost;
+                    let warning = div()
+                        .text_size(px(12.))
+                        .text_color(theme.orange.fg)
+                        .child(issue.message(lang))
+                        .when(!ctrl.client.is_demo(), |el| {
+                            el.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .child(issue.next_step(name, id)),
+                            )
+                        });
+                    log = if ctrl.log.text.trim().is_empty() {
+                        warning
+                    } else {
+                        div().child(warning).child(log)
+                    };
+                }
+                log.into_any_element()
+            }
             DockTab::History => {
                 if ctrl.history.is_empty() {
                     div()
@@ -157,7 +183,8 @@ impl MainWindowView {
                         .flex_col()
                         .gap(px(2.0))
                         .children(ctrl.history.iter().enumerate().map(|(idx, j)| {
-                            let ok = j.exit_code == 0;
+                            let issue = j.issue();
+                            let ok = issue.is_none();
                             let ctrl_open = self.controller.clone();
                             let host_c = j.host.clone();
                             let id_c = j.id.clone();
@@ -195,15 +222,22 @@ impl MainWindowView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .truncate()
                                         .font_family(MONO_FONT)
                                         .text_size(px(13.))
                                         .text_color(theme.text)
-                                        .child(format!(
+                                        .child(div().truncate().child(format!(
                                             "[{}] {}",
                                             caller(&j.caller),
                                             title(&j.project, &j.label)
-                                        )),
+                                        )))
+                                        .when_some(issue, |row, issue| {
+                                            row.child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(theme.orange.fg)
+                                                    .child(issue.message(lang)),
+                                            )
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -275,6 +309,16 @@ impl MainWindowView {
             }
         };
 
+        let summary = if active_tab == DockTab::LiveLog {
+            ctrl.log
+                .tests
+                .as_ref()
+                .map(|tests| self.render_test_results(tests, theme, cx))
+        } else {
+            None
+        };
+        // Changing the selected failure must also reset the vertical offset.
+        let scroll_id = ctrl.log.focus.as_ref().map_or(0, |f| f.index + 1);
         div()
             .min_h(px(MIN_DOCK))
             .mx(px(26.))
@@ -339,9 +383,10 @@ impl MainWindowView {
                             .child(right_hint),
                     ),
             )
+            .children(summary)
             .child(
                 div()
-                    .id("dock-body-scroll")
+                    .id(("dock-body-scroll", scroll_id))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
