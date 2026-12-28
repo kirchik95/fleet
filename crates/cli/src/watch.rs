@@ -172,16 +172,19 @@ fn include_tests(result: &mut Value, tests: Option<TestSummary>) {
     }
 }
 
-// Older agents return only the requested tail. A command or a line in that
-// tail can justify a bounded read, but cannot establish a test count.
+// Older agents return only the requested tail. Inspect a fixed window even
+// for --tail 0 and MCP. A hint can justify a read but cannot establish counts.
+const HINT_LINES: u64 = 80;
+
 async fn legacy_tests(
     endpoint: &Endpoint,
     h: &HostConfig,
     job: &Value,
-    tail: &str,
+    bytes: &[u8],
 ) -> Option<TestSummary> {
     let command = job["cmd"].as_str().unwrap_or_default();
-    if !hints::likely(tail)
+    let tail = String::from_utf8_lossy(last_lines(bytes, HINT_LINES));
+    if !hints::likely(&tail)
         && !hints::likely(command)
         && ![
             "cargo test",
@@ -318,7 +321,11 @@ impl Watcher {
                 stream: self.stream,
                 offset: self.offset,
                 start_tail: self.start_tail,
-                tail: self.tail,
+                tail: if self.tests {
+                    self.tail.max(HINT_LINES)
+                } else {
+                    self.tail
+                },
                 wait_ms: window.as_millis() as u64,
                 final_window,
             });
@@ -346,7 +353,8 @@ impl Watcher {
                 self.offset = offset;
                 self.start_tail = 0;
             } else {
-                tail = String::from_utf8_lossy(&bytes)
+                // Both finished and timed-out responses expose only --tail N.
+                tail = String::from_utf8_lossy(last_lines(&bytes, self.tail))
                     .trim_end_matches('\n')
                     .to_owned();
             }
@@ -358,7 +366,7 @@ impl Watcher {
                         Some(value) => serde_json::from_value(value).ok(),
                         None => timeout(
                             Duration::from_secs(3),
-                            legacy_tests(&endpoint, h, &result["job"], &tail),
+                            legacy_tests(&endpoint, h, &result["job"], &bytes),
                         )
                         .await
                         .ok()

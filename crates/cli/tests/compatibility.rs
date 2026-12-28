@@ -2955,6 +2955,71 @@ fn test_summary_uses_the_whole_log_and_preserves_tail_and_exit_code() {
 }
 
 #[test]
+fn test_summary_on_legacy_rpc_does_not_depend_on_the_display_tail() {
+    let p = Pool::new();
+    p.start();
+    // Hide the new agent field. The CLI must find the marker and then read
+    // the whole log, even when the caller requests no visible lines.
+    let binary = p.worker().join(".local/share/fleet/agent/fleet-agent");
+    let legacy = binary.with_extension("legacy");
+    executable(
+        &legacy,
+        &format!(
+            r#"#!/bin/sh
+if [ "$1" != stream ]; then exec '{AGENT}' "$@"; fi
+unset FLEET_WIRE_ZLIB FLEET_WIRE_LZ4
+'{AGENT}' "$@" | while IFS= read -r line; do
+  printf '%s\n' "$line" | sed 's/"tests":/"hidden":/'
+done
+"#
+        ),
+    );
+    fs::rename(legacy, binary).unwrap();
+    p.ok(&["daemon", "start"]);
+    assert_eq!(p.online()["workers"][0]["rpc"], true);
+    executable(&p.root().join("ssh"), "#!/bin/sh\nexit 255\n");
+    for subdir in ["results", "jobs", "logs"] {
+        fs::create_dir_all(p.state().join(subdir)).unwrap();
+    }
+    let log = format!(
+        "running 1 test\ntest first ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n{}{NO_TESTS}first\n\nlast\n\n",
+        "output\n".repeat(100)
+    );
+    fs::write(p.state().join("logs/old.log"), &log).unwrap();
+    fs::write(
+        p.state().join("results/old.json"),
+        r#"{"id":"old","cmd":"./wrapper","exit_code":0}"#,
+    )
+    .unwrap();
+    for (n, expected) in [
+        ("0", ""),
+        ("1", ""),
+        ("2", "last"),
+        ("3", "\nlast"),
+        ("120", log.trim_end()),
+    ] {
+        let result = p.ok(&["wait", "w1", "old", "--tail", n]);
+        assert!(result["job"]["hidden"].is_object(), "{result}");
+        assert_eq!(result["tests"]["passed"], 1, "{result}");
+        assert_eq!(result["tests"]["filtered_out"], 8);
+        assert_eq!(result["tail"], expected);
+    }
+    fs::write(p.state().join("logs/active.log"), log).unwrap();
+    fs::write(
+        p.state().join("jobs/active.json"),
+        json!({"id":"active", "pid":std::process::id()}).to_string(),
+    )
+    .unwrap();
+    let waiting = p.get(
+        &["wait", "w1", "active", "--tail", "3", "--timeout", "1"],
+        124,
+    );
+    assert_eq!(waiting["status"], "timeout");
+    assert_eq!(waiting["tail"], "\nlast");
+    assert!(waiting.get("tests").is_none());
+}
+
+#[test]
 fn test_summary_distinguishes_a_filtered_run_from_redirected_output() {
     let p = Pool::new();
     fs::write(p.worker().join("report"), NO_TESTS).unwrap();

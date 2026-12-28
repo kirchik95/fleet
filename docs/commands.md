@@ -254,6 +254,8 @@ Here `--no-fail-fast` lets Cargo continue after a failure. The following excerpt
 
 Fleet reads the complete log (up to 4 MiB). Even `--tail 0` leaves the summary unchanged. `failures` lists available names and can be shorter than `failed`. Check the command's `exit_code` separately. Fleet preserves it even if no tests ran.
 
+With an older monitoring agent, Fleet checks the command and the last 80 log lines for test markers before reading the whole log. A wrapper that hides the command and adds many lines after the test output can leave the summary unavailable.
+
 | What you see | How to interpret it |
 | --- | --- |
 | `exit_code=0`, `tests.passed>0`, `tests.failed=0` | The tests that ran passed. Check `skipped` and `filtered_out` for tests that did not run. |
