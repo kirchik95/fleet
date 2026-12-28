@@ -21,6 +21,25 @@ impl FinishedLog {
 }
 
 impl FleetClient {
+    /// Passive lookups must not follow a changed SSH destination or contact a
+    /// worker whose monitoring was disabled since the last status snapshot.
+    pub async fn confirm_finished(&self, host: &str, id: &str, ssh: &str) -> bool {
+        let matches_worker = || {
+            self.monitor.hosts().is_ok_and(|hosts| {
+                let mut matches = hosts.iter().filter(|h| h.matches(host));
+                matches.next().is_some_and(|h| {
+                    h.config.name == host
+                        && h.config.ssh == ssh
+                        && h.config.fleet_policy.blocked() != Some("off")
+                }) && matches.next().is_none()
+            })
+        };
+        !self.is_demo()
+            && matches_worker()
+            && self.finished_log(host, id, 0).await.is_some()
+            && matches_worker()
+    }
+
     /// Query the existing result, even if the command itself failed. A stale
     /// status poll must not leave the UI waiting for a running job to finish.
     pub async fn finished_log(&self, host: &str, id: &str, lines: usize) -> Option<FinishedLog> {
@@ -49,6 +68,50 @@ impl FleetClient {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn a_passive_check_only_queries_the_original_monitored_worker() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let config = home.join("hosts.json");
+        let ssh = home.join("fake-ssh");
+        let program = home.join("fleet");
+        fs::write(
+            &program,
+            r#"#!/bin/sh
+echo "$*" >> "$HOME/requests"
+echo '{"status":"finished","host":"a","job_id":"7","tail":"","exit_code":1}'
+exit 1
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let client = FleetClient::configured(
+            crate::monitor::Monitor::read_only(config.clone(), ssh.clone(), None),
+            program,
+            "/usr/bin:/bin".into(),
+            vec![
+                ("HOME".into(), home.display().to_string()),
+                ("FLEET_STATE_DIR".into(), home.display().to_string()),
+                ("FLEET_CONFIG".into(), config.display().to_string()),
+                ("FLEET_SSH".into(), ssh.display().to_string()),
+            ],
+        );
+        fs::write(
+            &config,
+            r#"[{"name":"a","ssh":"original","fleet_policy":{"mode":"off"}}]"#,
+        )
+        .unwrap();
+        assert!(!client.confirm_finished("a", "7", "original").await);
+        fs::write(&config, r#"[{"name":"a","ssh":"original"}]"#).unwrap();
+        assert!(!client.confirm_finished("a", "7", "replaced").await);
+        assert!(client.confirm_finished("a", "7", "original").await);
+        assert_eq!(
+            fs::read_to_string(home.join("requests")).unwrap(),
+            "wait a 7 --json --timeout 1 --tail 0\n"
+        );
+    }
 
     #[test]
     fn only_a_matching_completed_job_has_results() {

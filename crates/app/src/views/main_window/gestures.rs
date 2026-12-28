@@ -721,3 +721,107 @@ fn inspecting_a_busy_candidate_closes_the_sheet_and_reveals_the_worker(cx: &mut 
         assert!(!v.controller.read(cx).busy_action);
     });
 }
+
+#[gpui_kit::test]
+fn history_reruns_only_the_local_request_and_keeps_the_log_closed(cx: &mut TestAppContext) {
+    use crate::controller::DockTab;
+    use fleet_core::{HistoryJob, Language, ThemePreference};
+    use std::os::unix::fs::PermissionsExt;
+
+    let (bench, cx) = Bench::new("rerun", cx);
+    let script = bench.dir.join("fleet");
+    let recorded = bench.dir.join("requests");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "${0%/*}" || exit 1
+[ "$1" = run ] || exit 2
+if [ -f requests ]; then id=next; else id=first; fi
+printf '%s\n' "$@" >> requests
+printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let request = RunTaskRequest {
+        host: "b".into(),
+        cmd: "printf '%s' 'original input'".into(),
+        label: "local task".into(),
+        cwd: "~/work".into(),
+        groups: vec![],
+        bg: false,
+        exclusive: true,
+        locks: vec![],
+        sync_local_dir: None,
+        capture_changes: false,
+        queue_priority: None,
+    };
+    let original_worker = bench.ctrl.read_with(cx, |c, _| c.hosts[1].clone());
+    bench
+        .ctrl
+        .update(cx, |c, cx| c.submit_run_task(request, None, cx));
+    let wait = |cx: &mut VisualTestContext| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while bench
+            .ctrl
+            .read_with(cx, |c, _| c.busy_action || c.is_polling)
+        {
+            assert!(Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    };
+    wait(cx);
+    let original = std::fs::read_to_string(&recorded).unwrap();
+    assert!(original.contains("original input"));
+    bench.ctrl.update(cx, |c, cx| {
+        let mut b = original_worker;
+        let job = HistoryJob {
+            host: "b".into(),
+            id: "first".into(),
+            cmd: "untrusted worker input".into(),
+            exit_code: 1,
+            ..Default::default()
+        };
+        b.history.push(job.clone());
+        c.hosts = vec![b];
+        c.history = vec![
+            job.clone(),
+            HistoryJob {
+                id: "foreign".into(),
+                ..job
+            },
+        ];
+        c.last_error = None;
+        c.toast = None;
+        // A tab switch normally polls again and would replace the fixture.
+        c.dock_tab = DockTab::History;
+        cx.notify();
+    });
+    bench.view.update(cx, |view, cx| {
+        view.dashboard = Dashboard::Machines;
+        cx.notify();
+    });
+    for lang in [Language::Ru, Language::En] {
+        for theme in [ThemePreference::Dark, ThemePreference::Light] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = lang;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("history-rerun-0").is_some());
+            assert!(cx.debug_bounds("history-rerun-1").is_none());
+        }
+    }
+    let at = cx.debug_bounds("history-rerun-0").unwrap().center();
+    cx.simulate_click(at, Modifiers::default());
+    wait(cx);
+    bench
+        .ctrl
+        .read_with(cx, |c, _| assert_eq!(c.dock_tab, DockTab::History));
+    assert_eq!(
+        std::fs::read_to_string(recorded).unwrap(),
+        original.repeat(2)
+    );
+}

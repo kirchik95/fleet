@@ -121,6 +121,10 @@ pub struct UnconfirmedLaunch {
 }
 
 impl UnconfirmedLaunch {
+    pub fn job_key(&self) -> (&str, &str) {
+        (&self.host, &self.id)
+    }
+
     pub(super) fn from_json(bytes: &[u8]) -> Option<Self> {
         let data: serde_json::Value = serde_json::from_slice(bytes).ok()?;
         if data["unconfirmed"] != true {

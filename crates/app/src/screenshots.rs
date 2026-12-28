@@ -160,6 +160,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("queue-dark", ThemePreference::Dark, ActiveModal::None),
                     ("history", ThemePreference::Light,ActiveModal::None),
                     ("history-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("history-check", ThemePreference::Light,ActiveModal::None),
+                    ("history-check-dark", ThemePreference::Dark,ActiveModal::None),
                     ("test-results", ThemePreference::Light,ActiveModal::None),
                     ("test-results-dark", ThemePreference::Dark,ActiveModal::None),
                     ("test-results-empty", ThemePreference::Light,ActiveModal::None),
@@ -503,7 +505,10 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             ctrl.queue = vec![demo("studio","high","Проверка сборки","Build verification", 33u64),demo("auto","normal","Модульные тесты","Unit tests", 76),demo("studio","low","Проверка документации","Documentation checks", 102)];
                             ctrl.dock_tab=crate::controller::DockTab::Queue;
                         }
-                        if file.starts_with("history"){ctrl.dock_tab=crate::controller::DockTab::History;}
+                        if file.starts_with("history") {
+                            ctrl.show_rerun_example(file.starts_with("history-check"));
+                            ctrl.dock_tab=crate::controller::DockTab::History;
+                        }
                         if file.starts_with("rex"){
                             ctrl.dock_tab=crate::controller::DockTab::RexTabs;
                             ctrl.hosts[0].rex_blocks=serde_json::from_str(r#"[{"session":"fleet","window":"tests","id":"01","label":"catalog / integration tests"},{"session":"dev","window":"build","id":"02","label":"search / build"}]"#).unwrap();

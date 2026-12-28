@@ -138,7 +138,7 @@ async fn forward_event(
 pub(super) struct FleetMonitor {
     subscription: Option<AbortHandle>,
     initial_ready: Option<oneshot::Receiver<()>>,
-    generation: u64,
+    pub(super) generation: u64,
     task: Option<AbortHandle>,
     queued: QueuedPoll,
     pub(super) last_success: Option<Instant>,
@@ -470,6 +470,7 @@ impl FleetController {
         self.last_error = None;
         cx.emit(super::AppEvent::StatusUpdated);
         self.sync_cleanup_findings();
+        self.observe_reruns(cx);
         let history = StatusSnapshot::history_from(&self.hosts);
         self.announce_finished_jobs(&history, cx);
         self.history = history;

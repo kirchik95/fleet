@@ -132,8 +132,8 @@ impl MainWindowView {
             .to_owned(),
             DockTab::History => L10n::pick(
                 lang,
-                "все хосты · последние запуски",
-                "all hosts · recent fleet runs",
+                "Повтор · текущий сеанс приложения",
+                "Run again · this app session only",
             )
             .to_string(),
             DockTab::RexTabs => format!(
@@ -191,6 +191,7 @@ impl MainWindowView {
                         .gap(px(2.0))
                         .children(ctrl.history.iter().enumerate().map(|(idx, j)| {
                             let issue = j.issue();
+                            let rerun = ctrl.rerun_button(&j.host, &j.id);
                             let ok = issue.is_none();
                             let ctrl_open = self.controller.clone();
                             let host_c = j.host.clone();
@@ -237,6 +238,17 @@ impl MainWindowView {
                                             caller(&j.caller),
                                             title(&j.project, &j.label)
                                         )))
+                                        .when_some(
+                                            rerun.as_ref().filter(|b| b.enabled && b.confirming()),
+                                            |row, action| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(theme.orange.fg)
+                                                        .child(action.hint.clone()),
+                                                )
+                                            },
+                                        )
                                         .when_some(issue, |row, issue| {
                                             row.child(
                                                 div()
@@ -246,6 +258,70 @@ impl MainWindowView {
                                             )
                                         }),
                                 )
+                                .when_some(rerun, |el, action| {
+                                    let cancel = (action.enabled && action.confirming())
+                                        .then(|| action.clone());
+                                    let hint = action.hint.clone();
+                                    let controller = self.controller.clone();
+                                    let host = j.host.clone();
+                                    let id = j.id.clone();
+                                    let style = if action.enabled {
+                                        crate::views::design::Action::Secondary
+                                    } else {
+                                        crate::views::design::Action::Disabled
+                                    };
+                                    el.child(
+                                        crate::views::design::button(
+                                            ("history-rerun", idx),
+                                            style,
+                                            theme,
+                                        )
+                                        .debug_selector(move || format!("history-rerun-{idx}"))
+                                        .h(px(24.))
+                                        .px(px(8.))
+                                        .text_size(px(12.))
+                                        .child(action.label)
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(hint.clone())
+                                                .max_w(px(310.))
+                                                .build(window, cx)
+                                        })
+                                        .on_click(
+                                            move |event, _, cx| {
+                                                cx.stop_propagation();
+                                                if action.enabled && event.click_count() == 1 {
+                                                    controller.update(cx, |c, cx| {
+                                                        c.rerun(&host, &id, &action, false, cx)
+                                                    });
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .when_some(
+                                        cancel,
+                                        |row, action| {
+                                            let controller = self.controller.clone();
+                                            let host = j.host.clone();
+                                            let id = j.id.clone();
+                                            row.child(
+                                                crate::views::design::button(
+                                                    ("cancel-rerun-check", idx),
+                                                    crate::views::design::Action::Secondary,
+                                                    theme,
+                                                )
+                                                .h(px(24.))
+                                                .text_size(px(12.))
+                                                .child(L10n::pick(lang, "Отмена", "Cancel"))
+                                                .on_click(move |_, _, cx| {
+                                                    cx.stop_propagation();
+                                                    controller.update(cx, |c, cx| {
+                                                        c.rerun(&host, &id, &action, true, cx)
+                                                    });
+                                                }),
+                                            )
+                                        },
+                                    )
+                                })
                                 .when(
                                     j.capture_changes == Some(true) && !ctrl.client.is_demo(),
                                     |el| {
