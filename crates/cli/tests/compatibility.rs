@@ -6845,11 +6845,13 @@ exec '{}' "$@"
     // 1. Cold isolated git sync: prepare + rsync + base_seed.
     let (cold, cold_calls) = run_sync(&["--git"]);
     assert!(cold.get("base_hit").is_none(), "{cold}");
+    assert!(cold.get("base_applied_in_prepare").is_none(), "{cold}");
     assert_eq!(cold_calls, vec!["ssh", "rsync", "ssh"], "{cold_calls:?}");
 
     // 2. Clean warm hit at the same commit: single SSH call, no base_apply, no rsync.
     let (clean, clean_calls) = run_sync(&["--git"]);
     assert_eq!(clean["base_hit"], true, "{clean}");
+    assert_eq!(clean["base_applied_in_prepare"], true, "{clean}");
     assert!(
         clean["stats"]
             .as_str()
@@ -6880,6 +6882,7 @@ exec '{}' "$@"
 
     let (dirty, dirty_calls) = run_sync(&["--git"]);
     assert_eq!(dirty["base_hit"], true, "{dirty}");
+    assert_eq!(dirty["base_applied_in_prepare"], true, "{dirty}");
     assert_eq!(dirty_calls, vec!["ssh", "rsync"], "{dirty_calls:?}");
     let dirty_dir = PathBuf::from(dirty["remote"].as_str().unwrap());
     assert_eq!(
@@ -6924,6 +6927,7 @@ exec '{}' "$@"
     git(&["commit", "-qm", "second"]);
     let (moved, moved_calls) = run_sync(&["--git"]);
     assert_eq!(moved["base_hit"], true, "{moved}");
+    assert!(moved.get("base_applied_in_prepare").is_none(), "{moved}");
     assert_eq!(moved_calls, vec!["ssh", "ssh", "rsync"], "{moved_calls:?}");
     let moved_dir = PathBuf::from(moved["remote"].as_str().unwrap());
     assert_eq!(
@@ -6942,6 +6946,7 @@ exec '{}' "$@"
     let (by_ref, by_ref_calls) = run_sync(&["--ref", "HEAD"]);
     assert_eq!(by_ref["mode"], "ref", "{by_ref}");
     assert!(by_ref.get("base_hit").is_none(), "{by_ref}");
+    assert!(by_ref.get("base_applied_in_prepare").is_none(), "{by_ref}");
     assert_eq!(by_ref_calls, vec!["ssh", "rsync"], "{by_ref_calls:?}");
     let ref_dir = PathBuf::from(by_ref["remote"].as_str().unwrap());
     assert_eq!(
@@ -7147,6 +7152,7 @@ exec '{}' "$@"
     fs::write(&trigger_edit, "").unwrap();
     let (edited, edit_calls) = run_sync(0);
     assert_eq!(edited["base_hit"], true, "{edited}");
+    assert_eq!(edited["base_applied_in_prepare"], true, "{edited}");
     assert_eq!(edited["dirty"], true, "{edited}");
     assert_eq!(edit_calls, vec!["ssh", "rsync"], "{edit_calls:?}");
     let edited_dir = PathBuf::from(edited["remote"].as_str().unwrap());
@@ -7166,6 +7172,10 @@ exec '{}' "$@"
     fs::write(&trigger_delete, "").unwrap();
     let (deleted, _) = run_sync(0);
     assert_eq!(deleted["base_hit"], true, "{deleted}");
+    assert!(
+        deleted.get("base_applied_in_prepare").is_none(),
+        "{deleted}"
+    );
     assert_eq!(deleted["dirty"], true, "{deleted}");
     let deleted_dir = PathBuf::from(deleted["remote"].as_str().unwrap());
     assert!(!deleted_dir.join("f011.txt").exists());
@@ -7191,6 +7201,10 @@ exec '{}' "$@"
     assert_eq!(committed["commit"], head_after, "{committed}");
     assert_eq!(committed["dirty"], false, "{committed}");
     assert_eq!(committed["base_hit"], true, "{committed}");
+    assert!(
+        committed.get("base_applied_in_prepare").is_none(),
+        "{committed}"
+    );
     let committed_dir = PathBuf::from(committed["remote"].as_str().unwrap());
     assert_eq!(
         fs::read_to_string(committed_dir.join("f012.txt")).unwrap(),
@@ -7349,6 +7363,7 @@ exec '{}' "$@"
     assert_eq!(synced["commit"], head_y, "{synced}");
     assert_eq!(synced["dirty"], false, "{synced}");
     assert_eq!(synced["base_hit"], true, "{synced}");
+    assert!(synced.get("base_applied_in_prepare").is_none(), "{synced}");
     let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
     assert_eq!(
         fs::read_to_string(synced_dir.join("f010.txt")).unwrap(),
@@ -7461,6 +7476,7 @@ exec '{}' "$@"
     assert_ne!(head_z, head_y);
     assert_eq!(synced["ok"], true, "{synced}");
     assert_eq!(synced["base_hit"], true, "{synced}");
+    assert!(synced.get("base_applied_in_prepare").is_none(), "{synced}");
     assert_eq!(synced["commit"], head_z, "{synced}");
     assert_eq!(synced["dirty"], false, "{synced}");
     let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
@@ -7563,6 +7579,7 @@ exec '{}' "$@"
     assert!(!trigger_delete.exists());
     assert_eq!(synced["ok"], true, "{synced}");
     assert_eq!(synced["base_hit"], true, "{synced}");
+    assert!(synced.get("base_applied_in_prepare").is_none(), "{synced}");
     assert_eq!(synced["dirty"], true, "{synced}");
     let synced_dir = PathBuf::from(synced["remote"].as_str().unwrap());
     assert!(!synced_dir.join("f015.txt").exists());
@@ -7683,6 +7700,7 @@ exec '{}' "$@"
         "--isolated",
     ]);
     assert_eq!(warm["base_hit"], true, "{warm}");
+    assert_eq!(warm["base_applied_in_prepare"], true, "{warm}");
     assert_eq!(
         warm_calls,
         vec!["packed", "plain", "rsync"],
@@ -7839,6 +7857,10 @@ exec '{}' "$@"
     assert!(!trigger_timeout.exists());
     assert_eq!(recovered["ok"], true, "{recovered}");
     assert!(recovered.get("base_hit").is_none(), "{recovered}");
+    assert!(
+        recovered.get("base_applied_in_prepare").is_none(),
+        "{recovered}"
+    );
     assert_eq!(recovered["dirty"], true, "{recovered}");
     let attempted = fs::read_to_string(&timed_out_name).unwrap();
     let recovered_dir = PathBuf::from(recovered["remote"].as_str().unwrap());
@@ -8069,6 +8091,106 @@ exec '{}' "$@"
         list_work_dirs(),
         before_post,
         "confirmed isolated directory must be cleaned up when post-prepare snapshot fails"
+    );
+}
+
+#[test]
+fn background_synced_run_reports_compact_sync_summary_without_paths() {
+    let p = Pool::new();
+    let repo = p.root().join("bgsync");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = p.cmd("git").current_dir(&repo).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q"]);
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i:03}.txt")), format!("v1-{i}\n")).unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+
+    // 1. Background run without --sync has no `sync` field.
+    let plain = p.ok(&["run", "--host", "w1", "--bg", "--no-rex", "--", "true"]);
+    assert!(plain.get("sync").is_none(), "{plain}");
+    p.ok(&["wait", "w1", plain["job_id"].as_str().unwrap()]);
+
+    let run_synced = || -> Value {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "--json",
+                "run",
+                "--host",
+                "w1",
+                "--sync",
+                repo.to_str().unwrap(),
+                "--isolated",
+                "--no-profile",
+                "--bg",
+                "--no-rex",
+                "--",
+                "true",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        p.ok(&["wait", "w1", reply["job_id"].as_str().unwrap()]);
+        reply
+    };
+
+    // 2. Cold synced run reports only duration_s (no paths, no free-form text).
+    let cold = run_synced();
+    assert_eq!(cold["ok"], true, "{cold}");
+    assert_eq!(cold["host"], "w1", "{cold}");
+    assert!(cold["job_id"].is_string(), "{cold}");
+    let cold_sync = cold["sync"].as_object().unwrap();
+    assert_eq!(cold_sync.len(), 1, "{cold_sync:?}");
+    assert!(
+        cold_sync
+            .get("duration_s")
+            .and_then(Value::as_f64)
+            .is_some_and(|d| d >= 0.0),
+        "{cold_sync:?}"
+    );
+
+    // 3. Warm same-commit run reports duration_s, base_hit=true, base_applied_in_prepare=true.
+    let warm = run_synced();
+    let warm_sync = warm["sync"].as_object().unwrap();
+    assert_eq!(warm_sync.len(), 3, "{warm_sync:?}");
+    assert!(
+        warm_sync
+            .get("duration_s")
+            .and_then(Value::as_f64)
+            .is_some_and(|d| d >= 0.0),
+        "{warm_sync:?}"
+    );
+    assert_eq!(warm_sync["base_hit"], true, "{warm_sync:?}");
+    assert_eq!(warm_sync["base_applied_in_prepare"], true, "{warm_sync:?}");
+
+    // 4. Warm moved-commit run reports only duration_s and base_hit=true.
+    fs::write(repo.join("f000.txt"), "v2-0\n").unwrap();
+    git(&["add", "f000.txt"]);
+    git(&["commit", "-qm", "second"]);
+    let moved = run_synced();
+    let moved_sync = moved["sync"].as_object().unwrap();
+    assert_eq!(moved_sync.len(), 2, "{moved_sync:?}");
+    assert!(
+        moved_sync
+            .get("duration_s")
+            .and_then(Value::as_f64)
+            .is_some_and(|d| d >= 0.0),
+        "{moved_sync:?}"
+    );
+    assert_eq!(moved_sync["base_hit"], true, "{moved_sync:?}");
+    assert!(
+        moved_sync.get("base_applied_in_prepare").is_none(),
+        "{moved_sync:?}"
     );
 }
 
