@@ -218,9 +218,11 @@ impl Endpoint {
                 };
                 match error.downcast_ref().map(std::io::Error::kind) {
                     Some(ErrorKind::NotFound | ErrorKind::ConnectionRefused) => return Ok(None),
+                    // macOS can report `NotConnected` for a write at the moment of the close.
                     Some(
                         ErrorKind::ConnectionReset
                         | ErrorKind::BrokenPipe
+                        | ErrorKind::NotConnected
                         | ErrorKind::UnexpectedEof,
                     ) => sleep(Duration::from_millis(20)).await,
                     _ => return Err(error),

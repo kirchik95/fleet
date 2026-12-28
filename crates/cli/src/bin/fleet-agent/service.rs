@@ -239,7 +239,13 @@ async fn exchange(mut socket: UnixStream, op: u8) -> Result<Option<Vec<u8>>> {
     match result {
         Ok(0) => Ok(None),
         Ok(_) => Ok(Some(response)),
-        Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => {
+        // macOS can report `NotConnected` for a write at the moment of the close.
+        Err(e)
+            if matches!(
+                e.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+            ) =>
+        {
             Ok(None)
         }
         Err(e) => Err(e.into()),
