@@ -1,5 +1,8 @@
 use super::{ActiveModal, FleetController, HostsTab};
-use fleet_core::monitor::daemon::{protocol::validate_id, statistics::JobTiming};
+use fleet_core::{
+    HostConfig,
+    monitor::daemon::{Endpoint, protocol::validate_id, statistics::JobTiming},
+};
 use gpui_kit::Context;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -10,8 +13,39 @@ pub(crate) enum StatsTab {
     Compare,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Mode {
+    #[default]
+    Local,
+    Workers,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    A,
+    B,
+}
+
+pub(crate) struct JobKey {
+    pub host: String,
+    pub id: String,
+}
+
+impl JobKey {
+    fn valid(&self) -> bool {
+        !self.host.is_empty() && validate_id(&self.id).is_ok()
+    }
+
+    fn worker<'a>(&self, hosts: &'a [HostConfig]) -> Option<&'a HostConfig> {
+        let mut matching = hosts.iter().filter(|h| h.matches(&self.host));
+        let worker = matching.next()?;
+        matching.next().is_none().then_some(worker)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Comparison {
+    pub mode: Mode,
     revision: u64,
     pub state: State,
 }
@@ -21,15 +55,20 @@ pub(crate) enum State {
     #[default]
     Empty,
     Reading,
-    InvalidJob,
+    InvalidJob(Side),
     InvalidTime,
-    UnknownWorker,
-    NoData,
-    Unsuccessful,
+    UnknownWorker(Side),
+    SameWorker,
+    NoData(Side),
+    Unsuccessful(Side),
     ReadError,
     Ready {
         job: Box<JobTiming>,
         local_seconds: u64,
+    },
+    Pair {
+        a: Box<JobTiming>,
+        b: Box<JobTiming>,
     },
 }
 
@@ -53,6 +92,23 @@ fn seconds(text: &str) -> Option<u64> {
     (value > 0 && value <= i64::MAX as u64 / 1000).then_some(value)
 }
 
+fn read_job(
+    endpoint: &Endpoint,
+    worker: &HostConfig,
+    id: &str,
+    days: u32,
+    side: Side,
+) -> Result<Box<JobTiming>, State> {
+    let job = endpoint
+        .job_timing(worker, id, days)
+        .map_err(|_| State::ReadError)?
+        .ok_or(State::NoData(side))?;
+    if job.duration_s.is_none() || !job.successful() {
+        return Err(State::Unsuccessful(side));
+    }
+    Ok(Box::new(job))
+}
+
 impl FleetController {
     fn comparing(&self) -> bool {
         self.active_modal == ActiveModal::ManageHosts
@@ -62,8 +118,8 @@ impl FleetController {
 
     pub(crate) fn compare_job(
         &mut self,
-        host: String,
-        id: String,
+        a: JobKey,
+        b: JobKey,
         local: String,
         cx: &mut Context<Self>,
     ) {
@@ -73,16 +129,26 @@ impl FleetController {
         let comparison = &mut self.stats.comparison;
         comparison.clear();
         cx.notify();
-        if host.is_empty() || validate_id(&id).is_err() {
-            comparison.state = State::InvalidJob;
+        if !a.valid() {
+            comparison.state = State::InvalidJob(Side::A);
             return;
         }
-        let Some(local_seconds) = seconds(&local) else {
-            comparison.state = State::InvalidTime;
-            return;
+        let local_seconds = match comparison.mode {
+            Mode::Local => {
+                let Some(seconds) = seconds(&local) else {
+                    comparison.state = State::InvalidTime;
+                    return;
+                };
+                Some(seconds)
+            }
+            Mode::Workers if !b.valid() => {
+                comparison.state = State::InvalidJob(Side::B);
+                return;
+            }
+            Mode::Workers => None,
         };
         let Some(endpoint) = self.client.daemon().cloned() else {
-            comparison.state = State::NoData;
+            comparison.state = State::NoData(Side::A);
             return;
         };
         comparison.state = State::Reading;
@@ -93,19 +159,28 @@ impl FleetController {
             .runtime
             .spawn_blocking(move || -> anyhow::Result<State> {
                 let hosts = fleet_core::load_host_configs_from(&catalog)?;
-                let mut matching = hosts.iter().filter(|h| h.matches(&host));
-                let (Some(worker), None) = (matching.next(), matching.next()) else {
-                    return Ok(State::UnknownWorker);
+                let Some(first) = a.worker(&hosts) else {
+                    return Ok(State::UnknownWorker(Side::A));
                 };
-                Ok(match endpoint.job_timing(worker, &id, days)? {
-                    None => State::NoData,
-                    Some(job) if job.duration_s.is_none() || !job.successful() => {
-                        State::Unsuccessful
-                    }
-                    Some(job) => State::Ready {
-                        job: Box::new(job),
-                        local_seconds,
-                    },
+                let job_a = || read_job(&endpoint, first, &a.id, days, Side::A);
+                if let Some(local_seconds) = local_seconds {
+                    return Ok(match job_a() {
+                        Ok(job) => State::Ready { job, local_seconds },
+                        Err(error) => error,
+                    });
+                }
+                let Some(second) = b.worker(&hosts) else {
+                    return Ok(State::UnknownWorker(Side::B));
+                };
+                if first.name == second.name || first.ssh == second.ssh {
+                    return Ok(State::SameWorker);
+                }
+                let jobs = job_a().and_then(|a| {
+                    read_job(&endpoint, second, &b.id, days, Side::B).map(|b| (a, b))
+                });
+                Ok(match jobs {
+                    Ok((a, b)) => State::Pair { a, b },
+                    Err(error) => error,
                 })
             });
         Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
@@ -132,14 +207,35 @@ mod tests {
     }
 
     #[test]
+    fn only_a_unique_worker_matches_the_requested_name_or_alias() {
+        let hosts = ["studio", "forge"].map(|name| HostConfig {
+            name: name.into(),
+            ssh: format!("build@{name}"),
+            aliases: vec!["shared".into()],
+            ..Default::default()
+        });
+        let lookup = |host: &str| {
+            JobKey {
+                host: host.into(),
+                id: "shared-id".into(),
+            }
+            .worker(&hosts)
+        };
+        assert_eq!(lookup("studio"), lookup("BUILD@studio"));
+        assert_eq!(lookup("forge"), Some(&hosts[1]));
+        assert!(lookup("missing").is_none());
+        assert!(lookup("shared").is_none());
+    }
+
+    #[test]
     fn late_stats_cannot_replace_a_new_result_or_repopulate_a_cleared_form() {
         let mut comparison = Comparison::default();
         let first = comparison.revision;
         comparison.clear();
         comparison.finish(first, State::ReadError);
         assert!(matches!(comparison.state, State::Empty));
-        comparison.finish(comparison.revision, State::NoData);
+        comparison.finish(comparison.revision, State::NoData(Side::B));
         comparison.finish(first, State::ReadError);
-        assert!(matches!(comparison.state, State::NoData));
+        assert!(matches!(comparison.state, State::NoData(Side::B)));
     }
 }

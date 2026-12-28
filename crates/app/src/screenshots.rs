@@ -132,6 +132,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("statistics-analytics-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("statistics-savings",ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-savings-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("statistics-workers",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("statistics-workers-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     (
                         "infrastructure",
                         ThemePreference::Light,
@@ -669,7 +671,7 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_measured_example(window, cx))
             })?;
         }
-        if file.starts_with("statistics-savings") {
+        if file.starts_with("statistics-savings") || file.starts_with("statistics-workers") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_comparison_example(window, cx))
             })?;
@@ -782,30 +784,59 @@ fn operations(c: &mut FleetController, file: &str) {
         });
     } else {
         c.editor.tab = HostsTab::Statistics;
-        use crate::controller::comparison::{State, StatsTab};
+        use crate::controller::comparison::{Mode, State, StatsTab};
         if file.starts_with("statistics-analytics") {
             c.stats.tab = StatsTab::Analytics;
-        } else if file.starts_with("statistics-savings") {
+        } else if file.starts_with("statistics-savings") || file.starts_with("statistics-workers") {
             c.stats.tab = StatsTab::Compare;
             let now = fleet_core::monitor::timestamp();
             for entry in &mut c.history {
                 entry.finished_at = now - 60;
             }
-            c.stats.comparison.state = State::Ready {
-                job: Box::new(fleet_core::monitor::daemon::statistics::JobTiming {
-                    host: "forge".into(),
-                    job_id: "demo-0".into(),
-                    duration_s: Some(96),
-                    exit_code: Some(0),
-                    select_ms: Some(100),
-                    wait_ms: Some(2_000),
-                    sync_ms: Some(3_400),
-                    submit_ms: Some(200),
-                    pull_ms: Some(800),
-                    observed_total_ms: Some(102_500),
-                    ..Default::default()
-                }),
-                local_seconds: 150,
+            use fleet_core::monitor::daemon::statistics::JobTiming;
+            let job = Box::new(JobTiming {
+                host: "forge".into(),
+                job_id: "demo-0".into(),
+                duration_s: Some(96),
+                exit_code: Some(0),
+                select_ms: Some(100),
+                wait_ms: Some(2_000),
+                sync_ms: Some(3_400),
+                submit_ms: Some(200),
+                pull_ms: Some(800),
+                observed_total_ms: Some(102_500),
+                ..Default::default()
+            });
+            c.stats.comparison.state = if file.starts_with("statistics-workers") {
+                c.stats.comparison.mode = Mode::Workers;
+                // The second execution is shorter, but its queue and transfers take longer.
+                let mut other = c.history[0].clone();
+                other.host = "studio".into();
+                other.id = "demo-1".into();
+                other.duration_s = 84;
+                c.history.truncate(1);
+                c.history.push(other);
+                State::Pair {
+                    a: job,
+                    b: Box::new(JobTiming {
+                        host: "studio".into(),
+                        job_id: "demo-1".into(),
+                        duration_s: Some(84),
+                        exit_code: Some(0),
+                        select_ms: Some(100),
+                        wait_ms: Some(18_000),
+                        sync_ms: Some(6_000),
+                        submit_ms: Some(200),
+                        pull_ms: Some(1_200),
+                        observed_total_ms: Some(109_500),
+                        ..Default::default()
+                    }),
+                }
+            } else {
+                State::Ready {
+                    job,
+                    local_seconds: 150,
+                }
             };
         }
         c.stats.days = 7;

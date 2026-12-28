@@ -14,7 +14,10 @@ use super::{
     Artwork,
     design::{self, Action},
 };
-use crate::controller::{FleetController, HostsTab};
+use crate::controller::{
+    FleetController, HostsTab,
+    comparison::{Mode, StatsTab},
+};
 use crate::theme::FleetTheme;
 use add::render_add_host_tab;
 pub(crate) use comparison::ComparisonForm;
@@ -77,13 +80,14 @@ pub(crate) fn render_hosts_sheet<V: 'static>(
         HostsTab::Monitoring => "fleet daemon status",
         HostsTab::Diagnostics => "fleet diagnose <host>",
         HostsTab::Infrastructure => "fleet policy <host>",
-        HostsTab::Statistics
-            if ctrl.stats.tab == crate::controller::comparison::StatsTab::Compare =>
-        {
-            match ctrl.stats.days {
-                1 => "fleet stats HOST --job ID --local-seconds N --days 1",
-                30 => "fleet stats HOST --job ID --local-seconds N --days 30",
-                _ => "fleet stats HOST --job ID --local-seconds N --days 7",
+        HostsTab::Statistics if ctrl.stats.tab == StatsTab::Compare => {
+            match (ctrl.stats.comparison.mode, ctrl.stats.days) {
+                (Mode::Local, 1) => "fleet stats HOST --job ID --local-seconds N --days 1",
+                (Mode::Local, 30) => "fleet stats HOST --job ID --local-seconds N --days 30",
+                (Mode::Local, _) => "fleet stats HOST --job ID --local-seconds N --days 7",
+                (Mode::Workers, 1) => "fleet stats HOST --job ID --days 1",
+                (Mode::Workers, 30) => "fleet stats HOST --job ID --days 30",
+                (Mode::Workers, _) => "fleet stats HOST --job ID --days 7",
             }
         }
         HostsTab::Statistics => match ctrl.stats.days {
