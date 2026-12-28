@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="182" height="152" viewBox="430 357 182 152">
+  <g transform="translate(523 402)">
+    <path d="M-72 -3L-10 -34Q0 -39 10 -34L72 -3Q78 0 78 5V56Q78 61 71 65L11 95Q0 100 -11 95L-71 65Q-78 62 -78 56V5Q-78 0 -72 -3Z" fill="#B4C0CC" stroke="#4A5866" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M-72 -3L-10 -34Q0 -39 10 -34L72 -3Q83 3 72 8L10 39Q0 44 -10 39L-72 8Q-84 3 -72 -3Z" fill="#F0F4F8" stroke="#475565" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M-60 29L-53 32.5 M-48 35L-41 38.5" fill="none" stroke="#3D4652" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M14 45l55-27.5M14 50l55-27.5M14 55l55-27.5M14 60l55-27.5M14 65l55-27.5" fill="#000000" stroke="#637382" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="0.1 4.5" />
+    <circle cx="-22" cy="47" r="2" fill="#3B4552" />
+    <path d="M15 79L69 52" fill="none" stroke="#657280" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g transform="matrix(1 .5 -1 .5 523 363)">
+    <rect x="27" y="27" width="10" height="10" rx="2" fill="#627181" />
+    <rect x="40" y="27" width="10" height="10" rx="2" fill="#95A0AC" />
+    <rect x="27" y="40" width="10" height="10" rx="2" fill="#627181" />
+    <rect x="40" y="40" width="10" height="10" rx="2" fill="#627181" />
+  </g>
+</svg>
