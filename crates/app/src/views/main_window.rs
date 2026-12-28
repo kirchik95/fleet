@@ -105,16 +105,17 @@ impl MainWindowView {
 
     #[cfg(feature = "screenshots")]
     pub(crate) fn fill_comparison_example(&self, window: &mut Window, cx: &mut App) {
-        use crate::controller::comparison::State;
-        if let State::Ready { job, local_seconds } =
-            &self.controller.read(cx).stats.comparison.state
-        {
-            let (host, id, local) = (
-                job.host.clone(),
-                job.job_id.clone(),
-                local_seconds.to_string(),
-            );
-            self.comparison_form.fill(&host, &id, &local, window, cx);
+        use crate::controller::comparison::{Side, State};
+        let (first, local, second) = match &self.controller.read(cx).stats.comparison.state {
+            State::Ready { job, local_seconds } => (job, local_seconds.to_string(), None),
+            State::Pair { a, b } => (a, String::new(), Some((b.host.clone(), b.job_id.clone()))),
+            _ => return,
+        };
+        let (host, id) = (first.host.clone(), first.job_id.clone());
+        self.comparison_form.fill(&host, &id, &local, window, cx);
+        if let Some((host, id)) = second {
+            self.comparison_form
+                .fill_worker(Side::B, &host, &id, window, cx);
         }
     }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::controller::comparison::{State, StatsTab};
+use crate::controller::comparison::{Side, State, StatsTab};
 use fleet_core::{
     HistoryJob, Language, ThemePreference,
     monitor::{
@@ -17,9 +17,7 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
 }
 
-#[gpui_kit::test]
-fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut TestAppContext) {
-    let (bench, cx) = Bench::new("compare-job", cx);
+fn open_comparison(bench: &Bench, cx: &mut VisualTestContext) {
     let catalog = bench.dir.join("hosts.json");
     let ssh = bench.dir.join("missing-ssh");
     let hosts = fleet_core::load_host_configs_from(&catalog).unwrap();
@@ -64,6 +62,19 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
     let mut other = job.clone();
     other.host = "a".into();
     other.duration_s = 1;
+    other.setup_s = None;
+    endpoint
+        .record_launch(
+            Some(&hosts[0]),
+            Some(&other.id),
+            "user",
+            Outcome::Accepted,
+            &Launch {
+                wait: Duration::from_secs(12),
+                ..launch
+            },
+        )
+        .unwrap();
     endpoint.record_result(&hosts[0], &other, None).unwrap();
     bench.ctrl.update(cx, |c, cx| {
         c.client = client;
@@ -72,8 +83,14 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
         c.history = vec![job, other];
         c.load_stats(7, cx);
     });
-    queue::settle(&bench, cx, |c| !c.stats.loading);
+    queue::settle(bench, cx, |c| !c.stats.loading);
     click(cx, "stats-compare");
+}
+
+#[gpui_kit::test]
+fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("compare-job", cx);
+    open_comparison(&bench, cx);
     click(cx, "comparison-recent-0");
     cx.simulate_input("10");
     cx.run_until_parked();
@@ -169,4 +186,71 @@ fn comparison_navigation_is_independent_of_the_aggregate_report(cx: &mut TestApp
         click(cx, "stats-resources");
         assert!(cx.debug_bounds("compare-job").is_none());
     }
+}
+
+#[gpui_kit::test]
+fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
+    cx: &mut TestAppContext,
+) {
+    let (bench, cx) = Bench::new("compare-workers", cx);
+    open_comparison(&bench, cx);
+    let settled = |c: &FleetController| !matches!(c.stats.comparison.state, State::Reading);
+    click(cx, "comparison-workers");
+    click(cx, "comparison-a-0");
+    click(cx, "compare-job");
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(matches!(
+            c.stats.comparison.state,
+            State::InvalidJob(Side::B)
+        ));
+    });
+    click(cx, "comparison-b-0");
+    click(cx, "compare-job");
+    queue::settle(&bench, cx, settled);
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(matches!(c.stats.comparison.state, State::SameWorker));
+    });
+
+    click(cx, "comparison-b-1");
+    cx.simulate_keystrokes("enter");
+    queue::settle(&bench, cx, settled);
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Pair { a, b } = &c.stats.comparison.state else {
+            panic!("Expected two jobs, got {:?}", c.stats.comparison.state);
+        };
+        assert_eq!(a.job_id, b.job_id);
+        assert_eq!((a.host.as_str(), b.host.as_str()), ("b", "a"));
+        assert_eq!((a.observed_total_ms, a.pull_ms), (Some(10_400), Some(50)));
+        assert_eq!((b.observed_total_ms, b.pull_ms), (Some(13_350), None));
+    });
+    for lang in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = lang;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let totals = cx.debug_bounds("comparison-totals").unwrap();
+            assert!(totals.right() <= px(1160.) && totals.bottom() <= px(670.));
+        }
+    }
+
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("unknown-id");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("comparison-totals").is_none());
+    click(cx, "compare-job");
+    queue::settle(&bench, cx, settled);
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(matches!(c.stats.comparison.state, State::NoData(Side::B)));
+    });
+    click(cx, "comparison-local");
+    bench.ctrl.read_with(cx, |c, _| {
+        assert!(matches!(c.stats.comparison.state, State::Empty));
+    });
+    bench.view.read_with(cx, |v, cx| {
+        assert_eq!(v.comparison_form.host.read(cx).value().as_ref(), "b");
+        assert!(v.comparison_form.local.read(cx).value().is_empty());
+    });
 }
