@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.29.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.30.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
@@ -80,6 +80,27 @@ In **Settings → Machines**, assign workers to **Home** or **Office**. For a cu
 
 In **New task**, choose a group and optionally a fallback for that launch. For example, `fleet run --group home --sync -- cargo build` stays at home. Add `--fallback-group office` to allow office workers. The same options work with `fleet pick`, `fleet exec` and `fleet sync`. A named worker outside the allowed groups causes an error, even with `--force`. Fleet never moves a pinned task to another worker.
 
+### Explain automatic selection
+
+Preview the full command with the same project, groups, requirements and reservations you plan to use.
+
+```sh
+fleet run --host auto --need linux --sync --isolated --dry-run --json -- cargo test
+```
+
+Fleet CLI 0.30.0+ includes `pick_details` when it evaluates candidates for this preview. The top-level `host` gives the choice. If no worker qualifies, a failure at `stage=select` can still include the reasons. A preview copies no files, reserves no slot and creates no queue ticket. At launch Fleet checks again.
+
+Each entry in `pick_details.candidates` has a `host` and an `outcome`.
+
+| Example field or value | Meaning |
+| --- | --- |
+| `outcome.eligible` | `group` is 0 for the primary group or no group, 1 for the fallback. Within a group a lower `score` ranks higher. `used` and `max` show occupied slots and the slot limit. |
+| `{"rejected":{"slots":{"used":2,"max":2}}}` | Both slots are occupied. A slot may become available if you wait. |
+| `{"rejected":"outside_group"}` | The worker belongs to none of the allowed groups. Waiting for a slot cannot change group membership. |
+| `"missing_requirements"`, `"resource_busy"`, `"ambiguous"` | The worker lacks a requirement, a requested resource is busy or the worker name is ambiguous. |
+
+With `--prefer-measured`, check [`pick_details.measured`](operations.md#use-recent-job-durations) to see whether past runs changed the choice. Older clients may omit `pick_details`. Use the returned `host` and `pick_reason` when available. A pinned worker has no automatic comparison.
+
 ### Choose the files
 
 | Option | Effect |
@@ -150,7 +171,9 @@ With `--sync`, Fleet copies the project when a worker becomes available. Edits m
 
 If the wait expires, check `last_refusal` in the JSON response when available. Resolve the cause before trying again.
 
-Closing the Mac window keeps requests in the queue. If this app session has queued requests, [Fleet asks before quitting](fleet-settings.md#queue-or-rerun-a-task). Quitting cancels only this session’s requests still marked `waiting`. A request marked `submitting` can still start. Check the worker before submitting it again. Terminal requests are independent of the app.
+Closing the Mac window keeps requests in the queue. [Quitting the app](fleet-settings.md#queue-or-rerun-a-task) cancels only this app session’s requests still marked `waiting`. **Save and Quit** can keep [drafts](fleet-settings.md#return-to-a-queue-draft) of those requests without commands. `fleet queue` does not list drafts.
+
+A request marked `submitting` can still start. Check the worker before submitting it again. Terminal requests are independent of the app.
 
 Launches without `--queue` behave as before. Priority does not affect other computers or preempt running jobs.
 
@@ -295,6 +318,8 @@ Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wai
 | --- | --- |
 | `host`, `job_id` | The machine and the identifier. Save both to find the job again. |
 | `pick_reason` | Explains worker selection in a preview. With `--host auto --prefer-measured`, the launch also reports whether recent timings changed the choice. |
+| `pick_details` | Optional [automatic selection report](#explain-automatic-selection) in a `fleet run --dry-run --json` preview. |
+| `measured` | Optional [effect of past runs](operations.md#use-recent-job-durations) in the launch reply with `--host auto --prefer-measured`. |
 | `exit_code`, `duration_s` | The code of the command and the time in seconds. |
 | `tail` | The last lines of the log. |
 | `tests` | Optional [test summary](#test-summary) from the job log. |

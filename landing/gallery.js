@@ -22,7 +22,8 @@ function createGallery({ $, $$, t, pressed, version }) {
   ];
   const statsTabs = [
     ['statistics-analytics', 'Статистика · Аналитика', 'Statistics · Analytics'],
-    ['statistics-savings', 'Статистика · Сравнение', 'Statistics · Compare'],
+    ['statistics-savings', 'Статистика · Этот Mac', 'Statistics · This Mac'],
+    ['statistics-workers', 'Статистика · Две машины', 'Statistics · Two workers'],
   ];
   for (const [name, y] of sections) {
     $('setting').add(new Option(name, name));
@@ -70,6 +71,14 @@ function createGallery({ $, $$, t, pressed, version }) {
              'Jobs are running on forge and studio. The mini is available.'),
       'run-task': t('Выберите машину или оставьте «Авто». Укажите папку и команду для запуска.',
                     'Choose a worker or leave Auto selected. Enter the working directory and command.'),
+      'why-worker': t('Проверьте, почему Fleet выбрал эту машину и что помешало выбрать другие. Задача ещё не запущена.',
+                       'See why Fleet chose this worker and what ruled out the others before starting your job.'),
+      'measured-pick': t('В режиме «Авто» можно учесть время похожих запусков. Если данных мало, Fleet сохранит обычный выбор.',
+                          'Let Auto consider similar runs. Fleet keeps its usual choice when there is too little history.'),
+      'task-template-edit': t('Измените настройки или создайте копию шаблона с другим именем. Сохранение не запускает команду.',
+                               'Edit the settings or make a copy with a different name. Saving a template does not run its command.'),
+      'history-filters': t('Выберите проект, машину, агента и результат, чтобы найти нужный запуск.',
+                            'Combine project, worker, caller and outcome filters to find a specific run.'),
       'command-palette': t('Нажмите ⇧⌘P, введите часть названия и выберите действие. Нажмите Esc, чтобы закрыть палитру.',
                            'Press ⇧⌘P, type part of a name and choose an action. Press Esc to dismiss the palette.'),
       'parallel-tests': t('Проверьте план запуска. Fleet отправит каждый набор на отдельную машину. После запуска можно повторить только наборы с ошибками.',
@@ -78,6 +87,8 @@ function createGallery({ $, $$, t, pressed, version }) {
                           'Open a template in New task and review its settings before starting the job.'),
       priority: t('Выберите приоритет, чтобы дождаться свободной машины. По умолчанию Fleet запускает задачи без очереди.',
                   'Choose a priority to wait for a free worker. Jobs skip the queue by default.'),
+      'queue-drafts': t('Fleet сохраняет параметры ожидающей заявки без команды. Введите команду заново и подтвердите отправку.',
+                        'Fleet saves the waiting request without its command. Enter the command again and confirm to submit.'),
       queue: t('В локальной очереди можно отменить ожидание до начала подготовки задачи. Запущенные задачи продолжат работать.',
                'Cancel a request in the local queue before preparation starts. Running jobs keep their slots.'),
       history: t('Нажмите «Повторить» для задачи из текущего сеанса. Если вы включили копирование, Fleet отправит текущие файлы проекта.',
@@ -92,6 +103,8 @@ function createGallery({ $, $$, t, pressed, version }) {
                     'Check agent status and manage the connection.'),
       'statistics-analytics': t('Выберите период, чтобы посмотреть, сколько времени заняли подготовка и выполнение задач.',
                                 'Choose a period to see how long jobs spent on preparation and execution.'),
+      'statistics-workers': t('Сравните два запуска одинаковой задачи. Проверьте, на каком этапе машины потратили разное время.',
+                              'Compare two runs of the same job. See how waiting, transfer and execution contributed to the difference.'),
       'statistics-savings': t('Укажите, сколько секунд та же задача заняла на вашем компьютере. Fleet учтёт время отправки задачи.',
                               'Enter the time in seconds for the same job on your computer. Fleet includes the time spent sending the job.'),
     }[name] ?? t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.');

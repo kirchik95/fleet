@@ -8,6 +8,8 @@ The updated menu and worker controls are available from [Fleet 0.10.0](../CHANGE
 
 Click the Fleet icon to see active jobs, projects, worker load and warnings. Switch between agent sessions and projects. Click **Log** to open a job's output. **Stop** opens a confirmation dialog. Check the worker and job before confirming.
 
+With the panel open, press `⌘R` to refresh or `⌘P` to pause or resume automatic refresh. **Paused** appears beside the refresh icon when automatic refresh is off. Press `Esc` to close just the panel. Jobs and [queued requests](fleet-settings.md#queue-or-rerun-a-task) continue.
+
 | Grouped by agent session | Grouped by project |
 | --- | --- |
 | ![Dark menu](screenshots/menu-bar-popover.png) | ![Light menu](screenshots/menu-bar-popover-light.png) |

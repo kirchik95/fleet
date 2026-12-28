@@ -37,7 +37,7 @@ function render(i,   v,prev,base,k) {
     if (prev) print "<a class=\"line\" href=\"" base "/compare/" prev "..." v "\">" translated("Сравнить с " prev,"Compare with " prev) "</a>"
     print "</div></div>"
     if (v=="v0.10.0") {
-        print "<figure class=\"menu-preview\"><img id=\"menu-shot\" width=\"1158\" height=\"1632\" src=\"../docs/screenshots/menu-bar-popover-light.webp?v=" version "\" alt=\"Fleet jobs grouped by project in the macOS menu\">"
+        print "<figure class=\"menu-preview\"><img id=\"menu-shot\" width=\"1158\" height=\"1728\" src=\"../docs/screenshots/menu-bar-popover-light.webp?v=" version "\" alt=\"Fleet jobs grouped by project in the macOS menu\">"
         print "<figcaption>" translated("Меню macOS · по проектам","macOS menu · by project") "</figcaption></figure>"
     }
     print "</article>"

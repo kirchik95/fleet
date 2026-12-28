@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.30.0](https://github.com/kirchik95/fleet/releases/tag/v0.30.0) · 2026-12-28
+
+### Check a worker choice before launch and compare two jobs
+
+- Preview automatic selection in New task. See which worker Fleet would use and why other workers did not qualify. Enable recent timings explicitly to consider comparable runs.
+- In Statistics, select two successful runs of the same workload. Compare time spent waiting, syncing, starting and executing. A missing phase stays unknown.
+- Search, edit or duplicate a saved template without running its command. Filter job history by project, worker, caller and outcome.
+- When quitting Fleet with ⌘Q, save waiting requests without their commands. Enter the command again and confirm before resubmitting. Reopening the app starts no jobs.
+- Update the application and CLI together. Existing worker agents can continue to serve running jobs.
+
+[Compare with v0.29.0](https://github.com/kirchik95/fleet/compare/v0.29.0...v0.30.0) · [#108](https://github.com/kirchik95/fleet/pull/108) · [#109](https://github.com/kirchik95/fleet/pull/109) · [#110](https://github.com/kirchik95/fleet/pull/110) · [#111](https://github.com/kirchik95/fleet/pull/111) · [#112](https://github.com/kirchik95/fleet/pull/112) · [#113](https://github.com/kirchik95/fleet/pull/113) · [#114](https://github.com/kirchik95/fleet/pull/114) · [#115](https://github.com/kirchik95/fleet/pull/115)
+
 ## [v0.29.0](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) · 2026-12-28
 
 ### Compare a job with local time and reuse launch settings
