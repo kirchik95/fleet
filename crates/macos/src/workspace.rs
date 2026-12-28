@@ -1,7 +1,6 @@
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSPasteboard, NSPasteboardTypeString};
 use objc2_foundation::NSString;
-use std::path::Path;
 use std::process::Command;
 
 pub fn reduce_motion() -> bool {
@@ -45,15 +44,4 @@ pub fn open_rex_for_host(ssh_host: &str) -> Result<(), String> {
     } else {
         open_ssh_in_terminal(ssh_host)
     }
-}
-
-/// Opens a text/config file (such as `hosts.json`) in the user's default editor.
-pub fn open_file_in_editor(path: &Path) {
-    let path = path.to_path_buf();
-    std::thread::spawn(move || {
-        let status = Command::new("open").arg("-t").arg(&path).status();
-        if !status.is_ok_and(|s| s.success()) {
-            let _ = Command::new("open").arg(&path).spawn();
-        }
-    });
 }
