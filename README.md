@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.27.0](https://github.com/kirchik95/fleet/releases/tag/v0.27.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.28.0](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -18,7 +18,7 @@ Fleet runs the tests in a separate copy of your project. You see the output and 
 
 *Fleet Next Live on macOS, with demo data.* Full-size map · [Light theme](docs/screenshots/map-light.png) · [Dark theme](docs/screenshots/map-dark.png)
 
-**forge** runs the catalog tests, **studio** is reserved for a benchmark and **mini** is free. Click **Open log** on a job card to see its output.
+**forge** runs the catalog tests, **studio** is reserved for a benchmark and **mini** is free. In the app, a dot pulses at the worker while a job runs. It travels back to the laptop when Fleet confirms the outcome. Click **Open log** on a job card to see its output.
 
 ## Quick start
 
@@ -70,12 +70,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.27.0 |
+| Platform | Stable 0.28.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.27.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -151,11 +151,13 @@ Separate copies can still share ports and databases. In `.fleet.json` you can se
 
 **Queues and distributed tests.** [`fleet run --queue`](docs/commands.md#local-queue) waits for a worker to become available. [`fleet test`](docs/commands.md#tests-on-multiple-workers) runs the suites you specify on separate workers. In the app, choose a priority in New task. Launches skip the queue by default.
 
+Select **2 workers** in the [browser demo](https://kirchik95.github.io/fleet/?lang=en#demo) and click **Run both suites**. You can check both results and retry just the failed `contracts` suite. The demo runs without connecting to your machines.
+
 With Fleet CLI 0.27.0 or later, use `fleet test --bg --json` with your targets to get job IDs after submission. Check each test result with `fleet wait HOST JOB_ID --json`.
 
 Click **Queue** on the map, then **Cancel** next to a waiting task to remove it. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
 
-The task card estimates time from at least three comparable successful runs on that worker. Fleet hides the estimate when durations vary widely.
+The [task progress bar](docs/fleet-settings.md#job-progress) compares elapsed time with the usual duration on that worker. Fleet needs at least three comparable successful runs with similar durations to estimate the time left.
 
 **Does splitting tests save time?** In [two trials with Fleet’s own tests](docs/experiments/test-split.md), we compared one remote Mac with two remote Macs. A script split the suite for the two-Mac runs. Fleet does not split commands automatically. Each Mac made two passes. On each pass it built the tests, listed them and ran the selected tests.
 
@@ -195,7 +197,9 @@ Future upgrades preserve local files and per-agent overrides. [Migration guide](
 
 The app renders these screenshots with demo data. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
 
-Press `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
+Press `⇧⌘P` to open the [command palette](docs/fleet-settings.md#command-palette). Type `queue` and press `Enter` to see queued tasks. The palette accepts English and Russian in either interface language.
+
+Use `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
 
 <details>
 <summary>Launch controls, logs, cleanup and notifications</summary>
@@ -231,7 +235,9 @@ Group tasks by AI agent session or by project. Click **Log** to open a task's ou
 
 Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running and leaves requests in the queue.
 
-Quitting the app (`⌘Q`) cancels only its own waiting requests. A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Terminal requests remain queued. Remote jobs and the daemon keep running.
+If this app session has queued requests, Fleet asks for confirmation when you press `⌘Q`. Choose **Keep waiting** to stay in the app. **Quit** cancels only this session’s requests that still need a worker.
+
+A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Terminal requests remain queued. Remote jobs and the daemon keep running.
 
 </details>
 
@@ -297,7 +303,7 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## New features
 
-Fleet 0.27.0 adds [background test suites](docs/commands.md#queues-and-distributed-tests). In the [Mac app](docs/fleet-settings.md), run independent suites on separate workers, retry failed suites and save task templates.
+In Fleet 0.28.0, press ⇧⌘P to search the [command palette](docs/fleet-settings.md#command-palette). Follow worker activity on the map and see how many suites have finished in Tests.
 
 | Goal | How it works |
 | --- | --- |

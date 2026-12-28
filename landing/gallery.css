@@ -57,27 +57,19 @@
 }
 #settings-nav button:hover { background: #d78a1219; box-shadow: inset 0 0 0 1px var(--border) }
 
-/* All three segments use the coordinates of the app's map in the screenshot. */
+/* Running jobs pulse at the worker end of each link in the 1160 × 800 demo. */
 #map-motion { position: absolute; inset: 0 }
 #map-motion > svg { width: 100%; height: 100%; position: absolute; inset: 0; pointer-events: none }
 #map-motion path { stroke: var(--amber) }
-#map-motion > svg path {
-  stroke-width: 7;
-  stroke-dasharray: .1 100;
-  filter: drop-shadow(0 0 3px #ffae23);
-  animation: fleet-connection 2.4s linear infinite both;
+#map-motion circle { fill: var(--amber); stroke: var(--surface, white); stroke-width: 1 }
+#map-motion circle:first-child {
+  stroke: none;
+  opacity: .2;
+  animation: fleet-running 2.4s ease-in-out infinite;
 }
-#map-motion > svg path:first-child { animation-name: fleet-source }
-#map-motion > svg path:last-child { animation-delay: -1.2s }
-@keyframes fleet-source {
-  0%, 50%, 100% { stroke-dashoffset: 0; opacity: 0 }
-  4%, 16%, 54%, 66% { opacity: 1 }
-  20%, 49%, 70%, 99% { stroke-dashoffset: -100; opacity: 0 }
-}
-@keyframes fleet-connection {
-  0%, 24% { stroke-dashoffset: 0; opacity: 0 }
-  29%, 77% { opacity: 1 }
-  82%, 100% { stroke-dashoffset: -100; opacity: 0 }
+@keyframes fleet-running {
+  0%, 100% { transform: scale(1) }
+  50% { transform: scale(1.71) }
 }
 #motion-toggle {
   position: absolute;

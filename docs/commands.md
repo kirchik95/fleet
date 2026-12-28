@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.27.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.28.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
@@ -114,7 +114,7 @@ With `--sync`, Fleet copies the project when a worker becomes available. Edits m
 
 If the wait expires, check `last_refusal` in the JSON response when available. Resolve the cause before trying again.
 
-Closing the Mac window keeps requests in the queue. Quitting the app cancels its own requests that are still waiting. A request marked `submitting` can still start. Check the worker before submitting it again. Terminal requests are independent of the app.
+Closing the Mac window keeps requests in the queue. If this app session has queued requests, [Fleet asks before quitting](fleet-settings.md#queue-or-rerun-a-task). Quitting cancels only this session’s requests still marked `waiting`. A request marked `submitting` can still start. Check the worker before submitting it again. Terminal requests are independent of the app.
 
 Launches without `--queue` behave as before. Priority does not affect other computers or preempt running jobs.
 

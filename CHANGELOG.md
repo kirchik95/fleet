@@ -2,6 +2,19 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.28.0](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) · 2026-12-28
+
+### Command palette, map activity and job progress
+
+- Press **⇧⌘P** to find Fleet actions by name in English or Russian. Use the arrow keys to select an action and Enter to open it. **⌘K** still opens cleanup.
+- The map shows launch activity, file transfers and confirmed job results. With Reduce Motion on, labels and arrows stay visible without animation.
+- Fleet asks before you quit with pending requests from this app. Closing the window keeps the queue. Quitting leaves running jobs and requests from the terminal alone.
+- Job cards show elapsed time and an estimate when comparable runs are available. The bar compares elapsed time with typical duration. It does not measure work completed.
+- The **Tests** button counts finished suites. Open the summary for outcomes and time estimates for running suites.
+- Select **2 workers** in the browser demo to follow two suites and retry the one that fails. The demo never connects to your machines.
+
+[Compare with v0.27.0](https://github.com/kirchik95/fleet/compare/v0.27.0...v0.28.0) · [#98](https://github.com/kirchik95/fleet/pull/98) · [#99](https://github.com/kirchik95/fleet/pull/99) · [#100](https://github.com/kirchik95/fleet/pull/100) · [#101](https://github.com/kirchik95/fleet/pull/101) · [#102](https://github.com/kirchik95/fleet/pull/102) · [#103](https://github.com/kirchik95/fleet/pull/103)
+
 ## [v0.27.0](https://github.com/kirchik95/fleet/releases/tag/v0.27.0) · 2026-12-28
 
 ### Background tests, selective retries and task templates
