@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.25.0](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.26.0](https://github.com/kirchik95/fleet/releases/tag/v0.26.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -36,7 +36,7 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
    curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
    ```
 
-3. **Add the worker.** Open **Settings → Machines** in Fleet Next Live or edit `~/.config/fleet/hosts.json`. Replace any sample entries with your own. For a Linux worker, use the SSH address from step 1.
+3. **Add the worker.** On first launch, click **Add machine** in Fleet Next Live. Enter the SSH address from step 1, check the details and add the worker. You can also use **Settings → Machines** or edit `~/.config/fleet/hosts.json`. Replace any sample entries with your own.
 
    ```json
    [
@@ -70,16 +70,16 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.25.0 |
+| Platform | Stable 0.26.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
-In Fleet 0.8.0 through 0.24.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+In Fleet 0.8.0 through 0.25.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
 </details>
 
@@ -149,11 +149,11 @@ For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ende
 
 Separate copies can still share ports and databases. In `.fleet.json` you can set [per-job resource names](docs/operations.md#per-job-resource-names), [Docker images](docs/operations.md#project-images) and [CPU limits](docs/operations.md#cpu-cores-per-job). Your project creates and removes its resources.
 
-**In development after 0.25.0.** The [command reference](docs/commands.md#queues-and-distributed-tests) shows how to queue a job or run test suites on separate workers. In the app, choose a priority in New task. Launches skip the queue by default.
+**Queues and distributed tests.** [`fleet run --queue`](docs/commands.md#local-queue) waits for a worker to become available. [`fleet test`](docs/commands.md#tests-on-multiple-workers) runs the suites you specify on separate workers. In the app, choose a priority in New task. Launches skip the queue by default.
 
-Click Queue on the map to cancel a waiting task. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
+Click **Queue** on the map, then **Cancel** next to a waiting task to remove it. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
 
-The task card estimates time from at least three comparable successful runs on that worker. Fleet hides the estimate when durations vary widely. Machine back online is off by default in Settings → Notifications.
+The task card estimates time from at least three comparable successful runs on that worker. Fleet hides the estimate when durations vary widely.
 
 **Does splitting tests save time?** In [two trials with Fleet’s own tests](docs/experiments/test-split.md), we compared one remote Mac with two remote Macs. A script split the suite for the two-Mac runs. Fleet does not split commands automatically. Each Mac made two passes. On each pass it built the tests, listed them and ran the selected tests.
 
@@ -211,9 +211,7 @@ Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` re
 | **Background monitoring** | **Native macOS notifications** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitoring.png"><img alt="Per-worker connections and reading ages" src="docs/screenshots/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notifications-dark.png"><img alt="Notifications turned off in Settings" src="docs/screenshots/notifications.png" width="100%"></picture> |
 
-**macOS notifications are off by default.** Open [Settings → Notifications](docs/fleet-settings.md#macos-notifications). In Fleet 0.25.0, turn on **Show macOS notifications** for jobs that ran for at least 20 seconds.
-
-The development build has two independent switches. **Task completion** keeps the 20-second threshold. **Machine back online** alerts you when Fleet reconnects to a worker after losing contact.
+**macOS notifications are off by default.** Open [Settings → Notifications](docs/fleet-settings.md#macos-notifications). Turn on either or both switches. **Task completion** alerts you when a job finishes after at least 20 seconds. **Machine back online** alerts you when Fleet reconnects to a worker after losing contact.
 
 Allow notifications if macOS asks. In-app messages remain visible even with notifications off.
 
@@ -229,7 +227,9 @@ Allow notifications if macOS asks. In-app messages remain visible even with noti
 
 Group tasks by AI agent session or by project. Click **Log** to open a task's output. Fleet asks for confirmation before stopping the selected job.
 
-Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running. Quitting the app leaves remote jobs and a running daemon intact.
+Use `⌘0` to bring back the main window and `Esc` to dismiss a sheet. Start the installed app with `--silent` for the menu bar only. Closing the window keeps the app running and leaves requests in the queue.
+
+Quitting the app (`⌘Q`) cancels only its own waiting requests. A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Terminal requests remain queued. Remote jobs and the daemon keep running.
 
 </details>
 
@@ -295,7 +295,7 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## New features
 
-Fleet 0.25.0 adds test summaries, worker groups and local access to remote services. [Full changelog](CHANGELOG.md)
+Fleet 0.26.0 adds [priority queues and distributed tests](docs/commands.md#queues-and-distributed-tests). In the app, you can rerun a job, see its estimated duration and [get an alert when a worker reconnects](docs/fleet-settings.md#macos-notifications). [Full changelog](CHANGELOG.md)
 
 | Goal | How it works |
 | --- | --- |

@@ -2,6 +2,25 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.26.0](https://github.com/kirchik95/fleet/releases/tag/v0.26.0) · 2026-12-28
+
+### Parallel test suites, a local queue and job time estimates
+
+**Tests and the queue**
+
+- Use `fleet test` with one `--target` per independent suite. Fleet selects a different SSH address for each suite and runs them in parallel in separate project copies. Preview the plan with `--dry-run`. The JSON report lists `host` and `job_id` for each suite that started.
+- `fleet run --queue` waits up to 600 seconds for capacity by default. Choose `high`, `normal` or `low` with `--priority` or in **New task**. Use `fleet queue --json` to find a waiting request and `fleet queue cancel ID` to cancel it. The queue is local to this computer.
+- On the worker map, Fleet counts requests for specific workers separately from those awaiting automatic selection. Click **Queue** to review or cancel waiting requests. Waiting requests do not occupy job slots.
+
+**Mac app**
+
+- Click **Run again** in **History** to repeat a completed job. The app remembers up to 64 confirmed launches from the current session. If sync is enabled, Fleet copies your current files.
+- The active job card estimates time remaining from at least three comparable successful runs on the same worker in the past 30 days. Fleet hides the estimate if durations vary too much or the working directory is unknown.
+- Turn on **Machine back online** in **Settings → Notifications** for an alert when a worker responds again after a failed check. This option is off by default. Fleet keeps your **Task completion** preference.
+- A fresh install with `--app` lets you check SSH and save your first worker without installing an agent. The installer skips sample workers and keeps any existing catalog.
+
+[Compare with v0.25.0](https://github.com/kirchik95/fleet/compare/v0.25.0...v0.26.0) · [#83](https://github.com/kirchik95/fleet/pull/83) · [#84](https://github.com/kirchik95/fleet/pull/84) · [#85](https://github.com/kirchik95/fleet/pull/85) · [#86](https://github.com/kirchik95/fleet/pull/86) · [#87](https://github.com/kirchik95/fleet/pull/87) · [#88](https://github.com/kirchik95/fleet/pull/88) · [#89](https://github.com/kirchik95/fleet/pull/89)
+
 ## [v0.25.0](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) · 2026-12-28
 
 ### Test summaries, worker groups and project access
