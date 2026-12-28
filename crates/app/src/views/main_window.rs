@@ -11,7 +11,7 @@ mod processes;
 mod sidebar;
 mod stop_job;
 mod titlebar;
-use super::controls::stale_banner;
+use super::controls::{stale_banner, subscribe_inputs};
 use crate::actions::{
     CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet,
     RefreshNow, ToggleAutoRefresh, ToggleLanguage,
@@ -21,11 +21,9 @@ use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
 use crate::views::hosts_sheet::{
     AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
-    subscribe_add_host_inputs, subscribe_rename_inputs,
+    subscribe_add_host_inputs,
 };
-use crate::views::run_task_sheet::{
-    RunTaskCallbacks, RunTaskFormState, render_run_task_sheet, subscribe_run_task_inputs,
-};
+use crate::views::run_task_sheet::{RunTaskCallbacks, RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
@@ -144,8 +142,15 @@ impl MainWindowView {
         }));
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
-        subscriptions.extend(subscribe_run_task_inputs(
-            &run_form,
+        let run_inputs = [
+            &run_form.label_input,
+            &run_form.cwd_input,
+            &run_form.cmd_input,
+            &run_form.sync_dir_input,
+            &run_form.locks_input,
+        ];
+        subscriptions.extend(subscribe_inputs(
+            run_inputs,
             window,
             cx,
             Self::submit_run_form,
@@ -159,8 +164,8 @@ impl MainWindowView {
             Self::on_host_caps_edited,
             Self::submit_add_host_form,
         ));
-        subscriptions.extend(subscribe_rename_inputs(
-            &rename_form,
+        subscriptions.extend(subscribe_inputs(
+            [&rename_form.label_input, &rename_form.code_input],
             window,
             cx,
             Self::submit_rename_form,

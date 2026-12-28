@@ -3,7 +3,7 @@ use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use fleet_core::{HostStatus, L10n, Language};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 
 pub(super) fn modal_backdrop(
@@ -194,6 +194,29 @@ pub(super) fn stop_job_if_current(
         };
         cx.notify();
     }
+}
+
+/// Redraw after an edit. Submit the form on Enter.
+pub(super) fn subscribe_inputs<'a, V: 'static>(
+    inputs: impl IntoIterator<Item = &'a Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_submit: fn(&mut V, &mut Window, &mut Context<V>),
+) -> Vec<Subscription> {
+    inputs
+        .into_iter()
+        .map(|input| {
+            cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => on_submit(this, window, cx),
+                    _ => {}
+                },
+            )
+        })
+        .collect()
 }
 
 pub(super) fn render_input_field(

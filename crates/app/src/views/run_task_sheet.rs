@@ -9,7 +9,7 @@ use crate::theme::FleetTheme;
 use crate::views::reservation;
 use fleet_core::monitor::{Requirements, valid_locks};
 use fleet_core::{HostState, HostStatus, L10n, Language, RunTaskRequest};
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::InputState;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -194,33 +194,6 @@ impl RunTaskFormState {
             sync_local_dir: sync_dir,
         }
     }
-}
-
-pub fn subscribe_run_task_inputs<V: 'static>(
-    form: &RunTaskFormState,
-    window: &mut Window,
-    cx: &mut Context<V>,
-    on_submit: impl Fn(&mut V, &mut Window, &mut Context<V>) + Copy + 'static,
-) -> Vec<Subscription> {
-    let mut subs = Vec::new();
-    for input in [
-        &form.label_input,
-        &form.cwd_input,
-        &form.cmd_input,
-        &form.sync_dir_input,
-        &form.locks_input,
-    ] {
-        subs.push(cx.subscribe_in(
-            input,
-            window,
-            move |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => on_submit(this, window, cx),
-                _ => {}
-            },
-        ));
-    }
-    subs
 }
 
 pub struct RunTaskCallbacks<V: 'static> {
