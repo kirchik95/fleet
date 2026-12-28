@@ -10,7 +10,7 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTaskRequest {
     pub host: String,
     pub groups: Vec<String>,
@@ -38,6 +38,8 @@ pub use job_issue::{JobIssue, UnconfirmedLaunch};
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
 pub use launch::LaunchStep;
+mod pick_preview;
+pub use pick_preview::{MeasuredPick, PickCandidate, PickDetails, PickOutcome, PickPreview};
 mod parallel;
 pub use parallel::{ParallelNotStarted, ParallelRequest, ParallelState, ParallelTarget};
 mod queue;

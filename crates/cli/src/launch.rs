@@ -18,6 +18,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
+    cli::{MeasuredPick, PickCandidate, PickDetails, PickOutcome},
     monitor::{PickChange, Query, Requirements, selection_reason},
 };
 use regex::Regex;
@@ -314,6 +315,9 @@ impl Plan {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         if c.json {
+            if let Some(details) = c.extra.get("pick_details") {
+                data["pick_details"] = details.clone();
+            }
             writeln!(out, "{data}")?;
         } else {
             writeln!(out, "Dry run on {} ({reason})", h.name)?;
@@ -449,6 +453,7 @@ async fn choose(
     plan: Option<&Plan>,
     check_pinned_busy: bool,
     queue: Option<&mut crate::queue::Contention>,
+    report: &mut PickDetails,
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
     let target = value(c.a, "host");
     if target != "auto" {
@@ -487,6 +492,8 @@ async fn choose(
         None
     };
     let mut excluded = None;
+    let explain = plan.is_some() && c.json && c.a.get_flag("dry-run");
+    let mut rejected = Vec::new();
     let catalog = c.monitor.hosts()?;
     let mut candidates = Vec::new();
     let mut static_rejected = Vec::new();
@@ -502,6 +509,9 @@ async fn choose(
         let name = &machine.config.name;
         if let Some(why) = req.catalog_rejection(&machine.config) {
             static_rejected.push(format!("{name}: {why}"));
+            if explain {
+                rejected.push(PickCandidate::rejected(name, why.clone()));
+            }
             if preview.as_ref() == Some(name) {
                 excluded = Some(PickChange::Rejected(why));
             }
@@ -512,11 +522,18 @@ async fn choose(
             // Snapshot resolves names as aliases. Never let a skipped worker re-enter
             // selection through another worker's name, including in dry-run mode.
             static_rejected.push(format!("Ambiguous host: {name}"));
+            if explain {
+                rejected.push(PickCandidate {
+                    host: name.clone(),
+                    outcome: PickOutcome::Ambiguous,
+                });
+            }
         } else {
             candidates.push(name.clone());
         }
     }
     if candidates.is_empty() {
+        report.candidates = rejected;
         let reason = if static_rejected.is_empty() {
             "no available hosts".into()
         } else {
@@ -572,6 +589,14 @@ async fn choose(
     // The catalog can change between filtering and the fresh snapshot.
     let candidates = rows.iter().filter(|r| !skip.contains(&r.host.name));
     let available = candidates.clone().map(|r| &r.host);
+    if explain {
+        // Use only the selection snapshot. A separate probe can disagree and would
+        // risk contacting machines excluded by project policy.
+        report
+            .candidates
+            .extend(available.clone().map(|h| PickCandidate::evaluate(req, h)));
+        report.candidates.extend(rejected);
+    }
     let standard = req.pick(available.clone()).map_err(|why| {
         if let Some(turn) = queue {
             turn.observe(req, skipped, available);
@@ -584,16 +609,29 @@ async fn choose(
             anyhow::Error::msg(combined.join("; "))
         }
     })?;
-    let (h, detail) = workload
-        .and_then(|work| work.prefer(req, standard, candidates))
-        .unwrap_or_else(|| {
-            let detail = if prefer {
-                ", measured=standard pick (no clear advantage from comparable runs)"
-            } else {
-                ""
-            };
-            (standard, detail.into())
+    let (h, detail) = if let Some((worker, selected_s, standard_s)) =
+        workload.and_then(|work| work.prefer(req, standard, candidates))
+    {
+        report.measured = Some(MeasuredPick::Faster {
+            standard_host: standard.name.clone(),
+            standard_s,
+            selected_s,
         });
+        (
+            worker,
+            format!(
+                ", measured=median {selected_s}s vs {standard_s}s (3 runs each, excludes wait and sync)"
+            ),
+        )
+    } else if prefer {
+        report.measured = Some(MeasuredPick::Standard);
+        (
+            standard,
+            ", measured=standard pick (no clear advantage from comparable runs)".into(),
+        )
+    } else {
+        (standard, String::new())
+    };
     let host = catalog
         .into_iter()
         .find(|m| m.config.name == h.name)
@@ -628,6 +666,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         None,
         false,
         None,
+        &mut PickDetails::default(),
     )
     .await?;
     let script = format!(
@@ -754,6 +793,7 @@ async fn run_tracked(
         c.stage = "select";
         let start = Instant::now();
         let mut turn = crate::queue::Contention::default();
+        let mut report = PickDetails::default();
         let choice = if let Some(worker) = &worker {
             ensure!(
                 &c.host(&worker.name)? == worker,
@@ -766,7 +806,7 @@ async fn run_tracked(
             // The fresh catalog read belongs to choose(). A transient read failure
             // delays this turn without authorizing a launch from stale settings.
             tokio::select! {
-                result = choose(c, &plan.req, &excluded, Some(&plan), true, Some(&mut turn)) => result,
+                result = choose(c, &plan.req, &excluded, Some(&plan), true, Some(&mut turn), &mut report) => result,
                 () = ticket.interrupted() => continue,
             }
         } else {
@@ -777,10 +817,15 @@ async fn run_tracked(
                 Some(&plan),
                 check_pinned_busy && copies.is_empty(),
                 None,
+                &mut report,
             )
             .await
         };
         obs.timing.select += start.elapsed();
+        if !report.candidates.is_empty() {
+            c.extra["dry_run"] = true.into();
+            c.extra["pick_details"] = json!(report);
+        }
         if let Err(error) = &choice {
             if skip.is_empty() {
                 obs.blocked(&error.to_string());
@@ -986,6 +1031,7 @@ async fn run_tracked(
         if auto && a.get_flag("prefer-measured") {
             if c.json {
                 c.extra["pick_reason"] = reason.into();
+                c.extra["measured"] = json!(report.measured);
             } else if !a.get_flag("quiet") {
                 eprintln!("[fleet] {} ({reason})", h.name);
             }
@@ -1038,7 +1084,7 @@ async fn run_tracked(
 
 /// JSON callers see no line on stderr, so the answer carries the advice, also after a wait.
 fn add_launch_details(c: &Client<'_>, answer: &mut Value) {
-    for key in ["hint", "pick_reason"] {
+    for key in ["hint", "pick_reason", "measured"] {
         if let Some(detail) = c.extra.get(key) {
             answer[key] = detail.clone();
         }

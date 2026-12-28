@@ -1,3 +1,4 @@
+mod reasons;
 mod templates;
 
 use super::controls::{close_button, modal_backdrop, modal_card, render_input_field, stale_banner};
@@ -30,7 +31,7 @@ pub struct RunTaskFormState {
     pub exclusive: bool,
     pub sync_before_run: bool,
     pub(super) project: ProjectAccess,
-    show_reasons: bool,
+    reasons: Option<reasons::Panel>,
     pub capture_changes: bool,
     pub(super) queue_priority: Option<&'static str>,
 }
@@ -108,7 +109,7 @@ impl RunTaskFormState {
             exclusive: false,
             sync_before_run: false,
             project: ProjectAccess::NoCopy,
-            show_reasons: false,
+            reasons: None,
             capture_changes: false,
             queue_priority: None,
         }
@@ -684,7 +685,9 @@ fn host_selector(
     } else {
         None
     };
-    let auto_hint = if !available {
+    let auto_hint = if let Some(hint) = form.reasons.as_ref().and_then(|panel| panel.hint(ctrl)) {
+        hint
+    } else if !available {
         L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable").to_string()
     } else if let Some(h) = winner {
         format!(
@@ -714,7 +717,7 @@ fn host_selector(
                 && (unavailable(h, lang, requirements, project).is_some()
                     || (requirements.exclusive && h.occupied_slots() > 0))
         });
-    let expanded = available && !hosts.is_empty() && (form.show_reasons || winner.is_none());
+    let expanded = available && !hosts.is_empty() && (form.reasons.is_some() || winner.is_none());
     let art = cx.global::<Artwork>();
     div()
         .flex()
@@ -751,21 +754,27 @@ fn host_selector(
                         )),
                     )
                 })
-                .when(winner.is_some(), |el| {
-                    let label = if form.show_reasons {
+                .when(available && !hosts.is_empty() && !ctrl.busy_action, |el| {
+                    let label = if form.reasons.is_some() {
                         L10n::pick(lang, "Скрыть причины", "Hide reasons")
+                    } else if winner.is_none() {
+                        L10n::pick(lang, "Проверить выбор", "Check selection")
                     } else {
                         L10n::pick(lang, "Почему эта машина?", "Why this worker?")
                     };
                     el.child(
                         design::hint(label, theme)
                             .id("toggle-worker-reasons")
+                            .debug_selector(|| "toggle-worker-reasons".into())
                             .flex_shrink_0()
                             .text_color(theme.blue.fg)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.run_form.show_reasons = !this.run_form.show_reasons;
-                                cx.notify();
+                                if this.run_form.reasons.take().is_none() {
+                                    this.check_worker_choice(cx);
+                                } else {
+                                    cx.notify();
+                                }
                             })),
                     )
                 }),
@@ -858,7 +867,7 @@ fn host_selector(
                                 el,
                                 h,
                                 lang,
-                                available.then_some(requirements),
+                                (available && form.reasons.is_none()).then_some(requirements),
                                 project,
                                 winner,
                             )
@@ -911,6 +920,11 @@ fn host_selector(
                 })),
         )
         .when(expanded, |el| {
+            if let Some(panel) = &form.reasons
+                && let Some(view) = panel.render(ctrl, theme, cx)
+            {
+                return el.child(view);
+            }
             el.child(estimate_details(
                 ctrl,
                 requirements,
@@ -934,8 +948,8 @@ fn estimate_details(
     let note = if winner.is_some() {
         L10n::pick(
             lang,
-            "При равном приоритете групп Fleet выбирает меньшую оценку. Она зависит от нагрузки, слотов и настроек машины. При запуске Fleet проверит доступ и требования проекта.",
-            "Within each group, lower scores are better. Scores reflect load, slots and worker settings. Fleet checks project access and requirements at launch.",
+            "Прогноз по последнему опросу. Для проверки введите команду. Если копируете проект, оставьте поле «Папка на машине» пустым.",
+            "Estimate from the last poll. Enter a command to check the choice. When copying a project, leave Folder on worker empty.",
         )
     } else if ctrl.auto_refresh {
         L10n::pick(

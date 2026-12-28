@@ -73,7 +73,7 @@ impl ProjectAccess {
     }
 }
 
-fn rejection(lang: Language, reason: &PickRejection) -> String {
+pub(crate) fn rejection(lang: Language, reason: &PickRejection) -> String {
     use PickRejection::*;
     let text = |ru: &'static str, en: &'static str| L10n::pick(lang, ru, en);
     let shortage = |label: &str, free: &f64, min: &f64| {

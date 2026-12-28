@@ -290,6 +290,7 @@ impl MainWindowView {
                 }
                 AppEvent::ModalOpened(ActiveModal::RunTask) => {
                     // A second group must be explicitly permitted for each new task.
+                    this.run_form.clear_reasons();
                     this.run_form.close_templates();
                     this.run_form.groups.truncate(1);
                     this.run_form.capture_changes = false;
@@ -421,17 +422,26 @@ impl MainWindowView {
             return;
         }
         let req = self.run_form.build_request(cx);
-        let preview = (req.host == "auto")
-            .then(|| {
-                self.run_form
-                    .project
-                    .pick(
-                        &self.run_form.requirements(cx),
-                        &self.controller.read(cx).hosts,
-                    )
-                    .map(|h| h.name.clone())
-            })
-            .flatten();
+        self.run_form
+            .discard_stale_reasons(self.controller.read(cx), cx);
+        let preview = self
+            .run_form
+            .checked_host(&req)
+            .map(str::to_owned)
+            .or_else(|| {
+                (req.host == "auto")
+                    .then(|| {
+                        self.run_form
+                            .project
+                            .pick(
+                                &self.run_form.requirements(cx),
+                                &self.controller.read(cx).hosts,
+                            )
+                            .map(|h| h.name.clone())
+                    })
+                    .flatten()
+            });
+        self.run_form.clear_reasons();
         self.map_run_pending = self.dashboard == Dashboard::Map && req.queue_priority.is_none();
         if self.map_run_pending {
             window.focus(&self.focus_handle, cx);
@@ -572,6 +582,7 @@ impl Render for MainWindowView {
         let stale = ctrl.last_error.is_some() && !ctrl.hosts.is_empty();
         let first_worker = ctrl.needs_first_worker();
         let modal = &ctrl.active_modal;
+        self.run_form.discard_stale_reasons(ctrl, cx);
         let toast = self.controller.read(cx).toast.clone();
 
         let modal_el = match modal {

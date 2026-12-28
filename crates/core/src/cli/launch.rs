@@ -232,12 +232,7 @@ impl FleetClient {
         self.run_task_observed(req, preview, |_| {}).await
     }
 
-    pub async fn run_task_observed(
-        &self,
-        req: &RunTaskRequest,
-        preview: Option<&str>,
-        mut report: impl FnMut(LaunchStep),
-    ) -> Result<RunTaskResponse> {
+    fn validated_plan(&self, req: &RunTaskRequest) -> Result<LaunchPlan> {
         anyhow::ensure!(
             !req.capture_changes
                 || (req.cwd.trim().is_empty()
@@ -270,9 +265,29 @@ impl FleetClient {
             crate::monitor::valid_groups(&req.groups),
             "Invalid worker groups"
         );
+        Ok(LaunchPlan::build(req, None))
+    }
+
+    pub(super) fn dry_run_args(&self, req: &RunTaskRequest) -> Result<Vec<String>> {
+        let mut plan = self.validated_plan(req)?;
+        anyhow::ensure!(
+            req.host.trim() == "auto" && plan.pick.is_none() && plan.sync.is_none(),
+            "This launch does not use automatic selection in fleet run"
+        );
+        // Keep the flag ahead of all user input, including a literal "--" command.
+        plan.run.insert(1, "--dry-run".into());
+        Ok(plan.run)
+    }
+
+    pub async fn run_task_observed(
+        &self,
+        req: &RunTaskRequest,
+        preview: Option<&str>,
+        mut report: impl FnMut(LaunchStep),
+    ) -> Result<RunTaskResponse> {
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
-        let mut plan = LaunchPlan::build(req, None);
+        let mut plan = self.validated_plan(req)?;
         let mut target = req.host.trim().to_owned();
         let mut change = None;
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {

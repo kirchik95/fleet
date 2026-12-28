@@ -63,6 +63,14 @@ fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
         write_history(&p, "w2", 24, CMD);
         let ordinary = run(&p, &["--dry-run"], CMD);
         assert_eq!(ordinary["host"], "w1");
+        assert_eq!(
+            ordinary["pick_details"]["candidates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(ordinary["pick_details"].get("measured").is_none());
         assert!(
             !ordinary["pick_reason"]
                 .as_str()
@@ -75,6 +83,14 @@ fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
             CMD,
         );
         assert_eq!(preview["host"], "w2", "{preview}");
+        let details = &preview["pick_details"];
+        assert_eq!(
+            details["measured"],
+            json!({"faster": {
+                "standard_host": "w1", "standard_s": 50, "selected_s": 24
+            }})
+        );
+        assert!(!details.to_string().contains("private-argument"));
         let reason = preview["pick_reason"].as_str().unwrap();
         assert!(reason.contains("measured=median 24s vs 50s"));
         assert!(!reason.contains("private-argument"));
@@ -82,6 +98,8 @@ fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
         let launch = run(&p, &["--prefer-measured", mode], CMD);
         assert_eq!(launch["host"], preview["host"], "{launch}");
         assert_eq!(launch["pick_reason"], reason);
+        assert_eq!(launch["measured"], details["measured"]);
+        assert!(launch.get("pick_details").is_none());
         if mode == "--bg" {
             p.ok(&["wait", "w2", launch["job_id"].as_str().unwrap()]);
         } else {
@@ -102,6 +120,7 @@ fn sparse_wrong_or_truncated_history_never_changes_the_standard_pick() {
     };
     write_history(&p, "w2", 24, CMD);
     let no_base = preview(&[], CMD);
+    assert_eq!(no_base["pick_details"]["measured"], "standard");
     assert!(
         no_base["pick_reason"]
             .as_str()
@@ -122,6 +141,45 @@ fn sparse_wrong_or_truncated_history_never_changes_the_standard_pick() {
     write_history(&p, "w2", 24, &prefix);
     preview(&[], &prefix);
     preview(&[], &format!("{prefix}x"));
+}
+
+#[test]
+fn automatic_dry_run_explains_exclusions_without_starting_or_copying_a_job() {
+    let p = Pool::new();
+    setup(&p);
+    let never = "touch private-argument";
+    let result = run(
+        &p,
+        &["--dry-run", "--group", "first", "--queue", "--bg"],
+        never,
+    );
+    assert_eq!(result["host"], "w1");
+    let rows = &result["pick_details"]["candidates"];
+    assert_eq!(rows[0]["host"], "w1");
+    assert!(rows[0]["outcome"]["eligible"]["score"].is_number());
+    assert_eq!(
+        rows[1],
+        json!({"host":"w2","outcome":{"rejected":"outside_group"}})
+    );
+    assert!(!p.worker().join("private-argument").exists());
+    assert!(result.get("queue_id").is_none());
+    let rejected = p.get(
+        &[
+            "run",
+            "--dry-run",
+            "--need",
+            "private-requirement",
+            "--",
+            never,
+        ],
+        1,
+    );
+    assert_eq!(rejected["stage"], "select");
+    assert_eq!(rejected["dry_run"], true);
+    let details = &rejected["pick_details"];
+    assert_eq!(details["candidates"][0]["outcome"], "missing_requirements");
+    assert_eq!(details["candidates"][1]["outcome"], "missing_requirements");
+    assert!(!details.to_string().contains("private"));
 }
 
 #[test]
