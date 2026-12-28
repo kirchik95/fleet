@@ -17,6 +17,12 @@ JSON -> request                                      + actual -> report
                      eligible + past     -> shadow
 ```
 
+## Measured macOS runs / Замеры на macOS
+
+Use `--measured` for the [six pairs on two Macs](paired-pick.md). The replay uses recorded load and end-to-end times. The default example below uses synthetic Docker data.
+
+Параметр `--measured` воспроизводит [шесть пар на двух Mac](paired-pick.md). Пример учитывает измеренную нагрузку и полное время до результата. По умолчанию пример использует учебные данные для Docker.
+
 ## Optional paired input / Свои парные замеры
 
 ```sh
@@ -44,7 +50,7 @@ Use an anonymized project and task ID for `workload`. Order pairs from oldest to
 
 The fixture gives the predictor two faster choices, one slower choice and one additional failure. A slow sync can outweigh faster execution. The extra failure rules out switching even though the sum for successful pairs is smaller.
 
-Real launch history usually records only the selected worker's result. It cannot establish how long the same job would have taken elsewhere. A change would require repeated paired measurements with the same inputs and initial cache conditions, lower total time to result and no increase in failures.
+Real launch history usually records only the selected worker's result. It cannot establish how long the same job would have taken elsewhere. A change would require repeated paired measurements with the same inputs and initial cache conditions. Time to result must fall without increasing failures.
 
 ## Как читать результат
 
