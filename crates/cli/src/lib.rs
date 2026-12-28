@@ -24,6 +24,7 @@ mod skill;
 mod stage;
 mod statistics;
 mod storage;
+mod templates;
 mod toolchain;
 mod transfer;
 mod update;
@@ -109,6 +110,7 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
         "daemon" => daemon::dispatch(output, &monitor, cmd).await,
         "top" => dashboard::show(output, &monitor, cmd).await,
         "init" => dashboard::init(output, &monitor, cmd, mode),
+        "templates" => templates::list(output, monitor.path(), as_json),
         "hosts" => {
             let machines = monitor.hosts()?;
             if as_json {

@@ -96,6 +96,25 @@ How it behaves:
 3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
 4. If the container supports it, run it with `--user "$(id -u):$(id -g)"` on the worker so the worker account can clean up the files it creates.
 
+### Task templates and measured durations
+
+Fleet CLI 0.29.0+ supports `fleet templates`, `fleet run --template NAME` and `fleet run --prefer-measured`. Check `fleet --help` and `fleet run --help` first. Ordinary launches use neither templates nor measured durations by default.
+
+- Use `fleet templates --json` to find the exact name in `templates`. The list contains names only. A template can supply the label, worker, primary group, directories, reservation and Rex preference. **Always supply the requested command after `--`**, even for a preview. The CLI ignores any saved command. Background jobs still require `--bg`.
+- Explicit flags override defaults. `--host auto` can remove a pin. `--lock` or `--exclusive` replaces the entire template reservation. A primary group in the template allows a distinct `--fallback-group` only with the operator’s permission. Preserve every required constraint from the task, `LOCAL.md` and the project.
+- Check `sync.local`, `cwd`, `setup`, worker, locks and isolation in the plan. A preview can show a saved source outside your current worktree. Launch from the saved folder or a subfolder of the same project. Fleet resolves symlinks and treats nested Git repositories and worktrees as separate projects. From elsewhere, pass the verified source explicitly with `--sync DIR` and preview again before launching.
+- A synced project keeps `cwd` from `.fleet.json` unless overridden. To combine `--sync` with a nonempty `--cwd`, supply both explicitly, e.g. `--sync . --cwd backend`. If either option comes from the template, this combination exits with code 2. Avoid clearing the working directory just to bypass an error.
+- With `--host auto`, add `--prefer-measured` to consider comparable runs on eligible workers. Check `pick_reason` for `measured=median` or `measured=standard pick`. A change requires three consistent successes per worker within seven days, nonoverlapping ranges and a median advantage of at least 20% and 5 seconds. Each run must not overlap another job in the last 50 history entries. Syncs need isolated copies of the same clean Git revision. Older history without comparison settings, custom environment variables, setup or image builds cannot influence the choice. Without sync, verify that the inputs match. Worker durations exclude waiting and transfers. Never report them as time saved.
+
+This preview assumes the requested `Build` template allows automatic selection, uses the current project and has no worker directory.
+
+```bash
+fleet templates --json
+fleet run --template Build --prefer-measured --need linux --sync --isolated --bg --json --dry-run -- cargo build
+```
+
+On older clients, use explicit flags only when all required settings are known and supported. Report any omitted optional preference, such as measured selection. If a requirement cannot be preserved or the requested template is missing, stop and explain the issue. Never retry by silently dropping a flag.
+
 ### Local queue
 
 Fleet CLI 0.26.0+ supports `fleet run --queue` and `fleet queue`. Check `fleet --help` for `queue` before using it.

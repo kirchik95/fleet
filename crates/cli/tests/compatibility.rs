@@ -25,6 +25,8 @@ mod mcp;
 mod queue;
 #[path = "compatibility/skill_distributed.rs"]
 mod skill_distributed;
+#[path = "compatibility/templates.rs"]
+mod templates;
 
 fn executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
@@ -622,6 +624,61 @@ fn shipped_skill_previews_an_isolated_background_job_on_a_matching_worker() {
     assert_eq!(plan["exclusive"], true);
     assert_eq!(plan["sync"]["isolated"], true);
     assert_eq!(plan["sync"]["dry_run"], true);
+    assert!(plan.get("job_id").is_none());
+}
+
+#[test]
+fn shipped_skill_previews_a_template_with_its_own_command_and_automatic_selection() {
+    use fleet_core::settings::templates::{self, TaskTemplate};
+
+    let p = Pool::new();
+    p.fixed_worker_metrics();
+    let installed = p.ok(&["skill", "sync"]);
+    let guide = fs::read_to_string(installed["path"].as_str().unwrap()).unwrap();
+    let template = TaskTemplate {
+        name: "Build".into(),
+        host: "auto".into(),
+        group: None,
+        cwd: String::new(),
+        sync_local_dir: None,
+        locks: vec!["compiler".into()],
+        exclusive: false,
+        bg: false,
+        command: Some("echo saved".into()),
+    };
+    templates::save(&p.root().join("hosts.json"), &[], &[template]).unwrap();
+    let example = |prefix: &str| {
+        guide
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .expect("missing template example in the installed skill")
+            .split_ascii_whitespace()
+            .skip(1)
+            .collect::<Vec<_>>()
+    };
+    let names = p.raw(&example("fleet templates "), 0);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&names.stdout).unwrap(),
+        json!({"ok":true,"templates":["Build"]})
+    );
+    let args = example("fleet run --template ");
+    let delimiter = args.iter().position(|&arg| arg == "--").unwrap();
+    assert!(args[..delimiter].contains(&"--dry-run"));
+    let output = p.raw(&args, 0);
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["dry_run"], true);
+    assert_eq!(plan["host"], "w1");
+    assert_eq!(plan["cmd"], "cargo build");
+    assert_eq!(plan["label"], "Build");
+    assert_eq!(plan["locks"], json!(["compiler"]));
+    assert_eq!(plan["bg"], true);
+    assert_eq!(plan["sync"]["isolated"], true);
+    assert!(
+        plan["pick_reason"]
+            .as_str()
+            .unwrap()
+            .contains("measured=standard pick")
+    );
     assert!(plan.get("job_id").is_none());
 }
 

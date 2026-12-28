@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.28.0](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.29.0](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,12 +70,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.28.0 |
+| Platform | Stable 0.29.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.29.0/fleet-0.29.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.29.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -123,6 +123,9 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 | Goal | Command |
 | --- | --- |
 | Preview a Linux worker without reserving it | `fleet pick --need linux` |
+| List local [task templates](docs/commands.md#use-a-task-template) by name | `fleet templates --json` |
+| Preview a command with the settings from template `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
+| Preview [automatic selection with recent timings](docs/operations.md#use-recent-job-durations) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Check slots and memory | `fleet status --compact --json` |
 | Test a commit without local edits | `fleet run --sync --ref HEAD -- cargo test` |
 | Build on a worker with Docker | `fleet run --sync --need docker -- docker compose build` |
@@ -133,6 +136,8 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 | Stop one job and its process group | `fleet kill HOST JOB_ID` |
 | Inspect old containers and disk usage | `fleet clean` |
 | Preview old job data eligible for removal | `fleet gc` |
+
+Templates and `--prefer-measured` require Fleet CLI 0.29.0 or later. Always supply your own command after `--`. The CLI never runs a command saved in a template. With `--prefer-measured`, check `pick_reason` to see whether recent runs changed the choice.
 
 For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ended first and 124 means the wait expired.
 
@@ -248,7 +253,8 @@ A job marked **Submitting…** (`submitting`) can still start. Check the worker 
 Open **Settings → Machines** to diagnose a connection. **Updates** checks the app, CLI and installed agents. Background installation is opt-in. **Statistics** compares machine load and job outcomes over 24 hours, 7 days or 30 days.
 
 Open [Statistics → Analytics](docs/fleet-settings.md#job-analytics) to compare phase timings and agent results.
-Use `fleet stats HOST --job JOB_ID --json` for one job.
+Use `fleet stats HOST --job JOB_ID --json` for one job’s recorded phases.
+To compare one job with a timed local run, open [Statistics → Compare](docs/fleet-settings.md#compare-one-job) or run `fleet stats HOST --job JOB_ID --local-seconds 120 --json`. Replace `120` with your measured duration including setup.
 Run `fleet stats --days 7 --compare` to compare wait times, CPU usage and peak parallel jobs across two consecutive weeks.
 
 [Guide and screenshots](docs/fleet-settings.md) · [Diagnostics](docs/screenshots/diagnostics.png) · [Updates](docs/screenshots/updates.png) · [Statistics](docs/screenshots/statistics.png)
@@ -303,7 +309,7 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## New features
 
-In Fleet 0.28.0, press ⇧⌘P to search the [command palette](docs/fleet-settings.md#command-palette). Follow worker activity on the map and see how many suites have finished in Tests.
+In Fleet 0.29.0, use [saved templates](docs/commands.md#use-a-task-template) from the terminal. Add `--prefer-measured` to let Fleet consider past runs when choosing a worker. In [Statistics](docs/fleet-settings.md#compare-one-job), compare one remote job with your own local timing.
 
 | Goal | How it works |
 | --- | --- |

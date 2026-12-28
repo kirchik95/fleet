@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.28.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.29.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -106,6 +106,10 @@ Fleet saves the name, worker, primary group, paths, resource names and settings 
 
 Fleet stores up to 32 templates in plain text on this Mac in `hosts.templates.json` next to `hosts.json`. Only the file owner can read or write it. Fleet blocks some common credential patterns but cannot identify every secret. Click **Delete** and **Confirm delete** to remove a template. The demo keeps templates in memory.
 
+Fleet CLI 0.29.0+ shares this list. Run `fleet templates` to see the names. Preview a [launch with a template](commands.md#use-a-task-template) using `fleet run --template NAME --dry-run --json -- cargo test`. Even if you turned on **Include command**, the CLI requires your own command after `--` and ignores the saved command.
+
+If you saved **Copy project**, check `sync.local` in the preview. From outside the saved project, specify the intended folder with `--sync DIR` before launching. The app uses **Folder on worker** as the copy destination. The CLI uses `--cwd` as the working directory. If you saved both folders, set both paths explicitly, for example `--sync . --cwd backend` for the `backend` subfolder of the current project.
+
 ### Queue or rerun a task
 
 To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.
@@ -177,7 +181,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.27.0, use [Updates](#update-fleet) to install 0.28.0. From 0.7.0 or earlier, install the [0.28.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.28.0, use [Updates](#update-fleet) to install 0.29.0. From 0.7.0 or earlier, install the [0.29.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -300,7 +304,6 @@ Use the worker name and job ID returned by `fleet run --bg --json` for an indivi
 fleet stats --days 1 --json
 fleet stats --days 7 --compare
 fleet stats builder --job JOB_ID --days 7 --json
-fleet stats builder --job JOB_ID --local-seconds 120
 ```
 
 - **Accepted** counts confirmed submissions among local `fleet run` requests. Each request counts once across retries. Previews and `exec` are excluded. Filtered reports omit requests with no selected worker.
@@ -316,12 +319,34 @@ Use `--compare` with `--days 1` or `--days 7` for two adjacent periods. JSON con
 
 With the local monitor running, use `fleet stats --days 7 --compare --schedule --json` to save a single fleet-wide text report in one week. The response includes the Unix timestamp `due`, future report path `output` and request path `pending`. Remove only the pending file to cancel. Each catalog and SSH program can have one pending report. A sleeping Mac can save the report when monitoring resumes, using the original time boundary. This does not enable login items.
 
-Pass `--local-seconds` only after timing the same successful command with equivalent inputs, setup and cache state locally. Fleet uses your measurement once. For a successful job, `execution_delta_s` is local runtime minus remote runtime. It excludes waiting and transfers.
-
 The CLI records submissions, results from `wait` and verified `pull` downloads even with the daemon off. Monitoring collects other background completions. Repeated observations of the same job count once.
 
 The local database also stores caller categories, constraints, phase durations and downloaded byte counts. The new metrics exclude commands, program output, environment variables and session IDs. Earlier jobs may have an unknown caller.
 
 **Remote runs** shows mean wait, sync and remote runtime for the same successful jobs (`analytics.offload`). Each needs one accepted launch with measured sync and submission, and one result on the same worker in the period. `joined_requests` counts observed attachments via `--join` separately, even if a caller later detaches. Older clients did not record attachments. A stopped job can lead to a separate launch.
 
-For a matched synced job, `observed_total_ms` adds selection, wait, sync, submission, remote runtime including setup and the first verified download if recorded. This phase sum is approximate. Submission can overlap execution. It excludes gaps between commands and unobserved transfers. `estimated_savings_ms` subtracts this sum from your local measurement in milliseconds. A negative value means the remote run took longer by this estimate. Without both measurements the estimate is `null`. Fleet never adds estimates across jobs.
+### Compare one job
+
+Time the same successful command locally, including setup. Use equivalent inputs and cache state. Fleet uses your measurement for this comparison only.
+
+1. In Fleet Next Live 0.29.0+, open **Settings → Statistics → Compare**. Choose a period that covers the launch and completion (24 hours, 7 days or 30 days).
+2. Select a recent job or enter the exact `host` and `job_id` from the launch.
+3. Enter the local duration in whole seconds greater than zero. Click **Compare** or press Enter.
+
+[![One remote job compared with a timed local run](screenshots/statistics-savings.png)](screenshots/statistics-savings-dark.png)
+
+For the same comparison in the terminal, replace `builder`, `JOB_ID` and `120` with the worker, job ID and measured local seconds.
+
+```sh
+fleet stats builder --job JOB_ID --days 7 --local-seconds 120 --json
+```
+
+| Result | How to read it |
+| --- | --- |
+| Execution difference (`execution_delta_s`) | Local seconds minus remote execution seconds, including setup. This excludes waiting and transfers. |
+| Estimated remote total (`observed_total_ms`) | Execution plus overhead for selection, waiting, sync and submission. Fleet includes the first verified download if recorded. |
+| Estimated savings (`estimated_savings_ms`) | Local milliseconds minus the estimated remote total. Positive means time saved, zero means a tie and negative means the remote job took longer. |
+
+For example, a 120-second local run and a 90-second remote execution with 10 seconds of overhead give an estimated saving of 20 seconds. Submission can overlap execution. The estimate excludes gaps between commands and unobserved transfers.
+
+Fleet needs one accepted launch with `--sync`, one successful result and timings for all required phases in the period. If the total is missing, the execution difference alone cannot establish savings. The estimate stays `null`. Fleet never adds estimates across jobs.

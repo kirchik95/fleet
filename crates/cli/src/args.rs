@@ -213,7 +213,19 @@ pub fn parse(mode: crate::Mode) -> ArgMatches {
         }),
     };
     match cli.try_get_matches_from_mut(std::env::args_os()) {
-        Ok(a) => a,
+        Ok(a) => {
+            if mode == crate::Mode::Fleet
+                && let Some(("run", run)) = a.subcommand()
+                && let Some(name) = run.get_one::<String>("template")
+            {
+                return crate::templates::apply(&mut cli, run, name).unwrap_or_else(|message| {
+                    let code = crate::error(&mut std::io::stdout(), a.get_flag("json"), message, 2)
+                        .unwrap_or(141);
+                    std::process::exit(code.into())
+                });
+            }
+            a
+        }
         Err(e) => {
             if e.kind() == ErrorKind::UnknownArgument
                 && let Some(ContextValue::String(raw)) = e.get(ContextKind::InvalidArg)

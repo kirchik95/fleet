@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.29.0](https://github.com/kirchik95/fleet/releases/tag/v0.29.0) · 2026-12-28
+
+### Compare a job with local time and reuse launch settings
+
+- Open Statistics → Compare, enter a job ID and the time it took locally. The estimate uses the recorded phases of one successful run. If a phase is missing, Fleet leaves the net estimate blank.
+- Run `fleet templates` to list names. Start a job with `fleet run --template NAME -- COMMAND`. Explicit options override saved defaults. You always supply the command.
+- Add `--prefer-measured` to an automatic run to consider comparable worker times. Fleet checks availability and requirements first. Without the flag, selection is unchanged.
+- Reproduce the two-worker comparison with the paired sample. The observations describe one workload, without changing default weights.
+- The shared `remote-hosts` skill covers the new flags and older clients. Your local rules stay in `LOCAL.md`.
+
+[Compare with v0.28.0](https://github.com/kirchik95/fleet/compare/v0.28.0...v0.29.0) · [#104](https://github.com/kirchik95/fleet/pull/104) · [#105](https://github.com/kirchik95/fleet/pull/105) · [#106](https://github.com/kirchik95/fleet/pull/106) · [#107](https://github.com/kirchik95/fleet/pull/107)
+
 ## [v0.28.0](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) · 2026-12-28
 
 ### Command palette, map activity and job progress
