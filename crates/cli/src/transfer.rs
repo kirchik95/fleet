@@ -9,6 +9,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 pub use artifacts::pull;
+use base64::Engine;
+use flate2::{Compression, write::GzEncoder};
 use fleet_core::{
     HostConfig, HostState,
     hosts_config::{PROJECT_DENIED, validate_ssh_target},
@@ -18,6 +20,7 @@ use globset::GlobSet;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
@@ -28,8 +31,48 @@ const BASE_MIN_FILES: usize = 256;
 // scratch files must still get a base, or every launch copies the whole project.
 const BASE_MAX_SEED_DIRTY: usize = 4096;
 const BASE_REFRESH_DELTA: usize = 32;
+const BASE_INLINE_PREPARE_TIMEOUT_S: u64 = 120;
+const DIRECTORY_NO_PACK_MARKER: &str = "FLEET_NO_PACK";
 const GNU_SKIP_COMPRESS: &str =
     "gz/tgz/bz2/xz/zst/zip/png/jpg/jpeg/webp/mp4/woff2/icns/dylib/so/jar/whl/parquet/pdf";
+
+fn packed_directory_script() -> &'static str {
+    static PACKED: LazyLock<String> = LazyLock::new(|| {
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(include_str!("worker/directory.sh").as_bytes())
+            .expect("compressing static directory.sh into Vec cannot fail");
+        let compressed = encoder
+            .finish()
+            .expect("finishing static directory.sh gzip stream cannot fail");
+        base64::engine::general_purpose::STANDARD.encode(compressed)
+    });
+    PACKED.as_str()
+}
+
+fn directory_prepare_script(header: &str, packed: bool) -> String {
+    if packed {
+        format!(
+            "{header}body=$(printf '%s' '{}' | base64 -d 2>/dev/null | gzip -dc 2>/dev/null) && [ -n \"$body\" ] || {{ cat >/dev/null 2>&1 || true; printf '{DIRECTORY_NO_PACK_MARKER}\\n'; exit 0; }}\nexport RDIR ISOLATED DRY CACHE MKEY BKEY BCOMMIT BMAX_OMITS\nexec sh -c \"$body\"\n",
+            packed_directory_script()
+        )
+    } else {
+        format!("{header}{}", include_str!("worker/directory.sh"))
+    }
+}
+
+fn inline_prepare_timeout_secs() -> u64 {
+    std::env::var("FLEET_INLINE_BASE_TIMEOUT_S")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&secs| (1..=BASE_INLINE_PREPARE_TIMEOUT_S).contains(&secs))
+        .unwrap_or(BASE_INLINE_PREPARE_TIMEOUT_S)
+}
+
+fn is_timeout(err: &anyhow::Error) -> bool {
+    err.chain()
+        .any(|cause| cause.is::<tokio::time::error::Elapsed>())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RsyncFlavor {
@@ -161,6 +204,15 @@ pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
     }
     input
 }
+
+fn newline_list(files: &[String]) -> Vec<u8> {
+    let mut input = Vec::new();
+    for file in files {
+        input.extend(file.as_bytes());
+        input.push(b'\n');
+    }
+    input
+}
 #[derive(Default)]
 pub struct CopyPlan {
     /// The commit that `reference` named at the first transfer. A retry on another
@@ -225,17 +277,46 @@ struct RemoteBase {
     omits: Vec<String>,
 }
 
+struct InlineBaseApply<'a> {
+    commit: &'a str,
+    max_omits: usize,
+    delete: &'a [String],
+}
+
+struct BaseRequest<'a> {
+    key: &'a str,
+    inline: Option<InlineBaseApply<'a>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BaseMode {
+    Inline,
+    Deferred,
+    Disabled,
+}
+
+enum SendAttempt {
+    Done(SentCopy),
+    Retry {
+        mode: BaseMode,
+        previous_remote: String,
+    },
+}
+
 struct Prepared {
     absolute: String,
     exists: bool,
     index_sha: Option<String>,
     base: Option<RemoteBase>,
+    base_applied: bool,
 }
 
 struct GitSnapshot {
     files: Vec<String>,
     dirty: bool,
     dirty_tracked: Vec<String>,
+    /// Tracked paths whose index or worktree status includes deletion, typechange, or conflict.
+    dirty_removed_or_replaced: Vec<String>,
     untracked: Vec<String>,
     /// Git hides changes of assume-unchanged and skip-worktree files. These exist on disk.
     unwatched: Vec<String>,
@@ -250,6 +331,13 @@ impl GitSnapshot {
     fn unverified_paths(&self) -> bool {
         !self.unwatched.is_empty() || !self.skipped.is_empty()
     }
+}
+
+fn can_cleanup_isolated(remote: &str) -> bool {
+    let trimmed = remote.trim_end_matches('/');
+    let rel = trimmed.strip_prefix("~/").unwrap_or(trimmed);
+    rel.strip_prefix("fleet-work/")
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 fn valid_commit(s: &str) -> bool {
@@ -297,23 +385,26 @@ async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
         "ident",
         "working-tree-encoding",
     ];
-    let Ok(config) = git_output(
-        dir,
-        &["config", "--default", "false", "--get", "core.autocrlf"],
-    )
-    .await
-    else {
-        return false;
-    };
-    if !config.status.success() || !config.stdout.trim_ascii().eq_ignore_ascii_case(b"false") {
-        return false;
-    }
     let mut cmd = Command::new("git");
     cmd.arg("-C")
         .arg(dir)
         .args(["check-attr", "--stdin", "-z"])
         .args(ATTRS);
-    let Ok(out) = capture(cmd, Some(&nul_list(paths)), 60).await else {
+    let input = nul_list(paths);
+    let (config, out) = tokio::join!(
+        git_output(
+            dir,
+            &["config", "--default", "false", "--get", "core.autocrlf"],
+        ),
+        capture(cmd, Some(&input), 60),
+    );
+    let Ok(config) = config else {
+        return false;
+    };
+    if !config.status.success() || !config.stdout.trim_ascii().eq_ignore_ascii_case(b"false") {
+        return false;
+    }
+    let Ok(out) = out else {
         return false;
     };
     let Ok(raw) = std::str::from_utf8(&out.stdout) else {
@@ -344,8 +435,74 @@ async fn git_prefix(dir: &Path) -> Result<String> {
     Ok(text.strip_suffix('\n').unwrap_or(text).to_owned())
 }
 
-async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
-    let (raw, status, rev, prefix) = tokio::join!(
+async fn read_git_meta(dir: &Path) -> (Option<String>, Option<PathBuf>, String) {
+    match git_output(
+        dir,
+        &[
+            "rev-parse",
+            "--show-prefix",
+            "--path-format=absolute",
+            "--git-common-dir",
+            "HEAD",
+        ],
+    )
+    .await
+    {
+        Ok(out) if out.status.success() => {
+            let Ok(text) = std::str::from_utf8(&out.stdout) else {
+                return (None, None, String::new());
+            };
+            let mut lines = text.lines();
+            let (Some(prefix), Some(common), Some(sha), None) =
+                (lines.next(), lines.next(), lines.next(), lines.next())
+            else {
+                return (None, None, String::new());
+            };
+            let common = common.trim();
+            let sha = sha.trim();
+            if !common.is_empty() && valid_commit(sha) {
+                (
+                    Some(prefix.to_owned()),
+                    Some(PathBuf::from(common)),
+                    sha.to_owned(),
+                )
+            } else {
+                (None, None, String::new())
+            }
+        }
+        _ => (None, None, String::new()),
+    }
+}
+
+async fn read_head_commit(dir: &Path) -> String {
+    match git_output(dir, &["rev-parse", "HEAD"]).await {
+        Ok(out) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let sha = text.trim();
+            if valid_commit(sha) {
+                sha.to_owned()
+            } else {
+                String::new()
+            }
+        }
+        _ => String::new(),
+    }
+}
+
+async fn git_scan_worktree(
+    dir: &Path,
+    exclude: &GlobSet,
+    known_prefix: Option<String>,
+    common_dir: Option<PathBuf>,
+    commit_before: String,
+) -> Result<GitSnapshot> {
+    let prefix_fut = async {
+        match known_prefix {
+            Some(prefix) => Ok(prefix),
+            None => git_prefix(dir).await,
+        }
+    };
+    let (raw, status, prefix) = tokio::join!(
         git_output(
             dir,
             &[
@@ -369,16 +526,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
                 ".",
             ],
         ),
-        git_output(
-            dir,
-            &[
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-                "HEAD",
-            ],
-        ),
-        git_prefix(dir),
+        prefix_fut,
     );
     let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
@@ -417,6 +565,7 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
     let prefix = prefix?;
     let mut dirty = false;
     let mut dirty_tracked = Vec::new();
+    let mut dirty_removed_or_replaced = Vec::new();
     let mut untracked = Vec::new();
     for entry in std::str::from_utf8(&status.stdout)?
         .split('\0')
@@ -434,33 +583,198 @@ async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
             untracked.push(p.to_owned());
         } else {
             dirty_tracked.push(p.to_owned());
-        }
-    }
-    let (common_dir, commit) = match rev {
-        Ok(out) if out.status.success() => {
-            let text = String::from_utf8_lossy(&out.stdout);
-            let mut lines = text.lines();
-            let common = lines.next().map(str::trim).filter(|s| !s.is_empty());
-            let sha = lines.next().map(str::trim).unwrap_or_default();
-            if valid_commit(sha) {
-                (common.map(PathBuf::from), sha.to_owned())
-            } else {
-                (None, String::new())
+            let xy = &entry.as_bytes()[..2];
+            if matches!(xy[0], b'D' | b'T' | b'U')
+                || matches!(xy[1], b'D' | b'T' | b'U')
+                || xy == b"AA"
+            {
+                dirty_removed_or_replaced.push(p.to_owned());
             }
         }
-        _ => (None, String::new()),
-    };
+    }
     Ok(GitSnapshot {
         files,
         dirty,
         dirty_tracked,
+        dirty_removed_or_replaced,
         untracked,
         unwatched,
         skipped,
-        commit,
+        commit: commit_before,
         prefix,
         base_scope: common_dir.filter(|_| complete_index),
     })
+}
+
+async fn git_snapshot_begin(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
+    let (known_prefix, common_dir, commit_before) = read_git_meta(dir).await;
+    git_scan_worktree(dir, exclude, known_prefix, common_dir, commit_before).await
+}
+
+async fn git_snapshot_once(dir: &Path, exclude: &GlobSet) -> Result<(GitSnapshot, bool)> {
+    // Bracket ls-files and status with HEAD reads so a commit made mid-snapshot cannot
+    // pair an old HEAD with a clean status from the new commit or leave a stale file list.
+    let mut snap = git_snapshot_begin(dir, exclude).await?;
+    let commit_after = read_head_commit(dir).await;
+    let head_stable = snap.commit == commit_after;
+    if !head_stable {
+        snap.commit.clear();
+        snap.base_scope = None;
+    }
+    Ok((snap, head_stable))
+}
+
+async fn git_snapshot(dir: &Path, exclude: &GlobSet) -> Result<GitSnapshot> {
+    let (snap, stable) = git_snapshot_once(dir, exclude).await?;
+    if stable {
+        return Ok(snap);
+    }
+    // HEAD moved while reading the index/status, so files and status can belong to
+    // different commits. Retry once for a consistent snapshot; fail if HEAD moves again
+    // instead of syncing a potentially stale file list.
+    let (retry, retry_stable) = git_snapshot_once(dir, exclude).await?;
+    ensure!(
+        retry_stable,
+        "Repository HEAD changed repeatedly during sync snapshot; retry once commits settle"
+    );
+    Ok(retry)
+}
+
+async fn git_snapshot_post_prepare(
+    dir: &Path,
+    exclude: &GlobSet,
+    expected_commit: &str,
+    known_prefix: &str,
+    known_scope: Option<&Path>,
+) -> Result<GitSnapshot> {
+    // Reuse the known prefix and repository scope from the initial snapshot to avoid a
+    // redundant rev-parse before scanning, while still confirming HEAD strictly after.
+    let snap = git_scan_worktree(
+        dir,
+        exclude,
+        Some(known_prefix.to_owned()),
+        known_scope.map(Path::to_path_buf),
+        expected_commit.to_owned(),
+    )
+    .await?;
+    let commit_after = read_head_commit(dir).await;
+    if commit_after == expected_commit {
+        return Ok(snap);
+    }
+    // HEAD moved during prepare or mid-scan; take one fresh bracketed snapshot.
+    let (retry, retry_stable) = git_snapshot_once(dir, exclude).await?;
+    ensure!(
+        retry_stable,
+        "Repository HEAD changed repeatedly during sync snapshot; retry once commits settle"
+    );
+    Ok(retry)
+}
+
+struct SameCommitDelta {
+    transfer: BTreeSet<String>,
+    delete: Vec<String>,
+    max_omits: usize,
+}
+
+impl SameCommitDelta {
+    fn merge_omits(&self, base_omits: &[String], paths: &[String]) -> Vec<String> {
+        let mut transfer = self.transfer.clone();
+        if !base_omits.is_empty() {
+            let path_set: HashSet<&str> = paths.iter().map(String::as_str).collect();
+            for omit in base_omits {
+                if path_set.contains(omit.as_str()) {
+                    transfer.insert(omit.clone());
+                }
+            }
+        }
+        transfer.into_iter().collect()
+    }
+
+    fn finish(
+        &self,
+        base_omits: &[String],
+        paths: &[String],
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let transfer = self.merge_omits(base_omits, paths);
+        if transfer.len() * 2 > paths.len() || self.delete.len() * 2 > paths.len() {
+            return None;
+        }
+        Some((transfer, self.delete.clone()))
+    }
+}
+
+fn same_commit_local_delta(
+    paths: &[String],
+    dirty_tracked: &[String],
+    dirty_removed_or_replaced: &[String],
+    untracked: &[String],
+) -> Option<SameCommitDelta> {
+    let path_set: HashSet<&str> = paths.iter().map(String::as_str).collect();
+    let mut transfer = BTreeSet::new();
+    let mut delete = BTreeSet::new();
+    for p in dirty_tracked {
+        if path_set.contains(p.as_str()) {
+            transfer.insert(p.clone());
+        } else if valid_shell_rel(p) {
+            delete.insert(p.clone());
+        } else {
+            return None;
+        }
+    }
+    for p in dirty_removed_or_replaced {
+        if !valid_shell_rel(p) {
+            return None;
+        }
+        delete.insert(p.clone());
+    }
+    for p in untracked {
+        if path_set.contains(p.as_str()) {
+            transfer.insert(p.clone());
+        }
+    }
+    if transfer.len() * 2 > paths.len() || delete.len() * 2 > paths.len() {
+        return None;
+    }
+    let max_omits = (paths.len() / 2).saturating_sub(transfer.len());
+    Some(SameCommitDelta {
+        transfer,
+        delete: delete.into_iter().collect(),
+        max_omits,
+    })
+}
+
+fn reconcile_inline_base_transfer(
+    applied_delete: &[String],
+    base_omits: &[String],
+    after: &GitSnapshot,
+) -> Option<Vec<String>> {
+    let next = same_commit_local_delta(
+        &after.files,
+        &after.dirty_tracked,
+        &after.dirty_removed_or_replaced,
+        &after.untracked,
+    )?;
+    let applied_deletes: HashSet<&str> = applied_delete.iter().map(String::as_str).collect();
+    if !next
+        .delete
+        .iter()
+        .all(|path| applied_deletes.contains(path.as_str()))
+    {
+        return None;
+    }
+    let mut transfer: BTreeSet<String> = next
+        .merge_omits(base_omits, &after.files)
+        .into_iter()
+        .collect();
+    if !applied_delete.is_empty() {
+        let after_paths: HashSet<&str> = after.files.iter().map(String::as_str).collect();
+        for path in applied_delete {
+            if after_paths.contains(path.as_str()) {
+                transfer.insert(path.clone());
+            }
+        }
+    }
+    Some(transfer.into_iter().collect())
 }
 
 fn parse_diff_delta(
@@ -557,12 +871,8 @@ async fn base_apply(
         quote(bgen),
         include_str!("worker/base_apply.sh")
     );
-    let mut input = String::new();
-    for path in delete {
-        input.push_str(path);
-        input.push('\n');
-    }
-    checked(capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await?)?;
+    let input = newline_list(delete);
+    checked(capture(c.ssh(h, &script)?, Some(&input), 120).await?)?;
     Ok(())
 }
 
@@ -740,7 +1050,7 @@ impl CopyPlan {
         remote: &str,
         dry: bool,
         index: Option<&PathIndex>,
-        bkey: Option<&str>,
+        base: Option<BaseRequest<'_>>,
     ) -> Result<Prepared> {
         destination(remote)?;
         let tracked = self.tracked;
@@ -759,17 +1069,44 @@ impl CopyPlan {
             );
         }
         self.check_destination(c, h)?;
-        let script = format!(
-            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\nBKEY={}\n{}",
+        let (bkey, bcommit, bmax_omits, input) = match base {
+            Some(BaseRequest {
+                key,
+                inline: Some(inline),
+            }) => (
+                key,
+                inline.commit,
+                inline.max_omits.to_string(),
+                (!inline.delete.is_empty()).then(|| newline_list(inline.delete)),
+            ),
+            Some(BaseRequest { key, inline: None }) => (key, "", String::new(), None),
+            None => ("", "", String::new(), None),
+        };
+        let header = format!(
+            "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\nBKEY={}\nBCOMMIT={}\nBMAX_OMITS={}\n",
             quote(remote),
             u8::from(self.isolated),
             u8::from(dry),
             u8::from(self.cache),
             index.map_or("", |i| i.key.as_str()),
-            bkey.unwrap_or(""),
-            include_str!("worker/directory.sh")
+            bkey,
+            quote(bcommit),
+            quote(&bmax_omits),
         );
-        let response = checked(c.remote(h, &script, 10).await?)?;
+        let timeout = if bcommit.is_empty() {
+            10
+        } else {
+            inline_prepare_timeout_secs()
+        };
+        let script = directory_prepare_script(&header, true);
+        let response = checked(capture(c.ssh(h, &script)?, input.as_deref(), timeout).await?)?;
+        let response = if response == DIRECTORY_NO_PACK_MARKER {
+            self.check_destination(c, h)?;
+            let fallback = directory_prepare_script(&header, false);
+            checked(capture(c.ssh(h, &fallback)?, input.as_deref(), timeout).await?)?
+        } else {
+            response
+        };
         let field = |key: &str| response.lines().find_map(|s| s.strip_prefix(key));
         let exists = response.lines().any(|s| s == "EXISTS");
         let absolute = field("FLEET_RDIR=").context("Missing worker path")?;
@@ -778,6 +1115,7 @@ impl CopyPlan {
             "Expected an absolute worker directory"
         );
         let index_sha = field("FLEET_INDEX=").map(str::to_owned);
+        let base_applied = field("FLEET_BASE_APPLIED=") == Some("1");
         let base_dir = field("FLEET_BASE_DIR=").filter(|s| valid_gen(s));
         let base_commit = field("FLEET_BASE_COMMIT=").filter(|s| valid_commit(s));
         let base = match (base_dir, base_commit) {
@@ -803,7 +1141,30 @@ impl CopyPlan {
             exists,
             index_sha,
             base,
+            base_applied,
         })
+    }
+
+    async fn push_delta(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        source: &Path,
+        dest: &str,
+        delta_transfer: &[String],
+    ) -> Result<String> {
+        let mut cmd = rsync(c, h, Direction::Push).await?;
+        cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
+            .arg(format!("{}/", source.display()))
+            .arg(dest);
+        let input = nul_list(delta_transfer);
+        self.check_destination(c, h)?;
+        let r = capture(cmd, Some(&input), 3600).await?;
+        if !r.status.success() {
+            c.extra["rsync_exit"] = r.status.code().into();
+            bail!("rsync failed: {}", text(&r.stderr));
+        }
+        Ok(String::from_utf8_lossy(&r.stdout).into_owned())
     }
     async fn prune(
         &self,
@@ -824,30 +1185,73 @@ impl CopyPlan {
     }
 
     pub(crate) async fn send(&self, c: &mut Client<'_>, h: &HostConfig) -> Result<SentCopy> {
+        let start = Instant::now();
+        // Isolated copies outside ~/fleet-work cannot be removed by cleanup_isolated.sh;
+        // defer base apply there so concurrent edits reuse the same remote directory.
+        let initial_mode = if self.isolated && can_cleanup_isolated(&self.remote) {
+            BaseMode::Inline
+        } else {
+            BaseMode::Deferred
+        };
+        match self.send_attempt(c, h, start, initial_mode, None).await? {
+            SendAttempt::Done(sent) => Ok(sent),
+            SendAttempt::Retry {
+                mode,
+                previous_remote,
+            } => match self
+                .send_attempt(c, h, start, mode, Some(&previous_remote))
+                .await?
+            {
+                SendAttempt::Done(sent) => Ok(sent),
+                SendAttempt::Retry { .. } => {
+                    unreachable!("retry without inline base cannot request another retry")
+                }
+            },
+        }
+    }
+
+    async fn send_attempt(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        start: Instant,
+        base_mode: BaseMode,
+        avoid_remote: Option<&str>,
+    ) -> Result<SendAttempt> {
         ensure!(
             !self.git || (self.reference.is_empty() && !self.delete),
             "Cannot combine --git with --ref or --delete"
         );
-        let start = Instant::now();
         let dry = c.a.get_flag("dry-run");
         let mut remote = self.remote.trim_end_matches('/').to_owned();
         destination(&remote)?;
         if self.isolated {
-            remote.push_str(&format!(
-                "-{}-{}",
-                chrono::Local::now().format("%H%M%S"),
-                nonce(2)?
-            ));
+            let base = remote;
+            loop {
+                let candidate = format!(
+                    "{base}-{}-{}",
+                    chrono::Local::now().format("%H%M%S"),
+                    nonce(2)?
+                );
+                if avoid_remote != Some(candidate.as_str()) {
+                    remote = candidate;
+                    break;
+                }
+            }
         }
         let excludes = self.exclusions();
         let mut _staging = None;
         let mut commit = String::new();
+        let mut prefix = String::new();
         let mut dirty = false;
         let mut unverified_paths = false;
         let mut paths = Vec::new();
         let mut dirty_tracked = Vec::new();
+        let mut dirty_removed_or_replaced = Vec::new();
         let mut untracked = Vec::new();
         let mut base_scope = None;
+        let mut exclude_set = None;
+        let mut snap1_verified = true;
         let (source, mode) = if !self.reference.is_empty() {
             let dir = tempfile::tempdir()?;
             let reference = self.pinned.get().unwrap_or(&self.reference);
@@ -857,21 +1261,32 @@ impl CopyPlan {
             _staging = Some(dir);
             (path, "ref")
         } else if self.git {
-            let snap = git_snapshot(&self.local, &patterns(&excludes)?).await?;
+            let set = patterns(&excludes)?;
+            let snap =
+                if base_mode == BaseMode::Inline && self.isolated && !dry && !self.include_env {
+                    snap1_verified = false;
+                    git_snapshot_begin(&self.local, &set).await?
+                } else {
+                    git_snapshot(&self.local, &set).await?
+                };
             unverified_paths = snap.unverified_paths();
             paths = snap.files;
             dirty = snap.dirty;
             dirty_tracked = snap.dirty_tracked;
+            dirty_removed_or_replaced = snap.dirty_removed_or_replaced;
             untracked = snap.untracked;
             commit = snap.commit;
+            prefix = snap.prefix;
             base_scope = snap.base_scope;
+            exclude_set = Some(set);
             (self.local.clone(), "git")
         } else {
             (self.local.clone(), "rsync")
         };
         let index = (!dry && self.git && !self.isolated)
             .then(|| PathIndex::new(&self.local, &remote, &paths));
-        let bkey = if self.git
+        let bkey_candidate = if base_mode != BaseMode::Disabled
+            && self.git
             && self.isolated
             && !dry
             && !self.include_env
@@ -879,20 +1294,94 @@ impl CopyPlan {
             && self.local.join(".git").exists()
             && paths.len() >= BASE_MIN_FILES
             && let Some(scope) = base_scope.as_deref()
-            && cacheable_paths(&self.local, &paths).await
         {
             Some(base_key(scope, &excludes))
         } else {
             None
         };
+        if !snap1_verified && bkey_candidate.is_none() {
+            let commit_after = read_head_commit(&self.local).await;
+            if commit_after != commit {
+                let set = exclude_set
+                    .as_ref()
+                    .context("Missing exclusion rules for Git sync")?;
+                let (retry, retry_stable) = git_snapshot_once(&self.local, set).await?;
+                ensure!(
+                    retry_stable,
+                    "Repository HEAD changed repeatedly during sync snapshot; retry once commits settle"
+                );
+                unverified_paths = retry.unverified_paths();
+                paths = retry.files;
+                dirty = retry.dirty;
+                dirty_tracked = retry.dirty_tracked;
+                dirty_removed_or_replaced = retry.dirty_removed_or_replaced;
+                untracked = retry.untracked;
+                commit = retry.commit;
+                base_scope = retry.base_scope;
+            }
+            snap1_verified = true;
+        }
+        let local_delta = bkey_candidate.as_ref().and_then(|_| {
+            same_commit_local_delta(
+                &paths,
+                &dirty_tracked,
+                &dirty_removed_or_replaced,
+                &untracked,
+            )
+        });
+        let inline = if base_mode == BaseMode::Inline {
+            local_delta.as_ref().map(|delta| InlineBaseApply {
+                commit: &commit,
+                max_omits: delta.max_omits,
+                delete: &delta.delete,
+            })
+        } else {
+            None
+        };
+        let inline_requested = bkey_candidate.is_some() && inline.is_some();
+        let base_request = bkey_candidate
+            .as_deref()
+            .map(|key| BaseRequest { key, inline });
+        let verify_snap1 = !snap1_verified;
+        let check_cacheable = bkey_candidate.is_some();
+        // Overlap the initial HEAD confirmation and attribute/config check with SSH prepare
+        // so the hot path avoids two serial local git waves without weakening validation.
+        let (prepared_res, snap1_commit_after, cacheable) = tokio::join!(
+            self.prepare(c, h, &remote, dry, index.as_ref(), base_request),
+            async {
+                if verify_snap1 {
+                    Some(read_head_commit(&self.local).await)
+                } else {
+                    None
+                }
+            },
+            async {
+                if check_cacheable {
+                    cacheable_paths(&self.local, &paths).await
+                } else {
+                    false
+                }
+            },
+        );
         let Prepared {
             absolute,
             exists,
             index_sha,
             base,
-        } = self
-            .prepare(c, h, &remote, dry, index.as_ref(), bkey.as_deref())
-            .await?;
+            base_applied,
+        } = match prepared_res {
+            Ok(prepared) => prepared,
+            Err(err) if inline_requested && is_timeout(&err) => {
+                // Never remove an unconfirmed remote path by name alone: the timed-out SSH
+                // command may never have created it. Leave temp cleanup to the worker's own
+                // trap (installed after mkdir) and any abandoned directory to `fleet gc`.
+                return Ok(SendAttempt::Retry {
+                    mode: BaseMode::Disabled,
+                    previous_remote: remote,
+                });
+            }
+            Err(err) => return Err(err),
+        };
         let mut _empty = None;
         let dest = if dry && !exists {
             let dir = tempfile::tempdir()?;
@@ -907,34 +1396,214 @@ impl CopyPlan {
             )
         };
         let mut used_base = false;
+        let mut allow_seed = true;
+        let mut refreshed_after_prepare = false;
+        let mut bkey = bkey_candidate;
+        if let Some(commit_after) = snap1_commit_after
+            && commit_after != commit
+        {
+            let set = exclude_set
+                .as_ref()
+                .context("Missing exclusion rules for Git sync")?;
+            let (retry, retry_stable) = match git_snapshot_once(&self.local, set).await {
+                Ok(res) => res,
+                Err(err) => {
+                    let _ = cleanup_isolated(c, h, &absolute).await;
+                    return Err(err);
+                }
+            };
+            if !retry_stable {
+                let _ = cleanup_isolated(c, h, &absolute).await;
+                bail!(
+                    "Repository HEAD changed repeatedly during sync snapshot; retry once commits settle"
+                );
+            }
+            if base_applied {
+                let _ = cleanup_isolated(c, h, &absolute).await;
+                return Ok(SendAttempt::Retry {
+                    mode: BaseMode::Deferred,
+                    previous_remote: remote,
+                });
+            }
+            // RDIR is still empty; adopt the fresh post-prepare snapshot directly.
+            let scope_matches = retry.base_scope == base_scope;
+            unverified_paths = retry.unverified_paths();
+            paths = retry.files;
+            dirty = retry.dirty;
+            dirty_tracked = retry.dirty_tracked;
+            dirty_removed_or_replaced = retry.dirty_removed_or_replaced;
+            untracked = retry.untracked;
+            commit = retry.commit;
+            base_scope = retry.base_scope;
+            refreshed_after_prepare = true;
+            if !scope_matches
+                || commit.is_empty()
+                || paths.len() < BASE_MIN_FILES
+                || !cacheable_paths(&self.local, &paths).await
+            {
+                bkey = None;
+                allow_seed = false;
+            }
+        } else if bkey.is_some() && !cacheable {
+            if base_applied {
+                let _ = cleanup_isolated(c, h, &absolute).await;
+                if base_mode == BaseMode::Inline {
+                    return Ok(SendAttempt::Retry {
+                        mode: BaseMode::Disabled,
+                        previous_remote: remote,
+                    });
+                }
+                bail!("Working tree attributes changed during sync preparation; retry sync");
+            }
+            bkey = None;
+            allow_seed = false;
+        }
         let mut delta_count = 0usize;
         let mut base_commit_matched = false;
         let mut stdout = String::new();
-        if let (Some(bkey), Some(base)) = (bkey.as_deref(), base.as_ref())
-            && let Some((delta_transfer, delta_delete)) =
-                compute_delta(&self.local, base, &paths, &dirty_tracked, &untracked).await
-        {
-            self.check_destination(c, h)?;
-            if base_apply(c, h, &absolute, bkey, &base.generation, &delta_delete)
-                .await
-                .is_ok()
+        if base_applied {
+            let base = base
+                .as_ref()
+                .filter(|b| b.commit == commit)
+                .context("Unexpected inline base apply from worker")?;
+            let local = local_delta
+                .as_ref()
+                .context("Unexpected inline base apply from worker")?;
+            let set = exclude_set
+                .as_ref()
+                .context("Missing exclusion rules for Git sync")?;
+            let after = match git_snapshot_post_prepare(
+                &self.local,
+                set,
+                &commit,
+                &prefix,
+                base_scope.as_deref(),
+            )
+            .await
             {
-                used_base = true;
-                delta_count = delta_transfer.len() + delta_delete.len();
-                base_commit_matched = base.commit == commit;
-                if !delta_transfer.is_empty() {
-                    let mut cmd = rsync(c, h, Direction::Push).await?;
-                    cmd.args(["-I", "--stats", "--files-from=-", "--from0"])
-                        .arg(format!("{}/", source.display()))
-                        .arg(&dest);
-                    let input = nul_list(&delta_transfer);
-                    self.check_destination(c, h)?;
-                    let r = capture(cmd, Some(&input), 3600).await?;
-                    if !r.status.success() {
-                        c.extra["rsync_exit"] = r.status.code().into();
-                        bail!("rsync failed: {}", text(&r.stderr));
+                Ok(after) => after,
+                Err(err) => {
+                    let _ = cleanup_isolated(c, h, &absolute).await;
+                    return Err(err);
+                }
+            };
+            let unchanged = after.base_scope == base_scope
+                && after.commit == commit
+                && after.files == paths
+                && after.dirty_tracked == dirty_tracked
+                && after.dirty_removed_or_replaced == dirty_removed_or_replaced
+                && after.untracked == untracked;
+            let delta_transfer = if unchanged {
+                local.merge_omits(&base.omits, &paths)
+            } else {
+                let reconciled = if after.base_scope == base_scope
+                    && after.commit == commit
+                    && cacheable_paths(&self.local, &after.files).await
+                {
+                    reconcile_inline_base_transfer(&local.delete, &base.omits, &after)
+                } else {
+                    None
+                };
+                match reconciled {
+                    Some(transfer) => {
+                        dirty = after.dirty;
+                        unverified_paths = after.unverified_paths();
+                        transfer
                     }
-                    stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+                    None => {
+                        let _ = cleanup_isolated(c, h, &absolute).await;
+                        if base_mode == BaseMode::Inline {
+                            return Ok(SendAttempt::Retry {
+                                mode: BaseMode::Deferred,
+                                previous_remote: remote,
+                            });
+                        }
+                        bail!("Working tree changed during sync preparation; retry sync");
+                    }
+                }
+            };
+            used_base = true;
+            delta_count = delta_transfer.len() + local.delete.len();
+            base_commit_matched = true;
+            if !delta_transfer.is_empty() {
+                stdout = self
+                    .push_delta(c, h, &source, &dest, &delta_transfer)
+                    .await?;
+            }
+        } else if let (Some(key), Some(base)) = (bkey.as_deref(), base.as_ref()) {
+            let mut base_usable = true;
+            if !refreshed_after_prepare {
+                let set = exclude_set
+                    .as_ref()
+                    .context("Missing exclusion rules for Git sync")?;
+                let after = match git_snapshot_post_prepare(
+                    &self.local,
+                    set,
+                    &commit,
+                    &prefix,
+                    base_scope.as_deref(),
+                )
+                .await
+                {
+                    Ok(after) => after,
+                    Err(err) => {
+                        let _ = cleanup_isolated(c, h, &absolute).await;
+                        return Err(err);
+                    }
+                };
+                let unchanged = after.base_scope == base_scope
+                    && after.commit == commit
+                    && after.files == paths
+                    && after.dirty_tracked == dirty_tracked
+                    && after.dirty_removed_or_replaced == dirty_removed_or_replaced
+                    && after.untracked == untracked;
+                if !unchanged {
+                    let scope_matches = after.base_scope == base_scope;
+                    unverified_paths = after.unverified_paths();
+                    paths = after.files;
+                    dirty = after.dirty;
+                    dirty_tracked = after.dirty_tracked;
+                    dirty_removed_or_replaced = after.dirty_removed_or_replaced;
+                    untracked = after.untracked;
+                    commit = after.commit;
+                    base_scope = after.base_scope;
+                    if !scope_matches
+                        || commit.is_empty()
+                        || paths.len() < BASE_MIN_FILES
+                        || !cacheable_paths(&self.local, &paths).await
+                    {
+                        base_usable = false;
+                        allow_seed = false;
+                    }
+                }
+            }
+            let delta = if !base_usable {
+                None
+            } else if base.commit == commit {
+                same_commit_local_delta(
+                    &paths,
+                    &dirty_tracked,
+                    &dirty_removed_or_replaced,
+                    &untracked,
+                )
+                .and_then(|local| local.finish(&base.omits, &paths))
+            } else {
+                compute_delta(&self.local, base, &paths, &dirty_tracked, &untracked).await
+            };
+            if let Some((delta_transfer, delta_delete)) = delta {
+                self.check_destination(c, h)?;
+                if base_apply(c, h, &absolute, key, &base.generation, &delta_delete)
+                    .await
+                    .is_ok()
+                {
+                    used_base = true;
+                    delta_count = delta_transfer.len() + delta_delete.len();
+                    base_commit_matched = base.commit == commit;
+                    if !delta_transfer.is_empty() {
+                        stdout = self
+                            .push_delta(c, h, &source, &dest, &delta_transfer)
+                            .await?;
+                    }
                 }
             }
         }
@@ -965,7 +1634,8 @@ impl CopyPlan {
             }
             stdout = String::from_utf8_lossy(&r.stdout).into_owned();
         }
-        if let Some(bkey) = bkey.as_deref()
+        if allow_seed
+            && let Some(bkey) = bkey.as_deref()
             && (!used_base || (!base_commit_matched && delta_count >= BASE_REFRESH_DELTA))
             && dirty_tracked.len() + untracked.len() <= BASE_MAX_SEED_DIRTY
             && dirty_tracked
@@ -974,11 +1644,13 @@ impl CopyPlan {
                 .all(|p| valid_shell_rel(p))
             // A file that was clean at selection time may have changed during rsync.
             // Recheck only when publishing a base, never on a regular cache hit.
-            && let Ok(after) = git_snapshot(&self.local, &patterns(&excludes)?).await
+            && let Some(set) = exclude_set.as_ref()
+            && let Ok(after) = git_snapshot(&self.local, set).await
             && after.base_scope == base_scope
             && after.commit == commit
             && after.files == paths
             && after.dirty_tracked == dirty_tracked
+            && after.dirty_removed_or_replaced == dirty_removed_or_replaced
             && after.untracked == untracked
             && cacheable_paths(&self.local, &paths).await
         {
@@ -1049,10 +1721,10 @@ impl CopyPlan {
                 data["delete"] = json!(&extra[..extra.len().min(200)]);
             }
         }
-        Ok(SentCopy {
+        Ok(SendAttempt::Done(SentCopy {
             data,
             unverified_paths,
-        })
+        }))
     }
 }
 pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
@@ -1174,5 +1846,181 @@ mod tests {
         // Reject when delta exceeds half of total files.
         let huge_untracked: Vec<String> = (0..12).map(|i| format!("f{i}.txt")).collect();
         assert!(parse_diff_delta(b"", &[], &paths, &[], &huge_untracked).is_none());
+    }
+
+    #[test]
+    fn same_commit_local_delta_handles_edits_deletes_typechanges_omits_and_thresholds() {
+        assert_eq!(newline_list(&[]), b"");
+        assert_eq!(
+            newline_list(&["a.txt".into(), "dir/b.txt".into()]),
+            b"a.txt\ndir/b.txt\n"
+        );
+
+        let paths: Vec<String> = (0..20).map(|i| format!("f{i}.txt")).collect();
+        let clean = same_commit_local_delta(&paths, &[], &[], &[]).unwrap();
+        assert!(clean.transfer.is_empty());
+        assert!(clean.delete.is_empty());
+        assert_eq!(clean.max_omits, 10);
+        assert_eq!(
+            clean.merge_omits(&["f3.txt".into(), "gone.txt".into()], &paths),
+            vec!["f3.txt"]
+        );
+
+        let dirty = vec!["f1.txt".into(), "f2.txt".into(), "removed_dirty.txt".into()];
+        let replaced = vec!["f2.txt".into(), "removed_dirty.txt".into()];
+        let untracked = vec!["f5.txt".into(), "ignored.pem".into()];
+        let local = same_commit_local_delta(&paths, &dirty, &replaced, &untracked).unwrap();
+        assert_eq!(local.max_omits, 7);
+        assert_eq!(local.delete, vec!["f2.txt", "removed_dirty.txt"]);
+        let (transfer, delete) = local
+            .finish(&["f3.txt".into(), "gone.txt".into()], &paths)
+            .unwrap();
+        assert_eq!(transfer, vec!["f1.txt", "f2.txt", "f3.txt", "f5.txt"]);
+        assert_eq!(delete, vec!["f2.txt", "removed_dirty.txt"]);
+
+        // Overlapping omits can exceed max_omits while staying within the 50% finish limit.
+        let overlapping_omits: Vec<String> = (0..9)
+            .map(|i| format!("f{i}.txt"))
+            .chain(["missing_omit.txt".into()])
+            .collect();
+        assert!(overlapping_omits.len() > local.max_omits);
+        let (merged, _) = local.finish(&overlapping_omits, &paths).unwrap();
+        assert_eq!(merged.len(), 9);
+
+        // Adding too many distinct omits exceeds half of total files.
+        let too_many_omits: Vec<String> = (0..12).map(|i| format!("f{i}.txt")).collect();
+        assert!(local.finish(&too_many_omits, &paths).is_none());
+
+        // Reject unsafe delete paths.
+        assert!(same_commit_local_delta(&paths, &["../escape".into()], &[], &[]).is_none());
+        assert!(
+            same_commit_local_delta(&paths, &["f1.txt".into()], &["bad\nname".into()], &[])
+                .is_none()
+        );
+        assert!(
+            same_commit_local_delta(&paths, &["f1.txt".into()], &["bad\tname".into()], &[])
+                .is_none()
+        );
+
+        // Reject when local transfer or delete alone exceeds half of total files.
+        let huge: Vec<String> = (0..11).map(|i| format!("f{i}.txt")).collect();
+        assert!(same_commit_local_delta(&paths, &[], &[], &huge).is_none());
+        let huge_del: Vec<String> = (0..11).map(|i| format!("gone{i}.txt")).collect();
+        assert!(same_commit_local_delta(&paths, &huge_del, &[], &[]).is_none());
+    }
+
+    #[test]
+    fn reconcile_inline_base_transfer_delivers_late_edits_and_rejects_unapplied_deletes() {
+        let paths: Vec<String> = (0..20).map(|i| format!("f{i}.txt")).collect();
+        let snapshot = |files: Vec<String>,
+                        dirty_tracked: Vec<String>,
+                        removed: Vec<String>,
+                        untracked: Vec<String>| {
+            GitSnapshot {
+                files,
+                dirty: !dirty_tracked.is_empty() || !untracked.is_empty(),
+                dirty_tracked,
+                dirty_removed_or_replaced: removed,
+                untracked,
+                unwatched: Vec::new(),
+                skipped: Vec::new(),
+                commit: "0123456789abcdef0123456789abcdef01234567".into(),
+                prefix: String::new(),
+                base_scope: Some(PathBuf::from("/repo/.git")),
+            }
+        };
+
+        // Late edit of a previously clean tracked file and late untracked file are both delivered.
+        let mut with_new = paths.clone();
+        with_new.push("late.txt".into());
+        let late_edit = snapshot(
+            with_new,
+            vec!["f1.txt".into()],
+            vec![],
+            vec!["late.txt".into()],
+        );
+        assert_eq!(
+            reconcile_inline_base_transfer(&[], &["f3.txt".into()], &late_edit).unwrap(),
+            vec!["f1.txt", "f3.txt", "late.txt"]
+        );
+
+        // Restoring a file that directory.sh already removed adds it back to delta_transfer.
+        let restored = snapshot(paths.clone(), vec![], vec![], vec![]);
+        assert_eq!(
+            reconcile_inline_base_transfer(&["f2.txt".into()], &[], &restored).unwrap(),
+            vec!["f2.txt"]
+        );
+
+        // A late deletion or typechange not already removed during prepare must be rejected.
+        let late_delete = snapshot(
+            paths.clone(),
+            vec!["gone.txt".into()],
+            vec!["gone.txt".into()],
+            vec![],
+        );
+        assert!(reconcile_inline_base_transfer(&[], &[], &late_delete).is_none());
+        assert_eq!(
+            reconcile_inline_base_transfer(&["gone.txt".into()], &[], &late_delete).unwrap(),
+            Vec::<String>::new()
+        );
+
+        let late_typechange = snapshot(paths, vec!["f2.txt".into()], vec!["f2.txt".into()], vec![]);
+        assert!(reconcile_inline_base_transfer(&[], &[], &late_typechange).is_none());
+    }
+
+    #[test]
+    fn packed_directory_script_round_trips_and_stays_compact() {
+        use std::io::Read;
+
+        let blob = packed_directory_script();
+        assert!(blob.len() < 3000, "packed base64 length={}", blob.len());
+        assert!(
+            blob.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')),
+            "packed base64 must contain only standard base64 characters"
+        );
+        let gzipped = base64::engine::general_purpose::STANDARD
+            .decode(blob)
+            .unwrap();
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(gzipped.as_slice())
+            .read_to_string(&mut decoded)
+            .unwrap();
+        assert_eq!(decoded, include_str!("worker/directory.sh"));
+
+        let header = "RDIR='~/fleet-work/app'\nISOLATED=1\nDRY=0\nCACHE=0\nMKEY=\nBKEY=\nBCOMMIT=''\nBMAX_OMITS=''\n";
+        let packed = directory_prepare_script(header, true);
+        assert!(packed.starts_with(header));
+        assert!(packed.contains(DIRECTORY_NO_PACK_MARKER));
+        assert!(packed.contains("exec sh -c \"$body\""));
+        assert!(!packed.contains("eval "));
+        assert_eq!(
+            directory_prepare_script(header, false),
+            format!("{header}{}", include_str!("worker/directory.sh"))
+        );
+    }
+
+    #[test]
+    fn can_cleanup_isolated_matches_cleanup_script_scope() {
+        assert!(can_cleanup_isolated("~/fleet-work/app"));
+        assert!(can_cleanup_isolated("~/fleet-work/app/"));
+        assert!(can_cleanup_isolated("fleet-work/app"));
+        assert!(!can_cleanup_isolated("~/build/app"));
+        assert!(!can_cleanup_isolated("~/fleet-work/nested/app"));
+        assert!(!can_cleanup_isolated("/tmp/fleet-work/app"));
+        assert!(!can_cleanup_isolated("~/fleet-work"));
+    }
+
+    #[tokio::test]
+    async fn is_timeout_detects_wrapped_elapsed_errors_only() {
+        let elapsed = tokio::time::timeout(
+            std::time::Duration::from_millis(1),
+            std::future::pending::<()>(),
+        )
+        .await
+        .context("Command timed out")
+        .unwrap_err();
+        assert!(is_timeout(&elapsed));
+        assert!(!is_timeout(&anyhow::anyhow!("Command timed out")));
     }
 }

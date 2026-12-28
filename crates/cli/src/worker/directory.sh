@@ -44,6 +44,13 @@ if [ -n "${BKEY:-}" ]; then
     *) BKEY="" ;;
   esac
 fi
+case "${BCOMMIT:-}" in
+  *[!0-9a-f]*|"") BCOMMIT="" ;;
+esac
+case "${BMAX_OMITS:-}" in
+  *[!0-9]*|"") BMAX_OMITS="" ;;
+esac
+bapplied=0
 if [ -n "${BKEY:-}" ]; then
   bases="$HOME/.local/state/fleet/sync/bases"
   bmeta="$bases/$BKEY.meta"
@@ -56,12 +63,23 @@ if [ -n "${BKEY:-}" ]; then
     bdir=""
     bcommit=""
     bomits=""
+    bomit_count=0
+    bvalid_omits=1
+    TAB="$(printf '\t')"
+    CR="$(printf '\r')"
     while IFS= read -r line; do
       case "$line" in
         DIR=*) bdir="${line#DIR=}" ;;
         COMMIT=*) bcommit="${line#COMMIT=}" ;;
-        OMIT=*) bomits="${bomits}FLEET_BASE_OMIT=${line#OMIT=}
-" ;;
+        OMIT=*)
+          omit="${line#OMIT=}"
+          case "$omit" in
+            ""|/*|.|./*|*/.|*/./*|..|../*|*/..|*/../*|*"$TAB"*|*"$CR"*) bvalid_omits=0 ;;
+          esac
+          bomits="${bomits}FLEET_BASE_OMIT=${omit}
+"
+          bomit_count=$((bomit_count + 1))
+          ;;
       esac
     done < "$bmeta"
     case "$bdir" in
@@ -70,10 +88,75 @@ if [ -n "${BKEY:-}" ]; then
       *) bdir="" ;;
     esac
     if [ -n "$bdir" ] && [ -n "$bcommit" ] && [ -d "$broot/$bdir" ] && [ ! -L "$broot/$bdir" ]; then
-      printf 'FLEET_BASE_DIR=%s\nFLEET_BASE_COMMIT=%s\n' "$bdir" "$bcommit"
-      if [ -n "$bomits" ]; then
-        printf '%s' "$bomits"
+      if [ "$ISOLATED" = 1 ] && [ "$DRY" = 0 ] \
+         && [ -n "$BCOMMIT" ] && [ -n "$BMAX_OMITS" ] \
+         && [ "$bvalid_omits" = 1 ] \
+         && [ "$bcommit" = "$BCOMMIT" ] \
+         && [ "$bomit_count" -le "$BMAX_OMITS" ]; then
+        if (
+          src="$broot/$bdir"
+          [ ! -L "$RDIR" ] || exit 1
+          [ -d "$RDIR" ] || exit 1
+          [ -d "$src" ] || exit 1
+          [ ! -L "$src" ] || exit 1
+          tmp="$RDIR.base.$$"
+          mkdir "$tmp" || exit 1
+          cleanup() { rm -rf -- "$tmp" 2>/dev/null || true; }
+          trap cleanup EXIT
+          trap 'cleanup; trap - EXIT; exit 1' HUP INT TERM
+          case "$(uname -s)" in
+            Darwin) cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1 ;;
+            *) cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null || cp -a "$src/." "$tmp/" || exit 1 ;;
+          esac
+          # Cleanup can retire this generation while cp is walking it.
+          [ -d "$src" ] || exit 1
+          [ ! -L "$src" ] || exit 1
+          [ -f "$bmeta" ] || exit 1
+          [ ! -L "$bmeta" ] || exit 1
+          IFS= read -r current < "$bmeta" || exit 1
+          [ "$current" = "DIR=$bdir" ] || exit 1
+          while IFS= read -r rel; do
+            [ -n "$rel" ] || continue
+            case "$rel" in
+              /*|.|./*|*/.|*/./*|..|../*|*/..|*/../*) exit 1 ;;
+            esac
+            parent="$tmp/$rel"
+            while [ "$parent" != "$tmp" ]; do
+              parent="${parent%/*}"
+              [ ! -L "$parent" ] || exit 1
+            done
+            rm -rf -- "$tmp/$rel" || exit 1
+            dir="${tmp}/${rel}"
+            dir="${dir%/*}"
+            while [ "$dir" != "$tmp" ] && [ -n "$dir" ]; do
+              rmdir "$dir" 2>/dev/null || break
+              dir="${dir%/*}"
+            done
+          done
+          rmdir "$RDIR" || exit 1
+          mv "$tmp" "$RDIR" || exit 1
+          # The copy took the time of the base. `fleet gc` needs the age of the copy.
+          touch "$RDIR" 2>/dev/null || true
+          touch "$bmeta" 2>/dev/null || true
+        ); then
+          bapplied=1
+          printf 'FLEET_BASE_DIR=%s\nFLEET_BASE_COMMIT=%s\n' "$bdir" "$bcommit"
+          if [ -n "$bomits" ]; then
+            printf '%s' "$bomits"
+          fi
+          printf 'FLEET_BASE_APPLIED=1\n'
+        else
+          [ -d "$RDIR" ] || mkdir "$RDIR"
+        fi
+      else
+        printf 'FLEET_BASE_DIR=%s\nFLEET_BASE_COMMIT=%s\n' "$bdir" "$bcommit"
+        if [ -n "$bomits" ]; then
+          printf '%s' "$bomits"
+        fi
       fi
     fi
   fi
+fi
+if [ -n "$BCOMMIT" ] && [ "$bapplied" = 0 ]; then
+  cat >/dev/null
 fi

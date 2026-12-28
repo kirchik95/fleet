@@ -16,9 +16,9 @@ for p in "$HOME/.local/state/fleet" "$HOME/.local/state/fleet/sync" "$BASES" "$B
 done
 [ -d "$SRC" ] && [ -d "$RDIR" ] || exit 2
 TMP="$RDIR.base.$$"
+mkdir "$TMP"
 cleanup() { rm -rf -- "$TMP" 2>/dev/null || true; }
 trap cleanup EXIT
-mkdir "$TMP"
 case "$(uname -s)" in
   Darwin) cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/" ;;
   *) cp -a --reflink=auto "$SRC/." "$TMP/" 2>/dev/null || cp -a "$SRC/." "$TMP/" ;;
