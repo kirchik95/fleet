@@ -1,9 +1,9 @@
-use super::{MainWindowView, sidebar::decimal};
+use super::MainWindowView;
 use crate::assets::icons;
 use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::design::{self, Action};
-use crate::views::reservation;
+use crate::views::{decimal, gib, reservation};
 use fleet_core::{HostStatus, L10n, Language, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -35,7 +35,7 @@ impl MainWindowView {
         } else {
             host.disk_used_pct.min(100)
         };
-        let unit = L10n::pick(lang, "ГБ", "GB");
+        let unit = gib(lang);
         let reserved =
             host.reachable && reservation::exclusive(host) && host.admission_blocked.is_none();
         let status = if reserved {
@@ -245,7 +245,7 @@ impl MainWindowView {
                                 .child(if connect {
                                     L10n::pick(lang, "↗  Открыть Rex", "↗  Open Rex")
                                 } else {
-                                    L10n::pick(lang, "Вкладки Rex", "Rex tabs")
+                                    L10n::pick(lang, "Вкладки Rex", "Rex Tabs")
                                 })
                                 .on_click(move |_, _, cx| {
                                     ctrl_rex.update(cx, |c, cx| {

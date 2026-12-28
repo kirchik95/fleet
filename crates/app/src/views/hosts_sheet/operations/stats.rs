@@ -1,5 +1,6 @@
 mod analytics;
 use super::*;
+use crate::views::mebibytes;
 use fleet_core::{
     Language, format_duration,
     monitor::daemon::statistics::{Report, Worker},
@@ -78,11 +79,7 @@ fn detail(ctrl: &FleetController, w: &Worker, days: u32, l: Language, t: &FleetT
         7 => L10n::pick(l, "7 дней · шаг 6 ч", "7 days · 6h intervals"),
         _ => L10n::pick(l, "30 дней · шаг 1 день", "30 days · daily"),
     };
-    let stream = format!(
-        "{:.1} {}",
-        w.stream_bytes as f64 / 1048576.,
-        L10n::pick(l, "МиБ", "MiB")
-    );
+    let stream = mebibytes(l, w.stream_bytes);
     let label = format!(
         "{} {}   ·   {} {}",
         L10n::pick(l, "Замеры", "Samples"),

@@ -19,6 +19,7 @@ use crate::actions::{
     RefreshNow, ToggleAutoRefresh, ToggleLanguage,
 };
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
+use crate::selection::ProjectAccess;
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
 use crate::views::hosts_sheet::{
@@ -47,6 +48,7 @@ pub struct MainWindowView {
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
+    project_check: Option<Task<()>>,
     add_host_form: AddHostFormState,
     rename_form: RenameFormState,
     /// The map fits its pane until the user picks a scale.
@@ -148,6 +150,15 @@ impl MainWindowView {
             cx.notify();
         }));
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
+        subscriptions.push(cx.subscribe_in(
+            &run_form.sync_dir_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.check_project(true, cx);
+                }
+            },
+        ));
 
         let run_inputs = [
             &run_form.label_input,
@@ -191,6 +202,7 @@ impl MainWindowView {
             |this, _, event: &AppEvent, window, cx| match event {
                 // The popover shows no log, so new output does not notify the controller.
                 AppEvent::LogUpdated => cx.notify(),
+                AppEvent::StatusUpdated => this.check_project(false, cx),
                 AppEvent::JobInspected | AppEvent::OpenMainWindow => {
                     this.set_dashboard(Dashboard::Machines, cx);
                 }
@@ -211,6 +223,7 @@ impl MainWindowView {
                     this.run_form.capture_changes = false;
                     this.run_form.target_host =
                         this.controller.read(cx).run_task_default_host.clone();
+                    this.check_project(true, cx);
                     cx.notify();
                 }
                 AppEvent::ModalOpened(ActiveModal::ManageHosts) => {
@@ -240,6 +253,7 @@ impl MainWindowView {
             art: art::Artwork::shared(cx),
             focus_handle,
             run_form,
+            project_check: None,
             machine_search,
             service_port,
             machine_filter: filters::MachineFilter::All,
@@ -262,6 +276,35 @@ impl MainWindowView {
         }
     }
 
+    pub(super) fn check_project(&mut self, changed: bool, cx: &mut Context<Self>) {
+        let client = &self.controller.read(cx).client;
+        let form = &mut self.run_form;
+        if !form.sync_before_run || client.is_demo() {
+            form.project = ProjectAccess::NoCopy;
+            self.project_check = None;
+            return;
+        }
+        let source = form.sync_dir_input.read(cx).value().to_string();
+        if source.trim().is_empty() {
+            form.project = ProjectAccess::InvalidFolder;
+            self.project_check = None;
+            return;
+        }
+        if changed {
+            form.project = ProjectAccess::Checking;
+        }
+        let catalog = client.catalog().to_owned();
+        let check = cx.background_spawn(async move { ProjectAccess::load(&catalog, &source) });
+        // Replacing the task cancels delivery of results for the previous input.
+        self.project_check = Some(cx.spawn(async move |this, cx| {
+            let project = check.await;
+            let _ = this.update(cx, |view, cx| {
+                view.run_form.project = project;
+                cx.notify();
+            });
+        }));
+    }
+
     pub(super) fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
@@ -270,9 +313,11 @@ impl MainWindowView {
         let preview = (req.host == "auto")
             .then(|| {
                 self.run_form
-                    .requirements(cx)
-                    .pick(&self.controller.read(cx).hosts)
-                    .ok()
+                    .project
+                    .pick(
+                        &self.run_form.requirements(cx),
+                        &self.controller.read(cx).hosts,
+                    )
                     .map(|h| h.name.clone())
             })
             .flatten();

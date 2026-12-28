@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::decimal;
 use fleet_core::monitor::daemon::statistics::Analytics;
 
 fn metric(t: &FleetTheme, label: &str, value: String, caption: String) -> Div {
@@ -21,7 +22,7 @@ fn duration(ms: f64, l: Language) -> String {
     if ms < 1000. {
         format!("{ms:.0} {}", L10n::pick(l, "мс", "ms"))
     } else {
-        format!("{:.1} {}", ms / 1000., L10n::pick(l, "с", "s"))
+        format!("{} {}", decimal(l, ms / 1000.), L10n::pick(l, "с", "s"))
     }
 }
 
@@ -218,10 +219,8 @@ fn agents(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
                 .child(cell(
                     74.,
                     if agent.jobs > 0 {
-                        format!(
-                            "{:.1}%",
-                            100. * (agent.jobs - agent.failed) as f64 / agent.jobs as f64
-                        )
+                        let success = 100. * (agent.jobs - agent.failed) as f64 / agent.jobs as f64;
+                        format!("{}%", decimal(l, success))
                     } else {
                         "—".into()
                     },
@@ -401,10 +400,9 @@ fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
         body = body.child(note(
             t,
             format!(
-                "{} {:.1} {}",
+                "{} {}",
                 L10n::pick(l, "Получено", "Downloaded"),
-                a.downloaded_bytes as f64 / 1048576.,
-                L10n::pick(l, "МиБ", "MiB")
+                mebibytes(l, a.downloaded_bytes)
             ),
         ));
     }
@@ -484,7 +482,16 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{Language, pressure_label, wait_time};
+    use super::{Language, duration, mebibytes, pressure_label, wait_time};
+
+    #[test]
+    fn statistics_use_the_selected_decimal_separator_and_units() {
+        assert_eq!(duration(3_200., Language::Ru), "3,2 с");
+        assert_eq!(duration(119_200., Language::Ru), "119,2 с");
+        assert_eq!(duration(119_200., Language::En), "119.2 s");
+        assert_eq!(mebibytes(Language::Ru, 524_288), "0,5 МиБ");
+        assert_eq!(mebibytes(Language::En, 524_288), "0.5 MiB");
+    }
 
     #[test]
     fn separate_legacy_and_current_causes_in_both_languages() {

@@ -1,12 +1,89 @@
 //! Keep the estimated worker separate from the decision made at launch.
+use crate::views::{decimal, gib, number};
 use fleet_core::{
     HostStatus, L10n, Language,
     monitor::{PickChange, PickRejection, Requirements},
 };
+use std::{collections::HashSet, path::Path};
+
+/// Keep only worker names in the view. The catalog and the physical path stay local.
+#[derive(Default)]
+pub(crate) enum ProjectAccess {
+    #[default]
+    NoCopy,
+    Checking,
+    InvalidFolder,
+    CatalogError,
+    Allowed(HashSet<String>),
+}
+
+impl ProjectAccess {
+    pub(crate) fn load(catalog: &Path, source: &str) -> Self {
+        let Ok(dir) = fleet_core::workers::project_source(source.trim()) else {
+            return Self::InvalidFolder;
+        };
+        let Ok(configs) = fleet_core::load_host_configs_from(catalog) else {
+            return Self::CatalogError;
+        };
+        Self::Allowed(
+            configs
+                .into_iter()
+                .filter(|h| h.allows_project(&dir))
+                .map(|h| h.name)
+                .collect(),
+        )
+    }
+
+    pub(crate) fn error(&self, lang: Language) -> Option<&'static str> {
+        Some(match self {
+            Self::Checking => L10n::pick(
+                lang,
+                "Fleet проверяет доступ к проекту.",
+                "Checking project access.",
+            ),
+            Self::InvalidFolder => L10n::pick(
+                lang,
+                "Проверьте папку проекта на этом Mac.",
+                "Check the project folder on this Mac.",
+            ),
+            Self::CatalogError => L10n::pick(
+                lang,
+                "Fleet не смог прочитать список машин.",
+                "Fleet could not read the worker catalog.",
+            ),
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn denied(&self, h: &HostStatus) -> bool {
+        matches!(self, Self::Allowed(names) if !names.contains(&h.name))
+    }
+
+    pub(crate) fn pick<'a>(
+        &self,
+        req: &Requirements,
+        hosts: &'a [HostStatus],
+    ) -> Option<&'a HostStatus> {
+        match self {
+            Self::NoCopy | Self::Allowed(_) => {
+                req.pick(hosts.iter().filter(|h| !self.denied(h))).ok()
+            }
+            _ => None,
+        }
+    }
+}
 
 fn rejection(lang: Language, reason: &PickRejection) -> String {
     use PickRejection::*;
     let text = |ru: &'static str, en: &'static str| L10n::pick(lang, ru, en);
+    let shortage = |label: &str, free: &f64, min: &f64| {
+        format!(
+            "{label} {} < {} {}",
+            number(lang, free),
+            number(lang, min),
+            gib(lang)
+        )
+    };
     match reason {
         Policy(code) => L10n::policy_label(lang, code).into(),
         Project => text("Нет доступа к проекту", "Project access denied").into(),
@@ -22,17 +99,21 @@ fn rejection(lang: Language, reason: &PickRejection) -> String {
         },
         Resource(name) => format!("{} {name}", text("Занят ресурс", "Resource in use")),
         Slots { used, max } => format!("{} {used}/{max}", text("Все слоты заняты", "Slots full")),
-        Disk { free, min } => format!("{} {free} < {min} GiB", text("Диск", "Disk")),
-        Ram { free, min } => format!("RAM {free} < {min} GiB"),
+        Disk { free, min } => shortage(text("Диск", "Disk"), free, min),
+        Ram { free, min } => shortage("RAM", free, min),
     }
 }
 
 pub(crate) fn candidate(
     lang: Language,
     req: &Requirements,
+    project: &ProjectAccess,
     host: &HostStatus,
     winner: Option<&HostStatus>,
 ) -> String {
+    if project.denied(host) {
+        return rejection(lang, &PickRejection::Project);
+    }
     let score = match req.evaluate(host) {
         Ok(score) => score,
         Err(reason) => return rejection(lang, &reason),
@@ -43,15 +124,17 @@ pub(crate) fn candidate(
         L10n::pick(lang, "Подходит", "Eligible")
     };
     let slots = host.slots_label();
-    let load = host.load1();
-    let ram = host.ram_avail_gb;
+    let score = number(lang, format_args!("{score:.2}"));
+    let load = number(lang, format_args!("{:.2}", host.load1()));
+    let ram = decimal(lang, host.ram_avail_gb);
+    let unit = gib(lang);
     let cores = host.cores.max(1);
     match lang {
         Language::Ru => format!(
-            "{label} · оценка {score:.2} · занято {slots} · нагрузка {load:.2}/{cores} · свободно {ram:.1} GiB RAM"
+            "{label} · оценка {score} · занято {slots} · нагрузка {load}/{cores} · свободно {ram} {unit} RAM"
         ),
         Language::En => format!(
-            "{label} · score {score:.2} · slots used {slots} · load {load:.2}/{cores} · {ram:.1} GiB RAM free"
+            "{label} · score {score} · slots used {slots} · load {load}/{cores} · {ram} {unit} RAM free"
         ),
     }
 }
@@ -87,7 +170,9 @@ pub(crate) fn changed(lang: Language, previous: &str, change: Option<&PickChange
                 "The selected worker scored lower at launch",
             );
             if previous - chosen >= 0.001 {
-                format!("{why} ({chosen:.3} < {previous:.3})")
+                let chosen = number(lang, format_args!("{chosen:.3}"));
+                let previous = number(lang, format_args!("{previous:.3}"));
+                format!("{why} ({chosen} < {previous})")
             } else {
                 why.into()
             }
@@ -135,7 +220,9 @@ mod tests {
             }],
             ..Default::default()
         };
-        let describe = |lang, h: &HostStatus| candidate(lang, &req, h, req.pick([h]).ok());
+        let describe = |lang, h: &HostStatus| {
+            candidate(lang, &req, &ProjectAccess::NoCopy, h, req.pick([h]).ok())
+        };
         for lang in [Language::En, Language::Ru] {
             let label = describe(lang, &host);
             assert!(label.contains("test-db") && !label.contains("private"));
@@ -149,6 +236,42 @@ mod tests {
         host.ram_avail_gb = 12.;
         assert!(describe(Language::Ru, &host).contains("Первый выбор"));
         assert!(describe(Language::En, &host).contains("First choice"));
+    }
+
+    #[test]
+    fn estimates_localize_measurements_without_changing_worker_names() {
+        let host = HostStatus {
+            name: "mac.local".into(),
+            state: HostState::Idle,
+            reachable: true,
+            ram_avail_gb: 10.9,
+            disk_free_gb: 120.,
+            ..Default::default()
+        };
+        let describe = |lang| {
+            candidate(
+                lang,
+                &Requirements::default(),
+                &ProjectAccess::NoCopy,
+                &host,
+                Some(&host),
+            )
+        };
+        assert!(describe(Language::Ru).contains("10,9 ГиБ RAM"));
+        assert!(describe(Language::En).contains("10.9 GiB RAM"));
+        let reason = PickRejection::Disk {
+            free: 8.5,
+            min: 10.25,
+        };
+        assert_eq!(rejection(Language::Ru, &reason), "Диск 8,5 < 10,25 ГиБ");
+        assert_eq!(rejection(Language::En, &reason), "Disk 8.5 < 10.25 GiB");
+        let rank = PickChange::Ranked {
+            chosen: 1.25,
+            previous: 2.5,
+        };
+        let msg = changed(Language::Ru, &host.name, Some(&rank));
+        assert!(msg.contains(&host.name));
+        assert!(msg.contains("1,250 < 2,500"));
     }
 
     #[test]

@@ -5,8 +5,9 @@ use super::{
 };
 use crate::assets::icons;
 use crate::controller::{ActiveModal, FleetController};
+use crate::selection::ProjectAccess;
 use crate::theme::FleetTheme;
-use crate::views::reservation;
+use crate::views::{decimal, gib, reservation};
 use fleet_core::monitor::{Requirements, valid_locks};
 use fleet_core::{HostState, HostStatus, L10n, Language, RunTaskRequest};
 use gpui_kit::component::input::InputState;
@@ -25,6 +26,7 @@ pub struct RunTaskFormState {
     pub bg_in_rex: bool,
     pub exclusive: bool,
     pub sync_before_run: bool,
+    pub(super) project: ProjectAccess,
     show_reasons: bool,
     pub capture_changes: bool,
 }
@@ -100,6 +102,7 @@ impl RunTaskFormState {
             bg_in_rex: true,
             exclusive: false,
             sync_before_run: false,
+            project: ProjectAccess::NoCopy,
             show_reasons: false,
             capture_changes: false,
         }
@@ -146,6 +149,16 @@ impl RunTaskFormState {
         if let Some(reason) = lock_error(requirements, lang) {
             return Some(reason);
         }
+        if self.sync_before_run && self.sync_dir_input.read(cx).value().trim().is_empty() {
+            return Some(L10n::pick(
+                lang,
+                "Укажите папку проекта на этом Mac.",
+                "Enter the project folder on this Mac.",
+            ));
+        }
+        if let Some(reason) = self.project.error(lang) {
+            return Some(reason);
+        }
         if self.target_host != "auto" {
             let Some(host) = ctrl.hosts.iter().find(|h| h.name == self.target_host) else {
                 return Some(L10n::pick(
@@ -154,7 +167,7 @@ impl RunTaskFormState {
                     "Worker unavailable. Choose Auto.",
                 ));
             };
-            if let Some(reason) = unavailable(host, lang, requirements) {
+            if let Some(reason) = unavailable(host, lang, requirements, &self.project) {
                 return Some(reason);
             }
             if self.exclusive && host.occupied_slots() > 0 {
@@ -164,13 +177,23 @@ impl RunTaskFormState {
                     "The worker has jobs. Choose Auto or turn off Reserve entire worker.",
                 ));
             }
-        } else if !requirements.groups.is_empty() && requirements.pick(&ctrl.hosts).is_err() {
+        } else if !ctrl.hosts.is_empty() && ctrl.hosts.iter().all(|h| self.project.denied(h)) {
+            return Some(L10n::pick(
+                lang,
+                "Ни одна машина не разрешает копировать этот проект.",
+                "No worker allows copying this project.",
+            ));
+        } else if !requirements.groups.is_empty()
+            && self.project.pick(requirements, &ctrl.hosts).is_none()
+        {
             return Some(L10n::pick(
                 lang,
                 "В выбранных группах нет подходящей машины.",
                 "No eligible worker in the selected groups.",
             ));
-        } else if !requirements.locks.is_empty() && requirements.pick(&ctrl.hosts).is_err() {
+        } else if !requirements.locks.is_empty()
+            && self.project.pick(requirements, &ctrl.hosts).is_none()
+        {
             return Some(L10n::pick(
                 lang,
                 "Сейчас ни одна машина не может предоставить все эти ресурсы.",
@@ -185,13 +208,6 @@ impl RunTaskFormState {
                 lang,
                 "Чтобы сохранить изменения, оставьте поле «Папка на машине» пустым.",
                 "Leave Folder on worker empty to capture changes.",
-            ));
-        }
-        if self.sync_before_run && self.sync_dir_input.read(cx).value().trim().is_empty() {
-            return Some(L10n::pick(
-                lang,
-                "Укажите папку проекта на этом Mac.",
-                "Enter the project folder on this Mac.",
             ));
         }
         None
@@ -476,8 +492,15 @@ fn unavailable(
     host: &HostStatus,
     lang: Language,
     requirements: &Requirements,
+    project: &ProjectAccess,
 ) -> Option<&'static str> {
-    if let Some(reason) = L10n::admission_hint(lang, host) {
+    if project.denied(host) {
+        Some(L10n::pick(
+            lang,
+            "Эта машина не разрешает копировать проект. Выберите «Авто».",
+            "This worker does not allow copying this project. Choose Auto.",
+        ))
+    } else if let Some(reason) = L10n::admission_hint(lang, host) {
         Some(reason)
     } else if !requirements.allows_group(&host.capabilities) {
         Some(L10n::pick(
@@ -514,8 +537,14 @@ fn unavailable(
     }
 }
 
-pub(super) fn preview_available(ctrl: &FleetController, req: &Requirements) -> bool {
-    ctrl.last_error.is_none() && lock_error(req, ctrl.language).is_none()
+pub(super) fn preview_available(
+    ctrl: &FleetController,
+    req: &Requirements,
+    project: &ProjectAccess,
+) -> bool {
+    ctrl.last_error.is_none()
+        && lock_error(req, ctrl.language).is_none()
+        && project.error(ctrl.language).is_none()
 }
 
 pub(super) fn selection_hint(
@@ -523,6 +552,7 @@ pub(super) fn selection_hint(
     host: &HostStatus,
     lang: Language,
     req: Option<&Requirements>,
+    project: &ProjectAccess,
     winner: Option<&HostStatus>,
 ) -> Stateful<Div> {
     let Some(req) = req.filter(|_| !reservation::exclusive(host)) else {
@@ -533,7 +563,7 @@ pub(super) fn selection_hint(
         "Авто · прогноз для новой задачи",
         "Auto · new task estimate",
     );
-    let reason = crate::selection::candidate(lang, req, host, winner);
+    let reason = crate::selection::candidate(lang, req, project, host, winner);
     el.tooltip(move |window, cx| {
         Tooltip::new(format!("{caption}\n{reason}"))
             .max_w(px(360.))
@@ -551,9 +581,10 @@ fn host_selector(
     let lang = ctrl.language;
     let hosts = &ctrl.hosts;
     let auto = form.target_host == "auto";
-    let available = auto && preview_available(ctrl, requirements);
+    let project = &form.project;
+    let available = auto && preview_available(ctrl, requirements, project);
     let winner = if available {
-        requirements.pick(hosts).ok()
+        project.pick(requirements, hosts)
     } else {
         None
     };
@@ -561,7 +592,7 @@ fn host_selector(
         L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable").to_string()
     } else if let Some(h) = winner {
         format!(
-            "{} → {} · {} {} · {:.1} GiB RAM",
+            "{} → {} · {} {} · {} {} RAM",
             if ctrl.auto_refresh {
                 L10n::pick(lang, "Прогноз", "Estimate")
             } else {
@@ -570,7 +601,8 @@ fn host_selector(
             h.title(),
             L10n::pick(lang, "занято", "slots used"),
             h.slots_label(),
-            h.ram_avail_gb
+            decimal(lang, h.ram_avail_gb),
+            gib(lang)
         )
     } else {
         L10n::pick(
@@ -583,7 +615,7 @@ fn host_selector(
     let pinned_busy = !auto
         && hosts.iter().any(|h| {
             h.name == form.target_host
-                && (unavailable(h, lang, requirements).is_some()
+                && (unavailable(h, lang, requirements, project).is_some()
                     || (requirements.exclusive && h.occupied_slots() > 0))
         });
     let expanded = available && !hosts.is_empty() && (form.show_reasons || winner.is_none());
@@ -672,10 +704,16 @@ fn host_selector(
                 .children(hosts.iter().enumerate().map(|(i, h)| {
                     let selected = form.target_host == h.name;
                     let name = h.name.clone();
-                    let enabled = unavailable(h, lang, requirements).is_none();
+                    let enabled = unavailable(h, lang, requirements, project).is_none();
                     let max = h.effective_max_jobs() as usize;
                     let free = max.saturating_sub(h.occupied_slots());
-                    let (status, color) = if let Some(reason) = L10n::admission_hint(lang, h) {
+                    let (status, color) = if project.denied(h) {
+                        (
+                            L10n::pick(lang, "Нет доступа к проекту", "Project access denied")
+                                .into(),
+                            theme.text_secondary,
+                        )
+                    } else if let Some(reason) = L10n::admission_hint(lang, h) {
                         (reason.into(), theme.text_secondary)
                     } else if !requirements.allows_group(&h.capabilities) {
                         (
@@ -713,7 +751,14 @@ fn host_selector(
                     div()
                         .id(("run-host-chip", i))
                         .map(|el| {
-                            selection_hint(el, h, lang, available.then_some(requirements), winner)
+                            selection_hint(
+                                el,
+                                h,
+                                lang,
+                                available.then_some(requirements),
+                                project,
+                                winner,
+                            )
                         })
                         .h(px(60.))
                         .flex_1()
@@ -763,13 +808,21 @@ fn host_selector(
                 })),
         )
         .when(expanded, |el| {
-            el.child(estimate_details(ctrl, requirements, winner, theme, cx))
+            el.child(estimate_details(
+                ctrl,
+                requirements,
+                project,
+                winner,
+                theme,
+                cx,
+            ))
         })
 }
 
 fn estimate_details(
     ctrl: &FleetController,
     requirements: &Requirements,
+    project: &ProjectAccess,
     winner: Option<&HostStatus>,
     theme: &FleetTheme,
     cx: &Context<MainWindowView>,
@@ -795,7 +848,7 @@ fn estimate_details(
         .child(design::hint(note, theme))
         .children(ctrl.hosts.iter().map(|h| {
             let name = h.name.clone();
-            let reason = crate::selection::candidate(lang, requirements, h, winner);
+            let reason = crate::selection::candidate(lang, requirements, project, h, winner);
             div()
                 .id(format!("run-inspect-{name}"))
                 .flex()
@@ -889,6 +942,10 @@ fn run_options(
                 div()
                     .id(id)
                     .flex_1()
+                    .when(
+                        ctrl.rex && id == "toggle-exclusive" && lang == Language::Ru,
+                        |el| el.flex_grow(1.2),
+                    )
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -909,6 +966,9 @@ fn run_options(
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         toggle(&mut this.run_form);
+                        if id == "toggle-sync" {
+                            this.check_project(true, cx);
+                        }
                         cx.notify();
                     }))
             }),
@@ -918,7 +978,8 @@ fn run_options(
 #[cfg(test)]
 mod tests {
     use super::{
-        HostState, HostStatus, Language, Requirements, lock_error, lock_names, unavailable,
+        HostState, HostStatus, Language, ProjectAccess, Requirements, lock_error, lock_names,
+        unavailable,
     };
     use fleet_core::FleetJob;
 
@@ -927,6 +988,56 @@ mod tests {
             locks: lock_names(text),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn sync_preview_resolves_the_source_before_choosing_a_group() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let root = std::env::temp_dir().join(format!("fleet-preview-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let folder = root.join("private-folder");
+        fs::create_dir(&folder).unwrap();
+        let link = root.join("alias");
+        symlink(&folder, &link).unwrap();
+        let catalog = root.join("hosts.json");
+        let rows = serde_json::json!([
+            {"name":"one","allowed_projects":[]},
+            {"name":"two","allowed_projects":[folder.canonicalize().unwrap()]}
+        ]);
+        fs::write(&catalog, rows.to_string()).unwrap();
+        let project = ProjectAccess::load(&catalog, link.to_str().unwrap());
+        let worker = |name: &str, group: &str| HostStatus {
+            name: name.into(),
+            state: HostState::Idle,
+            reachable: true,
+            max_jobs: 1,
+            capabilities: vec![format!("group:{group}")],
+            ..Default::default()
+        };
+        let hosts = [worker("one", "home"), worker("two", "office")];
+        let mut req = requirements("");
+        req.groups.push("home".into());
+        assert!(project.pick(&req, &hosts).is_none());
+        req.groups.push("office".into());
+        assert_eq!(
+            ProjectAccess::NoCopy.pick(&req, &hosts).unwrap().name,
+            "one"
+        );
+        let winner = project.pick(&req, &hosts);
+        assert_eq!(winner.unwrap().name, "two");
+        for (lang, reason) in [
+            (Language::Ru, "Нет доступа к проекту"),
+            (Language::En, "Project access denied"),
+        ] {
+            assert_eq!(
+                crate::selection::candidate(lang, &req, &project, &hosts[0], winner),
+                reason
+            );
+            assert!(unavailable(&hosts[0], lang, &req, &project).is_some());
+            assert!(unavailable(&hosts[1], lang, &req, &project).is_none());
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -958,15 +1069,15 @@ mod tests {
         let mut req = requirements("");
         req.groups.push("home".into());
         assert_eq!(
-            unavailable(&host, Language::Ru, &req),
+            unavailable(&host, Language::Ru, &req, &ProjectAccess::NoCopy),
             Some("Эта машина не входит в выбранные группы.")
         );
         assert_eq!(
-            unavailable(&host, Language::En, &req),
+            unavailable(&host, Language::En, &req, &ProjectAccess::NoCopy),
             Some("This worker is outside the selected groups.")
         );
         req.groups.push("office".into());
-        assert!(unavailable(&host, Language::En, &req).is_none());
+        assert!(unavailable(&host, Language::En, &req, &ProjectAccess::NoCopy).is_none());
     }
 
     #[test]
@@ -984,8 +1095,8 @@ mod tests {
         };
         let hosts = [worker("one", "test-db"), worker("two", "cache")];
         let req = requirements("port-5432, test-db");
-        assert!(unavailable(&hosts[0], Language::En, &req).is_some());
-        assert!(unavailable(&hosts[1], Language::En, &req).is_none());
+        assert!(unavailable(&hosts[0], Language::En, &req, &ProjectAccess::NoCopy).is_some());
+        assert!(unavailable(&hosts[1], Language::En, &req, &ProjectAccess::NoCopy).is_none());
         assert_eq!(req.pick(&hosts).unwrap().name, "two");
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::views::{decimal, gib};
 use fleet_core::cli::Diagnostics;
 
 fn check(t: &FleetTheme, title: &str, value: impl Into<String>, ok: Option<bool>) -> Div {
@@ -139,11 +140,12 @@ fn checks(ctrl: &FleetController, t: &FleetTheme, d: &Diagnostics) -> Div {
         || "—".into(),
         |free| {
             format!(
-                "{free:.1} {}  ·  {} {:.1} {}",
-                L10n::pick(l, "ГиБ", "GiB"),
+                "{} {}  ·  {} {} {}",
+                decimal(l, free),
+                gib(l),
                 L10n::pick(l, "минимум", "minimum"),
-                d.threshold_gb,
-                L10n::pick(l, "ГиБ", "GiB")
+                decimal(l, d.threshold_gb),
+                gib(l)
             )
         },
     );

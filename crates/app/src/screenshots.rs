@@ -276,14 +276,17 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             .filter(|c| c.stale)
                             .cloned()
                             .collect();
-                        ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         ctrl.probe_ms = 8;
                         ctrl.selected_host = ctrl.hosts[0].name.clone();
                         ctrl.language = lang;
                         if lang == Language::Ru {
                             ctrl.hosts[0].jobs[0].label = "Тесты каталога".into();
                             ctrl.hosts[1].jobs[0].label = "Замер скорости поиска".into();
+                            ctrl.hosts[0].history[0].label = "Сборка".into();
+                            ctrl.hosts[1].history[0].label = "Сборка образа Docker".into();
+                            ctrl.hosts[2].history[0].label = "Модульные тесты".into();
                         }
+                        ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         ctrl.theme_preference = theme;
                         ctrl.active_modal = modal;
                         ctrl.mark_demo_snapshot_fresh();

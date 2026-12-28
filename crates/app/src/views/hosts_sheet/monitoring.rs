@@ -2,8 +2,9 @@ use crate::controller::{AgentIntent, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::render_toggle_row;
 use crate::views::{
-    Artwork,
+    Artwork, decimal,
     design::{self, Action},
+    gib, mib,
 };
 use fleet_core::L10n;
 use fleet_core::{Language, cli::AgentAction, monitor::daemon::WorkerStatus};
@@ -150,21 +151,20 @@ pub(super) fn render(
     panel
 }
 
-fn bytes(n: u64) -> String {
-    let mut value = n as f64;
-    let mut unit = "B";
-    for next in ["KiB", "MiB", "GiB", "TiB"] {
+fn bytes(lang: Language, n: u64) -> String {
+    if n < 1024 {
+        return format!("{n} {}", L10n::pick(lang, "Б", "B"));
+    }
+    let mut value = n as f64 / 1024.;
+    let mut unit = L10n::pick(lang, "КиБ", "KiB");
+    for next in [mib(lang), gib(lang), L10n::pick(lang, "ТиБ", "TiB")] {
         if value < 1024. {
             break;
         }
         value /= 1024.;
         unit = next;
     }
-    if unit == "B" {
-        format!("{n} B")
-    } else {
-        format!("{value:.1} {unit}")
-    }
+    format!("{} {unit}", decimal(lang, value))
 }
 
 fn action_label(lang: Language, action: &AgentAction) -> &'static str {
@@ -243,8 +243,8 @@ impl WorkerRow<'_> {
             .and_then(|w| w.age_ms)
             .map(|ms| {
                 format!(
-                    "{:.1} {}",
-                    ms as f64 / 1000.,
+                    "{} {}",
+                    decimal(lang, ms as f64 / 1000.),
                     L10n::pick(lang, "с назад", "s ago")
                 )
             })
@@ -305,6 +305,7 @@ impl WorkerRow<'_> {
             .child(header);
         if let Some(w) = worker {
             if open {
+                let bytes = |n| bytes(lang, n);
                 let stats = match lang {
                     Language::Ru => format!(
                         "Запросы {}   ·   Принято {}   ·   Отправлено {}   ·   Сэкономлено {}",
