@@ -2,8 +2,8 @@
 use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
+use fleet_core::HostConfig;
 use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
-use fleet_core::{HostConfig, hosts_config::validate_host_name};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -86,9 +86,9 @@ pub async fn pull(
 ) -> Result<Value> {
     let started = std::time::Instant::now();
     validate_id(id)?;
-    validate_host_name(&h.name)?;
+    // The name becomes a directory. A catalog edited by hand can hold any text.
     ensure!(
-        !matches!(h.name.as_str(), "." | ".."),
+        !h.name.contains('/') && !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
     let manifest: Value = if let Some(endpoint) = c.endpoint()

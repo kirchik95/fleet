@@ -304,7 +304,8 @@ impl Watcher {
             if let Some(job) = job {
                 return jobs::summary(&h.name, id, job, &tail, self.verbose).map(Some);
             }
-            if final_window {
+            // In a stream the agent answers as soon as it has new output.
+            if final_window && (!self.stream || bytes.is_empty() || remaining.is_zero()) {
                 return Ok(Some(
                     json!({"ok":true,"host":h.name,"job_id":id,"status":"timeout","tail":tail,"elapsed_s":elapsed_s}),
                 ));

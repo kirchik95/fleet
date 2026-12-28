@@ -146,46 +146,35 @@ impl Drop for LogFollower {
 
 /// Parses `mutagen sync list` output into actionable sync issues.
 pub fn parse_mutagen_issues(text: &str) -> Vec<MutagenIssue> {
-    let mut issues = Vec::new();
-    let mut current: Option<MutagenIssue> = None;
-    for line in text.lines().chain(std::iter::once("Name:")) {
+    let mut sessions: Vec<MutagenIssue> = Vec::new();
+    let mut named = false;
+    for line in text.lines() {
         let Some((key, value)) = line.trim().split_once(':') else {
             continue;
         };
         let value = value.trim();
-        match key {
-            "Name" => {
-                if let Some(item) = current.take()
-                    && (item.conflicts > 0 || !item.connected)
-                {
-                    issues.push(item);
-                }
-                current = Some(MutagenIssue {
-                    name: value.to_owned(),
-                    conflicts: 0,
-                    status: String::new(),
-                    connected: true,
-                });
+        // Mutagen omits the name line of a session without a name. Its commands also accept
+        // the identifier from the next line.
+        if key == "Name" || key == "Identifier" && !named {
+            named = key == "Name";
+            sessions.push(MutagenIssue {
+                name: value.to_owned(),
+                connected: true,
+                ..Default::default()
+            });
+        } else if let Some(item) = sessions.last_mut() {
+            match key {
+                "Identifier" => named = false,
+                "Conflicts" => item.conflicts = value.parse().unwrap_or(0),
+                "Status" => item.status = value.to_owned(),
+                // Both sides of a session have this line.
+                "Connected" => item.connected &= value != "No",
+                _ => {}
             }
-            "Conflicts" => {
-                if let Some(item) = &mut current {
-                    item.conflicts = value.parse::<u32>().unwrap_or(0);
-                }
-            }
-            "Status" => {
-                if let Some(item) = &mut current {
-                    item.status = value.to_owned();
-                }
-            }
-            "Connected" => {
-                if let Some(item) = &mut current {
-                    item.connected = value != "No";
-                }
-            }
-            _ => {}
         }
     }
-    issues
+    sessions.retain(|item| item.conflicts > 0 || !item.connected);
+    sessions
 }
 
 /// Arguments of the `fleet clean` audit. Contract tests run the same list.
@@ -571,37 +560,37 @@ mod tests {
 
     #[test]
     fn parse_mutagen_issues_reports_conflicts_and_disconnected_sessions() {
-        let sample = "\
-Name: healthy
-Status: Watching for changes
-Connected: Yes
-Conflicts: 0
-
-Name: conflicted
-Status: Watching for changes
-Connected: Yes
-Conflicts: 3
-
-Name: offline-sync
-Status: Connecting to beta
-Connected: No
-";
-        let issues = parse_mutagen_issues(sample);
+        // The layout of Mutagen 0.18: only a session with a name has a `Name` line.
+        let session = |name: &str, id: &str, alpha: &str, beta: &str, rest: &str| {
+            format!(
+                "{name}Identifier: {id}\nAlpha:\n\tURL: /a\n\tConnected: {alpha}\n\
+                 Beta:\n\tURL: w1:/b\n\tConnected: {beta}\n{rest}\n{}\n",
+                "-".repeat(80)
+            )
+        };
+        let watching = "Status: Watching for changes";
+        let conflicts = format!("Conflicts: 2\n{watching}");
+        let text = [
+            session("Name: healthy\n", "sync_1", "Yes", "Yes", watching),
+            session("Name: conflicted\n", "sync_2", "Yes", "Yes", &conflicts),
+            session("", "sync_3", "Yes", "No", "Status: Connecting to beta"),
+            session("", "sync_4", "Yes", "Yes", watching),
+            session("Name: alpha\n", "sync_5", "No", "Yes", "Status: Connecting"),
+        ]
+        .concat();
+        let issues: Vec<_> = parse_mutagen_issues(&text)
+            .into_iter()
+            .map(|v| (v.name, v.conflicts, v.status, v.connected))
+            .collect();
+        let row = |name: &str, conflicts, status: &str, connected| {
+            (name.to_owned(), conflicts, status.to_owned(), connected)
+        };
         assert_eq!(
             issues,
-            vec![
-                MutagenIssue {
-                    name: "conflicted".into(),
-                    conflicts: 3,
-                    status: "Watching for changes".into(),
-                    connected: true,
-                },
-                MutagenIssue {
-                    name: "offline-sync".into(),
-                    conflicts: 0,
-                    status: "Connecting to beta".into(),
-                    connected: false,
-                },
+            [
+                row("conflicted", 2, "Watching for changes", true),
+                row("sync_3", 0, "Connecting to beta", false),
+                row("alpha", 0, "Connecting", false),
             ]
         );
     }

@@ -163,7 +163,20 @@ pub async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     } else {
         for row in &rows {
             let info = status(row);
-            let name = if apply { &row["host"] } else { &row["name"] };
+            let name = row["host"].as_str().or(row["name"].as_str()).unwrap_or("");
+            if info.is_null() {
+                let (code, job) = (&row["exit_code"], &row["job"]);
+                let id = job["job_id"].as_str().unwrap_or("unknown");
+                writeln!(out, "{name}  install failed with code {code}, job {id}")?;
+                for line in job["tail"].as_str().unwrap_or_default().lines() {
+                    writeln!(out, "  {line}")?;
+                }
+                continue;
+            }
+            if let Some(error) = info["error"].as_str() {
+                writeln!(out, "{name}  unavailable: {error}")?;
+                continue;
+            }
             writeln!(
                 out,
                 "{name}  config {}  in sync {}  missing {}",
