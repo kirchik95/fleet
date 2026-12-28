@@ -1,7 +1,7 @@
 use super::sidebar::{capacity, free_slots, summary};
 use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
-use crate::controller::{DockTab, FleetController};
+use crate::controller::{ActiveModal, DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
 use crate::views::design::{self, Action};
@@ -14,6 +14,7 @@ use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd}
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::time::Duration;
 
 fn title(project: &str, label: &str) -> String {
     if project.is_empty() {
@@ -91,7 +92,7 @@ impl MainWindowView {
                             .flex_1()
                             .min_h_0()
                             .flex()
-                            .child(self.map_pane(ctrl, theme, scale, cx))
+                            .child(self.map_pane(ctrl, theme, scale, window, cx))
                             .when(!ctrl.hosts.is_empty(), |el| {
                                 el.child(self.zoom_controls(
                                     lang,
@@ -149,6 +150,7 @@ impl MainWindowView {
         ctrl: &FleetController,
         theme: &FleetTheme,
         scale: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let stage = Layout::new(ctrl.hosts.len()).size;
@@ -181,7 +183,7 @@ impl MainWindowView {
                         this.zoom_map(factor, Some(event.position), window, cx);
                     }
                 }))
-                .child(self.network(ctrl, theme, scale, cx)),
+                .child(self.network(ctrl, theme, scale, window, cx)),
         )
     }
 
@@ -272,6 +274,7 @@ impl MainWindowView {
         ctrl: &FleetController,
         theme: &FleetTheme,
         scale: f32,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let count = ctrl.hosts.len();
@@ -290,13 +293,13 @@ impl MainWindowView {
         }
         let layout = Layout::new(count);
         let selected = ctrl.selected_host_data();
-        let working = ctrl.hosts.iter().any(|h| h.reachable && busy(h));
+        let working = ctrl.hosts.iter().any(has_flow);
         let mut links = ctrl
             .hosts
             .iter()
             .enumerate()
             .map(|(i, h)| {
-                let active = h.reachable && busy(h);
+                let active = has_flow(h);
                 let gap = if active { ARROW_GAP } else { 0. };
                 let route = layout.route(i, gap, |to| self.art.reach(ctrl, h, to));
                 (route, h.reachable, active)
@@ -310,6 +313,37 @@ impl MainWindowView {
         let amber = theme.amber.bar;
         let neutral = theme.text_muted;
         let muted = theme.border_strong;
+        let animate = working
+            && window.is_window_active()
+            && !cx.reduce_motion()
+            && ctrl.auto_refresh
+            && ctrl.active_modal == ActiveModal::None
+            && ctrl.last_error.is_none();
+        let surface = theme.surface;
+        let flow = animate.then(|| {
+            let trunk = FlowPath::new(&cable);
+            let workers = links
+                .iter()
+                .filter(|(_, _, active)| *active)
+                .map(|(points, _, _)| FlowPath::new(points))
+                .collect::<Vec<_>>();
+            // Share a single clock and frame budget across all active routes.
+            div().absolute().size_full().with_animation(
+                "map-flow",
+                Animation::new(Duration::from_millis(2200))
+                    .repeat()
+                    .with_max_fps(30.),
+                move |layer, phase| {
+                    layer
+                        .child(trunk.marker(phase, scale, amber, surface))
+                        .children(workers.iter().enumerate().map(|(i, link)| {
+                            let t = (phase + i as f32 * 0.19).fract();
+                            link.marker(t, scale, amber, surface)
+                        }))
+                },
+            )
+        });
+
         let routes = canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
@@ -322,8 +356,8 @@ impl MainWindowView {
                     path.move_to(pos(points[0]));
                     for (i, &at) in points.iter().enumerate().skip(1) {
                         if let Some(&next) = points.get(i + 1) {
-                            path.line_to(pos(towards(at, points[i - 1], 14.)));
-                            path.curve_to(pos(towards(at, next, 14.)), pos(at));
+                            path.line_to(pos(towards(at, points[i - 1], BEND)));
+                            path.curve_to(pos(towards(at, next, BEND)), pos(at));
                         } else {
                             path.line_to(pos(at));
                         }
@@ -394,6 +428,7 @@ impl MainWindowView {
             .w(px(layout.size.0 * scale))
             .h(px(layout.size.1 * scale))
             .child(routes)
+            .children(flow)
             .child(
                 place(laptop, 216., layout.laptop_side)
                     .child(img(self.art.laptop()).size(px(layout.laptop_side * scale)))
@@ -484,9 +519,17 @@ impl MainWindowView {
                             L10n::pick(lang, "Нет связи", "Offline").into()
                         }),
                 );
+            let lift = if top { -3. } else { 3. };
+            let caption = caption.relative().with_spring(
+                "selection-lift",
+                SpringAnimation::new(SpringConfig::new(480., 38., 1.))
+                    .to(px(if active { lift } else { 0. }))
+                    .with_epsilon(0.05),
+                |el, offset| el.top(offset),
+            );
             let image = self.art.machine(ctrl, h, active, side * scale);
             let node = place(at, 206., side)
-                .id(("map-node", i))
+                .id(format!("map-node-{name}"))
                 .map(|el| reservation::with_hint(el, h, lang))
                 .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
                 .cursor_pointer()
@@ -871,6 +914,81 @@ fn map_height(window: Size<Pixels>) -> f32 {
     f32::from(window.height) - 240.
 }
 
+// A reservation or high CPU alone does not mean a job is running.
+fn has_flow(host: &HostStatus) -> bool {
+    host.reachable && host.occupied_slots() > 0
+}
+
+const BEND: f32 = 14.;
+type Position = (f32, f32);
+
+struct FlowPath {
+    points: Vec<Position>,
+    length: f32,
+}
+
+fn mix(a: Position, b: Position, t: f32) -> Position {
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+fn distance(a: Position, b: Position) -> f32 {
+    (a.0 - b.0).hypot(a.1 - b.1)
+}
+
+impl FlowPath {
+    // Sample the same quadratic bends as the cable. Distance keeps the speed
+    // steady on both long lanes and short corners when the map is zoomed.
+    fn new(route: &[Position]) -> Self {
+        let mut points = vec![route[0]];
+        for turn in route.windows(3) {
+            let a = towards(turn[1], turn[0], BEND);
+            let b = towards(turn[1], turn[2], BEND);
+            for step in 0..=6 {
+                let t = step as f32 / 6.;
+                points.push(mix(mix(a, turn[1], t), mix(turn[1], b, t), t));
+            }
+        }
+        points.push(route[route.len() - 1]);
+        let length = points.windows(2).map(|p| distance(p[0], p[1])).sum();
+        Self { points, length }
+    }
+
+    fn at(&self, t: f32) -> Position {
+        let mut remaining = t * self.length;
+        for pair in self.points.windows(2) {
+            let len = distance(pair[0], pair[1]);
+            if remaining <= len && len > 0. {
+                return mix(pair[0], pair[1], remaining / len);
+            }
+            remaining -= len;
+        }
+        self.points[self.points.len() - 1]
+    }
+
+    fn marker(&self, t: f32, scale: f32, color: Hsla, surface: Hsla) -> Div {
+        let (x, y) = self.at(t);
+        div()
+            .absolute()
+            .left(px(x * scale - 9.))
+            .top(px(y * scale - 9.))
+            .size(px(18.))
+            .rounded_full()
+            .bg(color.opacity(0.2))
+            .opacity((t.min(1. - t) * 7.).min(1.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(9.))
+                    .rounded_full()
+                    .bg(color)
+                    .border_1()
+                    .border_color(surface),
+            )
+    }
+}
+
 /// Move `from` towards `to` by at most `length`. Rounded corners start and end there.
 fn towards(from: (f32, f32), to: (f32, f32), length: f32) -> (f32, f32) {
     let (dx, dy) = (to.0 - from.0, to.1 - from.1);
@@ -997,8 +1115,39 @@ pub(super) fn node_for_test(count: usize, index: usize) -> ((f32, f32), (f32, f3
 #[cfg(test)]
 mod tests {
     // A glob import would replace the standard test attribute with the one of GPUI.
+    use super::{FlowPath, has_flow};
     use super::{Layout, MIN_SCALE, duration, history_time, zoomed_offset};
-    use fleet_core::{HistoryJob, Language};
+    use fleet_core::{HistoryJob, HostState, HostStatus, Language};
+    #[test]
+    fn only_online_jobs_have_flow() {
+        let mut host = HostStatus {
+            reachable: true,
+            state: HostState::Busy,
+            ..Default::default()
+        };
+        assert!(!has_flow(&host));
+        host.state = HostState::Exclusive;
+        assert!(!has_flow(&host));
+        host.starting_jobs = 1;
+        assert!(has_flow(&host));
+        host.starting_jobs = 0;
+        host.jobs.push(Default::default());
+        assert!(has_flow(&host));
+        host.reachable = false;
+        assert!(!has_flow(&host));
+    }
+
+    #[test]
+    fn marker_follows_both_rounded_bends_at_constant_speed() {
+        let lane = FlowPath::new(&[(0., 0.), (100., 0.), (100., 200.), (200., 200.)]);
+        let (x, y) = lane.at(0.25);
+        assert!(x > 86. && x < 100. && y > 0. && y < 14.);
+        assert!((lane.at(0.5).1 - 100.).abs() < 0.01);
+        let (x, y) = lane.at(0.75);
+        assert!(x > 100. && x < 114. && y > 186. && y < 200.);
+        let cable = FlowPath::new(&[(2., 4.), (2., 10.)]);
+        assert_eq!(cable.at(0.5), (2., 7.));
+    }
 
     #[test]
     fn all_nodes_fit_the_stage_without_overlap() {

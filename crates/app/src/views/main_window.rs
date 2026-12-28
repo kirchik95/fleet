@@ -1,6 +1,7 @@
 mod active_job;
 pub(super) mod art;
 mod dock;
+mod filters;
 #[cfg(all(test, feature = "screenshots"))]
 mod gestures;
 mod header;
@@ -12,8 +13,8 @@ mod stop_job;
 mod titlebar;
 use super::controls::stale_banner;
 use crate::actions::{
-    CloseModal, CycleTheme, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet, RefreshNow,
-    ToggleAutoRefresh, ToggleLanguage,
+    CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet,
+    RefreshNow, ToggleAutoRefresh, ToggleLanguage,
 };
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
@@ -26,6 +27,7 @@ use crate::views::run_task_sheet::{
     RunTaskCallbacks, RunTaskFormState, render_run_task_sheet, subscribe_run_task_inputs,
 };
 use fleet_core::{L10n, Language};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use live_log::LiveLog;
@@ -42,6 +44,9 @@ pub struct MainWindowView {
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     live_log: Entity<LiveLog>,
+    machine_search: Entity<InputState>,
+    machine_filter: filters::MachineFilter,
+    dock_height: Option<Pixels>,
     run_form: RunTaskFormState,
     add_host_form: AddHostFormState,
     rename_form: RenameFormState,
@@ -58,9 +63,27 @@ impl MainWindowView {
     }
 
     #[cfg(feature = "screenshots")]
-    pub(crate) fn fill_worker_example(&mut self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn fill_worker_example(
+        &mut self,
+        advanced: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.add_host_form.advanced = advanced;
         self.add_host_form
             .select_ssh_alias("build@atlas", window, cx);
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn show_filter_example(&mut self, window: &mut Window, cx: &mut App) {
+        self.machine_filter = filters::MachineFilter::Running;
+        self.machine_search
+            .update(cx, |input, cx| input.set_value("for", window, cx));
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn enlarge_log_example(&mut self) {
+        self.dock_height = Some(px(300.));
     }
 
     #[cfg(feature = "screenshots")]
@@ -94,11 +117,30 @@ impl MainWindowView {
         let add_host_form = AddHostFormState::new(window, cx);
         let rename_form = RenameFormState::new(window, cx);
         let live_log = cx.new(|cx| LiveLog::new(controller.clone(), cx));
+        let placeholder = filters::placeholder(controller.read(cx).language);
+        let machine_search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .clean_on_escape()
+        });
         let mut subscriptions = Vec::new();
+        subscriptions.push(cx.subscribe_in(
+            &machine_search,
+            window,
+            |_, _, event: &InputEvent, _, cx| {
+                if matches!(
+                    event,
+                    InputEvent::Change | InputEvent::Focus | InputEvent::Blur
+                ) {
+                    cx.notify();
+                }
+            },
+        ));
         subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
             if window.is_window_active() {
                 cx.set_reduce_motion(fleet_macos::workspace::reduce_motion());
             }
+            cx.notify();
         }));
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
@@ -140,6 +182,12 @@ impl MainWindowView {
                 }
                 AppEvent::ThemeChanged | AppEvent::LanguageChanged => {
                     let pref = this.controller.read(cx).theme_preference;
+                    if matches!(event, AppEvent::LanguageChanged) {
+                        let placeholder = filters::placeholder(this.controller.read(cx).language);
+                        this.machine_search.update(cx, |input, cx| {
+                            input.set_placeholder(placeholder, window, cx);
+                        });
+                    }
                     FleetTheme::resolve(window, pref).sync_kit_theme(cx);
                     cx.notify();
                 }
@@ -176,6 +224,9 @@ impl MainWindowView {
             focus_handle,
             run_form,
             live_log,
+            machine_search,
+            machine_filter: filters::MachineFilter::All,
+            dock_height: None,
             add_host_form,
             rename_form,
             map_zoom: None,
@@ -225,7 +276,7 @@ impl MainWindowView {
             .update(cx, |ctrl, cx| ctrl.rename_host(label, code, cx));
     }
 
-    fn render_detail_pane(&self, compact: bool, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+    fn render_detail_pane(&self, height: Pixels, theme: &FleetTheme, cx: &Context<Self>) -> Div {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let Some(host) = ctrl.selected_host_data() else {
@@ -287,10 +338,9 @@ impl MainWindowView {
             .bg(theme.surface)
             .flex()
             .flex_col()
-            .child(self.render_host_header(host, lang, theme, compact, ctrl.rex))
+            .child(self.render_host_header(host, lang, theme, height < px(710.), ctrl.rex))
             .child(self.render_active_job_section(host, lang, theme, ctrl))
-            .child(self.render_processes_docker_section(host, lang, theme, cx))
-            .child(self.render_bottom_dock(host, lang, theme, cx))
+            .child(self.render_split_pane(host, lang, theme, height, cx))
     }
 }
 impl Render for MainWindowView {
@@ -383,6 +433,10 @@ impl Render for MainWindowView {
                         this.add_host_form.max_jobs = next;
                         cx.notify();
                     },
+                    on_toggle_advanced: |this, cx| {
+                        this.add_host_form.advanced = !this.add_host_form.advanced;
+                        cx.notify();
+                    },
                     on_toggle_primary: |this, cx| {
                         this.add_host_form.primary = !this.add_host_form.primary;
                         cx.notify();
@@ -396,6 +450,13 @@ impl Render for MainWindowView {
         div()
             .id("fleet-main-window")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &FindMachine, window, cx| {
+                if this.controller.read(cx).active_modal == ActiveModal::None {
+                    this.set_dashboard(Dashboard::Machines, cx);
+                    let focus = this.machine_search.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &RefreshNow, _, cx| {
                 this.controller.update(cx, |c, cx| {
                     c.refresh_status(cx);
@@ -443,13 +504,11 @@ impl Render for MainWindowView {
                     .w_full()
                     .flex()
                     .map(|body| match self.dashboard {
-                        Dashboard::Machines => body.child(self.render_sidebar(&theme, cx)).child(
-                            self.render_detail_pane(
-                                window.viewport_size().height < px(710.),
-                                &theme,
-                                cx,
-                            ),
-                        ),
+                        Dashboard::Machines => {
+                            body.child(self.render_sidebar(&theme, window, cx)).child(
+                                self.render_detail_pane(window.viewport_size().height, &theme, cx),
+                            )
+                        }
                         Dashboard::Map => body.child(self.render_overview(&theme, window, cx)),
                     })
                     .map(|body| {

@@ -18,7 +18,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 Fleet Next Live 0.23.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
-1. Open **Settings → Add**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
+1. Open **Settings → Machines → Add machine**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
 3. Check the SSH target, platform and version in **Monitoring**. Click **Install** to transfer the agent. **Cancel** keeps the worker in the catalog.
 
@@ -33,7 +33,7 @@ For an existing worker, open **Settings → Monitoring → Manage** and choose *
 Since Fleet 0.6.0, you can control installed agents in the Mac app. The [CLI controls](worker-agent.md) remain available.
 
 1. Click the connection indicator in the title bar or open **Settings → Monitoring**.
-2. Click **Manage** beside a worker. Fleet reads its agent status over SSH. **Check** refreshes this reading.
+2. Click **Manage** beside a worker. Fleet reads its agent status over SSH. When background monitoring is on, the expanded row also shows traffic counters. **Check** refreshes this reading.
 3. Check the worker name and confirm **Start**, **Stop** or **Restart**.
 
 Stopping disables monitoring for all clients of this worker account. Restarting reconnects those clients. Both leave jobs running. To stop monitoring only on this Mac, turn off **Background monitoring**.

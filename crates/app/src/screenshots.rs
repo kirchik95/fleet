@@ -162,6 +162,10 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("stop-confirm-dark", ThemePreference::Dark,ActiveModal::None),
                     ("main-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-light", ThemePreference::Light, ActiveModal::None),
+                    ("main-filtered", ThemePreference::Light, ActiveModal::None),
+                    ("main-filtered-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("main-expanded", ThemePreference::Light, ActiveModal::None),
+                    ("main-expanded-dark", ThemePreference::Dark, ActiveModal::None),
                     ("reserved-light", ThemePreference::Light, ActiveModal::None),
                     ("reserved-dark", ThemePreference::Dark, ActiveModal::None),
                     ("map-light", ThemePreference::Light, ActiveModal::None),
@@ -209,6 +213,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ThemePreference::Dark,
                         ActiveModal::ManageHosts,
                     ),
+                    ("add-worker-advanced", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("add-worker-advanced-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
                     (
                         "install-agent",
                         ThemePreference::Light,
@@ -229,6 +235,18 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ThemePreference::Light,
                         ActiveModal::ManageHosts,
                     ),
+                    (
+                        "appearance",
+                        ThemePreference::Light,
+                        ActiveModal::ManageHosts,
+                    ),
+                    (
+                        "appearance-dark",
+                        ThemePreference::Dark,
+                        ActiveModal::ManageHosts,
+                    ),
+                    ("integrations", ThemePreference::Light, ActiveModal::ManageHosts),
+                    ("integrations-dark", ThemePreference::Dark, ActiveModal::ManageHosts),
                     (
                         "notifications",
                         ThemePreference::Light,
@@ -415,6 +433,10 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                                     )
                                     .collect(),
                             });
+                        } else if file.starts_with("appearance") {
+                            ctrl.editor.tab = HostsTab::Appearance;
+                        } else if file.starts_with("integrations") {
+                            ctrl.editor.tab = HostsTab::Integrations;
                         } else {
                             ctrl.editor.tab = HostsTab::Notifications;
                         }
@@ -526,8 +548,18 @@ fn capture(
         }
         if file.starts_with("add-worker") {
             handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.fill_worker_example(window, cx))
+                view.update(cx, |v, cx| {
+                    v.fill_worker_example(file.starts_with("add-worker-advanced"), window, cx)
+                })
             })?;
+        }
+        if file.starts_with("main-filtered") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.show_filter_example(window, cx))
+            })?;
+        }
+        if file.starts_with("main-expanded") {
+            view.update(cx, |v, _| v.enlarge_log_example());
         }
         save_canvas(handle, canvas, path, cx)
     }

@@ -2,11 +2,95 @@ use super::MainWindowView;
 use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use fleet_core::{HostStatus, L10n, Language, format_duration};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+const GRIP: f32 = 14.;
+const BOTTOM: f32 = 20.;
+const MIN_DOCK: f32 = 100.;
+const MIN_PROCESSES: f32 = 58.;
+
+#[derive(Clone)]
+struct ResizeDock;
+
+impl Render for ResizeDock {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().cursor_row_resize()
+    }
+}
+
 impl MainWindowView {
-    pub(super) fn render_bottom_dock(
+    pub(super) fn render_split_pane(
+        &self,
+        host: &HostStatus,
+        lang: Language,
+        theme: &FleetTheme,
+        height: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let dock = self
+            .dock_height
+            .unwrap_or_else(|| ((height - px(60.)) * 0.26).max(px(142.)));
+        let hint = L10n::pick(
+            lang,
+            "Потяните, чтобы изменить высоту. Двойной щелчок вернёт исходный размер.",
+            "Drag to resize. Double-click to reset the height.",
+        );
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<ResizeDock>, _, cx| {
+                    let area = event.bounds;
+                    let max =
+                        (area.size.height - px(BOTTOM + GRIP + MIN_PROCESSES)).max(px(MIN_DOCK));
+                    let requested = area.bottom() - event.event.position.y - px(BOTTOM + GRIP / 2.);
+                    this.dock_height = Some(requested.clamp(px(MIN_DOCK), max));
+                    cx.notify();
+                }),
+            )
+            .child(
+                self.render_processes_docker_section(host, lang, theme, cx)
+                    .min_h(px(MIN_PROCESSES)),
+            )
+            .child(
+                div()
+                    .id("dock-resize")
+                    .h(px(GRIP))
+                    .mx(px(26.))
+                    .flex_shrink_0()
+                    .cursor_row_resize()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(theme.surface_hover))
+                    .child(
+                        div()
+                            .w(px(42.))
+                            .h(px(4.))
+                            .rounded_full()
+                            .bg(theme.border_strong),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(hint).build(window, cx))
+                    .on_drag(ResizeDock, |_, _, _, cx| cx.new(|_| ResizeDock))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.click_count == 2 {
+                                this.dock_height = None;
+                                cx.notify();
+                            }
+                        }),
+                    ),
+            )
+            .child(self.render_bottom_dock(host, lang, theme, cx).h(dock))
+    }
+
+    fn render_bottom_dock(
         &self,
         host: &HostStatus,
         lang: Language,
@@ -195,13 +279,11 @@ impl MainWindowView {
         };
 
         div()
-            .h(relative(0.26))
-            .min_h(px(142.))
+            .min_h(px(MIN_DOCK))
             .mx(px(26.))
-            .mb(px(20.))
+            .mb(px(BOTTOM))
             .rounded(px(10.))
             .overflow_hidden()
-            .flex_shrink_0()
             .bg(if active_tab == DockTab::LiveLog {
                 rgb(crate::views::design::CONSOLE).into()
             } else {

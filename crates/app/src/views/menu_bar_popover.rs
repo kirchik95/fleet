@@ -187,12 +187,7 @@ impl Render for MenuBarPopoverView {
             }
             Language::En => format!("{free:.0} GB free · Poll time {probe:.2}s"),
         };
-        let refresh_hint = match (l, ctrl.auto_refresh) {
-            (Language::Ru, true) => "Обновить · ⇧ + щелчок — пауза автообновления",
-            (Language::Ru, false) => "Обновить · ⇧ + щелчок — включить автообновление",
-            (Language::En, true) => "Refresh · Shift-click to pause auto-refresh",
-            (Language::En, false) => "Refresh · Shift-click to resume auto-refresh",
-        };
+        let refresh_hint = super::controls::refresh_hint(l, ctrl.auto_refresh);
         let refresh = self.controller.clone();
         let language = self.controller.clone();
         let settings = self.controller.clone();

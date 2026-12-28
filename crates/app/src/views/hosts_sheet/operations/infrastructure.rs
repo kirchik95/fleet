@@ -461,26 +461,7 @@ pub(in crate::views::hosts_sheet) fn infrastructure(
 ) -> Div {
     let l = ctrl.language;
     let p = &ctrl.infra;
-    let mut body = panel(t).child(
-        row()
-            .justify_between()
-            .child(heading(
-                t,
-                format!(
-                    "{}  /  {}",
-                    L10n::pick(l, "Управление", "Manage"),
-                    ctrl.title(&p.name)
-                ),
-            ))
-            .child(action(
-                owner,
-                t,
-                "back",
-                L10n::pick(l, "Все машины", "All workers"),
-                false,
-                |c, cx| c.set_hosts_modal_tab(HostsTab::List, cx),
-            )),
-    );
+    let mut body = panel(t);
     if p.busy {
         return body.child(note(t, L10n::pick(l, "Обновляем данные…", "Updating…")));
     }

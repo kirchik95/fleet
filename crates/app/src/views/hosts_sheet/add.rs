@@ -22,11 +22,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
     let probe_result = ctrl.editor.probe_result.as_ref();
     let on_pick_alias = cb.on_pick_alias;
     let on_probe = cb.on_probe;
-    let on_set_os = cb.on_set_os;
-    let on_set_arch = cb.on_set_arch;
-    let on_set_docker = cb.on_set_docker;
+    let on_toggle_advanced = cb.on_toggle_advanced;
     let on_adjust_slots = cb.on_adjust_slots;
-    let on_toggle_primary = cb.on_toggle_primary;
 
     let current_ssh = form.ssh_input.read(cx).value().trim().to_string();
     let owner = controller.clone();
@@ -47,7 +44,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                             .child(if ctrl.client.is_demo() { L10n::pick(
                                 lang,
                                 "Тестовые имена SSH",
-                                "DEMO SSH ALIASES",
+                                "Demo SSH aliases",
                             ) } else { L10n::pick(lang, "Псевдонимы SSH", "SSH aliases") }),
                     )
                     .child(
@@ -291,6 +288,68 @@ pub(super) fn render_add_host_tab<V: 'static>(
         )
         .child(
             div()
+                .id("host-advanced")
+                .debug_selector(|| "host-advanced".into())
+                .mt(px(6.))
+                .h(px(46.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(9.))
+                .bg(theme.surface_subtle)
+                .cursor_pointer()
+                .hover(|s| s.bg(theme.surface_hover))
+                .child(svg().path(if form.advanced { icons::UP } else { icons::DOWN })
+                    .size(px(14.)).text_color(theme.text_secondary))
+                .child(design::label(L10n::pick(lang, "Дополнительно", "Advanced"), theme)
+                    .font_weight(FontWeight::SEMIBOLD))
+                .child(div().flex_1())
+                .child(design::hint(advanced_summary(form, lang), theme).truncate())
+                .on_click(cx.listener(move |this, _, _, cx| on_toggle_advanced(this, cx))),
+        )
+        .when(form.advanced, |el| {
+            el.child(design::enter(
+                "host-advanced-fields",
+                advanced_fields(form, lang, theme, cx, cb).relative(),
+            ))
+        })
+}
+
+fn advanced_summary(form: &AddHostFormState, lang: fleet_core::Language) -> String {
+    let os = if form.os == "macos" {
+        "macOS"
+    } else if form.os == "linux" {
+        "Linux"
+    } else {
+        &form.os
+    };
+    let docker = if form.docker.is_empty() {
+        L10n::pick(lang, "без Docker", "no Docker").to_owned()
+    } else {
+        format!("Docker · {}", form.docker)
+    };
+    let mut summary = format!("{os} {}  ·  {docker}", form.arch);
+    if form.primary {
+        summary.push_str(L10n::pick(lang, "  ·  Основная", "  ·  Primary"));
+    }
+    summary
+}
+
+fn advanced_fields<V: 'static>(
+    form: &AddHostFormState,
+    lang: fleet_core::Language,
+    theme: &FleetTheme,
+    cx: &Context<V>,
+    cb: HostsSheetCallbacks<V>,
+) -> Div {
+    let on_set_os = cb.on_set_os;
+    let on_set_arch = cb.on_set_arch;
+    let on_set_docker = cb.on_set_docker;
+    let on_toggle_primary = cb.on_toggle_primary;
+    div().flex().flex_col().gap(px(12.)).flex_shrink_0()
+        .child(
+            div()
                 .flex()
                 .gap(px(12.0))
                 .child(
@@ -422,26 +481,24 @@ pub(super) fn render_add_host_tab<V: 'static>(
                         ),
                 ),
         )
-        .child(render_input_field(
-            L10n::pick(
-                lang,
-                "Возможности через запятую",
-                "CAPABILITIES (COMMA-SEPARATED)",
-            ),
-            &form.caps_input,
-            theme,
-        ))
         .child(
             div()
                 .flex()
                 .gap(px(10.0))
                 .child(render_input_field(
-                    L10n::pick(lang, "Роль (необязательно)", "Role (optional)"),
-                    &form.role_input,
+                    L10n::pick(lang, "Возможности через запятую", "Capabilities (comma-separated)"),
+                    &form.caps_input,
                     theme,
                 ))
                 .child(
-                    div().w(px(200.0)).flex_shrink_0().child(render_input_field(
+                    div().w(px(184.)).flex_shrink_0().child(render_input_field(
+                        L10n::pick(lang, "Роль (необязательно)", "Role (optional)"),
+                        &form.role_input,
+                        theme,
+                    )),
+                )
+                .child(
+                    div().w(px(164.)).flex_shrink_0().child(render_input_field(
                         L10n::pick(lang, "Rex (необязательно)", "Rex host (optional)"),
                         &form.rex_input,
                         theme,

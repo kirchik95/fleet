@@ -45,7 +45,8 @@ impl MainWindowView {
         } else {
             theme.neutral
         };
-        let metric = |label: &'static str,
+        let metric = |id: &'static str,
+                      label: &'static str,
                       value: String,
                       suffix: String,
                       ratio: f32,
@@ -109,7 +110,7 @@ impl MainWindowView {
                         .overflow_hidden()
                         .bg(theme.track_bg)
                         .when(host.reachable, |el| {
-                            el.child(div().h_full().bg(color).w(relative(ratio.clamp(0., 1.))))
+                            el.child(design::meter_fill(id, ratio, color))
                         }),
                 )
         };
@@ -267,6 +268,7 @@ impl MainWindowView {
                     .border_b_1()
                     .border_color(theme.border)
                     .child(metric(
+                        "cpu-usage",
                         L10n::pick(lang, "CPU · все ядра", "CPU · all cores"),
                         format!("{cpu}%"),
                         cpu_detail,
@@ -275,6 +277,7 @@ impl MainWindowView {
                         false,
                     ))
                     .child(metric(
+                        "memory-usage",
                         L10n::pick(lang, "Память · занято", "Memory used"),
                         decimal(lang, host.ram_used_gb),
                         format!("/ {:.0} {unit}", host.ram_total_gb),
@@ -283,6 +286,7 @@ impl MainWindowView {
                         false,
                     ))
                     .child(metric(
+                        "disk-usage",
                         L10n::pick(lang, "Диск · занято", "Disk used"),
                         format!("{:.0}", (disk - host.disk_free_gb).max(0.)),
                         format!("/ {disk:.0} {unit}"),

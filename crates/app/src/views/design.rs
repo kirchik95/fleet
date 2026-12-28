@@ -192,6 +192,16 @@ pub(super) fn enter(id: impl Into<ElementId>, el: Div) -> impl IntoElement {
     )
 }
 
+pub(super) fn meter_fill(id: &'static str, ratio: f32, ink: Hsla) -> impl IntoElement {
+    div().h_full().bg(ink).with_spring(
+        id,
+        SpringAnimation::new(SpringConfig::new(340., 37., 1.))
+            .to(ratio.clamp(0., 1.))
+            .with_epsilon(0.001),
+        |bar, value| bar.w(relative(value.clamp(0., 1.))),
+    )
+}
+
 pub(super) fn switch(checked: bool, t: &FleetTheme) -> Div {
     let motion = SpringAnimation::new(SpringConfig::new(700., 52., 1.))
         .to(px(if checked { 16. } else { 0. }))
