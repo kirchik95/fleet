@@ -47,7 +47,7 @@ This example previews an integration test that needs Linux, Docker and a separat
 fleet run --need linux --need docker --sync --isolated --exclusive --bg --json --label integration-tests --dry-run -- cargo test
 ```
 
-**Verify the returned JSON before reporting success.** Match `project`, `label`, `timeout_s` and `exclusive` against `LOCAL.md`. Check `host`, `bg`, `sync.isolated`, `caller` and the actual `cmd`, including any output path. If a check fails, report the discrepancy. Keep the command you ran separate from any suggested correction.
+**Verify the returned JSON before reporting success.** Match `project`, `label`, `timeout_s` and `exclusive` against `LOCAL.md`. Check `host`, `bg`, `caller` and the actual `cmd`, including any output path. Verify `sync.isolated` in the dry-run preview only. In a background launch receipt, `sync` describes the transfer. If a check fails, report the discrepancy. Keep the command you ran separate from any suggested correction.
 
 With Fleet CLI 0.30.0+ and `--host auto --dry-run --json`, read `pick_details.candidates` when present. Each entry gives a worker's `host` and `outcome`. A failure at `stage=select` can still explain why no worker qualified. Report the reason without dropping requirements. The top-level `host` identifies the choice. Candidate order and individual scores alone do not establish it.
 
@@ -85,6 +85,7 @@ How it behaves:
 - `--host auto` is the default. `fleet` weighs slots, CPU, RAM, disk, and capabilities. It prefers a worker that already holds a copy of this project, so build caches stay warm.
 - In a Git repository, `--sync` copies tracked and untracked non-ignored files to `~/fleet-work/<name>`. Repeated runs transfer changes and prune files removed from the previous copy. Outside Git, `fleet` uses rsync filters.
 - Fleet 0.13.0+ can reuse unchanged files on the worker for `--sync --isolated` from a Git repository root with at least 256 selected files. Each job still gets its own directory. The sync result reports `"base_hit": true` when Fleet uses a base copy. Package caches use the separate `--cache` flag.
+- With Fleet 0.31.0+, check `sync` in the response to `fleet run --sync --bg --json` or the top-level result of `fleet sync --json`. A true `base_applied_in_prepare` means the worker reused the Git base during directory preparation. Report `duration_s` as sync time when present. In a completed 0.31.0 sync, missing `base_hit` means no base reuse. A true `base_hit` without `base_applied_in_prepare` means a separate SSH call. Older launch receipts may have no `sync` object.
 - By default, `fleet` excludes `.git`, `.env*`, `*.pem`, `*.key`, and `*.p12`. Check the project's `sync.include_env` setting before copying files. See [Artifacts and sensitive files](#6-artifacts-and-sensitive-files).
 - With `--host auto`, Fleet can try another worker if the first fills up. With a named host and `--sync`, Fleet 0.13.0+ checks slots and reservations before uploading. The worker checks again at launch.
 - The exit code of `fleet run` is the exit code of the remote command.

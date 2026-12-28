@@ -2,7 +2,7 @@
 
 [Быстрый старт](quick-start.ru.md) · [Запуск задач](operations.ru.md) · [Мониторинг](monitoring.ru.md) · [English](commands.md)
 
-Справочник описывает Fleet 0.30.0. Чтобы узнать параметры вашей версии, выполните `fleet COMMAND --help`. Вместо `HOST` подставьте имя из `fleet hosts`, вместо `JOB_ID` — идентификатор из ответа `fleet run`.
+Справочник описывает Fleet 0.31.0. Чтобы узнать параметры вашей версии, выполните `fleet COMMAND --help`. Вместо `HOST` подставьте имя из `fleet hosts`, вместо `JOB_ID` — идентификатор из ответа `fleet run`.
 
 | Что сделать | Команда |
 | --- | --- |
@@ -346,6 +346,12 @@ fleet test --bg --json --target compatibility --target contracts -- cargo test -
 Если поле `diagnostic.kind` содержит `setup`, `command`, `artifacts`, `stopped` или `job_timeout`, откройте журнал задачи.
 При `wait_timeout`, `connection_lost`, `launch_unconfirmed` или `result_unknown` повторите `fleet wait` с исходными `host` и `job_id`.
 Старая версия агента может не указать причину. Если `kind` равен `unknown`, проверьте журнал.
+
+В плане `--dry-run --json` поле `sync.isolated` показывает, создаст ли Fleet отдельную папку.
+С версии 0.31.0 при запуске новой задачи с `--sync --bg --json` объект `sync` содержит данные о копировании.
+Поле `duration_s` показывает время синхронизации в секундах. Оно учитывает проверки Git, вызовы SSH, передачу файлов и повторную попытку.
+Дополнительные поля `base_hit` и `base_applied_in_prepare` показывают, как Fleet использовал [базовую копию Git](operations.ru.md).
+При подключении к запущенной задаче Fleet не создаёт новую копию.
 
 При запуске с `--bg --json` поле `ok=true` подтверждает только приём задачи.
 Ответ содержит `host`, `job_id` и пути `log`, `out_dir` и `result` на машине. Для новой задачи Fleet добавляет `cwd`.

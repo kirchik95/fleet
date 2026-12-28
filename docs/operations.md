@@ -82,6 +82,14 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 
 From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
 
+In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field. The `--ref` option still sends the selected revision separately.
+
+This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
+
+For `fleet sync --json`, read these fields at the top level. For `fleet run --sync --bg --json`, check the `sync` object. The `duration_s` field gives total sync time in seconds. In a completed sync with Fleet 0.31.0, an absent `base_hit` means Fleet did not use a base. If `base_hit` is true and `base_applied_in_prepare` is absent, the worker used the base in a separate SSH call. [Compare two versions on the same workers](experiments/sync-results.md).
+
+If the Git commit changes repeatedly during a snapshot, wait for the commits to finish and try again. A timeout during base preparation can leave an unused isolated directory. Fleet retries once in a new directory.
+
 Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. Fleet creates a base while the working tree has up to 4096 modified and untracked files. A change set larger than half of the project bypasses the base. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
 
 ## Project defaults
