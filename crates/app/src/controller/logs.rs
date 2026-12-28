@@ -169,7 +169,8 @@ impl FleetController {
                         if first {
                             ctrl.log.text.clear();
                         }
-                        append_tail(&mut ctrl.log.text, &chunk);
+                        ctrl.log.text.push_str(&chunk);
+                        trim_log_head(&mut ctrl.log.text, LOG_VIEW_MAX_BYTES);
                         ctrl.log.loading = false;
                         cx.emit(AppEvent::LogUpdated);
                         true
@@ -268,27 +269,6 @@ impl FleetController {
     }
 }
 
-/// Don't reserve space for a huge chunk that we are about to discard.
-fn append_tail(view: &mut String, chunk: &str) {
-    if chunk.len() > LOG_VIEW_MAX_BYTES {
-        view.clear();
-        let mut start = chunk.len() - LOG_VIEW_MAX_BYTES;
-        while !chunk.is_char_boundary(start) {
-            start += 1;
-        }
-        let tail = &chunk[start..];
-        let tail = tail
-            .split_once('\n')
-            .map(|(_, tail)| tail)
-            .filter(|tail| !tail.is_empty())
-            .unwrap_or(tail);
-        view.push_str(tail);
-    } else {
-        view.push_str(chunk);
-        trim_log_head(view, LOG_VIEW_MAX_BYTES);
-    }
-}
-
 /// Drops the oldest lines so that `text` is at most `max_bytes` long.
 fn trim_log_head(text: &mut String, max_bytes: usize) {
     if text.len() <= max_bytes {
@@ -326,19 +306,10 @@ mod tests {
     }
 
     #[test]
-    fn huge_chunk_keeps_a_utf8_tail_without_allocating_the_entire_batch() {
-        let mut view = String::new();
-        let chunk = format!("{}\n", "я".repeat(super::LOG_VIEW_MAX_BYTES * 8));
-        super::append_tail(&mut view, &chunk);
-        assert!(view.ends_with("я\n"));
-        assert!(view.len() <= super::LOG_VIEW_MAX_BYTES);
-        assert!(view.capacity() < chunk.len());
-    }
-
-    #[test]
     fn trim_log_head_keeps_whole_trailing_lines() {
         let mut text = "первая\nвторая\nтретья\n".to_string();
-        trim_log_head(&mut text, 20);
+        // The cut falls inside a two-byte letter.
+        trim_log_head(&mut text, 21);
         assert_eq!(text, "третья\n");
 
         let mut short = "ok\n".to_string();
