@@ -49,6 +49,137 @@ pub(super) fn settle(
 }
 
 #[gpui_kit::test]
+fn quitting_checks_only_this_apps_pending_launches_even_without_a_main_window(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::RefCell, rc::Rc};
+
+    let (b, cx) = Bench::new("quit-queue", cx);
+    let answers = Rc::new(RefCell::new(Vec::new()));
+    let collect = || {
+        let results = answers.clone();
+        move |_: &mut FleetController, confirmed, _: &mut gpui_kit::Context<FleetController>| {
+            results.borrow_mut().push(confirmed);
+        }
+    };
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts[0].jobs.push(Default::default());
+        c.queue.push(fleet_core::QueueEntry {
+            id: "q-aabbccdd00112233".into(),
+            host: "a".into(),
+            status: "waiting".into(),
+            project: "catalog".into(),
+            label: "terminal".into(),
+            priority: "normal".into(),
+            queued_at: 0,
+            timeout_s: 600,
+        });
+        c.busy_action = true; // For example, stopping a job is not a launch.
+        c.confirm_quit(|_, _, _| panic!("unrelated work"), cx, collect());
+        c.busy_action = false;
+        c.queue_state.pending = 2;
+        c.set_main_window_open(false, cx);
+        c.language = Language::Ru;
+        c.theme_preference = ThemePreference::Dark;
+        c.confirm_quit(
+            |lang, theme, pending| {
+                assert_eq!(
+                    (lang, theme, pending.queued, pending.direct),
+                    (Language::Ru, ThemePreference::Dark, 2, false)
+                );
+                false
+            },
+            cx,
+            collect(),
+        );
+        c.confirm_quit(|_, _, _| panic!("duplicate prompt"), cx, collect());
+        c.quit_for_update(|| panic!("must not confirm the update"), cx);
+        assert!(!c.updates.applying);
+        assert!(
+            c.updates
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("диалог выхода")
+        );
+    });
+    assert_eq!(*answers.borrow(), [true, false]);
+    cx.run_until_parked();
+    assert_eq!(*answers.borrow(), [true, false, false]);
+    b.ctrl.update(cx, |c, cx| {
+        assert_eq!(c.queue_state.pending, 2);
+        assert_eq!(c.queue[0].label, "terminal");
+        assert_eq!(c.hosts[0].jobs.len(), 1);
+        c.queue.clear(); // A missing snapshot must not suppress the prompt.
+        c.language = Language::En;
+        c.theme_preference = ThemePreference::Light;
+        c.confirm_quit(
+            |lang, theme, pending| {
+                assert_eq!(
+                    (lang, theme, pending.queued, pending.direct),
+                    (Language::En, ThemePreference::Light, 2, false)
+                );
+                true
+            },
+            cx,
+            collect(),
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(*answers.borrow(), [true, false, false, true]);
+}
+
+#[gpui_kit::test]
+fn quitting_during_a_direct_copy_asks_before_the_command_is_sent(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("quit-sync", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+echo "$1" >> calls
+while [ -f hosts.json ] && [ ! -f release ]; do sleep 0.02; done
+echo '{"ok":false,"error":"sync failed"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    configure(&b, cx, script);
+    b.ctrl.update(cx, |c, cx| {
+        let mut req = queue_request();
+        req.queue_priority = None;
+        req.sync_local_dir = Some(b.dir.display().to_string());
+        req.cwd = "~/catalog".into();
+        c.submit_run_task(req, None, cx);
+    });
+    settle(&b, cx, |c| {
+        c.map.launching() && b.dir.join("calls").exists()
+    });
+    b.ctrl.update(cx, |c, cx| {
+        c.confirm_quit(
+            |_, _, pending| {
+                assert!(pending.direct);
+                assert_eq!(pending.queued, 0);
+                false
+            },
+            cx,
+            |_, confirmed, _| assert!(!confirmed),
+        );
+    });
+    cx.run_until_parked();
+    fs::write(b.dir.join("release"), "").unwrap();
+    settle(&b, cx, |c| !c.map.launching());
+    assert_eq!(fs::read_to_string(b.dir.join("calls")).unwrap(), "sync\n");
+    b.ctrl.update(cx, |c, cx| {
+        c.confirm_quit(
+            |_, _, _| panic!("the launch has finished"),
+            cx,
+            |_, confirmed, _| assert!(confirmed),
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn a_busy_worker_accepts_a_ticket_and_cancellation_does_not_close_a_new_sheet(
     cx: &mut TestAppContext,
 ) {

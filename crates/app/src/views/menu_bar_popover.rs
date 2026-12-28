@@ -441,6 +441,17 @@ impl Render for MenuBarPopoverView {
                                 c.request_open_main_window(cx);
                                 c.open_hosts_modal(HostsTab::List, cx)
                             })),
+                    )
+                    .child(
+                        div()
+                            .id("pop-quit")
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .text_color(t.text_secondary)
+                            .hover(|s| s.text_color(t.text))
+                            .child(L10n::pick(l, "Выйти", "Quit"))
+                            .tooltip(|window, cx| Tooltip::new("⌘Q").build(window, cx))
+                            .on_click(self.leave(FleetController::request_quit)),
                     ),
             )
             .when(ctrl.last_error.is_some(), |d| d.child(stale_banner(l, t)))
