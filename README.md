@@ -36,7 +36,7 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
    curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
    ```
 
-3. **Add the worker.** Open **Settings → Machines** in Fleet Next Live or edit `~/.config/fleet/hosts.json`. On a new installation, replace the sample entries. For a Linux worker, use the SSH address from step 1.
+3. **Add the worker.** Open **Settings → Machines** in Fleet Next Live or edit `~/.config/fleet/hosts.json`. Replace any sample entries with your own. For a Linux worker, use the SSH address from step 1.
 
    ```json
    [
@@ -148,6 +148,12 @@ For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ende
 | A benchmark needs the whole worker | `fleet run --sync --exclusive --wait-lock 300 -- cargo bench` |
 
 Separate copies can still share ports and databases. In `.fleet.json` you can set [per-job resource names](docs/operations.md#per-job-resource-names), [Docker images](docs/operations.md#project-images) and [CPU limits](docs/operations.md#cpu-cores-per-job). Your project creates and removes its resources.
+
+**In development after 0.25.0.** The [command reference](docs/commands.md#queues-and-distributed-tests) shows how to queue a job or run test suites on separate workers. In the app, choose a priority in New task. Launches skip the queue by default.
+
+Click Queue on the map to cancel a waiting task. In History, click Run again for a task launched from this app session. Fleet keeps settings for up to 64 launches in memory. Running again syncs current files if copying was enabled.
+
+The task card estimates time from at least three comparable successful runs on that worker. Fleet hides the estimate when durations vary widely. Machine back online is off by default in Settings → Notifications.
 
 **Does splitting tests save time?** In [two trials with Fleet’s own tests](docs/experiments/test-split.md), we compared one remote Mac with two remote Macs. A script split the suite for the two-Mac runs. Fleet does not split commands automatically. Each Mac made two passes. On each pass it built the tests, listed them and ran the selected tests.
 

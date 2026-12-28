@@ -254,6 +254,56 @@ fn collapsing_advanced_fields_keeps_the_machine_configuration(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn map_queue_badges_open_the_queue_without_selecting_the_worker(cx: &mut TestAppContext) {
+    use crate::controller::DockTab;
+    use fleet_core::{Language, QueueEntry, ThemePreference};
+    let (bench, cx) = Bench::new("map-queue", cx);
+    assert!(cx.debug_bounds("map-open-queue").is_none());
+    cx.simulate_resize(size(px(920.), px(620.)));
+    bench.ctrl.update(cx, |ctrl, cx| {
+        for (host, status) in [("auto", "waiting"), ("b", "submitting")] {
+            ctrl.queue.push(QueueEntry {
+                id: format!("q-{host}"),
+                host: host.into(),
+                status: status.into(),
+                project: "catalog".into(),
+                label: "test".into(),
+                priority: "normal".into(),
+                queued_at: 0,
+                timeout_s: 30,
+            });
+        }
+        cx.notify();
+    });
+    for lang in [Language::Ru, Language::En] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |ctrl, cx| {
+                ctrl.language = lang;
+                ctrl.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let summary = cx.debug_bounds("map-open-queue").expect("queue summary");
+            let auto = cx.debug_bounds("map-queue-auto").expect("auto queue");
+            assert!(cx.debug_bounds("map-queue-a").is_none());
+            let pinned = cx.debug_bounds("map-queue-b").expect("worker queue");
+            assert!(auto.origin.x + auto.size.width <= pinned.origin.x);
+            assert!(pinned.origin.x + pinned.size.width <= summary.origin.x);
+            assert!(summary.origin.x + summary.size.width <= px(920.));
+        }
+    }
+    let at = cx.debug_bounds("map-queue-b").unwrap().center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.run_until_parked();
+    bench.view.read_with(cx, |v, cx| {
+        assert!(v.dashboard == Dashboard::Machines);
+        let ctrl = v.controller.read(cx);
+        assert_eq!(ctrl.dock_tab, DockTab::Queue);
+        assert_eq!(ctrl.selected_host, "a");
+    });
+}
+
+#[gpui_kit::test]
 fn the_map_zooms_around_the_pointer_and_returns_to_fit(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::new("zoom", cx);
     let zoom = |cx: &mut VisualTestContext| bench.view.read_with(cx, |v, _| v.map_zoom);

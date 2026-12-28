@@ -1,3 +1,5 @@
+mod queue;
+
 use super::sidebar::{capacity, free_slots, summary};
 use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
@@ -58,6 +60,7 @@ impl MainWindowView {
         let compact = size.width < px(1060.) || size.height < px(710.);
         let width = map_width(size);
         let scale = self.map_scale(size, ctrl.hosts.len());
+        let queue = queue::Load::new(&ctrl.queue);
         div()
             .flex()
             .size_full()
@@ -96,7 +99,7 @@ impl MainWindowView {
                             .flex_1()
                             .min_h_0()
                             .flex()
-                            .child(self.map_pane(ctrl, theme, scale, window, cx))
+                            .child(self.map_pane(ctrl, &queue, theme, scale, window, cx))
                             .when(!ctrl.hosts.is_empty(), |el| {
                                 el.child(self.zoom_controls(
                                     lang,
@@ -109,7 +112,7 @@ impl MainWindowView {
                     )
                     .child(div().mx(px(26.)).child(summary(ctrl, theme, true))),
             )
-            .child(self.activity(ctrl, theme, compact, cx))
+            .child(self.activity(ctrl, &queue, theme, compact, cx))
     }
 
     /// Show the whole map by default. A pinch, ⌘ + scroll or the buttons set another scale.
@@ -152,6 +155,7 @@ impl MainWindowView {
     fn map_pane(
         &self,
         ctrl: &FleetController,
+        queue: &queue::Load<'_>,
         theme: &FleetTheme,
         scale: f32,
         window: &Window,
@@ -187,7 +191,7 @@ impl MainWindowView {
                         this.zoom_map(factor, Some(event.position), window, cx);
                     }
                 }))
-                .child(self.network(ctrl, theme, scale, window, cx)),
+                .child(self.network(ctrl, queue, theme, scale, window, cx)),
         )
     }
 
@@ -276,14 +280,20 @@ impl MainWindowView {
     fn network(
         &self,
         ctrl: &FleetController,
+        queue: &queue::Load<'_>,
         theme: &FleetTheme,
         scale: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let count = ctrl.hosts.len();
+        let auto = queue.badge(None, &self.controller, ctrl.language, theme, scale.sqrt());
         if count == 0 {
             return div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(8.))
                 .text_color(theme.text_secondary)
                 .text_size(px(14.))
                 .child(ctrl.last_error.clone().unwrap_or_else(|| {
@@ -293,7 +303,8 @@ impl MainWindowView {
                         "No machines connected",
                     )
                     .into()
-                }));
+                }))
+                .children(auto);
         }
         let layout = Layout::new(count);
         let selected = ctrl.selected_host_data();
@@ -442,12 +453,15 @@ impl MainWindowView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(L10n::pick(lang, "Ваш ноутбук", "Your laptop")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12. * text))
-                            .text_color(theme.text_secondary)
-                            .child(L10n::pick(lang, "Запуск задач", "Task launcher")),
-                    ),
+                    .when(auto.is_none(), |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12. * text))
+                                .text_color(theme.text_secondary)
+                                .child(L10n::pick(lang, "Запуск задач", "Task launcher")),
+                        )
+                    })
+                    .children(auto),
             )
             .child(
                 place(hub, 76., 48.)
@@ -480,6 +494,8 @@ impl MainWindowView {
             };
             let narrow = scale < 0.93;
             let cap_height = (56. * scale).max(36.);
+            let pending = queue.badge(Some(h), &self.controller, lang, theme, text);
+            let queued = pending.is_some();
             let caption = div()
                 .h(px(cap_height))
                 .justify_center()
@@ -497,10 +513,13 @@ impl MainWindowView {
                 .child(
                     div()
                         .max_w_full()
-                        .truncate()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(name_size)
-                        .child(h.title().to_owned()),
+                        .child(div().min_w_0().truncate().child(h.title().to_owned()))
+                        .children(pending),
                 )
                 .child(
                     div()
@@ -535,7 +554,11 @@ impl MainWindowView {
                     .with_epsilon(0.05),
                 |el, offset| el.top(offset),
             );
-            let image = self.art.machine(ctrl, h, active, side * scale);
+            // A local queue indicator stays readable while its worker is offline.
+            let image = self
+                .art
+                .machine(ctrl, h, active, side * scale)
+                .when(!h.reachable && queued, |img| img.opacity(0.6));
             let node = place(at, 206., side)
                 .id(format!("map-node-{name}"))
                 .map(|el| selection_hint(el, h, lang, forecast, project, winner))
@@ -543,7 +566,7 @@ impl MainWindowView {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))
                 .rounded(px(12.))
-                .when(!h.reachable, |el| el.opacity(0.6))
+                .when(!h.reachable && !queued, |el| el.opacity(0.6))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if active {
                         this.set_dashboard(Dashboard::Machines, cx);
@@ -564,6 +587,7 @@ impl MainWindowView {
     fn activity(
         &self,
         ctrl: &FleetController,
+        queue: &queue::Load<'_>,
         theme: &FleetTheme,
         compact: bool,
         cx: &Context<Self>,
@@ -598,6 +622,10 @@ impl MainWindowView {
                             .py(px(2.))
                             .text_size(px(12.))
                             .child(jobs.len().to_string()),
+                    )
+                    .when_some(
+                        queue.summary(&self.controller, lang, theme),
+                        |el, summary| el.child(div().flex_1()).child(summary),
                     ),
             )
             .when(jobs.is_empty(), |el| {
