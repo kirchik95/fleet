@@ -10,6 +10,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 pub const MAX_TEMPLATES: usize = 32;
+pub const MAX_NAME_CHARS: usize = 80;
 const MAX_BYTES: u64 = 512 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +46,7 @@ impl TaskTemplate {
 
     pub fn valid(&self) -> bool {
         !self.name.trim().is_empty()
-            && self.name.chars().count() <= 80
+            && self.name.chars().count() <= MAX_NAME_CHARS
             && !self.host.is_empty()
             && valid_groups(self.group.as_slice())
             && valid_locks(&self.locks)
@@ -155,13 +156,15 @@ pub fn load(catalog: &Path) -> Result<Vec<TaskTemplate>> {
     Ok(items)
 }
 
+/// Leave room for the newline added by replace_file. The simulator shares this limit.
+pub fn fits_file(items: &[TaskTemplate]) -> bool {
+    serde_json::to_vec_pretty(items).is_ok_and(|bytes| bytes.len() < MAX_BYTES as usize)
+}
+
 /// Keep simultaneous edits, damaged files and newer formats intact.
 pub fn save(catalog: &Path, previous: &[TaskTemplate], next: &[TaskTemplate]) -> Result<()> {
     check(next)?;
-    ensure!(
-        serde_json::to_vec_pretty(next)?.len() < MAX_BYTES as usize,
-        "Templates too large"
-    );
+    ensure!(fits_file(next), "Templates too large");
     let path = catalog.with_extension("templates.json");
     let _lock = edit_lock(&path)?;
     ensure!(load(catalog)? == previous, "Templates changed");
