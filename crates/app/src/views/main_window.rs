@@ -6,6 +6,7 @@ mod forward;
 #[cfg(all(test, feature = "screenshots"))]
 mod gestures;
 mod header;
+mod history;
 mod live_log;
 mod onboarding;
 mod overview;
@@ -52,6 +53,8 @@ pub struct MainWindowView {
     pub(super) parallel_form: ParallelForm,
     service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
+    history_filters: history::Filters,
+    history_scroll: ScrollHandle,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
     project_check: Option<Task<()>>,
@@ -349,6 +352,8 @@ impl MainWindowView {
             parallel_form,
             service_port,
             machine_filter: filters::MachineFilter::All,
+            history_filters: history::Filters::default(),
+            history_scroll: ScrollHandle::new(),
             dock_height: None,
             add_host_form,
             rename_form,

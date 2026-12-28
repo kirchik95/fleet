@@ -30,6 +30,12 @@ impl MainWindowView {
         height: Pixels,
         cx: &Context<Self>,
     ) -> Div {
+        let min_dock = if self.controller.read(cx).dock_tab == DockTab::History {
+            // Leave room for the filters and at least one row.
+            142.
+        } else {
+            MIN_DOCK
+        };
         let dock = self
             .dock_height
             .unwrap_or_else(|| ((height - px(60.)) * 0.26).max(px(142.)));
@@ -44,12 +50,12 @@ impl MainWindowView {
             .flex()
             .flex_col()
             .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<ResizeDock>, _, cx| {
+                cx.listener(move |this, event: &DragMoveEvent<ResizeDock>, _, cx| {
                     let area = event.bounds;
                     let max =
-                        (area.size.height - px(BOTTOM + GRIP + MIN_PROCESSES)).max(px(MIN_DOCK));
+                        (area.size.height - px(BOTTOM + GRIP + MIN_PROCESSES)).max(px(min_dock));
                     let requested = area.bottom() - event.event.position.y - px(BOTTOM + GRIP / 2.);
-                    this.dock_height = Some(requested.clamp(px(MIN_DOCK), max));
+                    this.dock_height = Some(requested.clamp(px(min_dock), max));
                     cx.notify();
                 }),
             )
@@ -88,7 +94,11 @@ impl MainWindowView {
                         }),
                     ),
             )
-            .child(self.render_bottom_dock(host, lang, theme, cx).h(dock))
+            .child(
+                self.render_bottom_dock(host, lang, theme, cx)
+                    .h(dock)
+                    .min_h(px(min_dock)),
+            )
     }
 
     fn render_bottom_dock(
@@ -107,6 +117,22 @@ impl MainWindowView {
             theme
         };
         let history_len = ctrl.history.len();
+        let filtered = self.history_filters.active();
+        let history = ctrl
+            .history
+            .iter()
+            .enumerate()
+            .filter(|(_, job)| self.history_filters.matches(job));
+        let visible = if filtered {
+            history.clone().count()
+        } else {
+            history_len
+        };
+        let history_count = if filtered {
+            format!("{visible}/{history_len}")
+        } else {
+            history_len.to_string()
+        };
         let rex_len = host.rex_blocks.len();
 
         let tab = |id, tab, label| {
@@ -173,23 +199,32 @@ impl MainWindowView {
             }
             DockTab::Queue => self.queue_list(theme, cx),
             DockTab::History => {
-                if ctrl.history.is_empty() {
+                if visible == 0 {
                     div()
+                        .debug_selector(|| "history-empty".into())
                         .font_family(MONO_FONT)
                         .text_size(px(13.))
-                        .text_color(theme.text_muted)
-                        .child(L10n::pick(
-                            lang,
-                            "Завершённых задач пока нет.",
-                            "No completed tasks yet.",
-                        ))
+                        .text_color(theme.text_secondary)
+                        .child(if ctrl.history.is_empty() {
+                            L10n::pick(
+                                lang,
+                                "Завершённых задач пока нет.",
+                                "No completed tasks yet.",
+                            )
+                        } else {
+                            L10n::pick(
+                                lang,
+                                "Нет задач с выбранными фильтрами.",
+                                "No tasks match these filters.",
+                            )
+                        })
                         .into_any_element()
                 } else {
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(2.0))
-                        .children(ctrl.history.iter().enumerate().map(|(idx, j)| {
+                        .children(history.map(|(idx, j)| {
                             let issue = j.issue();
                             let rerun = ctrl.rerun_button(&j.host, &j.id);
                             let ok = issue.is_none();
@@ -198,6 +233,7 @@ impl MainWindowView {
                             let id_c = j.id.clone();
                             div()
                                 .id(("history-row", idx))
+                                .debug_selector(move || format!("history-row-{idx}"))
                                 .py(px(5.0))
                                 .px(px(6.0))
                                 .rounded(px(5.0))
@@ -438,7 +474,6 @@ impl MainWindowView {
         // Changing the selected failure must also reset the vertical offset.
         let scroll_id = ctrl.log.focus.as_ref().map_or(0, |f| f.index + 1);
         div()
-            .min_h(px(MIN_DOCK))
             .mx(px(26.))
             .mb(px(BOTTOM))
             .rounded(px(10.))
@@ -475,7 +510,7 @@ impl MainWindowView {
                                 "dock-tab-history",
                                 DockTab::History,
                                 format!(
-                                    "{} ({history_len})",
+                                    "{} ({history_count})",
                                     L10n::pick(lang, "История", "History")
                                 ),
                             ))
@@ -537,9 +572,16 @@ impl MainWindowView {
                     ),
             )
             .children(summary)
+            .when(
+                active_tab == DockTab::History && (history_len > 0 || filtered),
+                |dock| dock.child(self.history_toolbar(theme, cx)),
+            )
             .child(
                 div()
                     .id(("dock-body-scroll", scroll_id))
+                    .when(active_tab == DockTab::History, |body| {
+                        body.track_scroll(&self.history_scroll)
+                    })
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
