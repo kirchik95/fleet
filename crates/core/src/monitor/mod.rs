@@ -25,6 +25,23 @@ pub struct Monitor {
     remote: Option<transport::Ssh>,
 }
 
+/// A missing catalog or an empty array can be initialized with the first worker.
+/// Other read failures must never trigger initial setup in the dashboard.
+#[derive(Debug)]
+pub struct EmptyCatalog(PathBuf);
+
+impl std::fmt::Display for EmptyCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Config {} must be a non-empty JSON array of host objects.",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for EmptyCatalog {}
+
 #[derive(Debug)]
 pub struct Machine {
     pub config: HostConfig,
@@ -200,11 +217,7 @@ impl Monitor {
             crate::next::ensure_catalog(self.catalog.parent().context("Missing demo directory")?)?;
         }
         let (original, configs) = read_catalog(&self.catalog)?;
-        ensure!(
-            !configs.is_empty(),
-            "Config {} must be a non-empty JSON array of host objects.",
-            self.catalog.display()
-        );
+        ensure!(!configs.is_empty(), EmptyCatalog(self.catalog.clone()));
         let mut seen = HashSet::new();
         configs
             .into_iter()

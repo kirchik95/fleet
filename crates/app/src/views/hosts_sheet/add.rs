@@ -102,7 +102,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                     &form.ssh_input,
                     theme,
                 ))
-                .child(
+                .children((!ctrl.editor.first_worker || probe_result.is_some()).then(|| {
                     design::button("hosts-probe-btn",if probing{Action::Disabled}else{Action::Secondary},theme).child(
                             svg()
                                 .path(icons::REFRESH)
@@ -130,8 +130,8 @@ pub(super) fn render_add_host_tab<V: 'static>(
                             if !probing {
                                 on_probe(this, cx);
                             }
-                        })),
-                ),
+                        }))
+                })),
         )
         .when_some(probe_result, |el, res| match res {
             Ok(info) => {

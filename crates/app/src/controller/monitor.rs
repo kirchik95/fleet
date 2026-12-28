@@ -136,6 +136,7 @@ async fn forward_event(
 
 #[derive(Default)]
 pub(super) struct FleetMonitor {
+    empty_catalog: bool,
     subscription: Option<AbortHandle>,
     initial_ready: Option<oneshot::Receiver<()>>,
     pub(super) generation: u64,
@@ -226,6 +227,18 @@ impl PollOrder {
 }
 
 impl FleetController {
+    pub(crate) fn needs_first_worker(&self) -> bool {
+        self.monitor.empty_catalog
+            && self.hosts.is_empty()
+            && self.last_error.is_none()
+            && !self.is_polling
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn show_demo_onboarding(&mut self) {
+        self.monitor.empty_catalog = true;
+    }
+
     /// Event bursts are hints to refresh once. Status rows still come from the normal
     /// ordered poll, including direct fallback for workers without a fresh snapshot.
     fn subscribe_to_jobs(&mut self, cx: &mut Context<Self>) {
@@ -368,6 +381,7 @@ impl FleetController {
     /// The current process may have loaded a previous hosts.json. Ignore its queued rows.
     pub(super) fn hosts_changed(&mut self, cx: &mut Context<Self>) {
         self.monitor.cancel();
+        self.monitor.empty_catalog = false;
         self.monitor.retries = Retries::default();
         self.monitor.last_success = None;
         self.is_polling = false;
@@ -403,7 +417,10 @@ impl FleetController {
             client.stream_status(no_rex, &deferred, tx).await
         });
         self.monitor.task = Some(task.abort_handle());
-        if explicit || cold_load || self.active_modal != ActiveModal::None {
+        if explicit
+            || (cold_load && !self.monitor.empty_catalog)
+            || self.active_modal != ActiveModal::None
+        {
             cx.notify();
         }
 
@@ -433,6 +450,7 @@ impl FleetController {
                 }
                 ctrl.monitor.task = None;
                 ctrl.is_polling = false;
+                ctrl.monitor.empty_catalog = false;
                 match result {
                     Ok(elapsed_ms) => {
                         order.finish(&mut ctrl.hosts);
@@ -449,6 +467,14 @@ impl FleetController {
                         }
                         ctrl.monitor.retries.record(&ctrl.hosts, started);
                         ctrl.commit_status(elapsed_ms, cx);
+                    }
+                    Err(err)
+                        if cold_load
+                            && !ctrl.client.is_demo()
+                            && err.is::<fleet_core::monitor::EmptyCatalog>() =>
+                    {
+                        ctrl.monitor.empty_catalog = true;
+                        ctrl.last_error = None;
                     }
                     Err(err) => {
                         ctrl.last_error = Some(err.to_string());

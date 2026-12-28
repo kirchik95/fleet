@@ -83,6 +83,8 @@ cd fleet
 
 The installer creates `~/.config/fleet/hosts.json` with two sample machines. Replace them with your own. In the Mac app, use **Settings → Machines**.
 
+**Development build after 0.25.0.** On a fresh install with `--app`, Fleet prompts you to connect a worker. Click Add machine, enter its address and click Check SSH. Review the details and save the worker. The first run works without an agent. The installer preserves existing catalogs.
+
 ```json
 [
   {

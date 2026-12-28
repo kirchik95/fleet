@@ -7,6 +7,7 @@ mod forward;
 mod gestures;
 mod header;
 mod live_log;
+mod onboarding;
 mod overview;
 mod processes;
 mod queue;
@@ -239,6 +240,10 @@ impl MainWindowView {
                 }
                 AppEvent::ModalOpened(ActiveModal::ManageHosts) => {
                     this.add_host_form.reset(window, cx);
+                    if this.controller.read(cx).editor.first_worker {
+                        let input = this.add_host_form.ssh_input.read(cx).focus_handle(cx);
+                        window.focus(&input, cx);
+                    }
                     cx.notify();
                 }
                 AppEvent::RenameStarted { label, code } => {
@@ -396,7 +401,7 @@ impl MainWindowView {
         let lang = ctrl.language;
         let Some(host) = ctrl.selected_host_data() else {
             let has_error = ctrl.last_error.is_some();
-            let ctrl_empty_add = self.controller.clone();
+            let retry = self.controller.clone();
             return div()
                 .flex_1()
                 .h_full()
@@ -426,10 +431,10 @@ impl MainWindowView {
                         }),
                 )
                 .children(self.render_forward(theme, cx))
-                .when(has_error, |el| {
+                .when(has_error && !ctrl.is_polling, |el| {
                     el.child(
                         div()
-                            .id("empty-add-host-btn")
+                            .id("empty-retry-btn")
                             .px(px(13.0))
                             .py(px(7.0))
                             .rounded(px(7.0))
@@ -438,10 +443,9 @@ impl MainWindowView {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.primary_btn_fg)
-                            .child(L10n::pick(lang, "+ Добавить машину", "+ Add Machine"))
+                            .child(L10n::pick(lang, "Повторить опрос", "Retry"))
                             .on_click(move |_, _, cx| {
-                                ctrl_empty_add
-                                    .update(cx, |c, cx| c.open_hosts_modal(HostsTab::Add, cx));
+                                retry.update(cx, |c, cx| c.refresh_status(cx));
                             }),
                     )
                 });
@@ -467,6 +471,7 @@ impl Render for MainWindowView {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let stale = ctrl.last_error.is_some() && !ctrl.hosts.is_empty();
+        let first_worker = ctrl.needs_first_worker();
         let modal = &ctrl.active_modal;
         let toast = self.controller.read(cx).toast.clone();
 
@@ -549,7 +554,8 @@ impl Render for MainWindowView {
             .id("fleet-main-window")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &FindMachine, window, cx| {
-                if this.controller.read(cx).active_modal == ActiveModal::None {
+                let ctrl = this.controller.read(cx);
+                if ctrl.active_modal == ActiveModal::None && !ctrl.needs_first_worker() {
                     this.set_dashboard(Dashboard::Machines, cx);
                     let focus = this.machine_search.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
@@ -602,6 +608,7 @@ impl Render for MainWindowView {
                     .w_full()
                     .flex()
                     .map(|body| match self.dashboard {
+                        _ if first_worker => body.child(self.onboarding(lang, &theme)),
                         Dashboard::Machines => {
                             body.child(self.render_sidebar(&theme, window, cx)).child(
                                 self.render_detail_pane(window.viewport_size().height, &theme, cx),
