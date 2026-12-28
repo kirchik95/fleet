@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.28.0">
-  <link rel="stylesheet" href="changelog.css?v=0.28.0">
-  <script defer src="changelog.js?v=0.28.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.29.0">
+  <link rel="stylesheet" href="changelog.css?v=0.29.0">
+  <script defer src="changelog.js?v=0.29.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.28.0">v0.28.0</option>
 <option value="v0.27.0">v0.27.0</option>
 <option value="v0.26.0">v0.26.0</option>
 <option value="v0.25.0">v0.25.0</option>
@@ -109,10 +110,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.28.0">
+    <div id="entries" data-latest="0.29.0">
+<article id="v0.29.0" class="release" aria-labelledby="title-v0.29.0">
+<div class="stamp"><a href="#v0.29.0">v0.29.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.29.0"><span lang="ru">Сравнение времени одной задачи и шаблоны запуска в терминале</span><span lang="en">Compare a job with local time and reuse launch settings</span></h2><ul>
+<li><span lang="ru">Откройте «Статистика → Сравнение». Укажите номер задачи и время локального запуска. Fleet учтёт этапы одного успешного запуска. Если данных не хватает, Fleet не покажет итоговую оценку.</span><span lang="en">Open Statistics → Compare, enter a job ID and the time it took locally. The estimate uses the recorded phases of one successful run. If a phase is missing, Fleet leaves the net estimate blank.</span></li>
+<li><span lang="ru">Выполните <code>fleet templates</code>, чтобы увидеть имена шаблонов. Запустите <code>fleet run --template ИМЯ -- КОМАНДА</code>. Явные параметры заменяют настройки шаблона. Команду вы задаёте сами.</span><span lang="en">Run <code>fleet templates</code> to list names. Start a job with <code>fleet run --template NAME -- COMMAND</code>. Explicit options override saved defaults. You always supply the command.</span></li>
+<li><span lang="ru">Добавьте <code>--prefer-measured</code>, чтобы Fleet учёл похожие запуски при выборе машины. Сначала Fleet проверит доступность машин и требования задачи. Без флага выбор не меняется.</span><span lang="en">Add <code>--prefer-measured</code> to an automatic run to consider comparable worker times. Fleet checks availability and requirements first. Without the flag, selection is unchanged.</span></li>
+<li><span lang="ru">Пример с парными замерами позволяет повторить сравнение двух машин для одной нагрузки. Результаты замеров не меняют правила выбора по умолчанию.</span><span lang="en">Reproduce the two-worker comparison with the paired sample. The observations describe one workload, without changing default weights.</span></li>
+<li><span lang="ru">Навык <code>remote-hosts</code> учитывает новые флаги и версии CLI. Ваши правила остаются в <code>LOCAL.md</code>.</span><span lang="en">The shared <code>remote-hosts</code> skill covers the new flags and older clients. Your local rules stay in <code>LOCAL.md</code>.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.29.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.28.0...v0.29.0"><span lang="ru">Сравнить с v0.28.0</span><span lang="en">Compare with v0.28.0</span></a>
+</div></div>
+</article>
 <article id="v0.28.0" class="release" aria-labelledby="title-v0.28.0">
 <div class="stamp"><a href="#v0.28.0">v0.28.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.28.0"><span lang="ru">Палитра команд, анимация схемы и ход задач</span><span lang="en">Command palette, map activity and job progress</span></h2><ul>
 <li><span lang="ru">Нажмите <strong>⇧⌘P</strong> и введите название действия на русском или английском языке. Выберите действие стрелками и нажмите Enter. Сочетание <strong>⌘K</strong> по-прежнему открывает очистку.</span><span lang="en">Press <strong>⇧⌘P</strong> to find Fleet actions by name in English or Russian. Use the arrow keys to select an action and Enter to open it. <strong>⌘K</strong> still opens cleanup.</span></li>
@@ -430,7 +444,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.28.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.29.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
