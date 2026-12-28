@@ -96,6 +96,25 @@ Each scan allows 50,000 entries and 64 MiB. Capture allows 256 changes and 16 Mi
 | `--caller NAME` | Name the AI agent that starts the job. The alias is `--agent`. |
 | `--project NAME`, `--branch NAME` | Replace the detected project or branch. |
 
+## Queues and distributed tests
+
+These commands are in the development build. Fleet 0.25.0 does not include them.
+
+### Tests on multiple workers
+
+`fleet test` appends each target to the common command as one final argument. For example, run two independent integration suites from the Fleet repository.
+
+```sh
+fleet test --target compatibility --target contracts --dry-run --json -- cargo test --locked -p fleet-next-rs --test
+fleet test --target compatibility --target contracts --json -- cargo test --locked -p fleet-next-rs --test
+```
+
+Check the plan with `--dry-run` first. Supply a separate `--target` for each suite. Fleet selects distinct SSH addresses and syncs the current project into isolated directories. Make sure the addresses refer to different machines. If too few workers qualify, no copy starts. Capacity can change after selection.
+
+Inspect every result in `targets`, including `host` and `job_id` for jobs that started. Other targets still report their results on failure. The combined `tests` field requires a recognized report from every target. Add `--pull` to download artifacts. To retry one target, pass just that `--target`.
+
+If you interrupt a distributed run, Fleet stops submitting new targets. With `SIGINT`, it asks the workers to stop the jobs it started. With `SIGTERM` or `SIGHUP`, it detaches from them. A submission already in progress may still reach the worker. Before retrying, check the returned `host` and `job_id` using `fleet wait HOST JOB_ID --json`.
+
 ## Follow a job
 
 `wait`, `logs`, `kill` and `pull` accept a machine and a job ID, only the job ID, or `--last` for the latest job of this session.

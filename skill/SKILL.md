@@ -95,6 +95,13 @@ How it behaves:
 3. Use `--tail N` or read the log later with `fleet logs <host> <job_id> --grep REGEX`. A downstream command such as `head` can close the pipe and detach the client from the job.
 4. If the container supports it, run it with `--user "$(id -u):$(id -g)"` on the worker so the worker account can clean up the files it creates.
 
+### Local queue and distributed tests
+
+Check `fleet --help` for `queue` and `test` before using these development features. Continue using the original commands on Fleet 0.25.0.
+
+- For independent test targets, preview `fleet test --target A --target B --dry-run --json -- cargo test --test` from the project root. Supply the actual target names and all required worker constraints. Each target is a single final argument. Each needs a distinct worker and gets an isolated copy. The command runs in the foreground. Follow local rules that require background jobs instead when applicable.
+- For an authorized run, remove `--dry-run`. Inspect every row in `targets` and retain each host and job ID. Use `--pull` to fetch artifacts. A missing combined `tests` field means some counts are unknown. Verify each target before reporting success. After an interruption or an unconfirmed submission, check every returned pair with `fleet wait HOST JOB_ID --json` before retrying. Do not retry a target just because the client detached.
+
 ## 2. Long Jobs
 
 If a job may outlive the tool timeout, start it in the background. Save `host` and `job_id` from the JSON response. Substitute those values for both placeholders in the commands that follow.

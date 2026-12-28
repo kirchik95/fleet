@@ -1,4 +1,5 @@
 //! Build a plan once. Only retry a submission after an explicit worker refusal.
+pub(crate) mod distributed;
 mod hint;
 mod join;
 mod metrics;
@@ -25,7 +26,7 @@ use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use tokio::{
-    signal::unix::{SignalKind, signal},
+    signal::unix::{Signal, SignalKind, signal},
     time::sleep,
 };
 
@@ -369,6 +370,7 @@ async fn submit(
     h: &HostConfig,
     stage: Stage,
     has_setup: bool,
+    target: Option<&distributed::Target>,
 ) -> Result<std::process::Output> {
     // Select the wire format before sending anything. Never retry a submission on transport failure.
     // Older helpers ignore named locks and can miss the starting-to-running
@@ -386,10 +388,16 @@ async fn submit(
         let envelope = serde_json::to_vec(&stage)?;
         if envelope.len() <= stage::MAX_BYTES {
             let command = r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stage 1"#;
+            if let Some(target) = target {
+                target.begin_submission();
+            }
             return capture(c.ssh(h, command)?, Some(&envelope), 20).await;
         }
     }
     let script = stage.render()?;
+    if let Some(target) = target {
+        target.begin_submission();
+    }
     capture(c.ssh(h, "exec sh -s")?, Some(script.as_bytes()), 20).await
 }
 
@@ -567,8 +575,44 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
     if name == "exec" {
         return exec(c).await;
     }
+    if !c.a.get_flag("join") || c.a.get_flag("bg") {
+        return tracked(c, out, None, None).await;
+    }
+    // A joined run can go back to selection when its owner stops the job.
+    // Keep listening across that transition, including the next sync.
+    let mut signals = Signals::new()?;
+    let (cancel, stop) = tokio::sync::watch::channel(0);
+    let control = distributed::Target::new(stop);
+    let code = {
+        let launch = tracked(c, out, None, Some(&control));
+        tokio::pin!(launch);
+        tokio::select! {
+            biased;
+            code = signals.recv() => {
+                if control.submitted() {
+                    // Only follow() can stop a job that this client submitted.
+                    let _ = cancel.send(code);
+                    return launch.await;
+                }
+                code
+            },
+            result = &mut launch => return result,
+        }
+    };
+    if let (Some(id), Some(host)) = (c.extra["job_id"].as_str(), c.extra["host"].as_str()) {
+        eprintln!("fleet: detached {id} on {host}");
+    }
+    Ok(code)
+}
+
+async fn tracked(
+    c: &mut Client<'_>,
+    out: Writer<'_>,
+    assigned: Option<(Plan, HostConfig)>,
+    target: Option<&distributed::Target>,
+) -> Result<u8> {
     let mut observation = metrics::Observation::default();
-    let result = run_tracked(c, out, &mut observation).await;
+    let result = run_tracked(c, out, &mut observation, assigned, target).await;
     if let Err(error) = &result {
         observation.failed(c, error);
     }
@@ -579,19 +623,29 @@ async fn run_tracked(
     c: &mut Client<'_>,
     out: Writer<'_>,
     obs: &mut metrics::Observation,
+    assigned: Option<(Plan, HostConfig)>,
+    target: Option<&distributed::Target>,
 ) -> Result<u8> {
     let a = c.a;
-    let plan = Plan::new(c).await?;
-    let auto = value(a, "host") == "auto";
+    let (plan, worker) = match assigned {
+        Some((plan, worker)) => (plan, Some(worker)),
+        None => (Plan::new(c).await?, None),
+    };
+    // A test target cannot fall back to another target's worker on refusal.
+    let auto = worker.is_none() && value(a, "host") == "auto";
     use fleet_core::monitor::daemon::statistics::Choice;
-    obs.timing.choice = Some(if auto { Choice::Auto } else { Choice::Named });
+    obs.timing.choice = Some(if auto || worker.is_some() {
+        Choice::Auto
+    } else {
+        Choice::Named
+    });
     let warm = plan
         .copy
         .as_ref()
         .filter(|p| !p.isolated)
         .map_or("", |p| &p.remote);
     let mut shared = join::prepare(c, &plan).await?;
-    if let Some(key) = shared.as_ref().map(|s| s.key.clone())
+    while let Some(key) = shared.as_ref().map(|s| s.key.clone())
         && let Some((h, id, home)) = join::running(c, &key, &plan.req).await
     {
         // The next identical launch finds the same job in the index.
@@ -601,6 +655,9 @@ async fn run_tracked(
         match attach(c, &plan, &h, &id, &home, &key, out).await {
             Err(e) if e.is::<join::Stopped>() => {
                 eprintln!("fleet: joined job {id} was stopped. Starting a new one");
+                c.extra = json!({});
+                // Another joiner may already be replacing the stopped job.
+                shared = join::prepare(c, &plan).await?;
             }
             done => {
                 // The launch was valid. A later error belongs to the job of another launch.
@@ -620,15 +677,23 @@ async fn run_tracked(
     loop {
         c.stage = "select";
         let start = Instant::now();
-        let choice = choose(
-            c,
-            &plan.req,
-            &skip,
-            warm,
-            &plan.image_sets,
-            check_pinned_busy && copies.is_empty(),
-        )
-        .await;
+        let choice = if let Some(worker) = &worker {
+            ensure!(
+                &c.host(&worker.name)? == worker,
+                "Worker settings changed since test selection"
+            );
+            Ok((worker.clone(), "distinct test worker".into(), None))
+        } else {
+            choose(
+                c,
+                &plan.req,
+                &skip,
+                warm,
+                &plan.image_sets,
+                check_pinned_busy && copies.is_empty(),
+            )
+            .await
+        };
         obs.timing.select += start.elapsed();
         if let Err(error) = &choice {
             if skip.is_empty() {
@@ -740,7 +805,14 @@ async fn run_tracked(
         }
         // The script may include profile values. Never expose them in local process arguments.
         let started = Instant::now();
-        let submission = submit(c, &h, plan.stage(&meta, &h, copy, c)?, plan.prepares()).await;
+        let submission = submit(
+            c,
+            &h,
+            plan.stage(&meta, &h, copy, c)?,
+            plan.prepares(),
+            target,
+        )
+        .await;
         *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
         // The pair lets a caller check the job with `wait`. It does not prove a start.
         let unconfirmed = json!({"host":h.name,"job_id":id,"unconfirmed":true});
@@ -756,10 +828,13 @@ async fn run_tracked(
             .lines()
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
         if result.status.code() == Some(75) && home.is_none() {
+            let interrupted = target
+                .filter(|_| auto || !limit.is_zero())
+                .and_then(distributed::Target::before_retry);
             obs.blocked(&stderr);
             let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
             // A named worker keeps its copy for the next attempt.
-            if !auto && waited.elapsed() < limit {
+            if !auto && interrupted.is_none() && waited.elapsed() < limit {
                 let remaining = limit.saturating_sub(waited.elapsed());
                 obs.pause_with(&mut waiter, c, &plan.req, remaining, Some(&h.name), &why)
                     .await;
@@ -771,6 +846,9 @@ async fn run_tracked(
                 && let Some(remote) = copy["remote"].as_str()
             {
                 let _ = transfer::cleanup_isolated(c, &h, remote).await;
+            }
+            if let Some(code) = interrupted {
+                return Ok(code);
             }
             if auto {
                 refusals.push(why);
@@ -820,6 +898,7 @@ async fn run_tracked(
             &id,
             copy["isolated"] == true && !a.get_flag("keep"),
             false,
+            target,
             out,
         )
         .await;
@@ -879,14 +958,42 @@ async fn attach(
         c.emit(out, &answer, format!("Joined {id} on {}", h.name))?;
         return Ok(0);
     }
-    follow(c, h, id, false, true, out).await
+    follow(c, h, id, false, true, None, out).await
 }
+
+/// A single run listens as soon as it starts following a job. A test batch
+/// subscribes before planning and sends the same event to every target.
+struct Signals {
+    int: Signal,
+    term: Signal,
+    hup: Signal,
+}
+
+impl Signals {
+    fn new() -> Result<Self> {
+        Ok(Self {
+            int: signal(SignalKind::interrupt())?,
+            term: signal(SignalKind::terminate())?,
+            hup: signal(SignalKind::hangup())?,
+        })
+    }
+
+    async fn recv(&mut self) -> u8 {
+        tokio::select! {
+            _ = self.int.recv() => 130,
+            _ = self.term.recv() => 143,
+            _ = self.hup.recv() => 129,
+        }
+    }
+}
+
 async fn follow(
     c: &mut Client<'_>,
     h: &HostConfig,
     id: &str,
     removed: bool,
     joined: bool,
+    target: Option<&distributed::Target>,
     out: Writer<'_>,
 ) -> Result<u8> {
     c.stage = "wait";
@@ -894,9 +1001,14 @@ async fn follow(
     c.extra["job_id"] = json!(id);
     let quiet = c.json || c.a.get_flag("quiet");
     // Install the handlers before the first line. A caller may interrupt as soon as it reads it.
-    let mut int = signal(SignalKind::interrupt())?;
-    let mut term = signal(SignalKind::terminate())?;
-    let mut hup = signal(SignalKind::hangup())?;
+    let mut signals = target.is_none().then(Signals::new).transpose()?;
+    let interrupt = async {
+        if let Some(signals) = &mut signals {
+            signals.recv().await
+        } else {
+            target.unwrap().interrupted().await
+        }
+    };
     if joined {
         // Always say whose job this is: its result does not come from this launch.
         eprintln!("[fleet] joined {id} on {}", h.name);
@@ -904,19 +1016,18 @@ async fn follow(
         eprintln!("[fleet] {} {id}", h.name);
     }
     let mut result = tokio::select! {
-        result=watch::wait(c,h,id,out,true)=>result?,
-        _=int.recv()=>{
-            // Only the launch that started the job may stop it.
-            if joined {
-                eprintln!("fleet: detached {id} on {}",h.name);
-                return Ok(130)
+        biased;
+        code = interrupt => {
+            if code == 130 && !joined {
+                // Only the launch that started the job may stop it.
+                jobs::stop(c, h, id).await?;
+                eprintln!("fleet: killed {id} on {}", h.name);
+            } else {
+                eprintln!("fleet: detached {id} on {}", h.name);
             }
-            jobs::stop(c,h,id).await?;
-            eprintln!("fleet: killed {id} on {}",h.name);
-            return Ok(130)
+            return Ok(code);
         },
-        _=term.recv()=>{eprintln!("fleet: detached {id} on {}",h.name);return Ok(143)},
-        _=hup.recv()=>{eprintln!("fleet: detached {id} on {}",h.name);return Ok(129)}
+        result = watch::wait(c,h,id,out,true) => result?,
     };
     let rc = result["exit_code"].as_u64().context("Missing exit code")? as u8;
     if joined {

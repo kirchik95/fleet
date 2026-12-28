@@ -44,6 +44,28 @@ pub struct Client<'a> {
     pub extra: Value,
 }
 impl Client<'_> {
+    /// Single launches and distributed target rows share the same recovery hints.
+    pub fn failure(&mut self, err: &anyhow::Error) -> Value {
+        let mut payload = self.extra.take();
+        payload["ok"] = false.into();
+        payload["error"] = format!("{err:#}").into();
+        payload["stage"] = self.stage.into();
+        if self.code == 75 {
+            payload["status"] = "busy".into();
+        }
+        if payload["unconfirmed"] == true {
+            jobs::diagnose(&mut payload, fleet_core::cli::JobIssue::LaunchUnconfirmed);
+        } else if self.stage == "wait" {
+            let issue = if err.is::<crate::watch::ConnectionLost>() {
+                fleet_core::cli::JobIssue::ConnectionLost
+            } else {
+                fleet_core::cli::JobIssue::ResultUnknown
+            };
+            jobs::diagnose(&mut payload, issue);
+        }
+        payload
+    }
+
     pub fn path(&self, key: &str) -> Option<&Path> {
         self.a.get_one::<PathBuf>(key).map(PathBuf::as_path)
     }
@@ -199,6 +221,7 @@ pub async fn dispatch(
         "skill" => crate::skill::run(&c, out),
         "toolchain" => crate::toolchain::run(&mut c, out).await,
         "forward" => crate::forward::run(&mut c, out).await,
+        "test" => launch::distributed::run(&mut c, out).await,
         "jobs" => jobs::list(&c, out).await,
         "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,
         "run" if monitor.is_demo() => demo::start(&c, out).await,
@@ -217,28 +240,11 @@ pub async fn dispatch(
     };
     match result {
         Err(err) if !crate::broken_pipe(&err) => {
-            let reason = format!("{err:#}");
-            let mut payload = c.extra.take();
-            payload["ok"] = false.into();
-            payload["error"] = reason.clone().into();
-            payload["stage"] = c.stage.into();
-            if c.code == 75 {
-                payload["status"] = "busy".into();
-            }
-            if payload["unconfirmed"] == true {
-                jobs::diagnose(&mut payload, fleet_core::cli::JobIssue::LaunchUnconfirmed);
-            } else if c.stage == "wait" {
-                let issue = if err.is::<crate::watch::ConnectionLost>() {
-                    fleet_core::cli::JobIssue::ConnectionLost
-                } else {
-                    fleet_core::cli::JobIssue::ResultUnknown
-                };
-                jobs::diagnose(&mut payload, issue);
-            }
+            let payload = c.failure(&err);
             if c.json {
                 writeln!(out, "{payload}")?
             } else {
-                eprintln!("fleet: {reason}");
+                eprintln!("fleet: {err:#}");
                 jobs::explain(&payload);
             }
             Ok(c.code)

@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "compatibility/distributed.rs"]
+mod distributed;
 #[path = "compatibility/forward.rs"]
 mod forward;
 
@@ -2059,8 +2061,7 @@ fn join_ignores_a_job_whose_runner_is_gone() {
     assert!(own["tail"].as_str().unwrap().contains("finished"));
 }
 
-#[test]
-fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
+fn join_project() -> Pool {
     let p = Pool::new();
     let repo = p.root().join("repo");
     fs::create_dir(&repo).unwrap();
@@ -2073,6 +2074,115 @@ fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
     git(&["add", "input"]);
     git(&["commit", "-qm", "fixture"]);
     p.catalog(json!([{"name":"w1","ssh":"w1","max_jobs":6,"capabilities":["linux"]}]));
+    p
+}
+
+#[test]
+fn interrupted_join_cleans_up_only_the_refused_isolated_copy() {
+    for keep in [false, true] {
+        let p = join_project();
+        let ssh = include_str!("fixtures/ssh.sh").replace(
+            "export HOME=",
+            r#"case "$*" in
+    *"exec sh -s"*)
+        cat >/dev/null
+        echo refused >> "$root/attempts"
+        while [ -d "$root" ] && [ ! -e "$root/go" ]; do sleep 0.05; done
+        exit 75 ;;
+esac
+export HOME="#,
+        );
+        executable(&p.root().join("ssh"), &ssh);
+        let mut command = p.cmd(CLI);
+        command.args([
+            "run",
+            "--join",
+            "--host",
+            "w1",
+            "--sync",
+            "repo",
+            "--isolated",
+            "--wait-lock",
+            "20",
+        ]);
+        if keep {
+            command.arg("--keep");
+        }
+        let mut child = command.args(["--", "true"]).spawn().unwrap();
+        let attempts = p.worker().join("attempts");
+        eventually(|| attempts.is_file().then_some(()));
+        let copies = || {
+            fs::read_dir(p.worker().join("fleet-work"))
+                .unwrap()
+                .filter(|e| e.as_ref().unwrap().path().is_dir())
+                .count()
+        };
+        assert_eq!(copies(), 1);
+        // SAFETY: this is our own unreaped client. Delay the refusal until it has the signal.
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        thread::sleep(Duration::from_millis(100));
+        fs::write(p.worker().join("go"), "").unwrap();
+        assert_eq!(eventually(|| child.try_wait().unwrap()).code(), Some(143));
+        assert_eq!(fs::read_to_string(attempts).unwrap(), "refused\n");
+        assert_eq!(copies(), usize::from(keep));
+    }
+}
+
+#[test]
+fn signal_during_replacement_sync_cancels_the_joined_launch() {
+    let p = join_project();
+    let run = [
+        "run",
+        "--host",
+        "w1",
+        "--sync",
+        "repo",
+        "--isolated",
+        "--no-rex",
+        "--join",
+    ];
+    let command = r#"echo run >> "$HOME/ran"; sleep 40"#;
+    let owner = p.ok(&[&run[..], &["--bg", "--", command]].concat());
+    let id = owner["job_id"].as_str().unwrap();
+    eventually(|| p.worker().join("ran").exists().then_some(()));
+
+    // Hold the replacement copy until the client exits. The owner has already synced.
+    let rsync = p.root().join("rsync");
+    executable(
+        &rsync,
+        r#"#!/bin/sh
+root=$(dirname "$0")
+for arg do
+    case "$arg" in w1:*) touch "$root/copying"; exec sleep 20 ;; esac
+done
+exec rsync "$@"
+"#,
+    );
+    let mut child = p
+        .cmd(CLI)
+        .env("FLEET_RSYNC", rsync)
+        .args(run)
+        .args(["--", command])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut errors = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    errors.read_line(&mut line).unwrap();
+    assert!(line.contains(&format!("joined {id}")), "{line}");
+    p.ok(&["kill", "w1", id]);
+    eventually(|| p.root().join("copying").exists().then_some(()));
+    // SAFETY: this is our own unreaped foreground client.
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    assert_eq!(eventually(|| child.try_wait().unwrap()).code(), Some(143));
+    assert_eq!(fs::read_to_string(p.worker().join("ran")).unwrap(), "run\n");
+    assert_eq!(p.ok(&["jobs", "w1"])["hosts"][0]["jobs"], json!([]));
+}
+
+#[test]
+fn join_attaches_to_an_identical_running_job_and_never_stops_it() {
+    let p = join_project();
+    let repo = p.root().join("repo");
     let long = "sleep 40; echo long";
     let slow = "sleep 3; echo finished";
     let run = |extra: &[&'static str], command: &'static str| {
