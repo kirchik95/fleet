@@ -1,0 +1,189 @@
+use super::{ActiveModal, FleetController};
+use fleet_core::{HostStatus, L10n, ParallelRequest, ParallelState, ParallelTarget};
+use gpui_kit::Context;
+use std::collections::HashMap;
+
+/// Closing the sheet must not forget a submission or its worker/job pairs.
+#[derive(Default)]
+pub(crate) struct ParallelTests {
+    pub(crate) request: Option<ParallelRequest>,
+    pub(crate) rows: Vec<ParallelTarget>,
+    pub(crate) preview: Option<(ParallelRequest, Vec<ParallelTarget>)>,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
+    workers: HashMap<String, String>,
+}
+
+impl ParallelTests {
+    pub(super) fn observe(&mut self, hosts: &[HostStatus]) {
+        for row in &mut self.rows {
+            if row.job_id.is_none()
+                || !matches!(
+                    row.state,
+                    ParallelState::Submitted | ParallelState::Running | ParallelState::Unknown
+                )
+            {
+                continue;
+            }
+            if hosts
+                .iter()
+                .any(|h| h.name == row.host && self.workers.get(&row.target) == Some(&h.ssh))
+            {
+                row.observe(hosts);
+            } else {
+                row.state = ParallelState::Unknown;
+            }
+        }
+    }
+
+    fn finish(&mut self, request: ParallelRequest, rows: Vec<ParallelTarget>) {
+        self.request = Some(request);
+        self.rows = rows;
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(crate) fn example(&mut self) {
+        use ParallelState::*;
+        let rows: Vec<_> = [
+            ("checkout", "forge", "104258-test-checkout-3e1701b2", Passed),
+            (
+                "payments",
+                "studio",
+                "104259-test-payments-f6926ce8",
+                Running,
+            ),
+            ("catalog", "mini", "104300-test-catalog-a87c24de", Failed(1)),
+        ]
+        .into_iter()
+        .map(|(target, host, id, state)| ParallelTarget {
+            target: target.into(),
+            host: host.into(),
+            job_id: Some(id.to_owned()),
+            error: None,
+            state,
+        })
+        .collect();
+        let request = ParallelRequest {
+            project: "~/Projects/catalog".into(),
+            command: "cargo test --locked --test".into(),
+            targets: rows.iter().map(|r| r.target.clone()).collect(),
+        };
+        self.finish(request, rows);
+    }
+}
+
+impl FleetController {
+    pub(crate) fn open_parallel(&mut self, cx: &mut Context<Self>) {
+        if self.needs_first_worker() || self.active_modal != ActiveModal::None {
+            return;
+        }
+        self.active_modal = ActiveModal::ParallelTests;
+        if !self.client.is_demo() && !self.parallel.rows.is_empty() {
+            self.refresh_status(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn preview_parallel(&mut self, request: ParallelRequest, cx: &mut Context<Self>) {
+        if self.parallel.preview.is_none() && self.parallel.rows.is_empty() {
+            self.request_parallel(request, true, cx);
+        }
+    }
+
+    pub(crate) fn launch_parallel(&mut self, cx: &mut Context<Self>) {
+        let Some((request, _)) = &self.parallel.preview else {
+            return;
+        };
+        self.request_parallel(request.clone(), false, cx);
+    }
+
+    fn request_parallel(
+        &mut self,
+        request: ParallelRequest,
+        dry_run: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_modal != ActiveModal::ParallelTests
+            || self.parallel.busy
+            || self.updates.applying
+            || self.client.is_demo()
+        {
+            return;
+        }
+        self.parallel.busy = true;
+        self.parallel.error = None;
+        let client = self.client.clone();
+        let lang = self.language;
+        let approved = request.clone();
+        // Pin the SSH identity at submission, before asynchronous changes to the catalog.
+        let workers: HashMap<_, _> = self
+            .hosts
+            .iter()
+            .map(|h| (h.name.clone(), h.ssh.clone()))
+            .collect();
+        self.background(
+            async move { client.parallel_tests(&approved, dry_run, lang).await },
+            cx,
+            move |ctrl, result, cx| {
+                let batch = &mut ctrl.parallel;
+                batch.busy = false;
+                if dry_run {
+                    match result {
+                        Ok(plan) => batch.preview = Some((request, plan)),
+                        Err(err) => batch.error = Some(err.to_string()),
+                    }
+                } else {
+                    batch.preview = None;
+                    if let Err(error) = &result
+                        && error.is::<fleet_core::cli::ParallelNotStarted>()
+                    {
+                        let message = error.to_string();
+                        batch.error = Some(message.clone());
+                        if ctrl.active_modal != ActiveModal::ParallelTests {
+                            ctrl.set_toast(message, true, cx);
+                        } else {
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    let rows = result.unwrap_or_else(|error| {
+                        batch.error = Some(error.to_string());
+                        // A broken reply does not prove that the CLI never started the jobs.
+                        request
+                            .targets
+                            .iter()
+                            .map(|target| ParallelTarget {
+                                target: target.clone(),
+                                host: String::new(),
+                                job_id: None,
+                                error: None,
+                                state: ParallelState::Unknown,
+                            })
+                            .collect()
+                    });
+                    for row in &rows {
+                        if row.state == ParallelState::Rejected && row.job_id.is_none() {
+                            continue;
+                        }
+                        batch.workers.remove(&row.target);
+                        if let Some(ssh) = workers.get(&row.host) {
+                            batch.workers.insert(row.target.clone(), ssh.clone());
+                        }
+                    }
+                    batch.finish(request, rows);
+                    if ctrl.active_modal != ActiveModal::ParallelTests {
+                        let text = L10n::pick(
+                            ctrl.language,
+                            "Откройте «Тесты» и проверьте запуск.",
+                            "Open Tests to check the launch.",
+                        );
+                        ctrl.set_toast(text, false, cx);
+                    }
+                    ctrl.refresh_status(cx);
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+}

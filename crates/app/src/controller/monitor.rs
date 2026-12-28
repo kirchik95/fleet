@@ -497,6 +497,7 @@ impl FleetController {
         cx.emit(super::AppEvent::StatusUpdated);
         self.sync_cleanup_findings();
         self.observe_reruns(cx);
+        self.parallel.observe(&self.hosts);
         let history = StatusSnapshot::history_from(&self.hosts);
         self.announce_finished_jobs(&history, cx);
         self.history = history;

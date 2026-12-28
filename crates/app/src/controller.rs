@@ -12,6 +12,7 @@ mod monitor;
 mod notifications;
 pub(crate) use notifications::NotificationKind;
 mod operations;
+mod parallel;
 mod queue;
 mod rerun;
 
@@ -55,6 +56,7 @@ pub enum ActiveModal {
     StopJob { host: String, job_id: String },
     Clean,
     RunTask,
+    ParallelTests,
     ManageHosts,
 }
 
@@ -112,6 +114,7 @@ pub struct FleetController {
 
     pub(crate) log: logs::LogSession,
     pub(crate) forward: Option<forward::Preview>,
+    pub(crate) parallel: parallel::ParallelTests,
     reruns: rerun::LaunchHistory,
 
     // History cache (arrives with every status poll)
@@ -177,6 +180,7 @@ impl FleetController {
             cleanup: Default::default(),
             log: logs::LogSession::default(),
             forward: None,
+            parallel: Default::default(),
             reruns: Default::default(),
             history: Vec::new(),
             active_modal: ActiveModal::None,

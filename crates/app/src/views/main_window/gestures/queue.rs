@@ -4,7 +4,7 @@ use fleet_core::{Language, ThemePreference};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-fn configure(bench: &Bench, cx: &mut VisualTestContext, script: PathBuf) {
+pub(super) fn configure(bench: &Bench, cx: &mut VisualTestContext, script: PathBuf) {
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
     let catalog = bench.dir.join("hosts.json");
     let ssh = bench.dir.join("missing-ssh");
@@ -29,7 +29,11 @@ fn configure(bench: &Bench, cx: &mut VisualTestContext, script: PathBuf) {
     });
 }
 
-fn settle(bench: &Bench, cx: &mut VisualTestContext, ready: impl Fn(&FleetController) -> bool) {
+pub(super) fn settle(
+    bench: &Bench,
+    cx: &mut VisualTestContext,
+    ready: impl Fn(&FleetController) -> bool,
+) {
     let end = Instant::now() + Duration::from_secs(8);
     loop {
         cx.run_until_parked();

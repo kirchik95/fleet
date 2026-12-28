@@ -1,6 +1,7 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 mod onboarding;
+mod parallel;
 mod queue;
 
 use super::{Dashboard, MainWindowView};

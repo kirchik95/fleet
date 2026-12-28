@@ -152,6 +152,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("design-system", ThemePreference::Light,ActiveModal::None),
                     ("design-system-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("parallel-tests", ThemePreference::Light, ActiveModal::ParallelTests),
+                    ("parallel-tests-dark", ThemePreference::Dark, ActiveModal::ParallelTests),
                     ("priority", ThemePreference::Light, ActiveModal::RunTask),
                     ("priority-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("queue-errors", ThemePreference::Light, ActiveModal::None),
@@ -519,6 +521,9 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             };
                             ctrl.queue = vec![demo("studio","high","Проверка сборки","Build verification", 33u64),demo("auto","normal","Модульные тесты","Unit tests", 76),demo("studio","low","Проверка документации","Documentation checks", 102)];
                             ctrl.dock_tab=crate::controller::DockTab::Queue;
+                        }
+                        if file.starts_with("parallel-tests") {
+                            ctrl.parallel.example();
                         }
                         if file.starts_with("history") {
                             ctrl.show_rerun_example(file.starts_with("history-check"));

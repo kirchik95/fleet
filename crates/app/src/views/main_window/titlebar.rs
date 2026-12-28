@@ -95,6 +95,7 @@ impl MainWindowView {
         let ctrl_lang = self.controller.clone();
         let ctrl_refresh = self.controller.clone();
         let ctrl_clean = self.controller.clone();
+        let ctrl_parallel = self.controller.clone();
         let ctrl_run = self.controller.clone();
         let ctrl_theme = self.controller.clone();
         let ctrl_monitor = self.controller.clone();
@@ -187,7 +188,9 @@ impl MainWindowView {
                                     theme.text_secondary
                                 },
                             ))
-                            .child(if !ctrl.auto_refresh {
+                            .child(if compact && ctrl.auto_refresh {
+                                ""
+                            } else if !ctrl.auto_refresh {
                                 L10n::pick(lang, "Пауза", "Paused")
                             } else {
                                 L10n::pick(lang, "Авто", "Auto")
@@ -281,7 +284,20 @@ impl MainWindowView {
                         configured.then(|| div().mx(px(7.)).w(px(1.)).h(px(22.)).bg(theme.border)),
                     )
                     .children(configured.then(|| {
+                        button("titlebar-tests")
+                            .debug_selector(|| "titlebar-tests".into())
+                            .text_color(theme.text)
+                            .child(L10n::pick(lang, "Тесты", "Tests"))
+                            .when(ctrl.parallel.busy, |btn| {
+                                btn.child(div().size(px(6.)).rounded_full().bg(theme.amber.fg))
+                            })
+                            .on_click(move |_, _, cx| {
+                                ctrl_parallel.update(cx, |c, cx| c.open_parallel(cx));
+                            })
+                    }))
+                    .children(configured.then(|| {
                         design::button("titlebar-run-btn", Action::Primary, theme)
+                            .debug_selector(|| "titlebar-run-btn".into())
                             .child(
                                 svg()
                                     .path(icons::PLUS)
