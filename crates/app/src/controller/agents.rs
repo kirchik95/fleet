@@ -106,33 +106,29 @@ impl FleetController {
         let task = self
             .runtime
             .spawn(async move { client.agent(&name, action).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                // The panel that started the command is closed.
-                if changed && c.agent.host.is_none() {
-                    match &result {
-                        Ok(status) if installing => {
-                            let text = fleet_core::L10n::pick(
-                                c.language,
-                                "Агент установлен",
-                                "Agent installed",
-                            );
-                            let host = c.title(&status.host).to_owned();
-                            c.set_toast(format!("{host} · {text}"), false, cx);
-                        }
-                        Ok(_) => {}
-                        Err(error) => c.set_toast(error.to_string(), true, cx),
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            // The panel that started the command is closed.
+            if changed && c.agent.host.is_none() {
+                match &result {
+                    Ok(status) if installing => {
+                        let text = fleet_core::L10n::pick(
+                            c.language,
+                            "Агент установлен",
+                            "Agent installed",
+                        );
+                        let host = c.title(&status.host).to_owned();
+                        c.set_toast(format!("{host} · {text}"), false, cx);
                     }
+                    Ok(_) => {}
+                    Err(error) => c.set_toast(error.to_string(), true, cx),
                 }
-                c.agent.finish(result, setup);
-                if changed {
-                    c.check_daemon(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            c.agent.finish(result, setup);
+            if changed {
+                c.check_daemon(cx);
+            }
+            cx.notify();
+        });
     }
 }
 

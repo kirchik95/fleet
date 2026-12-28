@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 type Owner = Entity<FleetController>;
 
-fn panel(t: &FleetTheme) -> Div {
+pub(super) fn panel(t: &FleetTheme) -> Div {
     div()
         .flex()
         .flex_col()

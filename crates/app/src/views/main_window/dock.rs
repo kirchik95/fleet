@@ -1,4 +1,5 @@
 use super::MainWindowView;
+use super::overview::{caller, title};
 use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use fleet_core::{HostStatus, L10n, Language};
@@ -108,9 +109,11 @@ impl MainWindowView {
         let history_len = ctrl.history.len();
         let rex_len = host.rex_blocks.len();
 
-        let ctrl_tab_log = self.controller.clone();
-        let ctrl_tab_hist = self.controller.clone();
-        let ctrl_tab_rex = self.controller.clone();
+        let tab = |id, tab, label| {
+            let ctrl = self.controller.clone();
+            render_dock_tab(id, tab, label, active_tab == tab, theme)
+                .on_click(move |_, _, cx| ctrl.update(cx, |c, cx| c.set_dock_tab(tab, cx)))
+        };
 
         let right_hint = match active_tab {
             DockTab::LiveLog => ctrl
@@ -135,7 +138,7 @@ impl MainWindowView {
         };
 
         let body = match active_tab {
-            DockTab::LiveLog => self.live_log.clone().into_any_element(),
+            DockTab::LiveLog => super::live_log::render(ctrl).into_any_element(),
             DockTab::History => {
                 if ctrl.history.is_empty() {
                     div()
@@ -158,16 +161,6 @@ impl MainWindowView {
                             let ctrl_open = self.controller.clone();
                             let host_c = j.host.clone();
                             let id_c = j.id.clone();
-                            let caller = if j.caller.is_empty() {
-                                "user"
-                            } else {
-                                j.caller.as_str()
-                            };
-                            let title = if j.project.is_empty() {
-                                j.label.clone()
-                            } else {
-                                format!("{} / {}", j.project, j.label)
-                            };
                             div()
                                 .id(("history-row", idx))
                                 .py(px(5.0))
@@ -206,7 +199,11 @@ impl MainWindowView {
                                         .font_family(MONO_FONT)
                                         .text_size(px(13.))
                                         .text_color(theme.text)
-                                        .child(format!("[{caller}] {title}")),
+                                        .child(format!(
+                                            "[{}] {}",
+                                            caller(&j.caller),
+                                            title(&j.project, &j.label)
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -307,46 +304,27 @@ impl MainWindowView {
                             .flex()
                             .items_center()
                             .gap(px(20.0))
-                            .child(render_dock_tab(
+                            .child(tab(
                                 "dock-tab-log",
-                                L10n::pick(lang, "Журнал", "Live log"),
-                                active_tab == DockTab::LiveLog,
-                                true,
-                                theme,
-                                move |_, _, cx| {
-                                    ctrl_tab_log
-                                        .update(cx, |c, cx| c.set_dock_tab(DockTab::LiveLog, cx));
-                                },
+                                DockTab::LiveLog,
+                                L10n::pick(lang, "Журнал", "Live log").into(),
                             ))
-                            .child(render_dock_tab(
+                            .child(tab(
                                 "dock-tab-history",
-                                &format!(
+                                DockTab::History,
+                                format!(
                                     "{} ({history_len})",
                                     L10n::pick(lang, "История", "History")
                                 ),
-                                active_tab == DockTab::History,
-                                false,
-                                theme,
-                                move |_, _, cx| {
-                                    ctrl_tab_hist
-                                        .update(cx, |c, cx| c.set_dock_tab(DockTab::History, cx));
-                                },
                             ))
                             .when(ctrl.rex, |el| {
-                                el.child(render_dock_tab(
+                                el.child(tab(
                                     "dock-tab-rex",
-                                    &format!(
+                                    DockTab::RexTabs,
+                                    format!(
                                         "{} ({rex_len})",
                                         L10n::pick(lang, "Вкладки Rex", "Rex Tabs")
                                     ),
-                                    active_tab == DockTab::RexTabs,
-                                    false,
-                                    theme,
-                                    move |_, _, cx| {
-                                        ctrl_tab_rex.update(cx, |c, cx| {
-                                            c.set_dock_tab(DockTab::RexTabs, cx)
-                                        });
-                                    },
                                 ))
                             }),
                     )
@@ -378,11 +356,10 @@ impl MainWindowView {
 }
 fn render_dock_tab(
     id: &'static str,
-    label: &str,
+    tab: DockTab,
+    label: String,
     active: bool,
-    show_live_dot: bool,
     theme: &FleetTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     div()
         .id(id)
@@ -401,8 +378,7 @@ fn render_dock_tab(
         .flex()
         .items_center()
         .gap(px(6.0))
-        .on_click(on_click)
-        .when(show_live_dot && active, |el| {
+        .when(tab == DockTab::LiveLog && active, |el| {
             el.child(div().size(px(6.0)).rounded_full().bg(theme.accent()))
         })
         .child(
@@ -414,6 +390,6 @@ fn render_dock_tab(
                     FontWeight::NORMAL
                 })
                 .text_color(if active { theme.text } else { theme.text_muted })
-                .child(label.to_string()),
+                .child(label),
         )
 }

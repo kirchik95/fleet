@@ -1,4 +1,5 @@
 use crate::controller::FleetController;
+use crate::views::controls::subscribe_inputs;
 use fleet_core::{HostConfig, HostProbeInfo, default_capabilities, derive_short_name};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
@@ -225,28 +226,6 @@ impl RenameFormState {
     }
 }
 
-pub fn subscribe_rename_inputs<V: 'static>(
-    form: &RenameFormState,
-    window: &mut Window,
-    cx: &mut Context<V>,
-    on_submit: fn(&mut V, &mut Window, &mut Context<V>),
-) -> Vec<Subscription> {
-    [&form.label_input, &form.code_input]
-        .into_iter()
-        .map(|input| {
-            cx.subscribe_in(
-                input,
-                window,
-                move |this, _, event: &InputEvent, window, cx| match event {
-                    InputEvent::Change => cx.notify(),
-                    InputEvent::PressEnter { .. } => on_submit(this, window, cx),
-                    _ => {}
-                },
-            )
-        })
-        .collect()
-}
-
 fn derive_name_from_ssh(ssh: &str) -> String {
     let trimmed = ssh.trim();
     let host_part = trimmed.rsplit('@').next().unwrap_or(trimmed);
@@ -288,22 +267,13 @@ pub fn subscribe_add_host_inputs<V: 'static>(
             _ => {}
         },
     ));
-    for input in [
+    let plain = [
         &form.name_input,
         &form.short_name_input,
         &form.role_input,
         &form.rex_input,
-    ] {
-        subs.push(cx.subscribe_in(
-            input,
-            window,
-            move |this, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => on_submit(this, window, cx),
-                _ => {}
-            },
-        ));
-    }
+    ];
+    subs.extend(subscribe_inputs(plain, window, cx, on_submit));
     subs.push(cx.subscribe_in(
         &form.caps_input,
         window,

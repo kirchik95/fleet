@@ -166,7 +166,7 @@ impl L10n {
     }
 }
 
-fn ru_plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+pub fn ru_plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
     let mod100 = n % 100;
     if (11..=14).contains(&mod100) {
         return many;

@@ -169,7 +169,8 @@ impl FleetController {
                         if first {
                             ctrl.log.text.clear();
                         }
-                        append_tail(&mut ctrl.log.text, &chunk);
+                        ctrl.log.text.push_str(&chunk);
+                        trim_log_head(&mut ctrl.log.text, LOG_VIEW_MAX_BYTES);
                         ctrl.log.loading = false;
                         cx.emit(AppEvent::LogUpdated);
                         true
@@ -210,45 +211,43 @@ impl FleetController {
             .runtime
             .spawn(async move { client.fetch_logs(&host, &job_id, LOG_TAIL_LINES).await });
         self.log.reader = Reader::Loading(fetch.abort_handle());
-        cx.spawn(async move |this, cx| {
-            let result = fetch
+        let joined = async {
+            fetch
                 .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
-
-            let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.log.generation != generation {
-                    return;
+                .map_err(|e| anyhow::anyhow!("join error: {e}"))?
+        };
+        Self::on_done(joined, cx, move |ctrl, result, cx| {
+            if ctrl.log.generation != generation {
+                return;
+            }
+            ctrl.log.loading = false;
+            ctrl.log.reader = Reader::Loaded;
+            match result {
+                Ok(mut text) => {
+                    trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
+                    ctrl.log.text = text;
                 }
-                ctrl.log.loading = false;
-                ctrl.log.reader = Reader::Loaded;
-                match result {
-                    Ok(mut text) => {
-                        trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
-                        ctrl.log.text = text;
+                Err(err) => {
+                    let detail = err.to_string();
+                    // A removed log does not come back, so the poll does not ask for it again.
+                    let missing =
+                        detail.contains("log not found") || detail.contains("No such file");
+                    // Retry on the next poll unless the user pinned this log.
+                    if !ctrl.log.pinned && !missing {
+                        ctrl.log.reader = Reader::Idle;
                     }
-                    Err(err) => {
-                        let detail = err.to_string();
-                        // A removed log does not come back, so the poll does not ask for it again.
-                        let missing =
-                            detail.contains("log not found") || detail.contains("No such file");
-                        // Retry on the next poll unless the user pinned this log.
-                        if !ctrl.log.pinned && !missing {
-                            ctrl.log.reader = Reader::Idle;
-                        }
-                        if missing {
-                            ctrl.log.text = L10n::log_removed(ctrl.language).to_string();
-                        } else if ctrl.log.text.is_empty() {
-                            ctrl.log.text = match ctrl.language {
-                                Language::Ru => format!("(лог недоступен: {detail})"),
-                                Language::En => format!("(log unavailable: {detail})"),
-                            };
-                        }
+                    if missing {
+                        ctrl.log.text = L10n::log_removed(ctrl.language).to_string();
+                    } else if ctrl.log.text.is_empty() {
+                        ctrl.log.text = match ctrl.language {
+                            Language::Ru => format!("(лог недоступен: {detail})"),
+                            Language::En => format!("(log unavailable: {detail})"),
+                        };
                     }
                 }
-                cx.emit(AppEvent::LogUpdated);
-            });
-        })
-        .detach();
+            }
+            cx.emit(AppEvent::LogUpdated);
+        });
     }
 
     pub fn inspect_job_log(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {
@@ -265,27 +264,6 @@ impl FleetController {
         self.log.text.clear();
         self.refresh_selected_log(cx);
         cx.notify();
-    }
-}
-
-/// Don't reserve space for a huge chunk that we are about to discard.
-fn append_tail(view: &mut String, chunk: &str) {
-    if chunk.len() > LOG_VIEW_MAX_BYTES {
-        view.clear();
-        let mut start = chunk.len() - LOG_VIEW_MAX_BYTES;
-        while !chunk.is_char_boundary(start) {
-            start += 1;
-        }
-        let tail = &chunk[start..];
-        let tail = tail
-            .split_once('\n')
-            .map(|(_, tail)| tail)
-            .filter(|tail| !tail.is_empty())
-            .unwrap_or(tail);
-        view.push_str(tail);
-    } else {
-        view.push_str(chunk);
-        trim_log_head(view, LOG_VIEW_MAX_BYTES);
     }
 }
 
@@ -326,19 +304,10 @@ mod tests {
     }
 
     #[test]
-    fn huge_chunk_keeps_a_utf8_tail_without_allocating_the_entire_batch() {
-        let mut view = String::new();
-        let chunk = format!("{}\n", "я".repeat(super::LOG_VIEW_MAX_BYTES * 8));
-        super::append_tail(&mut view, &chunk);
-        assert!(view.ends_with("я\n"));
-        assert!(view.len() <= super::LOG_VIEW_MAX_BYTES);
-        assert!(view.capacity() < chunk.len());
-    }
-
-    #[test]
     fn trim_log_head_keeps_whole_trailing_lines() {
         let mut text = "первая\nвторая\nтретья\n".to_string();
-        trim_log_head(&mut text, 20);
+        // The cut falls inside a two-byte letter.
+        trim_log_head(&mut text, 21);
         assert_eq!(text, "третья\n");
 
         let mut short = "ok\n".to_string();

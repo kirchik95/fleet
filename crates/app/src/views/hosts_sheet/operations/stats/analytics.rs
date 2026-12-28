@@ -132,14 +132,7 @@ fn agents(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             row()
                 .text_size(px(11.))
                 .child(name(caller_label(&agent.name, l)))
-                .child(cell(
-                    94.,
-                    if agent.attempts == 0 {
-                        "—".into()
-                    } else {
-                        format!("{}/{}", agent.accepted, agent.attempts)
-                    },
-                ))
+                .child(cell(94., ratio(agent.accepted, agent.attempts)))
                 .child(cell(82., agent.jobs.to_string()))
                 .child(cell(
                     74.,
@@ -301,11 +294,7 @@ fn limits(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
             format!(
                 "{} {}   ·   {} {}   ·   {} {}",
                 L10n::pick(l, "Принято", "Accepted"),
-                if a.attempts > 0 {
-                    format!("{}/{}", a.accepted, a.attempts)
-                } else {
-                    "—".into()
-                },
+                ratio(a.accepted, a.attempts),
                 L10n::pick(l, "Ошибки подготовки", "Setup failures"),
                 a.setup_failures,
                 L10n::pick(l, "Тайм-ауты", "Timeouts"),
@@ -384,11 +373,7 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
         .child(metric(
             t,
             L10n::pick(l, "Попытки с ожиданием", "Attempts with a wait"),
-            if a.attempts > 0 {
-                format!("{}/{}", a.waited, a.attempts)
-            } else {
-                "—".into()
-            },
+            ratio(a.waited, a.attempts),
             format!(
                 "{} {}",
                 L10n::pick(l, "Всего ждали", "Total wait"),

@@ -8,17 +8,23 @@
 //! that a Rust type serializes must be present in the raw CLI output.
 
 use fleet_core::{
-    CleanAuditResponse, FleetClient, FleetStatusResponse, RunTaskRequest, RunTaskResponse,
-    monitor::Monitor,
+    CleanAuditResponse, FleetClient, HostStatus, RunTaskRequest, RunTaskResponse, monitor::Monitor,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 const WORKERS: [&str; 2] = ["w1", "w2"];
+
+#[derive(Serialize, Deserialize)]
+struct FleetStatusResponse {
+    ok: bool,
+    timestamp: i64,
+    hosts: Vec<HostStatus>,
+}
 
 /// Fake `docker`: one old container, an empty job filter, and one `system df` row.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
@@ -261,7 +267,6 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         bg: false,
         exclusive: false,
         locks: Vec::new(),
-        fast_single: false,
         sync_local_dir: None,
     }
 }
@@ -309,7 +314,7 @@ async fn status_output_matches_rust_types() {
     assert_eq!(parsed.hosts[w1].jobs[0].locks, request.locks);
 
     let snap = fleet.client.fetch_status().await.expect("fetch_status");
-    assert_eq!(snap.response.hosts.len(), WORKERS.len());
+    assert_eq!(snap.hosts.len(), WORKERS.len());
     assert!(snap.history().iter().any(|j| j.host == "w2"));
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(WORKERS.len());
@@ -402,8 +407,8 @@ async fn next_simulates_status_launch_stream_and_stop_in_a_private_home() {
         vec![("HOME".into(), fleet.path().to_string_lossy().into_owned())],
     );
     let snap = client.fetch_status().await.unwrap();
-    assert_eq!(snap.response.hosts.len(), 3);
-    for host in &snap.response.hosts {
+    assert_eq!(snap.hosts.len(), 3);
+    for host in &snap.hosts {
         assert_eq!(host.transport, "simulation");
         assert!(host.reachable && host.cores > 0 && host.effective_disk_total_gb() > 0.0);
     }

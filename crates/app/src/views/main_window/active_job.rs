@@ -1,11 +1,11 @@
 use super::MainWindowView;
+use super::overview::{caller, title};
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, stop_job_if_current};
 use crate::views::design::{self, Action};
 use crate::views::reservation;
 use fleet_core::{HostStatus, L10n, Language, compact_cmd};
-use fleet_macos::copy_to_clipboard;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -103,16 +103,6 @@ impl MainWindowView {
         };
 
         let is_excl = reservation::owns_lock(host, job);
-        let caller = if job.caller.is_empty() {
-            "user"
-        } else {
-            job.caller.as_str()
-        };
-        let title = if job.project.is_empty() {
-            job.label.clone()
-        } else {
-            format!("{} / {}", job.project, job.label)
-        };
         let cmd_text = compact_cmd(&job.cmd);
         let cmd_copy = job.cmd.clone();
         let ctrl_copy = self.controller.clone();
@@ -124,7 +114,12 @@ impl MainWindowView {
         let log_id = job.id.clone();
         let can_stop = can_stop_job(ctrl, host, &job.id);
 
-        let mut details = format!("{caller}{}  ·  {}", job.session_tag(), job.id);
+        let mut details = format!(
+            "{}{}  ·  {}",
+            caller(&job.caller),
+            job.session_tag(),
+            job.id
+        );
         if is_excl {
             details.push_str("  ·  --exclusive");
         }
@@ -165,7 +160,7 @@ impl MainWindowView {
                                     .text_size(px(19.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
-                                    .child(title),
+                                    .child(title(&job.project, &job.label)),
                             )
                             .child(
                                 div()
@@ -237,7 +232,7 @@ impl MainWindowView {
                     .text_color(theme.text)
                     .child(format!("›_  {cmd_text}"))
                     .on_click(move |_, _, cx| {
-                        copy_to_clipboard(&cmd_copy);
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd_copy.clone()));
                         ctrl_copy.update(cx, |c, cx| {
                             let msg = L10n::pick(
                                 c.language,

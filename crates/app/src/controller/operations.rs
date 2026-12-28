@@ -135,28 +135,24 @@ impl FleetController {
             .runtime
             .spawn(async move { client.diagnose(&name, start.as_deref()).await });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.health.busy = false;
-                match result {
-                    Ok(d) if d.ssh == address => c.health.data = Some(d),
-                    Ok(_) => {
-                        c.health.error = Some(
-                            L10n::pick(
-                                c.language,
-                                "Адрес машины изменился. Откройте настройки заново.",
-                                "Worker target changed. Reopen Settings.",
-                            )
-                            .into(),
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.health.busy = false;
+            match result {
+                Ok(d) if d.ssh == address => c.health.data = Some(d),
+                Ok(_) => {
+                    c.health.error = Some(
+                        L10n::pick(
+                            c.language,
+                            "Адрес машины изменился. Откройте настройки заново.",
+                            "Worker target changed. Reopen Settings.",
                         )
-                    }
-                    Err(e) => c.health.error = Some(e.to_string()),
+                        .into(),
+                    )
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(e) => c.health.error = Some(e.to_string()),
+            }
+            cx.notify();
+        });
     }
 
     pub(crate) fn manage_diagnosed(&mut self, cx: &mut Context<Self>) {
@@ -211,27 +207,23 @@ impl FleetController {
             endpoint.statistics(&hosts, days)
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                if c.stats.revision != revision {
-                    return;
-                }
-                c.stats.loading = false;
-                c.stats.report = None;
-                match result {
-                    Ok(report) => {
-                        if c.stats.selected >= report.workers.len() {
-                            c.stats.selected = 0;
-                        }
-                        c.stats.report = Some(report);
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            if c.stats.revision != revision {
+                return;
+            }
+            c.stats.loading = false;
+            c.stats.report = None;
+            match result {
+                Ok(report) => {
+                    if c.stats.selected >= report.workers.len() {
+                        c.stats.selected = 0;
                     }
-                    Err(e) => c.stats.error = Some(e.to_string()),
+                    c.stats.report = Some(report);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(e) => c.stats.error = Some(e.to_string()),
+            }
+            cx.notify();
+        });
     }
 
     pub(super) fn update_due(&mut self, cx: &mut Context<Self>) {
@@ -321,48 +313,47 @@ impl FleetController {
             .runtime
             .spawn(async move { client.check_updates(agents).await });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.updates.busy = false;
-                c.updates.detailed = agents;
-                c.updates.plan = None;
-                match result {
-                    Ok(plan) => {
-                        if !plan.scope.is_empty() && !c.updates.scope.is_empty() && plan.scope != c.updates.scope {
-                            c.set_install_scope(false, cx);
-                            let warning = L10n::pick(
-                                c.language,
-                                "Состав машин изменился. Для установки в фоне нужно новое подтверждение.",
-                                "Worker list changed. Approve automatic installation again.",
-                            );
-                            c.updates.notice = Some(warning.into());
-                        }
-                        if !agents && plan.available && c.updates.auto {
-                            c.set_toast(
-                                format!(
-                                    "{} Fleet {}",
-                                    L10n::pick(c.language, "Доступна версия", "Available update"),
-                                    plan.latest
-                                ),
-                                false,
-                                cx,
-                            );
-                        }
-                        c.updates.plan = Some(plan);
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.updates.busy = false;
+            c.updates.detailed = agents;
+            c.updates.plan = None;
+            match result {
+                Ok(plan) => {
+                    if !plan.scope.is_empty()
+                        && !c.updates.scope.is_empty()
+                        && plan.scope != c.updates.scope
+                    {
+                        c.set_install_scope(false, cx);
+                        let warning = L10n::pick(
+                            c.language,
+                            "Состав машин изменился. Для установки в фоне нужно новое подтверждение.",
+                            "Worker list changed. Approve automatic installation again.",
+                        );
+                        c.updates.notice = Some(warning.into());
                     }
-                    Err(e) => c.updates.error = Some(e.to_string()),
+                    if !agents && plan.available && c.updates.auto {
+                        c.set_toast(
+                            format!(
+                                "{} Fleet {}",
+                                L10n::pick(c.language, "Доступна версия", "Available update"),
+                                plan.latest
+                            ),
+                            false,
+                            cx,
+                        );
+                    }
+                    c.updates.plan = Some(plan);
                 }
-                if !agents
-                    && c.active_modal == ActiveModal::ManageHosts
-                    && c.editor.tab == HostsTab::Updates
-                {
-                    c.check_updates(true, cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(e) => c.updates.error = Some(e.to_string()),
+            }
+            if !agents
+                && c.active_modal == ActiveModal::ManageHosts
+                && c.editor.tab == HostsTab::Updates
+            {
+                c.check_updates(true, cx);
+            }
+            cx.notify();
+        });
     }
 
     pub(crate) fn apply_update(&mut self, cx: &mut Context<Self>) {
@@ -403,43 +394,39 @@ impl FleetController {
             .runtime
             .spawn_blocking(move || client.apply_update(&plan, agents, background));
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.updates.applying = false;
-                match result {
-                    Ok(UpdateOutcome::Ready(ready)) => {
-                        if background && !c.background_allowed() {
-                            // Dropping the pipe cancels the installation if the user returned.
-                            cx.notify();
-                            return;
-                        }
-                        c.updates.plan = None;
-                        match ready.confirm() {
-                            Ok(()) => cx.quit(),
-                            Err(e) => c.updates.error = Some(e.to_string()),
-                        }
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.updates.applying = false;
+            match result {
+                Ok(UpdateOutcome::Ready(ready)) => {
+                    if background && !c.background_allowed() {
+                        // Dropping the pipe cancels the installation if the user returned.
+                        cx.notify();
+                        return;
                     }
-                    Ok(UpdateOutcome::Installed(report)) => {
-                        c.updates.result = Some(report);
-                        c.updates.plan = None;
-                        if !background {
-                            c.check_updates(true, cx);
-                        }
-                    }
-                    Err(e) => {
-                        c.updates.plan = None;
-                        let target = if background {
-                            &mut c.updates.notice
-                        } else {
-                            &mut c.updates.error
-                        };
-                        *target = Some(e.to_string());
+                    c.updates.plan = None;
+                    match ready.confirm() {
+                        Ok(()) => cx.quit(),
+                        Err(e) => c.updates.error = Some(e.to_string()),
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Ok(UpdateOutcome::Installed(report)) => {
+                    c.updates.result = Some(report);
+                    c.updates.plan = None;
+                    if !background {
+                        c.check_updates(true, cx);
+                    }
+                }
+                Err(e) => {
+                    c.updates.plan = None;
+                    let target = if background {
+                        &mut c.updates.notice
+                    } else {
+                        &mut c.updates.error
+                    };
+                    *target = Some(e.to_string());
+                }
+            }
+            cx.notify();
+        });
     }
 }

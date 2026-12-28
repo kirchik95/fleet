@@ -25,6 +25,28 @@ pub(super) fn render_add_host_tab<V: 'static>(
     let on_toggle_advanced = cb.on_toggle_advanced;
     let on_adjust_slots = cb.on_adjust_slots;
 
+    let slot_button = |id: &'static str, label: &'static str, delta: i32| {
+        div()
+            .id(id)
+            .size(px(24.0))
+            .rounded(px(5.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(MONO_FONT)
+            .text_size(px(13.0))
+            .text_color(theme.text)
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                on_adjust_slots(this, delta, cx);
+            }))
+    };
+
     let current_ssh = form.ssh_input.read(cx).value().trim().to_string();
     let owner = controller.clone();
 
@@ -233,27 +255,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .id("host-slots-dec")
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text)
-                                        .child("−")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_adjust_slots(this, -1, cx);
-                                        })),
-                                )
+                                .child(slot_button("host-slots-dec", "−", -1))
                                 .child(
                                     div()
                                         .font_family(MONO_FONT)
@@ -262,27 +264,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                         .text_color(theme.text)
                                         .child(form.max_jobs.to_string()),
                                 )
-                                .child(
-                                    div()
-                                        .id("host-slots-inc")
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text)
-                                        .child("+")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_adjust_slots(this, 1, cx);
-                                        })),
-                                ),
+                                .child(slot_button("host-slots-inc", "+", 1)),
                         ),
                 ),
         )
@@ -343,142 +325,70 @@ fn advanced_fields<V: 'static>(
     cx: &Context<V>,
     cb: HostsSheetCallbacks<V>,
 ) -> Div {
-    let on_set_os = cb.on_set_os;
-    let on_set_arch = cb.on_set_arch;
-    let on_set_docker = cb.on_set_docker;
     let on_toggle_primary = cb.on_toggle_primary;
+    let group = |label: &'static str,
+                 set: fn(&mut V, String, &mut Window, &mut Context<V>),
+                 items: &[(&'static str, &'static str, &'static str, bool)]| {
+        let chips = items.iter().map(|&(id, text, value, selected)| {
+            design::choice(id, selected, theme)
+                .px(px(8.))
+                .text_size(px(12.))
+                .child(text)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    set(this, value.to_owned(), window, cx);
+                }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(label),
+            )
+            .child(div().flex().flex_wrap().gap(px(5.0)).children(chips))
+    };
+    let (os, arch, docker) = (&*form.os, &*form.arch, &*form.docker);
+    let none = L10n::pick(lang, "Нет", "None");
+    let colima = docker.starts_with("colima");
+    let desktop = docker == "docker-desktop";
     div().flex().flex_col().gap(px(12.)).flex_shrink_0()
         .child(
             div()
                 .flex()
                 .gap(px(12.0))
+                .child(group(
+                    L10n::pick(lang, "ОС", "OS"),
+                    cb.on_set_os,
+                    &[
+                        ("host-os-linux", "Linux", "linux", os == "linux"),
+                        ("host-os-macos", "macOS", "macos", os == "macos"),
+                    ],
+                ))
+                .child(group(
+                    L10n::pick(lang, "Архитектура", "Architecture"),
+                    cb.on_set_arch,
+                    &[
+                        ("host-arch-x86", "x86_64", "x86_64", arch == "x86_64"),
+                        ("host-arch-arm", "arm64", "arm64", arch == "arm64"),
+                    ],
+                ))
                 .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
-                                .child(L10n::pick(lang, "ОС", "OS")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(5.0))
-                                .child(render_choice_chip(
-                                    "host-os-linux",
-                                    "Linux",
-                                    form.os == "linux",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_os(this, "linux".to_string(), window, cx);
-                                    }),
-                                ))
-                                .child(render_choice_chip(
-                                    "host-os-macos",
-                                    "macOS",
-                                    form.os == "macos",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_os(this, "macos".to_string(), window, cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
-                                .child(L10n::pick(lang, "Архитектура", "Architecture")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(5.0))
-                                .child(render_choice_chip(
-                                    "host-arch-x86",
-                                    "x86_64",
-                                    form.arch == "x86_64",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_arch(this, "x86_64".to_string(), window, cx);
-                                    }),
-                                ))
-                                .child(render_choice_chip(
-                                    "host-arch-arm",
-                                    "arm64",
-                                    form.arch == "arm64",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_arch(this, "arm64".to_string(), window, cx);
-                                    }),
-                                )),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.text)
-                                .child("Docker"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(5.0))
-                                .child(render_choice_chip(
-                                    "host-docker-none",
-                                    L10n::pick(lang, "Нет", "None"),
-                                    form.docker.is_empty(),
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_docker(this, String::new(), window, cx);
-                                    }),
-                                ))
-                                .child(render_choice_chip(
-                                    "host-docker-native",
-                                    "Native",
-                                    form.docker == "native",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_docker(this, "native".to_string(), window, cx);
-                                    }),
-                                ))
-                                .child(render_choice_chip(
-                                    "host-docker-colima",
-                                    "Colima",
-                                    form.docker.starts_with("colima"),
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_docker(this, "colima".to_string(), window, cx);
-                                    }),
-                                ))
-                                .child(render_choice_chip(
-                                    "host-docker-desktop",
-                                    "Desktop",
-                                    form.docker == "docker-desktop",
-                                    theme,
-                                    cx.listener(move |this, _, window, cx| {
-                                        on_set_docker(
-                                            this,
-                                            "docker-desktop".to_string(),
-                                            window,
-                                            cx,
-                                        );
-                                    }),
-                                )),
-                        ),
+                    group(
+                        "Docker",
+                        cb.on_set_docker,
+                        &[
+                            ("host-docker-none", none, "", docker.is_empty()),
+                            ("host-docker-native", "Native", "native", docker == "native"),
+                            ("host-docker-colima", "Colima", "colima", colima),
+                            ("host-docker-desktop", "Desktop", "docker-desktop", desktop),
+                        ],
+                    )
+                    .flex_1()
+                    .min_w_0(),
                 ),
         )
         .child(
@@ -517,18 +427,4 @@ fn advanced_fields<V: 'static>(
             theme,
             cx.listener(move |this, _, _, cx| on_toggle_primary(this, cx)),
         ))
-}
-
-fn render_choice_chip(
-    id: &'static str,
-    label: &str,
-    selected: bool,
-    theme: &FleetTheme,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    design::choice(id, selected, theme)
-        .px(px(8.))
-        .text_size(px(12.))
-        .child(label.to_owned())
-        .on_click(on_click)
 }

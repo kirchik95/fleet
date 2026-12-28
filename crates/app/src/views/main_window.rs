@@ -11,7 +11,7 @@ mod processes;
 mod sidebar;
 mod stop_job;
 mod titlebar;
-use super::controls::stale_banner;
+use super::controls::{stale_banner, subscribe_inputs};
 use crate::actions::{
     CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet,
     RefreshNow, ToggleAutoRefresh, ToggleLanguage,
@@ -21,16 +21,13 @@ use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use crate::views::clean_sheet::render_clean_sheet;
 use crate::views::hosts_sheet::{
     AddHostFormState, HostsSheetCallbacks, RenameFormState, render_hosts_sheet,
-    subscribe_add_host_inputs, subscribe_rename_inputs,
+    subscribe_add_host_inputs,
 };
-use crate::views::run_task_sheet::{
-    RunTaskCallbacks, RunTaskFormState, render_run_task_sheet, subscribe_run_task_inputs,
-};
+use crate::views::run_task_sheet::{RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use live_log::LiveLog;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Dashboard {
@@ -43,11 +40,10 @@ pub struct MainWindowView {
     art: art::Artwork,
     controller: Entity<FleetController>,
     focus_handle: FocusHandle,
-    live_log: Entity<LiveLog>,
     machine_search: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     dock_height: Option<Pixels>,
-    run_form: RunTaskFormState,
+    pub(super) run_form: RunTaskFormState,
     add_host_form: AddHostFormState,
     rename_form: RenameFormState,
     /// The map fits its pane until the user picks a scale.
@@ -116,7 +112,6 @@ impl MainWindowView {
         let run_form = RunTaskFormState::new(window, cx);
         let add_host_form = AddHostFormState::new(window, cx);
         let rename_form = RenameFormState::new(window, cx);
-        let live_log = cx.new(|cx| LiveLog::new(controller.clone(), cx));
         let placeholder = filters::placeholder(controller.read(cx).language);
         let machine_search = cx.new(|cx| {
             InputState::new(window, cx)
@@ -144,8 +139,15 @@ impl MainWindowView {
         }));
         subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
 
-        subscriptions.extend(subscribe_run_task_inputs(
-            &run_form,
+        let run_inputs = [
+            &run_form.label_input,
+            &run_form.cwd_input,
+            &run_form.cmd_input,
+            &run_form.sync_dir_input,
+            &run_form.locks_input,
+        ];
+        subscriptions.extend(subscribe_inputs(
+            run_inputs,
             window,
             cx,
             Self::submit_run_form,
@@ -159,8 +161,8 @@ impl MainWindowView {
             Self::on_host_caps_edited,
             Self::submit_add_host_form,
         ));
-        subscriptions.extend(subscribe_rename_inputs(
-            &rename_form,
+        subscriptions.extend(subscribe_inputs(
+            [&rename_form.label_input, &rename_form.code_input],
             window,
             cx,
             Self::submit_rename_form,
@@ -177,6 +179,8 @@ impl MainWindowView {
             &controller,
             window,
             |this, _, event: &AppEvent, window, cx| match event {
+                // The popover shows no log, so new output does not notify the controller.
+                AppEvent::LogUpdated => cx.notify(),
                 AppEvent::JobInspected | AppEvent::OpenMainWindow => {
                     this.set_dashboard(Dashboard::Machines, cx);
                 }
@@ -223,7 +227,6 @@ impl MainWindowView {
             art: art::Artwork::shared(cx),
             focus_handle,
             run_form,
-            live_log,
             machine_search,
             machine_filter: filters::MachineFilter::All,
             dock_height: None,
@@ -245,7 +248,7 @@ impl MainWindowView {
         }
     }
 
-    fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn submit_run_form(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
         }
@@ -364,25 +367,6 @@ impl Render for MainWindowView {
                 &self.run_form,
                 &theme,
                 cx,
-                RunTaskCallbacks {
-                    on_select_host: |this, host, cx| {
-                        this.run_form.target_host = host;
-                        cx.notify();
-                    },
-                    on_toggle_bg: |this, cx| {
-                        this.run_form.bg_in_rex = !this.run_form.bg_in_rex;
-                        cx.notify();
-                    },
-                    on_toggle_excl: |this, cx| {
-                        this.run_form.exclusive = !this.run_form.exclusive;
-                        cx.notify();
-                    },
-                    on_toggle_sync: |this, cx| {
-                        this.run_form.sync_before_run = !this.run_form.sync_before_run;
-                        cx.notify();
-                    },
-                    on_submit: Self::submit_run_form,
-                },
             )),
             ActiveModal::ManageHosts => Some(render_hosts_sheet(
                 &self.controller,

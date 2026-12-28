@@ -3,7 +3,7 @@ use crate::assets::icons;
 use crate::controller::FleetController;
 use crate::theme::{FleetTheme, MONO_FONT, UI_FONT};
 use fleet_core::{HostStatus, L10n, Language};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 
 pub(super) fn modal_backdrop(
@@ -196,6 +196,29 @@ pub(super) fn stop_job_if_current(
     }
 }
 
+/// Redraw after an edit. Submit the form on Enter.
+pub(super) fn subscribe_inputs<'a, V: 'static>(
+    inputs: impl IntoIterator<Item = &'a Entity<InputState>>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    on_submit: fn(&mut V, &mut Window, &mut Context<V>),
+) -> Vec<Subscription> {
+    inputs
+        .into_iter()
+        .map(|input| {
+            cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => on_submit(this, window, cx),
+                    _ => {}
+                },
+            )
+        })
+        .collect()
+}
+
 pub(super) fn render_input_field(
     label: &str,
     state: &Entity<InputState>,
@@ -262,19 +285,8 @@ pub(super) fn render_toggle_row(
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .child(title.to_string()),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme.text_secondary)
-                        .child(subtitle.to_string()),
-                ),
+                .child(design::label(title.to_owned(), theme).line_height(phi()))
+                .child(design::hint(subtitle.to_owned(), theme).line_height(phi())),
         )
         .child(design::switch(checked, theme))
 }

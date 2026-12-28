@@ -1,6 +1,6 @@
 use crate::hosts_config::{HostProbeInfo, parse_new_host_probe, validate_ssh_target};
-use crate::models::{FleetStatusResponse, HistoryJob, HostStatus, MutagenIssue};
-use crate::monitor::{Monitor, Query, timestamp};
+use crate::models::{HistoryJob, HostStatus, MutagenIssue};
+use crate::monitor::{Monitor, Query};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -19,7 +19,6 @@ pub struct RunTaskRequest {
     pub bg: bool,
     pub exclusive: bool,
     pub locks: Vec<String>,
-    pub fast_single: bool,
     pub sync_local_dir: Option<String>,
 }
 
@@ -68,14 +67,14 @@ pub fn take_utf8_prefix(buf: &mut Vec<u8>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct StatusSnapshot {
-    pub response: FleetStatusResponse,
+    pub hosts: Vec<HostStatus>,
     pub elapsed_ms: u64,
 }
 
 impl StatusSnapshot {
     /// Finished jobs of all hosts, newest first.
     pub fn history(&self) -> Vec<HistoryJob> {
-        Self::history_from(&self.response.hosts)
+        Self::history_from(&self.hosts)
     }
 
     pub fn history_from(hosts: &[HostStatus]) -> Vec<HistoryJob> {
@@ -218,11 +217,7 @@ impl FleetClient {
             })
             .await?;
         Ok(StatusSnapshot {
-            response: FleetStatusResponse {
-                ok: true,
-                timestamp: timestamp(),
-                hosts: rows.into_iter().map(|r| r.host).collect(),
-            },
+            hosts: rows.into_iter().map(|r| r.host).collect(),
             elapsed_ms: start.elapsed().as_millis() as u64,
         })
     }
@@ -424,7 +419,6 @@ mod tests {
             bg: true,
             exclusive: false,
             locks: Vec::new(),
-            fast_single: true,
             sync_local_dir: sync.map(str::to_string),
         }
     }
@@ -512,11 +506,11 @@ mod tests {
 
     #[test]
     fn status_history_is_flattened_newest_first() {
-        let raw = r#"{"ok":true,"hosts":[
+        let raw = r#"[
             {"name":"a","history":[{"id":"1","finished_at":10},{"id":"2","finished_at":30}]},
-            {"name":"b","history":[{"id":"3","finished_at":20,"session":"s1"}]}]}"#;
+            {"name":"b","history":[{"id":"3","finished_at":20,"session":"s1"}]}]"#;
         let snap = StatusSnapshot {
-            response: serde_json::from_str(raw).unwrap(),
+            hosts: serde_json::from_str(raw).unwrap(),
             elapsed_ms: 0,
         };
         let hist = snap.history();

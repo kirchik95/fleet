@@ -13,12 +13,16 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::time::Duration;
 
-fn title(project: &str, label: &str) -> String {
+pub(super) fn title(project: &str, label: &str) -> String {
     if project.is_empty() {
         label.into()
     } else {
         format!("{project} / {label}")
     }
+}
+
+pub(super) fn caller(name: &str) -> &str {
+    if name.is_empty() { "user" } else { name }
 }
 
 fn history_time(job: &HistoryJob, lang: Language, now: i64, zone: &impl TimeZone) -> String {

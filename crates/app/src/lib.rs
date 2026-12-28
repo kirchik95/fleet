@@ -11,7 +11,7 @@ use crate::assets::FleetAssets;
 use crate::controller::{AppEvent, FleetController, HostsTab};
 use crate::views::{MainWindowView, MenuBarPopoverView};
 use fleet_core::{L10n, Language};
-use fleet_macos::{StatusBarAnchor, StatusBarController, activate_app};
+use fleet_macos::{StatusBarAnchor, StatusBarController};
 use gpui_kit::*;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -226,7 +226,7 @@ fn open_or_focus_main_window(
     handles: &Rc<RefCell<WindowHandles>>,
     cx: &mut App,
 ) {
-    activate_app();
+    cx.activate(true);
     if let Some(handle) = handles.borrow().main
         && handle
             .update(cx, |_, window, _| {
@@ -276,7 +276,7 @@ fn toggle_menu_bar_popover(
         }
     }
 
-    activate_app();
+    cx.activate(true);
     let width = 386.0_f64;
     let height = f64::from(views::MENU_HEIGHT).min((anchor.screen_height - 64.).max(260.));
     let x = (anchor.center_x - width / 2.0)

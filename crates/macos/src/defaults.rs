@@ -5,6 +5,20 @@ const KEY_LANGUAGE: &str = "fleet.next.language";
 const KEY_THEME: &str = "fleet.next.theme";
 const KEY_JOB_NOTIFICATIONS: &str = "fleet.next.jobNotifications";
 
+fn string(key: &str) -> Option<String> {
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str(key))
+        .map(|s| s.to_string())
+}
+
+fn save_string(key: &str, value: &str) {
+    let value = NSString::from_str(value);
+    unsafe {
+        NSUserDefaults::standardUserDefaults()
+            .setObject_forKey(Some(&value), &NSString::from_str(key));
+    }
+}
+
 pub fn job_notifications_enabled() -> bool {
     // boolForKey returns false for a missing preference, including upgrades.
     NSUserDefaults::standardUserDefaults().boolForKey(&NSString::from_str(KEY_JOB_NOTIFICATIONS))
@@ -16,16 +30,14 @@ pub fn save_job_notifications(enabled: bool) {
 }
 
 pub fn load_language() -> Language {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(KEY_LANGUAGE);
-    if let Some(saved) = defaults.stringForKey(&key)
-        && let Some(lang) = Language::from_code(&saved.to_string())
+    if let Some(saved) = string(KEY_LANGUAGE)
+        && let Some(lang) = Language::from_code(&saved)
     {
         return lang;
     }
 
     let apple_key = NSString::from_str("AppleLanguages");
-    if let Some(langs) = defaults.stringArrayForKey(&apple_key)
+    if let Some(langs) = NSUserDefaults::standardUserDefaults().stringArrayForKey(&apple_key)
         && let Some(first) = langs.firstObject()
         && let Some(lang) = Language::from_code(&first.to_string())
     {
@@ -41,22 +53,11 @@ pub fn load_language() -> Language {
 }
 
 pub fn save_language(lang: Language) {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(KEY_LANGUAGE);
-    let val = NSString::from_str(lang.code());
-    unsafe {
-        defaults.setObject_forKey(Some(&val), &key);
-    }
+    save_string(KEY_LANGUAGE, lang.code());
 }
 
 pub fn load_theme_preference() -> ThemePreference {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(KEY_THEME);
-    match defaults
-        .stringForKey(&key)
-        .map(|s| s.to_string())
-        .as_deref()
-    {
+    match string(KEY_THEME).as_deref() {
         Some("light") => ThemePreference::Light,
         Some("dark") => ThemePreference::Dark,
         _ => ThemePreference::System,
@@ -64,17 +65,12 @@ pub fn load_theme_preference() -> ThemePreference {
 }
 
 pub fn save_theme_preference(pref: ThemePreference) {
-    let defaults = NSUserDefaults::standardUserDefaults();
-    let key = NSString::from_str(KEY_THEME);
     let raw = match pref {
         ThemePreference::System => "system",
         ThemePreference::Light => "light",
         ThemePreference::Dark => "dark",
     };
-    let val = NSString::from_str(raw);
-    unsafe {
-        defaults.setObject_forKey(Some(&val), &key);
-    }
+    save_string(KEY_THEME, raw);
 }
 
 const DISABLE_UPDATE_CHECKS: &str = "fleet.next.disableUpdateChecks";
@@ -88,34 +84,20 @@ pub fn save_update_checks(enabled: bool) {
 
 const BACKGROUND_SCOPE: &str = "fleet.next.backgroundInstallScope";
 pub fn background_scope() -> String {
-    NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str(BACKGROUND_SCOPE))
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+    string(BACKGROUND_SCOPE).unwrap_or_default()
 }
 
 pub fn save_background_scope(scope: &str) {
-    let value = NSString::from_str(scope);
-    unsafe {
-        NSUserDefaults::standardUserDefaults()
-            .setObject_forKey(Some(&value), &NSString::from_str(BACKGROUND_SCOPE));
-    }
+    save_string(BACKGROUND_SCOPE, scope);
 }
 
 // JSON map of local machine names to icon IDs. This is separate from the shared SSH catalog.
 const MACHINE_ICONS: &str = "fleet.next.machineIcons";
 
 pub fn machine_icons() -> String {
-    NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str(MACHINE_ICONS))
-        .map(|s| s.to_string())
-        .unwrap_or_default()
+    string(MACHINE_ICONS).unwrap_or_default()
 }
 
 pub fn save_machine_icons(json: &str) {
-    let value = NSString::from_str(json);
-    unsafe {
-        NSUserDefaults::standardUserDefaults()
-            .setObject_forKey(Some(&value), &NSString::from_str(MACHINE_ICONS));
-    }
+    save_string(MACHINE_ICONS, json);
 }

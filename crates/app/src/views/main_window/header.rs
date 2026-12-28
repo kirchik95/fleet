@@ -4,7 +4,7 @@ use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::design::{self, Action};
 use crate::views::reservation;
-use fleet_core::{HostStatus, L10n, Language};
+use fleet_core::{HostStatus, L10n, Language, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -128,13 +128,10 @@ impl MainWindowView {
             host.error.clone().unwrap_or_else(|| host.os.clone())
         };
         let cpu_detail = if host.cores > 0 {
-            let unit = match (lang, host.cores % 100, host.cores % 10) {
-                (Language::En, _, _) if host.cores == 1 => "core",
-                (Language::En, _, _) => "cores",
-                (_, 11..=14, _) => "ядер",
-                (_, _, 1) => "ядро",
-                (_, _, 2..=4) => "ядра",
-                _ => "ядер",
+            let unit = match lang {
+                Language::En if host.cores == 1 => "core",
+                Language::En => "cores",
+                Language::Ru => ru_plural(host.cores as usize, "ядро", "ядра", "ядер"),
             };
             format!("{} {unit}", host.cores)
         } else {

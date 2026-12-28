@@ -65,6 +65,18 @@ impl MenuBarPopoverView {
             _subscriptions: subscriptions,
         }
     }
+
+    /// A click that acts on the controller and closes the popover.
+    fn leave(
+        &self,
+        act: impl Fn(&mut FleetController, &mut Context<FleetController>) + 'static,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let controller = self.controller.clone();
+        move |_, window, cx| {
+            controller.update(cx, |c, cx| act(c, cx));
+            window.remove_window();
+        }
+    }
 }
 
 type Jobs<'a> = Vec<(&'a HostStatus, &'a FleetJob)>;
@@ -190,7 +202,6 @@ impl Render for MenuBarPopoverView {
         let refresh_hint = super::controls::refresh_hint(l, ctrl.auto_refresh);
         let refresh = self.controller.clone();
         let language = self.controller.clone();
-        let settings = self.controller.clone();
         let grouping = self.controller.clone();
         let mut body = div()
             .id("popover-body-scroll")
@@ -201,7 +212,6 @@ impl Render for MenuBarPopoverView {
             .flex_col();
         for (i, h) in hosts.iter().enumerate() {
             if let Some(text) = warning(h, l) {
-                let ctl = self.controller.clone();
                 let name = h.name.clone();
                 body = body.child(
                     lane()
@@ -220,13 +230,10 @@ impl Render for MenuBarPopoverView {
                                 .child(h.title().to_owned()),
                         )
                         .child(div().flex_shrink_0().text_size(px(12.)).child(text))
-                        .on_click(move |_, w, cx| {
-                            ctl.update(cx, |c, cx| {
-                                c.select_host(name.clone(), cx);
-                                c.request_open_main_window(cx)
-                            });
-                            w.remove_window()
-                        }),
+                        .on_click(self.leave(move |c, cx| {
+                            c.select_host(name.clone(), cx);
+                            c.request_open_main_window(cx)
+                        })),
                 );
             }
         }
@@ -430,13 +437,10 @@ impl Render for MenuBarPopoverView {
                             .cursor_pointer()
                             .text_color(t.blue.fg)
                             .child(L10n::pick(l, "Настройки", "Settings"))
-                            .on_click(move |_, w, cx| {
-                                settings.update(cx, |c, cx| {
-                                    c.request_open_main_window(cx);
-                                    c.open_hosts_modal(HostsTab::List, cx)
-                                });
-                                w.remove_window()
-                            }),
+                            .on_click(self.leave(|c, cx| {
+                                c.request_open_main_window(cx);
+                                c.open_hosts_modal(HostsTab::List, cx)
+                            })),
                     ),
             )
             .when(ctrl.last_error.is_some(), |d| d.child(stale_banner(l, t)))
@@ -460,7 +464,6 @@ impl MenuBarPopoverView {
         art: &Artwork,
     ) -> Stateful<Div> {
         let l = ctrl.language;
-        let ctl = self.controller.clone();
         let name = h.name.clone();
         let pct = h.display_cpu_pct();
         let blocked = L10n::admission_hint(l, h)
@@ -560,13 +563,10 @@ impl MenuBarPopoverView {
                         ),
                 )
             })
-            .on_click(move |_, w, cx| {
-                ctl.update(cx, |c, cx| {
-                    c.select_host(name.clone(), cx);
-                    c.request_open_main_window(cx)
-                });
-                w.remove_window()
-            })
+            .on_click(self.leave(move |c, cx| {
+                c.select_host(name.clone(), cx);
+                c.request_open_main_window(cx)
+            }))
     }
 
     fn job_row(
@@ -579,8 +579,6 @@ impl MenuBarPopoverView {
     ) -> Div {
         let l = ctrl.language;
         let can_stop = can_stop_job(ctrl, host, &job.id);
-        let log = self.controller.clone();
-        let stop = self.controller.clone();
         let job_id = job.id.clone();
         let host_name = host.name.clone();
         let key = (host.name.clone(), job.id.clone());
@@ -629,14 +627,11 @@ impl MenuBarPopoverView {
                     .text_size(px(12.))
                     .text_color(t.blue.fg)
                     .child(L10n::pick(l, "Лог", "Log"))
-                    .on_click(move |_, w, cx| {
-                        log.update(cx, |c, cx| {
-                            c.select_host(host_name.clone(), cx);
-                            c.inspect_job_log(host_name.clone(), job_id.clone(), cx);
-                            c.request_open_main_window(cx)
-                        });
-                        w.remove_window()
-                    }),
+                    .on_click(self.leave(move |c, cx| {
+                        c.select_host(host_name.clone(), cx);
+                        c.inspect_job_log(host_name.clone(), job_id.clone(), cx);
+                        c.request_open_main_window(cx)
+                    })),
             )
             .child(
                 div()
@@ -645,21 +640,15 @@ impl MenuBarPopoverView {
                     .text_color(if can_stop { t.orange.fg } else { t.text_muted })
                     .child(L10n::pick(l, "Стоп", "Stop"))
                     .when(can_stop, |button| {
-                        button.cursor_pointer().on_click(move |_, window, cx| {
-                            stop.update(cx, |c, cx| {
-                                stop_job_if_current(c, &key.0, &key.1, cx);
-                                c.request_open_main_window(cx)
-                            });
-                            window.remove_window();
-                        })
+                        button.cursor_pointer().on_click(self.leave(move |c, cx| {
+                            stop_job_if_current(c, &key.0, &key.1, cx);
+                            c.request_open_main_window(cx)
+                        }))
                     }),
             )
     }
 
     fn footer(&self, ctrl: &FleetController, t: &FleetTheme) -> Div {
-        let ctrl_open = self.controller.clone();
-        let ctrl_clean = self.controller.clone();
-        let ctrl_run = self.controller.clone();
         let hygiene_count = ctrl.total_hygiene_issues();
         let lang = ctrl.language;
         let clean_hint = format!(
@@ -677,10 +666,7 @@ impl MenuBarPopoverView {
                     .child("↗")
                     .child(L10n::pick(lang, "Открыть Fleet", "Open Fleet"))
                     .tooltip(|window, cx| Tooltip::new("⌘0").build(window, cx))
-                    .on_click(move |_, w, cx| {
-                        ctrl_open.update(cx, |c, cx| c.request_open_main_window(cx));
-                        w.remove_window();
-                    }),
+                    .on_click(self.leave(|c, cx| c.request_open_main_window(cx))),
             )
             .child(
                 design::button("pop-clean-btn", Action::Secondary, t)
@@ -702,13 +688,10 @@ impl MenuBarPopoverView {
                             },
                         ))
                     })
-                    .on_click(move |_, w, cx| {
-                        ctrl_clean.update(cx, |c, cx| {
-                            c.request_open_main_window(cx);
-                            c.open_clean_modal(cx);
-                        });
-                        w.remove_window();
-                    }),
+                    .on_click(self.leave(|c, cx| {
+                        c.request_open_main_window(cx);
+                        c.open_clean_modal(cx);
+                    })),
             )
             .child(
                 design::button("pop-run-btn", Action::Primary, t)
@@ -720,13 +703,10 @@ impl MenuBarPopoverView {
                             .text_color(t.primary_btn_fg),
                     )
                     .child(L10n::pick(lang, "Новая задача", "New task"))
-                    .on_click(move |_, w, cx| {
-                        ctrl_run.update(cx, |c, cx| {
-                            c.request_open_main_window(cx);
-                            c.open_run_task_modal(None, cx);
-                        });
-                        w.remove_window();
-                    }),
+                    .on_click(self.leave(|c, cx| {
+                        c.request_open_main_window(cx);
+                        c.open_run_task_modal(None, cx);
+                    })),
             )
     }
 }

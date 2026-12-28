@@ -17,9 +17,7 @@ use crate::controller::{FleetController, HostsTab};
 use crate::theme::FleetTheme;
 use add::render_add_host_tab;
 use fleet_core::L10n;
-pub use form::{
-    AddHostFormState, RenameFormState, subscribe_add_host_inputs, subscribe_rename_inputs,
-};
+pub use form::{AddHostFormState, RenameFormState, subscribe_add_host_inputs};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use list::render_hosts_list_tab;
