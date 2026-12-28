@@ -45,22 +45,22 @@ curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no
 **macOS 14 или новее, Apple Silicon**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-macos-arm64.zip
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS &&
-  unzip -q fleet-0.25.0-macos-arm64.zip &&
-  cd fleet-0.25.0-macos-arm64 &&
+  unzip -q fleet-0.26.0-macos-arm64.zip &&
+  cd fleet-0.26.0-macos-arm64 &&
   ./install.sh --from-dist --app --skill
 ```
 
 **Linux x86-64 с glibc 2.39 или новее, например Ubuntu 24.04**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-linux-x86_64.tar.gz
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-linux-x86_64.tar.gz
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS &&
-  tar -xzf fleet-0.25.0-linux-x86_64.tar.gz &&
-  cd fleet-0.25.0-linux-x86_64 &&
+  tar -xzf fleet-0.26.0-linux-x86_64.tar.gz &&
+  cd fleet-0.26.0-linux-x86_64 &&
   ./install.sh --from-dist --skill
 ```
 
@@ -81,9 +81,11 @@ cd fleet
 
 ## 3. Добавьте рабочую машину
 
-Установщик создаёт файл `~/.config/fleet/hosts.json` с двумя машинами для примера. Замените их своими. В приложении для Mac откройте **Настройки → Машины**.
+Установщик сохраняет существующий список машин. Для первого запуска агент на рабочей машине не нужен.
 
-**Сборка из ветки разработки после 0.25.0.** При первой установке с `--app` Fleet предложит добавить машину. Нажмите «Добавить машину». Укажите адрес и нажмите «Проверить SSH». Проверьте данные и сохраните машину. Устанавливать агент для первого запуска не требуется. Установщик сохранит существующий список машин.
+**С приложением для Mac.** При первой установке с `--app` Fleet предложит добавить машину. Нажмите «Добавить машину». Укажите адрес из шага 1 и нажмите «Проверить SSH». Проверьте данные и сохраните машину. Чтобы добавить другие машины, откройте **Настройки → Машины**.
+
+**Только CLI.** При первой установке без приложения установщик создаёт файл `~/.config/fleet/hosts.json` с двумя машинами для примера. Замените их своими. Ниже приведён пример для одной машины с Linux.
 
 ```json
 [

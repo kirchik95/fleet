@@ -50,7 +50,8 @@ function createGallery({ $, $$, t, pressed, version }) {
 
   function update() {
     const settings = view === 'settings';
-    const name = settings ? $('setting').value : view;
+    const tasks = view === 'run-task';
+    const name = settings ? $('setting').value : tasks ? $('task-screen').value : view;
     const frame = name === 'main' || name === 'map' ? name + (dark ? '-dark' : '-light')
       : name === 'run-task' || name === 'monitoring' ? name + (dark ? '' : '-light')
       : name + (dark ? '-dark' : '');
@@ -60,18 +61,32 @@ function createGallery({ $, $$, t, pressed, version }) {
               'Choose Failure on forge. Click the test name in the summary to jump to the error in the log.'),
       map: t('На forge и studio выполняются задачи. Машина mini свободна.',
              'Jobs are running on forge and studio. The mini is available.'),
-      'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',
-                    'Name a shared resource, such as test-db. Only one job at a time can reserve that name on each worker.'),
+      'run-task': t('Выберите машину или оставьте «Авто». Укажите папку и команду для запуска.',
+                    'Choose a worker or leave Auto selected. Enter the working directory and command.'),
+      priority: t('Выберите приоритет, чтобы дождаться свободной машины. По умолчанию Fleet запускает задачи без очереди.',
+                  'Choose a priority to wait for a free worker. Jobs skip the queue by default.'),
+      queue: t('В локальной очереди можно отменить ожидание до начала подготовки задачи. Запущенные задачи продолжат работать.',
+               'Cancel a request in the local queue before preparation starts. Running jobs keep their slots.'),
+      history: t('Нажмите «Повторить» для задачи из текущего сеанса. Если вы включили копирование, Fleet отправит текущие файлы проекта.',
+                 'Click Run again for a job from this app session. If copying is enabled, Fleet sends the current project files.'),
+      forecast: t('Fleet оценивает оставшееся время по трём или более похожим успешным запускам на этой машине.',
+                  'Fleet estimates time remaining from at least three similar successful runs on this worker.'),
+      onboarding: t('Нажмите «Добавить машину». Укажите псевдоним SSH или user@host и нажмите «Проверить SSH». Проверьте данные и сохраните машину.',
+                    'Click Add machine. Enter an SSH alias or user@host and click Check SSH. Review the details and save the worker.'),
+      notifications: t('Оба уведомления по умолчанию выключены. Включите «Машина снова в сети» отдельно. «Завершение задач» действует для задач от 20 секунд.',
+                       'Both alerts are off by default. Enable Machine back online separately. Task completion covers jobs lasting at least 20 seconds.'),
       monitoring: t('Проверьте состояние агента и откройте управление подключением.',
                     'Check agent status and manage the connection.'),
       settings: t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.'),
-    }[view];
+    }[settings && name !== 'notifications' ? view : name];
     pressed('view', view);
     preview.classList.toggle('dark', dark);
     $('dashboard').hidden = view !== 'main';
     $('gallery-shot').hidden = view === 'main';
     $('map-motion').hidden = view !== 'map';
-    $('settings-nav').hidden = $('setting-picker').hidden = !settings;
+    $('settings-nav').hidden = $('settings-label').hidden = !settings;
+    $('task-label').hidden = !tasks;
+    $('setting-picker').hidden = !settings && !tasks;
     $('native-shot').hidden = view !== 'main';
     $('native-shot').href = src;
     $('caption').textContent = text;
@@ -81,7 +96,7 @@ function createGallery({ $, $$, t, pressed, version }) {
         $('setting').options[i].text = t(ru, en);
         $('settings-nav').children[i].setAttribute('aria-label', t(ru, en));
       }
-      pressed('section', name);
+      pressed('section', settings ? name : '');
       $('screen').src = src;
       $('screen').alt = settings ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
     }
@@ -98,7 +113,11 @@ function createGallery({ $, $$, t, pressed, version }) {
     port.scrollTop = 0;
   }
 
-  for (const el of $$('[data-view], [data-open]')) el.onclick = () => showView(el.dataset.view || el.dataset.open);
+  for (const el of $$('[data-view], [data-open]')) el.onclick = () => {
+    if (el.dataset.open === 'run-task') $('task-screen').value = 'run-task';
+    showView(el.dataset.view || el.dataset.open);
+  };
+  $('task-screen').onchange = update;
   $('setting').onchange = update;
   $('appearance').onclick = () => { dark = !dark; update(); };
   $('motion-toggle').onclick = () => { paused = !paused; motion(); };

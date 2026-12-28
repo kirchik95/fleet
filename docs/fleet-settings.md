@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.25.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.26.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -58,6 +58,14 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
+### Queue or rerun a task
+
+To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.
+
+Closing the window leaves requests in the queue. Quitting the app (`⌘Q`) cancels only the app’s waiting requests. A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Quitting leaves terminal requests and running jobs intact.
+
+In **History**, click **Run again** for a completed job launched in the current app session. Fleet keeps settings for the last 64 launches in memory. Running again copies the current project files if you enabled **Copy project**.
+
 ### Check automatic selection
 
 With **Auto** selected, click **Why this worker?** to see a score for each eligible worker and a reason for each rejection. Hover over a worker on the map for its estimate.
@@ -92,9 +100,7 @@ To remove a machine from the catalog, click the trash icon next to its name. [Ch
 
 ### macOS notifications
 
-Open **Settings → Notifications** in the Fleet app. Notifications are off by default. In [Fleet 0.25.0](screenshots/notifications.png), turn on **Show macOS notifications** for jobs that ran for at least 20 seconds.
-
-The development build lets you choose either or both types of notification.
+Open [Settings → Notifications](screenshots/notifications.png). Both switches are off by default. You can turn on either or both.
 
 - **Task completion** alerts you when a job finishes after at least 20 seconds. Fleet keeps your existing preference when you upgrade.
 - **Machine back online** alerts you when a worker responds again after a failed check. The first check never triggers an alert. This switch stays off when you upgrade from 0.25.0.
@@ -116,7 +122,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.24.0, use [Updates](#update-fleet) to install 0.25.0. From 0.7.0 or earlier, install the [0.25.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.25.0, use [Updates](#update-fleet) to install 0.26.0. From 0.7.0 or earlier, install the [0.26.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.26.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 

@@ -123,7 +123,7 @@ for (const page of groups.flatMap(group => group.pages)) {
 }
 // The gallery also shows settings screens that have no dark link in the guides.
 for (const dir of ['', 'ru/']) {
-  for (const section of ['workers', 'statistics', 'appearance', 'notifications', 'integrations', 'updates']) {
+  for (const section of ['workers', 'statistics', 'appearance', 'notifications', 'integrations', 'updates', 'priority', 'queue', 'history', 'forecast', 'onboarding']) {
     for (const theme of ['', '-dark']) await screenshot('docs/fleet-settings.md', `screenshots/${dir}${section}${theme}.png`);
   }
 }

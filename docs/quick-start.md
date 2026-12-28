@@ -45,22 +45,22 @@ Download the archive, check it and start the installer. You can leave out `--app
 **macOS 14 or later, Apple Silicon**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-macos-arm64.zip
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS &&
-  unzip -q fleet-0.25.0-macos-arm64.zip &&
-  cd fleet-0.25.0-macos-arm64 &&
+  unzip -q fleet-0.26.0-macos-arm64.zip &&
+  cd fleet-0.26.0-macos-arm64 &&
   ./install.sh --from-dist --app --skill
 ```
 
 **Linux x86-64 with glibc 2.39 or later, for example Ubuntu 24.04**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-linux-x86_64.tar.gz
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-linux-x86_64.tar.gz
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS &&
-  tar -xzf fleet-0.25.0-linux-x86_64.tar.gz &&
-  cd fleet-0.25.0-linux-x86_64 &&
+  tar -xzf fleet-0.26.0-linux-x86_64.tar.gz &&
+  cd fleet-0.26.0-linux-x86_64 &&
   ./install.sh --from-dist --skill
 ```
 
@@ -81,9 +81,11 @@ cd fleet
 
 ## 3. Add the worker
 
-The installer creates `~/.config/fleet/hosts.json` with two sample machines. Replace them with your own. In the Mac app, use **Settings → Machines**.
+The installer preserves your existing worker catalog. You can run your first job without a worker agent.
 
-**Development build after 0.25.0.** On a fresh install with `--app`, Fleet prompts you to connect a worker. Click Add machine, enter its address and click Check SSH. Review the details and save the worker. The first run works without an agent. The installer preserves existing catalogs.
+**With the Mac app.** On a fresh install with `--app`, Fleet prompts you to connect a worker. Click **Add machine**, enter the address from step 1 and click **Check SSH**. Review the details and save the worker. To add more workers, open **Settings → Machines**.
+
+**CLI only.** On a fresh install, the installer creates `~/.config/fleet/hosts.json` with two sample machines. Replace them with your own workers. For example, use the following catalog for one Linux worker.
 
 ```json
 [

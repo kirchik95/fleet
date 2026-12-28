@@ -30,7 +30,7 @@ older() {
 
 main() {
   site=https://kirchik95.github.io/fleet
-  latest=0.25.0
+  latest=0.26.0
   version="${FLEET_VERSION:-$latest}"
   downloads="${FLEET_DOWNLOADS:-https://github.com/kirchik95/fleet/releases/download}/v$version"
   app=--app
@@ -110,7 +110,10 @@ main() {
     *":$HOME/.local/bin:"* | *:/opt/homebrew/bin:*) ;;
     *) echo "Add the command to PATH: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
   esac
-  echo "Next, add a worker: $site/docs/#3-add-the-worker"
+  if [ -n "$app" ]; then
+    echo "To connect your first worker, open Fleet Next Live, click Add machine and check SSH."
+  fi
+  echo "Worker setup: $site/docs/#3-add-the-worker"
 }
 
 main "$@"

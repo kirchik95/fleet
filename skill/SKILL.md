@@ -97,7 +97,7 @@ How it behaves:
 
 ### Local queue and distributed tests
 
-Check `fleet --help` for `queue` and `test` before using these development features. Continue using the original commands on Fleet 0.25.0.
+Fleet CLI 0.26.0+ supports `fleet run --queue`, `fleet queue` and `fleet test`. Check `fleet --help` for `queue` and `test` before using them. On older clients, use `fleet run` for each job.
 
 - To queue an independent launch on this computer, add `--queue` to `fleet run`. Keep the CLI running until it replies, even with `--bg`. The default wait is 600 seconds. Use a positive `--wait-lock SEC` to change it. Do not combine with `--join` or `--force`. Sync reads files when the worker becomes available. Use `--ref` with a full commit hash when the task requires a specific revision. Default to `--priority normal` unless the operator chooses `low` or `high`.
 - Read `fleet queue --json` from the same state directory and catalog. Only cancel a known ticket you own that is still `waiting` with `fleet queue cancel ID --json`. Never use a label alone to identify it. A `submitting` ticket has started preparation. Save the returned host and job ID for follow-up. Cancellation exits 130 and expiry exits 75. On expiry, inspect `last_refusal` if present before retrying.

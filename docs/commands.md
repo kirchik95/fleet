@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.25.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.26.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
@@ -98,7 +98,7 @@ Each scan allows 50,000 entries and 64 MiB. Capture allows 256 changes and 16 Mi
 
 ## Queues and distributed tests
 
-These commands are in the development build. Fleet 0.25.0 does not include them.
+The local queue and distributed tests require Fleet CLI 0.26.0 or later.
 
 ### Local queue
 
