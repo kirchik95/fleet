@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.25.0">
-  <link rel="stylesheet" href="changelog.css?v=0.25.0">
-  <script defer src="changelog.js?v=0.25.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.26.0">
+  <link rel="stylesheet" href="changelog.css?v=0.26.0">
+  <script defer src="changelog.js?v=0.26.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.25.0">v0.25.0</option>
 <option value="v0.24.0">v0.24.0</option>
 <option value="v0.23.0">v0.23.0</option>
 <option value="v0.22.0">v0.22.0</option>
@@ -106,10 +107,25 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.25.0">
+    <div id="entries" data-latest="0.26.0">
+<article id="v0.26.0" class="release" aria-labelledby="title-v0.26.0">
+<div class="stamp"><a href="#v0.26.0">v0.26.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.26.0"><span lang="ru">Параллельный запуск тестов, локальная очередь и прогноз времени выполнения</span><span lang="en">Parallel test suites, a local queue and job time estimates</span></h2><ul>
+<li><span lang="ru">В команде <code>fleet test</code> укажите отдельный <code>--target</code> для каждого независимого набора тестов. Fleet выбирает для них разные адреса SSH и запускает наборы параллельно в отдельных копиях проекта. Проверьте план с помощью <code>--dry-run</code>. В отчёте JSON для каждого запущенного набора есть поля <code>host</code> и <code>job_id</code>.</span><span lang="en">Use <code>fleet test</code> with one <code>--target</code> per independent suite. Fleet selects a different SSH address for each suite and runs them in parallel in separate project copies. Preview the plan with <code>--dry-run</code>. The JSON report lists <code>host</code> and <code>job_id</code> for each suite that started.</span></li>
+<li><span lang="ru">Команда <code>fleet run --queue</code> по умолчанию ждёт свободную машину до 600 секунд. Выберите приоритет в окне «Новая задача» или укажите <code>high</code>, <code>normal</code> или <code>low</code> в <code>--priority</code>. Найдите ожидающую заявку командой <code>fleet queue --json</code>. Отмените её командой <code>fleet queue cancel ID</code>. Очередь действует только на этом компьютере.</span><span lang="en"><code>fleet run --queue</code> waits up to 600 seconds for capacity by default. Choose <code>high</code>, <code>normal</code> or <code>low</code> with <code>--priority</code> or in <strong>New task</strong>. Use <code>fleet queue --json</code> to find a waiting request and <code>fleet queue cancel ID</code> to cancel it. The queue is local to this computer.</span></li>
+<li><span lang="ru">На схеме Fleet отдельно считает заявки на конкретные машины и заявки с автовыбором машины. Нажмите «Очередь», чтобы просмотреть или отменить ожидающие заявки. Ожидающие заявки не занимают слоты.</span><span lang="en">On the worker map, Fleet counts requests for specific workers separately from those awaiting automatic selection. Click <strong>Queue</strong> to review or cancel waiting requests. Waiting requests do not occupy job slots.</span></li>
+<li><span lang="ru">Чтобы снова запустить завершённую задачу, нажмите «Повторить» в истории. Приложение помнит до 64 подтверждённых запусков за текущий сеанс. Если вы включили копирование, Fleet отправит текущие файлы.</span><span lang="en">Click <strong>Run again</strong> in <strong>History</strong> to repeat a completed job. The app remembers up to 64 confirmed launches from the current session. If sync is enabled, Fleet copies your current files.</span></li>
+<li><span lang="ru">Карточка задачи показывает, сколько времени осталось до завершения. Для прогноза нужны минимум три сопоставимых успешных запуска на этой машине за последние 30 дней. Если длительность запусков сильно различается или рабочая папка неизвестна, Fleet скрывает прогноз.</span><span lang="en">The active job card estimates time remaining from at least three comparable successful runs on the same worker in the past 30 days. Fleet hides the estimate if durations vary too much or the working directory is unknown.</span></li>
+<li><span lang="ru">Включите «Машина снова в сети» в разделе «Настройки → Уведомления». Fleet сообщит, когда машина снова ответит после неудачной проверки. По умолчанию этот переключатель выключен. Fleet сохраняет ваш выбор для уведомлений о завершении задач.</span><span lang="en">Turn on <strong>Machine back online</strong> in <strong>Settings → Notifications</strong> for an alert when a worker responds again after a failed check. This option is off by default. Fleet keeps your <strong>Task completion</strong> preference.</span></li>
+<li><span lang="ru">При первой установке с <code>--app</code> можно проверить соединение по SSH и добавить первую машину без агента. Установщик не добавляет примеры машин и сохраняет существующий каталог.</span><span lang="en">A fresh install with <code>--app</code> lets you check SSH and save your first worker without installing an agent. The installer skips sample workers and keeps any existing catalog.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.26.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.25.0...v0.26.0"><span lang="ru">Сравнить с v0.25.0</span><span lang="en">Compare with v0.25.0</span></a>
+</div></div>
+</article>
 <article id="v0.25.0" class="release" aria-labelledby="title-v0.25.0">
 <div class="stamp"><a href="#v0.25.0">v0.25.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.25.0"><span lang="ru">Сводки тестов, группы машин и доступ к проектам</span><span lang="en">Test summaries, worker groups and project access</span></h2><ul>
 <li><span lang="ru">После завершения задачи <code>fleet run --json</code> и <code>fleet wait --json</code> могут вернуть сводку тестов. Fleet распознаёт вывод Cargo, pytest, Jest и подробный вывод <code>go test</code>. При <code>tests.no_tests=true</code> ни один тест не запустился. Если поля <code>tests</code> нет, число тестов неизвестно.</span><span lang="en">Final <code>fleet run --json</code> and <code>fleet wait --json</code> results can include a test summary from Cargo, pytest, Jest or verbose <code>go test</code> output. <code>tests.no_tests=true</code> means no tests ran. If <code>tests</code> is absent, the counts are unknown.</span></li>
@@ -384,7 +400,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.25.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.26.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">

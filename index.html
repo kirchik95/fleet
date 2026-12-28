@@ -21,10 +21,10 @@
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="fleet.css?v=0.25.0">
-  <link rel="stylesheet" href="gallery.css?v=0.25.0">
-  <script defer src="gallery.js?v=0.25.0"></script>
-  <script defer src="fleet.js?v=0.25.0"></script>
+  <link rel="stylesheet" href="fleet.css?v=0.26.0">
+  <link rel="stylesheet" href="gallery.css?v=0.26.0">
+  <script defer src="gallery.js?v=0.26.0"></script>
+  <script defer src="fleet.js?v=0.26.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -131,7 +131,7 @@
         <li>
           <span aria-hidden="true">01</span>
           <h3 data-ru="Подключите машины">Connect your machines</h3>
-          <p data-ru="Добавьте в Fleet компьютеры с Linux или macOS. Для подключения нужен SSH.">Add your Linux or macOS computers to Fleet. Each one needs SSH access.</p>
+          <p data-ru="При первом запуске на Mac нажмите «Добавить машину». Укажите адрес и нажмите «Проверить SSH».">On your first launch on Mac, click Add machine. Enter the address and click Check SSH.</p>
         </li>
         <li>
           <span aria-hidden="true">02</span>
@@ -141,7 +141,7 @@
         <li>
           <span aria-hidden="true">03</span>
           <h3 data-ru="Передайте проект">Send your project</h3>
-          <p><span data-ru="Fleet выберет свободный ПК. С флагом">Fleet picks a free Linux PC. With</span> <code>--sync</code> <span data-ru="он скопирует проект перед сборкой.">it copies your project before the build.</span></p>
+          <p><span data-ru="Флаг">Use</span> <code>--sync</code> <span data-ru="включает копирование проекта. Если все машины заняты, добавьте">to copy the project. If all workers are busy, add</span> <code>--queue</code><span data-ru=", чтобы дождаться свободной машины."> to wait for a free one.</span></p>
         </li>
         <li>
           <span aria-hidden="true">04</span>
@@ -207,7 +207,7 @@
         <div class="tabs" role="group" aria-labelledby="gallery-title">
           <button type="button" data-view="main" aria-pressed="true" data-ru="Машины">Machines</button>
           <button type="button" data-view="map" aria-pressed="false" data-ru="Схема">Map</button>
-          <button type="button" data-view="run-task" aria-pressed="false" data-ru="Запуск">Run a job</button>
+          <button type="button" data-view="run-task" aria-pressed="false" data-ru="Задачи">Jobs</button>
           <button type="button" data-view="monitoring" aria-pressed="false" data-ru="Агенты">Agents</button>
           <button type="button" data-view="settings" aria-pressed="false" data-ru="Настройки">Settings</button>
         </div>
@@ -283,7 +283,7 @@
             </div>
           </div>
           <div id="gallery-shot">
-            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.25.0" alt="Worker load and test logs. This screenshot uses demo data.">
+            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.26.0" alt="Worker load and test logs. This screenshot uses demo data.">
             <div id="map-motion" hidden>
               <svg viewBox="0 0 1160 800" aria-hidden="true">
                 <path d="M225 426 L265 418" pathLength="100"/>
@@ -298,9 +298,21 @@
         </div>
       </div>
       <div class="caption">
-        <label id="setting-picker" hidden><span data-ru="Раздел">Section</span> <select id="setting"></select></label>
+        <span id="setting-picker" hidden>
+          <label id="settings-label" hidden><span data-ru="Раздел">Section</span> <select id="setting"></select></label>
+          <label id="task-label" hidden><span data-ru="Экран">Screen</span>
+            <select id="task-screen">
+              <option value="run-task" data-ru="Новая задача">New task</option>
+              <option value="priority" data-ru="Приоритет">Priority</option>
+              <option value="queue" data-ru="Очередь">Queue</option>
+              <option value="history" data-ru="История">History</option>
+              <option value="forecast" data-ru="Прогноз времени">Time estimate</option>
+              <option value="onboarding" data-ru="Первый запуск">First launch</option>
+            </select>
+          </label>
+        </span>
         <span id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</span>
-        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.25.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
+        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.26.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
       </div>
       <dialog id="gallery-zoom" aria-labelledby="gallery-title">
         <form method="dialog"><button class="dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
@@ -315,7 +327,7 @@
         <div class="resources">
           <a class="line" href="#quick-start" data-ru="Настроить с ИИ-агентом">Set up with an AI agent</a>
           <a class="line" href="https://github.com/kirchik95/fleet/blob/main/landing/install.sh" data-ru="Текст скрипта">Read the script</a>
-          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS">SHA256SUMS</a>
+          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.26.0/SHA256SUMS">SHA256SUMS</a>
           <a class="line" href="docs/" data-doc="" data-ru="Подключить машину">Connect a worker</a>
         </div>
       </div>
@@ -330,14 +342,14 @@
           <code id="installer">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh</code>
           <button type="button" class="copy" data-copy="installer"><svg aria-hidden="true"><use href="#copy"/></svg></button>
         </div>
-        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.25.0 · ZIP</span></a>
+        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.26.0/fleet-0.26.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.26.0 · ZIP</span></a>
         <div id="notice"></div>
       </div>
     </section>
   </main>
   <footer class="wrap">
     <a href="#top" class="brand"><img src="fleet.svg" alt="" width="24" height="24">Fleet</a>
-    <a href="https://github.com/kirchik95/fleet/blob/v0.25.0/LICENSE">MIT</a>
+    <a href="https://github.com/kirchik95/fleet/blob/v0.26.0/LICENSE">MIT</a>
     <a href="changelog/" data-changes data-ru="Изменения">Changelog</a>
     <a href="https://github.com/kirchik95/fleet/releases" data-ru="Выпуски">Releases</a>
     <a href="https://github.com/kirchik95/fleet">GitHub</a>
