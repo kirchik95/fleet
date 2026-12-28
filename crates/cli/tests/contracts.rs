@@ -273,7 +273,44 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         sync_local_dir: None,
         capture_changes: false,
         queue_priority: None,
+        prefer_measured: false,
     }
+}
+
+#[tokio::test]
+async fn measured_auto_reports_a_standard_choice_and_never_uses_a_standalone_sync() {
+    let fleet = FakeFleet::new();
+    let source = fleet.root.join("catalog");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("input.txt"), "test").unwrap();
+    let mut request = task("auto", "cat input.txt");
+    request.prefer_measured = true;
+    request.sync_local_dir = Some(source.to_string_lossy().into_owned());
+    request.cwd = "~/custom".into();
+    let error = fleet.client.run_task(&request).await.unwrap_err();
+    assert!(error.to_string().contains("empty worker folder"));
+    for worker in WORKERS {
+        assert!(
+            !fleet
+                .root
+                .join("workers")
+                .join(worker)
+                .join("custom")
+                .exists()
+        );
+    }
+    request.cwd.clear();
+    let job = fleet.client.run_task(&request).await.unwrap();
+    assert!(job.ok && !job.job_id.is_empty() && WORKERS.contains(&job.host.as_str()));
+    assert!(matches!(
+        job.measured,
+        Some(fleet_core::cli::MeasuredPick::Standard)
+    ));
+    assert!(
+        job.pick_reason
+            .as_deref()
+            .is_some_and(|s| s.contains("measured=standard pick"))
+    );
 }
 
 #[tokio::test]

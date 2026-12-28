@@ -134,6 +134,15 @@ impl MainWindowView {
     }
 
     #[cfg(feature = "screenshots")]
+    pub(crate) fn fill_measured_example(&mut self, window: &mut Window, cx: &mut App) {
+        self.fill_example(window, cx);
+        self.run_form.prefer_measured = true;
+        self.run_form
+            .cwd_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    #[cfg(feature = "screenshots")]
     pub(crate) fn fill_queue_example(&mut self, window: &mut Window, cx: &mut App) {
         self.fill_example(window, cx);
         self.run_form.queue_priority = Some("high");
@@ -293,6 +302,7 @@ impl MainWindowView {
                     this.run_form.clear_reasons();
                     this.run_form.close_templates();
                     this.run_form.groups.truncate(1);
+                    this.run_form.prefer_measured = false;
                     this.run_form.capture_changes = false;
                     this.run_form.queue_priority = None;
                     this.run_form.target_host =

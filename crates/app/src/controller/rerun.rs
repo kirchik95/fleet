@@ -268,6 +268,7 @@ impl FleetController {
             sync_local_dir: None,
             capture_changes: false,
             queue_priority: None,
+            prefer_measured: false,
         };
         self.finish_launch(None, &Ok(response), request);
         if confirming && let Some(source) = self.reruns.launches.front_mut() {
@@ -459,6 +460,7 @@ mod tests {
             sync_local_dir: Some("/tmp/my project".into()),
             capture_changes: true,
             queue_priority: Some("high".into()),
+            prefer_measured: true,
         }
     }
 
@@ -499,6 +501,7 @@ mod tests {
         assert_eq!(rerun.cli_preview(), request().cli_preview());
         assert_eq!(rerun.cmd, request().cmd);
         assert_eq!(rerun.host, "auto");
+        assert!(rerun.prefer_measured);
         assert_eq!(rerun.queue_priority.as_deref(), Some("high"));
 
         hosts[0].jobs.push(FleetJob {

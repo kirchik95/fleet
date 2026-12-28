@@ -28,6 +28,7 @@ impl RunTaskFormState {
         self.bg_in_rex = item.bg;
         self.exclusive = item.exclusive;
         self.sync_before_run = item.sync_local_dir.is_some();
+        self.prefer_measured = false;
         self.capture_changes = false;
         self.queue_priority = None;
         self.reasons = None;

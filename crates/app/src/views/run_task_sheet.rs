@@ -29,6 +29,7 @@ pub struct RunTaskFormState {
     pub locks_input: Entity<InputState>,
     pub bg_in_rex: bool,
     pub exclusive: bool,
+    pub prefer_measured: bool,
     pub sync_before_run: bool,
     pub(super) project: ProjectAccess,
     reasons: Option<reasons::Panel>,
@@ -107,6 +108,7 @@ impl RunTaskFormState {
             locks_input,
             bg_in_rex: true,
             exclusive: false,
+            prefer_measured: false,
             sync_before_run: false,
             project: ProjectAccess::NoCopy,
             reasons: None,
@@ -131,6 +133,13 @@ impl RunTaskFormState {
             locks: lock_names(&self.locks_input.read(cx).value()),
             ..Default::default()
         }
+    }
+
+    fn measured_conflict(&self, cx: &App) -> bool {
+        self.target_host == "auto"
+            && self.prefer_measured
+            && self.sync_before_run
+            && !self.cwd_input.read(cx).value().trim().is_empty()
     }
 
     fn block_reason(
@@ -166,6 +175,13 @@ impl RunTaskFormState {
         }
         if let Some(reason) = self.project.error(lang) {
             return Some(reason);
+        }
+        if self.measured_conflict(cx) {
+            return Some(L10n::pick(
+                lang,
+                "Чтобы учесть время прошлых запусков, оставьте поле «Папка на машине» пустым.",
+                "Leave Folder on worker empty to use past run times when copying a project.",
+            ));
         }
         let queued = self.queue_priority.is_some();
         if queued && self.sync_before_run && !self.cwd_input.read(cx).value().trim().is_empty() {
@@ -261,6 +277,9 @@ impl RunTaskFormState {
             sync_local_dir: sync_dir,
             capture_changes: self.sync_before_run && self.capture_changes,
             queue_priority: self.queue_priority.map(str::to_owned),
+            prefer_measured: self.target_host == "auto"
+                && self.sync_before_run
+                && self.prefer_measured,
         }
     }
 }
@@ -350,6 +369,12 @@ pub fn render_run_task_sheet(
                             el.child(priority_selector(form, lang, theme, cx))
                         })
                         .child(host_selector(form, &requirements, ctrl, theme, cx))
+                        .when(
+                            form.target_host == "auto"
+                                && form.sync_before_run
+                                && (!demo || form.prefer_measured),
+                            |el| el.child(measured_option(form, lang, theme, cx)),
+                        )
                         .child(
                             div()
                                 .flex()
@@ -431,7 +456,9 @@ pub fn render_run_task_sheet(
                                     theme,
                                 )),
                         )
-                        .child(command_preview(preview, lang, theme, controller)),
+                        .when(!form.measured_conflict(cx), |el| {
+                            el.child(command_preview(preview, lang, theme, controller))
+                        }),
                 )
                 .child(
                     design::footer(theme)
@@ -786,6 +813,7 @@ fn host_selector(
                 .gap(px(10.))
                 .child(
                     design::choice("run-host-auto", auto, theme)
+                        .debug_selector(|| "run-host-auto".into())
                         .h(px(60.))
                         .flex_1()
                         .min_w(px(144.))
@@ -862,6 +890,7 @@ fn host_selector(
                     };
                     div()
                         .id(("run-host-chip", i))
+                        .debug_selector(move || format!("run-host-chip-{i}"))
                         .map(|el| {
                             selection_hint(
                                 el,
@@ -914,6 +943,7 @@ fn host_selector(
                                 .hover(|s| s.bg(theme.surface_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.run_form.target_host = name.clone();
+                                    this.run_form.prefer_measured = false;
                                     cx.notify();
                                 }))
                         })
@@ -987,6 +1017,54 @@ fn estimate_details(
         }))
 }
 
+fn measured_option(
+    form: &RunTaskFormState,
+    lang: Language,
+    theme: &FleetTheme,
+    cx: &Context<MainWindowView>,
+) -> Stateful<Div> {
+    let detail = if !form.prefer_measured {
+        L10n::pick(
+            lang,
+            "Если включить эту настройку, Fleet создаст отдельную копию проекта для сравнения запусков.",
+            "Turn this on to use an isolated copy of the project and compare run times.",
+        )
+    } else {
+        L10n::pick(
+            lang,
+            "Fleet сменит машину, если три запуска на каждой машине покажут явный выигрыш по времени.",
+            "Fleet switches workers only if three recent runs on each show a clear time saving.",
+        )
+    };
+    div()
+        .id("toggle-prefer-measured")
+        .debug_selector(|| "toggle-prefer-measured".into())
+        .flex()
+        .flex_shrink_0()
+        .gap(px(10.))
+        .items_center()
+        .cursor_pointer()
+        .child(design::switch(form.prefer_measured, theme))
+        .child(
+            design::label(
+                L10n::pick(
+                    lang,
+                    "Учитывать время прошлых запусков",
+                    "Use past run times",
+                ),
+                theme,
+            )
+            .flex_shrink_0(),
+        )
+        .child(design::hint(detail, theme).min_w_0().flex_1())
+        .on_click(cx.listener(|this, _, _, cx| {
+            if this.run_form.target_host == "auto" {
+                this.run_form.prefer_measured = !this.run_form.prefer_measured;
+                cx.notify();
+            }
+        }))
+}
+
 fn run_options(
     form: &RunTaskFormState,
     ctrl: &FleetController,
@@ -1046,6 +1124,7 @@ fn run_options(
             |f| {
                 f.sync_before_run = !f.sync_before_run;
                 if !f.sync_before_run {
+                    f.prefer_measured = false;
                     f.capture_changes = false;
                 }
             },
@@ -1058,6 +1137,7 @@ fn run_options(
             .map(|(id, title, detail, checked, toggle)| {
                 div()
                     .id(id)
+                    .debug_selector(move || id.into())
                     .flex_1()
                     .when(
                         ctrl.rex && id == "toggle-exclusive" && lang == Language::Ru,

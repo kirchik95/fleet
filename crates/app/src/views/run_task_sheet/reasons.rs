@@ -221,6 +221,15 @@ impl Panel {
                     theme,
                 )));
             }
+            State::Failed(Some(error)) if error.is::<fleet_core::cli::MeasuredUnavailable>() => (
+                L10n::pick(
+                    lang,
+                    "Чтобы учитывать время прошлых запусков, обновите Fleet CLI до версии 0.29.0 или новее.",
+                    "Update Fleet CLI to 0.29.0 or later to use past run times.",
+                )
+                .to_owned(),
+                None,
+            ),
             State::Failed(error) => (
                 if error.as_ref().is_some_and(|e| e.is::<std::io::Error>()) {
                     L10n::pick(

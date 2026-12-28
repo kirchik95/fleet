@@ -23,6 +23,7 @@ pub struct RunTaskRequest {
     pub sync_local_dir: Option<String>,
     pub capture_changes: bool,
     pub queue_priority: Option<String>,
+    pub prefer_measured: bool,
 }
 
 mod agent;
@@ -37,7 +38,7 @@ pub use diagnostics::Diagnostics;
 pub use job_issue::{JobIssue, UnconfirmedLaunch};
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
-pub use launch::LaunchStep;
+pub use launch::{LaunchStep, MeasuredUnavailable};
 mod pick_preview;
 pub use pick_preview::{MeasuredPick, PickCandidate, PickDetails, PickOutcome, PickPreview};
 mod parallel;
@@ -61,18 +62,30 @@ pub struct RunTaskResponse {
     pub launched_via: String,
     #[serde(
         default,
-        deserialize_with = "pick_change",
+        deserialize_with = "optional_detail",
         skip_serializing_if = "Option::is_none"
     )]
     pub pick_change: Option<crate::monitor::PickChange>,
+    #[serde(
+        default,
+        deserialize_with = "optional_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub measured: Option<MeasuredPick>,
+    #[serde(
+        default,
+        deserialize_with = "optional_detail",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pick_reason: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
 }
 
 // An unfamiliar explanation from a newer CLI must not hide an accepted job ID.
-fn pick_change<'de, D: serde::Deserializer<'de>>(
+fn optional_detail<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(
     input: D,
-) -> Result<Option<crate::monitor::PickChange>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(input)?).ok())
 }
 
@@ -463,7 +476,8 @@ mod tests {
     #[test]
     fn an_unknown_selection_reason_never_loses_the_job_reference() {
         let reply: RunTaskResponse = serde_json::from_value(serde_json::json!({
-            "ok": true, "host": "worker", "job_id": "job", "pick_change": {"new_constraint": {}}
+            "ok": true, "host": "worker", "job_id": "job", "pick_change": {"new_constraint": {}},
+            "measured": {"unfamiliar": {}}, "pick_reason": {"new_format": true}
         }))
         .unwrap();
         assert_eq!(
@@ -471,6 +485,7 @@ mod tests {
             ("worker", "job")
         );
         assert!(reply.ok && reply.pick_change.is_none());
+        assert!(reply.measured.is_none() && reply.pick_reason.is_none());
     }
 
     #[test]
@@ -504,6 +519,7 @@ mod tests {
             sync_local_dir: sync.map(str::to_string),
             capture_changes: false,
             queue_priority: None,
+            prefer_measured: false,
         }
     }
 
@@ -513,6 +529,34 @@ mod tests {
         assert!(preview.starts_with("fleet-next run --host auto --sync /path/to/my-repo"));
         assert!(!preview.contains("fleet sync"));
         assert!(!preview.contains("--cwd"));
+    }
+
+    #[test]
+    fn measured_auto_keeps_all_options_and_isolates_a_copy_once() {
+        let mut req = request("", Some("/my project"));
+        req.groups = vec!["home".into(), "spare".into()];
+        req.locks = vec!["db".into(), "port-8080".into()];
+        req.queue_priority = Some("low".into());
+        req.bg = false;
+        let ordinary = req.cli_preview();
+        assert!(!ordinary.contains("--prefer-measured") && !ordinary.contains("--isolated"));
+        req.prefer_measured = true;
+        let auto = req.cli_preview();
+        assert!(auto.contains("--sync '/my project' --isolated"));
+        assert!(auto.contains("--fast-single --prefer-measured"));
+        assert_eq!(
+            auto.replace(" --prefer-measured", "")
+                .replace(" --isolated", ""),
+            ordinary
+        );
+        req.capture_changes = true;
+        let capture = req.cli_preview();
+        assert_eq!(capture.matches("--isolated").count(), 1);
+        assert!(capture.contains("--isolated --capture-changes"));
+        req.host = "studio".into();
+        req.capture_changes = false;
+        let manual = req.cli_preview();
+        assert!(!manual.contains("--prefer-measured") && !manual.contains("--isolated"));
     }
 
     #[test]

@@ -178,6 +178,9 @@ impl PickPreview {
 impl FleetClient {
     pub async fn explain_task(&self, req: &RunTaskRequest) -> Result<PickPreview> {
         let args = self.dry_run_args(req)?;
+        if req.prefer_measured {
+            self.check_measured_support().await?;
+        }
         let output = tokio::time::timeout(
             Duration::from_secs(60),
             self.fleet_cmd().kill_on_drop(true).args(args).output(),
@@ -270,6 +273,7 @@ mod tests {
             locks: vec!["port-8000".into()],
             sync_local_dir: Some("/project".into()),
             capture_changes: true,
+            prefer_measured: false,
             queue_priority: Some("high".into()),
         };
         let args = client.dry_run_args(&req).unwrap();
