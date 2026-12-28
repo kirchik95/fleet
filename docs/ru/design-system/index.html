@@ -106,8 +106,11 @@
 <li>Use the system typeface for labels and headings. Reserve monospace for commands, paths, output and measurements.</li>
 <li>Use 24 px sheet gutters, 36 px buttons, 8 px control corners and 12 px panel corners. Keep the header and actions fixed while the body scrolls.</li>
 <li>Keep Machines and Map connected to the same selection. Identify a task by both worker name and job ID.</li>
+<li>Keep search and filters above the scrolling machine list. Filtering changes only the visible rows. Keep fleet totals and the selected worker stable.</li>
+<li>Use a 14 px drag target above the bottom panel. Keep both panes usable and restore the default split on double-click.</li>
 <li>Reuse the embedded device illustrations. Render them once per application and scale them to fit their container.</li>
 </ul>
+<p>Settings keeps a fixed sidebar and a scrolling content area. Group Machines, Monitoring and Statistics under Workspace. Group Appearance, Notifications, Integrations and Updates under Application. Keep the shared Rex switch in Integrations and the worker address in Add. Show Add, Manage and Diagnostics inside Machines.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="motion">Motion</h2><a class="sl-anchor-link" href="#motion"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Motion”</span></a></div>
 <table>
 <thead>
@@ -137,8 +140,17 @@
 <td>View selector, switches and resource bars</td>
 <td>Follow state changes with damped springs</td>
 </tr>
+<tr>
+<td>Map with active jobs</td>
+<td>A dot travels along each active route every 2.2 seconds. A shared animation caps redraws at 30 fps.</td>
+</tr>
+<tr>
+<td>Selected machine and settings sidebar</td>
+<td>Offset the selected caption and slide the section highlight with damped springs.</td>
+</tr>
 </tbody>
 </table>
+<p>Use static arrows when Reduce Motion is on, the window is inactive, a modal is open, polling has failed or auto-refresh is paused. Reservations and CPU usage alone do not trigger motion.</p>
 <p>Keep animation IDs stable during polling. Reserve a separate ID for each view or tab. The app reads Reduce Motion on startup and when its main window becomes active. The screenshot exporter always renders the settled state.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="review">Review</h2><a class="sl-anchor-link" href="#review"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Review”</span></a></div>
 <p>Check Russian and English in both themes. Verify the default window at 1160 × 800 and a compact window at 920 × 620. Include the empty, disconnected and confirmation states. Use only public demo data for screenshots and the landing page.</p>

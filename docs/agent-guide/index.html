@@ -280,11 +280,11 @@
 </tr>
 <tr>
 <td><code dir="auto">fleet sync &lt;dir&gt; &lt;host&gt;[:dir] [--isolated] [--git | --ref REF] [--delete] [--dry-run] [--json]</code></td>
-<td>Copy a tree without running anything</td>
+<td>Copy a tree without running anything. With <code dir="auto">--delete --dry-run</code> the plan lists the files to remove in <code dir="auto">delete</code>.</td>
 </tr>
 <tr>
 <td><code dir="auto">fleet clean [hosts] [--json]</code></td>
-<td>Read-only audit: stale containers (&gt;24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed. <code dir="auto">unchecked</code> names the workers that did not answer (<code dir="auto">scope</code> is <code dir="auto">all</code>) or whose disk scan failed (<code dir="auto">storage</code>). No finding for such a worker does not mean that it is clean.</td>
+<td>Read-only audit: stale containers (&gt;24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed. <code dir="auto">unchecked</code> names the workers that did not answer (<code dir="auto">scope</code> is <code dir="auto">all</code>) or whose disk scan failed (<code dir="auto">storage</code>). The scope <code dir="auto">mutagen</code> means that the local Mutagen gave no answer. No finding for such a worker does not mean that it is clean.</td>
 </tr>
 <tr>
 <td><code dir="auto">fleet gc [hosts] [--older-than 7] [--json]</code></td>

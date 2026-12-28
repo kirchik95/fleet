@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.23.0">
-  <link rel="stylesheet" href="changelog.css?v=0.23.0">
-  <script defer src="changelog.js?v=0.23.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.24.0">
+  <link rel="stylesheet" href="changelog.css?v=0.24.0">
+  <script defer src="changelog.js?v=0.24.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.23.0">v0.23.0</option>
 <option value="v0.22.0">v0.22.0</option>
 <option value="v0.21.1">v0.21.1</option>
 <option value="v0.21.0">v0.21.0</option>
@@ -104,13 +105,36 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.23.0">
+    <div id="entries" data-latest="0.24.0">
+<article id="v0.24.0" class="release" aria-labelledby="title-v0.24.0">
+<div class="stamp"><a href="#v0.24.0">v0.24.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.24.0"><span lang="ru">Поиск машин, настройки по разделам, исправления приложения и CLI</span><span lang="en">Machine search, settings in groups and fixes in the app and the CLI</span></h2><ul>
+<li><span lang="ru"><strong>⌘F</strong> ищет машины. Поиск работает вместе с фильтрами состояния.</span><span lang="en"><strong>⌘F</strong> searches the machines. The search works together with the status filters.</span></li>
+<li><span lang="ru">В настройках появилась боковая панель. У Rex теперь свой раздел «Интеграции». Форма новой машины скрывает редкие поля в разделе «Дополнительно».</span><span lang="en">The settings have a sidebar. Rex has its own section <strong>Integrations</strong>. The form for a new machine hides rare fields under <strong>Advanced</strong>.</span></li>
+<li><span lang="ru">Высоту панели журнала можно изменить мышью. Схема анимирует активные соединения и учитывает настройку macOS «Уменьшение движения».</span><span lang="en">You can drag the edge of the log panel to resize it. The map animates active connections and respects <strong>Reduce Motion</strong>.</span></li>
+<li><span lang="ru">«История» показывает все задачи машины. Раньше список заканчивался на 20. На схеме у старых задач видно время завершения.</span><span lang="en"><strong>History</strong> lists all jobs of a machine. Before, it stopped at 20. The map shows the end time of older jobs.</span></li>
+<li><span lang="ru">Одна неудачная проверка больше не заменяет открытый журнал. Если задача молчит, Fleet показывает, что ждёт вывода.</span><span lang="en">One failed poll no longer replaces the log that you opened. A silent job shows that Fleet waits for output.</span></li>
+<li><span lang="ru">Сообщение об ошибке появляется и после закрытия панели, из которой вы запустили действие. Кнопки SSH и Rex объясняют, почему не открылся Терминал.</span><span lang="en">A failed operation shows a message even after its panel closed. The SSH and Rex buttons say why Terminal did not open.</span></li>
+<li><span lang="ru">Панель из строки меню открывается на том экране, где вы нажали значок.</span><span lang="en">The menu bar panel opens on the display with the clicked icon.</span></li>
+<li><span lang="ru"><code>fleet wait</code> читает результат любой остановленной задачи. Раньше <code>fleet kill</code> в редких случаях оставлял результат без кода возврата, и <code>wait</code> завершался ошибкой на этой задаче.</span><span lang="en"><code>fleet wait</code> can read the result of every stopped job. Before, <code>fleet kill</code> could rarely leave a result without an exit code, and <code>wait</code> then failed on that job.</span></li>
+<li><span lang="ru"><code>fleet sync --dry-run --delete</code> перечисляет файлы, которые удалит. В JSON появились поля <code>delete</code> и <code>delete_count</code>.</span><span lang="en"><code>fleet sync --dry-run --delete</code> lists the files that it would delete. JSON has the fields <code>delete</code> and <code>delete_count</code>.</span></li>
+<li><span lang="ru"><code>fleet clean</code> сообщает обо всех проблемах Mutagen. Если Mutagen не отвечает, команда всё равно проверяет машины.</span><span lang="en"><code>fleet clean</code> reports every Mutagen problem and still checks the workers if Mutagen does not answer.</span></li>
+<li><span lang="ru"><code>fleet gc</code> отводит на долгую очистку 15 минут вместо 2.</span><span lang="en"><code>fleet gc</code> has 15 minutes for a long cleanup instead of 2.</span></li>
+<li><span lang="ru"><code>fleet run --join</code> сравнивает и те файлы, которые скрывает Git, например через <code>skip-worktree</code>.</span><span lang="en"><code>fleet run --join</code> compares files that Git hides, for example with <code>skip-worktree</code>.</span></li>
+<li><span lang="ru">Демон подключается заново, если вы изменили машину в каталоге. <code>fleet daemon stop</code> больше не завершается ошибкой, если демон первым закрыл соединение.</span><span lang="en">The daemon connects again when you change a worker in the catalog. <code>fleet daemon stop</code> no longer fails if the daemon closes the connection first.</span></li>
+<li><span lang="ru">Fleet считает автором задачи агента, только если команду запустил сам агент. Раньше хватало настройки вроде <code>CODEX_HOME</code>.</span><span lang="en">Fleet names an agent as the caller of a job only if that agent runs the command. Before, a setting such as <code>CODEX_HOME</code> was enough.</span></li>
+<li><span lang="ru"><code>fleet status</code> больше не принимает параметры <code>--stream</code> и <code>--defer-offline</code>. В справочнике их не было.</span><span lang="en"><code>fleet status</code> no longer accepts the undocumented options <code>--stream</code> and <code>--defer-offline</code>.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.24.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.23.0...v0.24.0"><span lang="ru">Сравнить с v0.23.0</span><span lang="en">Compare with v0.23.0</span></a>
+</div></div>
+</article>
 <article id="v0.23.0" class="release" aria-labelledby="title-v0.23.0">
 <div class="stamp"><a href="#v0.23.0">v0.23.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-27">2026-12-27</time></div>
 <div class="notes"><h2 id="title-v0.23.0"><span lang="ru">Отключение Rex, исправления копирования, очистки и журналов</span><span lang="en">Switch for Rex and fixes for copies, cleanup and logs</span></h2><ul>
-<li><span lang="ru">В «Настройки → Машины» появился переключатель «Интеграция с Rex». Если его выключить, <code>fleet run --bg</code> не открывает сеансы и вкладки Rex, в том числе для задач от агентов. По умолчанию интеграция включена.</span><span lang="en">**Settings → Machines** has the switch **Rex integration**. When it is off, <code>fleet run --bg</code> opens no Rex sessions or tabs, also for jobs that agents start. The switch is on by default.</span></li>
+<li><span lang="ru">В «Настройки → Машины» появился переключатель «Интеграция с Rex». Если его выключить, <code>fleet run --bg</code> не открывает сеансы и вкладки Rex, в том числе для задач от агентов. По умолчанию интеграция включена.</span><span lang="en"><strong>Settings → Machines</strong> has the switch <strong>Rex integration</strong>. When it is off, <code>fleet run --bg</code> opens no Rex sessions or tabs, also for jobs that agents start. The switch is on by default.</span></li>
 <li><span lang="ru"><code>sync</code>, <code>run --sync</code> и <code>pull</code> работают с rsync из macOS 14. <code>pull</code> с Mac работает и тогда, когда на вашем компьютере установлен новый GNU rsync.</span><span lang="en"><code>sync</code>, <code>run --sync</code> and <code>pull</code> work with the rsync of macOS 14. <code>pull</code> from a Mac worker also works if your computer has a new GNU rsync.</span></li>
 <li><span lang="ru"><code>fleet gc</code> сохраняет свежую копию старой папки и копию запущенной задачи, которая работает в другом каталоге. Метка прерванного запуска больше не мешает очистке.</span><span lang="en"><code>fleet gc</code> keeps a fresh copy of an old directory and the copy of a running job that works in another directory. A start marker left by an interrupted launch no longer blocks the cleanup.</span></li>
 <li><span lang="ru"><code>fleet pull</code> сообщает об ошибке, если остановленная задача оставила файлы, а их список неизвестен. Команда показывает, где лежат файлы. Раньше она сообщала об успехе и 0 файлов.</span><span lang="en"><code>fleet pull</code> reports an error if a stopped job left files that Fleet could not list, and names their place. Before, it reported success with 0 files.</span></li>
@@ -169,7 +193,7 @@
 <div class="stamp"><a href="#v0.20.0">v0.20.0</a>
 <time datetime="2026-12-25">2026-12-25</time></div>
 <div class="notes"><h2 id="title-v0.20.0"><span lang="ru">Имена и порядок машин, схема по размеру окна</span><span lang="en">Machine names, order and a map that fits the window</span></h2><ul>
-<li><span lang="ru">В разделе **Настройки → Машины** появилась ссылка **Переименовать**. Она меняет имя, которое показывает Fleet, и код в меню. Задачи, история и статистика по-прежнему привязаны к исходному имени. Команды принимают оба имени. Новое имя хранится в поле <code>display_name</code> файла <code>hosts.json</code>.</span><span lang="en">**Settings → Machines** has a **Rename** link for the shown name and the menu code. The original name stays the key of jobs, history and statistics. Commands accept both names. The new name is stored in <code>display_name</code> of <code>hosts.json</code>.</span></li>
+<li><span lang="ru">В разделе <strong>Настройки → Машины</strong> появилась ссылка <strong>Переименовать</strong>. Она меняет имя, которое показывает Fleet, и код в меню. Задачи, история и статистика по-прежнему привязаны к исходному имени. Команды принимают оба имени. Новое имя хранится в поле <code>display_name</code> файла <code>hosts.json</code>.</span><span lang="en"><strong>Settings → Machines</strong> has a <strong>Rename</strong> link for the shown name and the menu code. The original name stays the key of jobs, history and statistics. Commands accept both names. The new name is stored in <code>display_name</code> of <code>hosts.json</code>.</span></li>
 <li><span lang="ru">Машину можно перетащить на новое место в списке, на схеме и в настройках. В настройках есть и стрелки. Порядок записей в <code>hosts.json</code> общий для окна, меню и команд.</span><span lang="en">Machines can be dragged to a new place in Machines, Map and Settings, or moved with arrows in Settings. The window, the menu bar and commands share the order of <code>hosts.json</code>.</span></li>
 <li><span lang="ru">Если машин больше четырёх, схема ставит их по обе стороны от ноутбука и подбирает масштаб по размеру окна. Масштаб меняют кнопки, жест на трекпаде и прокрутка с клавишей ⌘.</span><span lang="en">With more than four machines, the map places them on both sides of the laptop and fits the window. Buttons, a trackpad pinch and ⌘ with scrolling change the scale.</span></li>
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.20.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
@@ -336,7 +360,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.23.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.24.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
