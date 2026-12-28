@@ -158,6 +158,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("queue-errors-dark", ThemePreference::Dark, ActiveModal::None),
                     ("queue", ThemePreference::Light, ActiveModal::None),
                     ("queue-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("map-queue", ThemePreference::Light, ActiveModal::None),
+                    ("map-queue-dark", ThemePreference::Dark, ActiveModal::None),
                     ("history", ThemePreference::Light,ActiveModal::None),
                     ("history-dark", ThemePreference::Dark,ActiveModal::None),
                     ("history-check", ThemePreference::Light,ActiveModal::None),
