@@ -289,6 +289,7 @@ fn queue_request() -> RunTaskRequest {
         sync_local_dir: None,
         capture_changes: false,
         queue_priority: Some("high".into()),
+        prefer_measured: false,
     }
 }
 

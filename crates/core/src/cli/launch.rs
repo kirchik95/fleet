@@ -13,6 +13,17 @@ pub enum LaunchStep {
     Submitting,
 }
 
+#[derive(Debug)]
+pub struct MeasuredUnavailable;
+
+impl std::fmt::Display for MeasuredUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Fleet CLI 0.29.0 or later is required for --prefer-measured")
+    }
+}
+
+impl std::error::Error for MeasuredUnavailable {}
+
 /// Why a command failed. With `--json` the command writes the reason to stdout.
 pub(super) fn reason(out: &std::process::Output) -> String {
     let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
@@ -82,10 +93,15 @@ impl LaunchPlan {
             args
         });
         let mut run = vec!["run".into(), "--host".into(), host.to_owned()];
+        let measured = req.prefer_measured && host == "auto";
         if let Some(dir) = local.filter(|_| cwd.is_empty()) {
             run.extend(["--sync".into(), dir.into()]);
+            // Only isolated copies can match previous runs of the same Git inputs.
+            if measured || req.capture_changes {
+                run.push("--isolated".into());
+            }
             if req.capture_changes {
-                run.extend(["--isolated".into(), "--capture-changes".into()]);
+                run.push("--capture-changes".into());
             }
         }
         run.extend([
@@ -103,6 +119,9 @@ impl LaunchPlan {
         }
         if host == "auto" {
             run.push("--fast-single".into());
+            if measured {
+                run.push("--prefer-measured".into());
+            }
         }
         if !req.label.trim().is_empty() {
             run.extend(["--label".into(), req.label.trim().into()]);
@@ -154,6 +173,29 @@ impl RunTaskRequest {
 }
 
 impl FleetClient {
+    // Test only the explicit opt-in, before a copy, queue ticket or launch. Never
+    // retry a submission with a flag removed, even after a CLI error.
+    pub(super) async fn check_measured_support(&self) -> Result<()> {
+        let help = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            self.fleet_cmd()
+                .args(["run", "--help"])
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("Checking fleet run options timed out")?
+        .context("Cannot check fleet run options")?;
+        anyhow::ensure!(
+            help.status.success()
+                && String::from_utf8_lossy(&help.stdout)
+                    .lines()
+                    .any(|line| line.split_whitespace().next() == Some("--prefer-measured")),
+            MeasuredUnavailable
+        );
+        Ok(())
+    }
+
     /// Exercise the exact executable and environment used by dashboard actions.
     pub async fn check_live_cli(&self) -> Result<()> {
         anyhow::ensure!(
@@ -288,6 +330,14 @@ impl FleetClient {
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
         let mut plan = self.validated_plan(req)?;
+        if req.prefer_measured && req.host.trim() == "auto" {
+            anyhow::ensure!(!self.is_demo(), "The simulator cannot compare past runs");
+            anyhow::ensure!(
+                plan.pick.is_none(),
+                "Using past run times with sync requires an empty worker folder"
+            );
+            self.check_measured_support().await?;
+        }
         let mut target = req.host.trim().to_owned();
         let mut change = None;
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {

@@ -636,6 +636,128 @@ exit 1
 }
 
 #[gpui_kit::test]
+fn past_run_times_require_explicit_auto_and_a_supported_cli(cx: &mut TestAppContext) {
+    use fleet_core::{Language, ThemePreference};
+    use std::fs;
+
+    let (b, cx) = Bench::new("past-runs", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+case "$1 $2" in
+  'run --help')
+    echo help >> calls
+    echo '    --prefer-measured-other'
+    ;;
+  'run --host')
+    echo run >> calls
+    printf '%s\n' "$@" > request
+    echo '{"ok":true,"host":"a","job_id":"test-1"}'
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    queue::configure(&b, cx, script);
+    b.view.update(cx, |v, _| v.dashboard = Dashboard::Machines);
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts.truncate(2);
+        for worker in &mut c.hosts {
+            worker.state = fleet_core::HostState::Idle;
+            worker.disk_free_gb = 120.;
+            worker.ram_avail_gb = 32.;
+        }
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .cmd_input
+            .update(cx, |i, cx| i.set_value("cargo test", w, cx));
+        assert!(!v.run_form.build_request(cx).prefer_measured);
+        v.run_form.sync_dir_input.update(cx, |input, cx| {
+            input.set_value(b.dir.display().to_string(), w, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("toggle-prefer-measured").is_none());
+    let toggle_sync = |cx: &mut VisualTestContext| {
+        let at = cx.debug_bounds("toggle-sync").unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    toggle_sync(cx);
+    for language in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            b.ctrl.update(cx, |c, cx| {
+                c.language = language;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let option = cx.debug_bounds("toggle-prefer-measured").unwrap();
+            assert!(option.right() < px(1160.) && option.bottom() < px(800.));
+        }
+    }
+    let click = |cx: &mut VisualTestContext, id: &'static str| {
+        let at = cx.debug_bounds(id).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    click(cx, "toggle-prefer-measured");
+    b.view.read_with(cx, |v, cx| {
+        assert!(
+            v.run_form
+                .build_request(cx)
+                .cli_preview()
+                .contains("--prefer-measured")
+        );
+    });
+    toggle_sync(cx);
+    assert!(cx.debug_bounds("toggle-prefer-measured").is_none());
+    b.view.read_with(cx, |v, cx| {
+        assert!(!v.run_form.prefer_measured);
+        assert!(!v.run_form.build_request(cx).prefer_measured);
+    });
+    toggle_sync(cx);
+    click(cx, "toggle-prefer-measured");
+    click(cx, "run-host-chip-0");
+    assert!(cx.debug_bounds("toggle-prefer-measured").is_none());
+    click(cx, "run-host-auto");
+    b.view.read_with(cx, |v, cx| {
+        assert!(!v.run_form.build_request(cx).prefer_measured)
+    });
+    click(cx, "toggle-prefer-measured");
+    b.view.update_in(cx, |v, w, cx| v.submit_run_form(w, cx));
+    queue::settle(&b, cx, |c| !c.busy_action && c.toast.is_some());
+    assert_eq!(fs::read_to_string(b.dir.join("calls")).unwrap(), "help\n");
+    b.ctrl.update(cx, |c, cx| {
+        let error = c.toast.as_ref().unwrap();
+        assert!(error.is_error && error.text.contains("0.29.0"));
+        c.close_modal(cx);
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        assert!(!v.run_form.build_request(cx).prefer_measured);
+        v.submit_run_form(w, cx);
+    });
+    queue::settle(&b, cx, |c| !c.busy_action);
+    assert_eq!(
+        fs::read_to_string(b.dir.join("calls")).unwrap(),
+        "help\nrun\n"
+    );
+    assert!(
+        !fs::read_to_string(b.dir.join("request"))
+            .unwrap()
+            .contains("--prefer-measured")
+    );
+}
+
+#[gpui_kit::test]
 fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     let (bench, cx) = Bench::new("launch", cx);
@@ -661,6 +783,7 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
                 sync_local_dir: None,
                 capture_changes: false,
                 queue_priority: None,
+                prefer_measured: false,
             };
             c.submit_run_task(req, None, cx);
             assert!(c.busy_action);
@@ -950,6 +1073,7 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         sync_local_dir: None,
         capture_changes: false,
         queue_priority: None,
+        prefer_measured: false,
     };
     let original_worker = bench.ctrl.read_with(cx, |c, _| c.hosts[1].clone());
     bench

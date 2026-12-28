@@ -1,6 +1,44 @@
 use super::{ActiveModal, FleetController};
-use fleet_core::{L10n, Language, RunTaskRequest};
+use fleet_core::{L10n, Language, RunTaskRequest, RunTaskResponse, cli::MeasuredPick};
 use gpui_kit::Context;
+
+/// Return a localized explanation and whether the measurements overrode the usual ranking.
+fn measured_choice(response: &RunTaskResponse, lang: Language) -> (String, bool) {
+    if let Some(choice) = &response.measured {
+        return (
+            choice.message(lang),
+            matches!(choice, MeasuredPick::Faster { .. }),
+        );
+    }
+    // CLI 0.29 returned only a human-readable reason. Never display arbitrary CLI text.
+    let detail = response
+        .pick_reason
+        .as_deref()
+        .and_then(|s| s.rsplit_once(", measured="));
+    match detail {
+        Some((_, reason)) if reason.starts_with("median ") => (
+            L10n::pick(
+                lang,
+                "По времени прошлых запусков Fleet выбрал другую машину.",
+                "Past run times changed the worker choice.",
+            )
+            .into(),
+            true,
+        ),
+        Some((_, reason)) if reason.starts_with("standard pick ") => {
+            (MeasuredPick::Standard.message(lang), false)
+        }
+        _ => (
+            L10n::pick(
+                lang,
+                "CLI не сообщил, повлияло ли время прошлых запусков на выбор.",
+                "The CLI did not report whether past run times affected the choice.",
+            )
+            .into(),
+            false,
+        ),
+    }
+}
 
 impl FleetController {
     pub(crate) fn check_worker_choice(
@@ -132,6 +170,7 @@ impl FleetController {
             return;
         }
         let queued = req.queue_priority.is_some();
+        let prefer_measured = req.prefer_measured && req.host.trim() == "auto";
         let queue_target = queued.then(|| (req.host.clone(), req.label.clone()));
         if queued {
             // The CLI stays alive until admission. Do not block unrelated actions or
@@ -190,7 +229,21 @@ impl FleetController {
                         Language::Ru => format!("Запущено {} на {host}", resp.job_id),
                         Language::En => format!("Started {} on {host}", resp.job_id),
                     };
-                    if let Some(name) = preview.filter(|name| name != &resp.host) {
+                    let mut overridden = false;
+                    if prefer_measured {
+                        let (note, changed) = measured_choice(&resp, ctrl.language);
+                        msg.push('\n');
+                        msg.push_str(&note);
+                        overridden = changed;
+                    }
+                    // A score tie or lower score cannot explain a choice based on run times.
+                    if let Some(name) = preview.filter(|name| name != &resp.host)
+                        && !(overridden
+                            && matches!(
+                                resp.pick_change,
+                                Some(fleet_core::monitor::PickChange::Ranked { .. }) | None
+                            ))
+                    {
                         msg.push('\n');
                         msg.push_str(&crate::selection::changed(
                             ctrl.language,
@@ -204,5 +257,36 @@ impl FleetController {
                 Err(err) => ctrl.report_launch_error(queue_target, err, cx),
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn past_run_feedback_handles_structured_legacy_and_missing_evidence() {
+        let mut job = RunTaskResponse {
+            pick_reason: Some(
+                "private, measured=median 24s vs 50s (3 runs each, excludes wait and sync)".into(),
+            ),
+            ..Default::default()
+        };
+        for lang in [Language::En, Language::Ru] {
+            let (faster, changed) = measured_choice(&job, lang);
+            assert!(changed && !faster.contains("private"));
+            job.measured = Some(MeasuredPick::Standard);
+            let (standard, changed) = measured_choice(&job, lang);
+            assert!(!changed && standard != faster);
+            job.measured = None;
+            let old = job.pick_reason.take();
+            let (unknown, changed) = measured_choice(&job, lang);
+            assert!(!changed && unknown != standard);
+            job.pick_reason = Some(
+                "private, measured=standard pick (no clear advantage from comparable runs)".into(),
+            );
+            assert_eq!(measured_choice(&job, lang), (standard, false));
+            job.pick_reason = old;
+        }
     }
 }

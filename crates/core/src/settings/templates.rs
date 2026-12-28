@@ -187,6 +187,7 @@ mod tests {
             sync_local_dir: Some("/project".into()),
             capture_changes: true,
             queue_priority: Some("high".into()),
+            prefer_measured: true,
         }
     }
 
@@ -210,6 +211,7 @@ mod tests {
             "office",
             "capture_changes",
             "queue_priority",
+            "prefer_measured",
         ] {
             assert!(!text.contains(field));
         }

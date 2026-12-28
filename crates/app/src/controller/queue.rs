@@ -52,6 +52,14 @@ impl QueueFailure {
 }
 
 fn launch_error(error: &anyhow::Error, lang: Language) -> String {
+    if error.is::<fleet_core::cli::MeasuredUnavailable>() {
+        return L10n::pick(
+            lang,
+            "Чтобы учитывать время прошлых запусков, обновите Fleet CLI до версии 0.29.0 или новее.",
+            "Update Fleet CLI to 0.29.0 or later to use past run times.",
+        )
+        .into();
+    }
     if let Some(launch) = error.downcast_ref::<UnconfirmedLaunch>() {
         return launch.message(lang);
     }

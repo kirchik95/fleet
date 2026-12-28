@@ -162,6 +162,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("task-templates-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("priority", ThemePreference::Light, ActiveModal::RunTask),
                     ("priority-dark", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("measured-pick", ThemePreference::Light, ActiveModal::RunTask),
+                    ("measured-pick-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("queue-errors", ThemePreference::Light, ActiveModal::None),
                     ("queue-errors-dark", ThemePreference::Dark, ActiveModal::None),
                     ("queue", ThemePreference::Light, ActiveModal::None),
@@ -345,7 +347,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             ctrl.log.tests = fleet_core::test_summary::parse_tests(&ctrl.log.text);
                             ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         }
-                        if file.starts_with("main-") || file.starts_with("run-task") {
+                        if file.starts_with("main-") || file.starts_with("run-task") || file.starts_with("measured-pick") {
                             ctrl.hosts[0].jobs[0].locks = vec!["test-db".into(), "port-5432".into()];
                         }
                         if file.starts_with("reserved-") {
@@ -660,6 +662,11 @@ fn capture(
         if file.starts_with("priority") {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_queue_example(window, cx))
+            })?;
+        }
+        if file.starts_with("measured-pick") {
+            handle.update(cx, |_, window, cx| {
+                view.update(cx, |v, cx| v.fill_measured_example(window, cx))
             })?;
         }
         if file.starts_with("statistics-savings") {
