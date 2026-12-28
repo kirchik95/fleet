@@ -4,6 +4,15 @@ use serde::de::DeserializeOwned;
 
 const CHOSEN_HOST: &str = "<selected-host>";
 
+/// Only the operations the desktop client can observe. A combined `run --sync`
+/// reports no intermediate steps, so it remains a submission until the reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LaunchStep {
+    Selecting,
+    Syncing(String),
+    Submitting,
+}
+
 /// Why a command failed. With `--json` the command writes the reason to stdout.
 pub(super) fn reason(out: &std::process::Output) -> String {
     let json = serde_json::from_slice::<serde_json::Value>(&out.stdout).ok();
@@ -220,6 +229,15 @@ impl FleetClient {
         req: &RunTaskRequest,
         preview: Option<&str>,
     ) -> Result<RunTaskResponse> {
+        self.run_task_observed(req, preview, |_| {}).await
+    }
+
+    pub async fn run_task_observed(
+        &self,
+        req: &RunTaskRequest,
+        preview: Option<&str>,
+        mut report: impl FnMut(LaunchStep),
+    ) -> Result<RunTaskResponse> {
         anyhow::ensure!(
             !req.capture_changes
                 || (req.cwd.trim().is_empty()
@@ -255,6 +273,7 @@ impl FleetClient {
         // A demo launch uses the very same scoring as the preview. The simulator still
         // checks its lock and capacity again when admitting the job.
         let mut plan = LaunchPlan::build(req, None);
+        let mut target = req.host.trim().to_owned();
         let mut change = None;
         if plan.pick.is_some() || (self.monitor.is_demo() && req.host.trim() == "auto") {
             let project_dir = req
@@ -263,6 +282,7 @@ impl FleetClient {
                 .filter(|_| !self.monitor.is_demo())
                 .map(|dir| crate::workers::project_source(dir.trim()))
                 .transpose()?;
+            report(LaunchStep::Selecting);
             let candidates = self
                 .monitor
                 .direct()
@@ -289,9 +309,11 @@ impl FleetClient {
                     .find(|row| row.name == name);
                 change = Some(needs.explain_change(host, previous));
             }
-            plan = LaunchPlan::build(req, Some(&host.name));
+            target.clone_from(&host.name);
+            plan = LaunchPlan::build(req, Some(&target));
         }
         if let Some(args) = &plan.sync {
+            report(LaunchStep::Syncing(target));
             let _: serde_json::Value = self.request_json(args).await?;
         }
         let mut runner = self.clone();
@@ -306,6 +328,7 @@ impl FleetClient {
                 .extra_env
                 .push(("FLEET_APP_PREVIEW_WORKER".into(), name.into()));
         }
+        report(LaunchStep::Submitting);
         let mut result: RunTaskResponse = runner.request_json(&plan.run).await?;
         if change.is_some() {
             result.pick_change = change;

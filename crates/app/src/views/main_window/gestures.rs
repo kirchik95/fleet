@@ -495,6 +495,145 @@ fn renaming_from_the_settings_updates_every_view_and_keeps_the_worker_name(
 }
 
 #[gpui_kit::test]
+fn map_sync_failure_keeps_the_draft_and_never_replaces_another_sheet(cx: &mut TestAppContext) {
+    use crate::controller::activity::Flow;
+    use std::fs;
+    let (bench, cx) = Bench::new("map-sync", cx);
+    cx.update(|_, cx| {
+        crate::register_keybindings(cx);
+        cx.set_reduce_motion(true);
+    });
+    let script = bench.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+if [ "$1" = queue ]; then
+    echo '{"ok":true,"queue":[]}'
+    touch refreshed
+    exit 0
+fi
+echo "$1" >> calls
+while [ -f hosts.json ] && [ ! -f release ]; do sleep 0.02; done
+echo '{"ok":false,"error":"sync failed"}'
+exit 1
+"#,
+    )
+    .unwrap();
+    queue::configure(&bench, cx, script);
+    bench.ctrl.update(cx, |c, cx| {
+        c.hosts[1].state = fleet_core::HostState::Idle;
+        c.open_run_task_modal(Some("b".into()), cx);
+    });
+    cx.run_until_parked();
+    bench.view.update_in(cx, |v, w, cx| {
+        for (input, value) in [
+            (&v.run_form.cmd_input, "cargo test"),
+            (&v.run_form.sync_dir_input, bench.dir.to_str().unwrap()),
+            (&v.run_form.cwd_input, "~/catalog"),
+        ] {
+            input.update(cx, |input, cx| input.set_value(value.to_owned(), w, cx));
+        }
+    });
+    cx.run_until_parked();
+    for (mode, palette, other) in [
+        (Dashboard::Machines, false, false),
+        (Dashboard::Map, false, false),
+        (Dashboard::Map, true, false),
+        (Dashboard::Map, false, true),
+    ] {
+        let _ = fs::remove_file(bench.dir.join("release"));
+        bench.view.update_in(cx, |v, w, cx| {
+            v.set_dashboard(mode, cx);
+            v.run_form.sync_before_run = true;
+            assert!(v.run_form.can_submit(v.controller.read(cx), cx));
+            w.focus(&v.run_form.cmd_input.read(cx).focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter enter");
+        queue::settle(&bench, cx, |c| c.map.local() == Some(Flow::Syncing));
+        bench.view.update_in(cx, |v, w, cx| {
+            let c = v.controller.read(cx);
+            if mode == Dashboard::Map {
+                assert!(v.focus_handle.is_focused(w));
+                assert_eq!(c.active_modal, ActiveModal::None);
+            } else {
+                assert_eq!(c.active_modal, ActiveModal::RunTask);
+            }
+            assert_eq!(
+                c.map.worker(&c.hosts[1], Instant::now()),
+                Some(Flow::Syncing)
+            );
+            assert_eq!(c.map.worker(&c.hosts[0], Instant::now()), None);
+        });
+        if mode == Dashboard::Map {
+            cx.simulate_keystrokes("escape cmd-shift-p");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("palette-search").is_some());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("palette-search").is_none());
+            cx.simulate_keystrokes("cmd-n cmd-p");
+            cx.run_until_parked();
+            bench.ctrl.read_with(cx, |c, _| {
+                assert!(c.auto_refresh);
+                assert!(c.toast.is_some());
+                assert_eq!(c.active_modal, ActiveModal::None);
+            });
+            cx.simulate_keystrokes("cmd-p cmd-f");
+            cx.run_until_parked();
+            bench.view.update_in(cx, |v, w, cx| {
+                assert!(v.dashboard == Dashboard::Machines);
+                assert!(v.machine_search.read(cx).focus_handle(cx).is_focused(w));
+                assert_eq!(v.controller.read(cx).active_modal, ActiveModal::None);
+            });
+            if palette {
+                cx.simulate_keystrokes("cmd-shift-p");
+                cx.run_until_parked();
+                assert!(cx.debug_bounds("palette-search").is_some());
+            }
+            if other {
+                // The client skips the CLI when its local queue directory is empty.
+                fs::create_dir(bench.dir.join("queue")).unwrap();
+                fs::write(bench.dir.join("queue/q-0123456789abcdef.json"), "").unwrap();
+                cx.simulate_keystrokes("cmd-r");
+                queue::settle(&bench, cx, |_| bench.dir.join("refreshed").exists());
+                bench.ctrl.update(cx, |c, cx| c.open_parallel(cx));
+            }
+        }
+        fs::write(bench.dir.join("release"), "").unwrap();
+        queue::settle(&bench, cx, |c| !c.busy_action);
+        if palette {
+            assert!(cx.debug_bounds("palette-search").is_some());
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        }
+        bench.view.update_in(cx, |v, w, cx| {
+            let c = v.controller.read(cx);
+            assert_eq!(c.map.local(), None);
+            let expected = if other {
+                ActiveModal::ParallelTests
+            } else {
+                ActiveModal::RunTask
+            };
+            assert_eq!(c.active_modal, expected);
+            if mode == Dashboard::Map && !other {
+                assert!(v.focus_handle.is_focused(w));
+            }
+            let request = v.run_form.build_request(cx);
+            assert_eq!(request.host, "b");
+            assert_eq!(request.cmd, "cargo test");
+            assert_eq!(request.cwd, "~/catalog");
+            assert_eq!(request.sync_local_dir.as_deref(), bench.dir.to_str());
+        });
+    }
+    assert_eq!(
+        fs::read_to_string(bench.dir.join("calls")).unwrap(),
+        "sync\nsync\nsync\nsync\n"
+    );
+}
+
+#[gpui_kit::test]
 fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
     let (bench, cx) = Bench::new("launch", cx);

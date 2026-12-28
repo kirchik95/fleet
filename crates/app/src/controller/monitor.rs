@@ -310,6 +310,9 @@ impl FleetController {
     }
 
     fn poll_due(&mut self, cx: &mut Context<Self>) {
+        if self.map.expire(Instant::now()) {
+            cx.notify();
+        }
         self.update_due(cx);
         if self.active_modal == ActiveModal::ManageHosts
             && self.editor.tab == super::HostsTab::Monitoring
@@ -494,6 +497,7 @@ impl FleetController {
         self.probe_ms = elapsed_ms;
         self.monitor.last_success = Some(Instant::now());
         self.last_error = None;
+        self.map.observe(&self.hosts, Instant::now());
         cx.emit(super::AppEvent::StatusUpdated);
         self.sync_cleanup_findings();
         self.observe_reruns(cx);
