@@ -98,6 +98,14 @@ pub fn run(client: fleet_core::FleetClient) {
             ctrl_settings.update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
         });
 
+        // The Actions menu is also available when the main window is closed.
+        let ctrl_palette = controller.clone();
+        let palette_windows = handles.clone();
+        cx.on_action(move |_: &OpenCommandPalette, cx| {
+            open_or_focus_main_window(&ctrl_palette, &palette_windows, cx);
+            ctrl_palette.update(cx, |c, cx| c.open_command_palette(cx));
+        });
+
         let ctrl_lang = controller.clone();
         cx.on_action(move |_: &ToggleLanguage, cx| {
             ctrl_lang.update(cx, |c, cx| c.toggle_language(cx));
@@ -153,6 +161,7 @@ fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-t", CycleTheme, None),
         KeyBinding::new("cmd-l", ToggleLanguage, None),
         KeyBinding::new("cmd-p", ToggleAutoRefresh, None),
+        KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("escape", CloseModal, None),
     ]);
 }
@@ -191,6 +200,11 @@ fn install_menus(lang: Language, cx: &mut App) {
         Menu {
             name: L10n::pick(lang, "Действия", "Actions").into(),
             items: vec![
+                MenuItem::action(
+                    L10n::pick(lang, "Палитра команд…", "Command Palette…"),
+                    OpenCommandPalette,
+                ),
+                MenuItem::separator(),
                 MenuItem::action(
                     L10n::pick(lang, "Обновить сейчас", "Refresh Now"),
                     RefreshNow,

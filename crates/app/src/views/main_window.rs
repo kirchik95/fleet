@@ -9,6 +9,7 @@ mod header;
 mod live_log;
 mod onboarding;
 mod overview;
+mod palette;
 mod processes;
 mod queue;
 mod sidebar;
@@ -17,8 +18,8 @@ mod test_results;
 mod titlebar;
 use super::controls::{stale_banner, subscribe_inputs};
 use crate::actions::{
-    CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenHostsSheet, OpenRunTaskSheet,
-    RefreshNow, ToggleAutoRefresh, ToggleLanguage,
+    CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenCommandPalette, OpenHostsSheet,
+    OpenRunTaskSheet, RefreshNow, ToggleAutoRefresh, ToggleLanguage,
 };
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use crate::selection::ProjectAccess;
@@ -47,6 +48,7 @@ pub struct MainWindowView {
     pub(super) controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     machine_search: Entity<InputState>,
+    palette: palette::Palette,
     pub(super) parallel_form: ParallelForm,
     service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
@@ -173,7 +175,12 @@ impl MainWindowView {
             }
             cx.notify();
         }));
-        subscriptions.push(cx.observe(&controller, |_, _, cx| cx.notify()));
+        let (palette, events) = palette::Palette::new(controller.read(cx).language, window, cx);
+        subscriptions.push(events);
+        subscriptions.push(cx.observe_in(&controller, window, |this, _, window, cx| {
+            this.sync_palette_focus(window, cx);
+            cx.notify();
+        }));
         subscriptions.push(cx.subscribe_in(
             &run_form.sync_dir_input,
             window,
@@ -233,7 +240,9 @@ impl MainWindowView {
                 AppEvent::ThemeChanged | AppEvent::LanguageChanged => {
                     let pref = this.controller.read(cx).theme_preference;
                     if matches!(event, AppEvent::LanguageChanged) {
-                        let placeholder = filters::placeholder(this.controller.read(cx).language);
+                        let lang = this.controller.read(cx).language;
+                        this.palette.set_language(lang, window, cx);
+                        let placeholder = filters::placeholder(lang);
                         this.machine_search.update(cx, |input, cx| {
                             input.set_placeholder(placeholder, window, cx);
                         });
@@ -285,6 +294,7 @@ impl MainWindowView {
             run_form,
             project_check: None,
             machine_search,
+            palette,
             parallel_form,
             service_port,
             machine_filter: filters::MachineFilter::All,
@@ -498,6 +508,9 @@ impl Render for MainWindowView {
 
         let modal_el = match modal {
             ActiveModal::None => None,
+            ActiveModal::CommandPalette => {
+                Some(self.render_palette(window.viewport_size().height, &theme, cx))
+            }
             ActiveModal::StopJob { host, job_id } => {
                 Some(stop_job::render(&self.controller, host, job_id, &theme, cx))
             }
@@ -580,6 +593,10 @@ impl Render for MainWindowView {
         div()
             .id("fleet-main-window")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, _, cx| {
+                this.controller
+                    .update(cx, |c, cx| c.open_command_palette(cx));
+            }))
             .on_action(cx.listener(|this, _: &FindMachine, window, cx| {
                 let ctrl = this.controller.read(cx);
                 if ctrl.active_modal == ActiveModal::None && !ctrl.needs_first_worker() {
