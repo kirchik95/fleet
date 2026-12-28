@@ -11,6 +11,7 @@ mod logs;
 mod monitor;
 mod notifications;
 mod operations;
+mod queue;
 
 use fleet_core::{
     FleetClient, FleetJob, HistoryJob, HostProbeInfo, HostStatus, Language, ThemePreference,
@@ -27,6 +28,7 @@ use tokio::runtime::Runtime;
 pub enum DockTab {
     LiveLog,
     History,
+    Queue,
     RexTabs,
 }
 
@@ -99,6 +101,8 @@ pub struct FleetController {
     pub(crate) updates: operations::Updates,
 
     pub dock_tab: DockTab,
+    pub queue: Vec<fleet_core::QueueEntry>,
+    pub(crate) queue_state: queue::QueueState,
     pub show_protected_containers: bool,
     /// Shared with the commands. Turned off, neither opens nor reads Rex tabs.
     pub(crate) rex: bool,
@@ -163,6 +167,8 @@ impl FleetController {
             daemon: Default::default(),
             agent: Default::default(),
             dock_tab: DockTab::LiveLog,
+            queue: Vec::new(),
+            queue_state: Default::default(),
             show_protected_containers: false,
             editor: Default::default(),
             cleanup: Default::default(),
@@ -249,6 +255,10 @@ impl FleetController {
     }
 
     pub fn set_dock_tab(&mut self, tab: DockTab, cx: &mut Context<Self>) {
+        if tab == DockTab::Queue {
+            self.open_queue(cx);
+            return;
+        }
         self.dock_tab = tab;
         self.refresh_selected_log(cx);
         if tab != DockTab::LiveLog {

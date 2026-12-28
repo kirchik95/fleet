@@ -22,6 +22,7 @@ pub struct RunTaskRequest {
     pub locks: Vec<String>,
     pub sync_local_dir: Option<String>,
     pub capture_changes: bool,
+    pub queue_priority: Option<String>,
 }
 
 mod agent;
@@ -36,6 +37,8 @@ pub use diagnostics::Diagnostics;
 pub use job_issue::{JobIssue, UnconfirmedLaunch};
 pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
+mod queue;
+pub use queue::{QueueDetails, QueueEnd, QueueEntry};
 mod live;
 pub use agent::{AgentAction, AgentInstall, AgentStatus};
 
@@ -495,6 +498,7 @@ mod tests {
             locks: Vec::new(),
             sync_local_dir: sync.map(str::to_string),
             capture_changes: false,
+            queue_priority: None,
         }
     }
 

@@ -100,6 +100,24 @@ Each scan allows 50,000 entries and 64 MiB. Capture allows 256 changes and 16 Mi
 
 These commands are in the development build. Fleet 0.25.0 does not include them.
 
+### Local queue
+
+`fleet run --queue --priority high --wait-lock 300 --sync --isolated --bg --json -- cargo test` waits up to five minutes for capacity. Keep the command open until it replies, even with `--bg`. Save the returned `host` and `job_id`. The separate `--timeout` option limits job execution.
+
+- Add `--queue` to wait for up to 600 seconds. Override this with a positive `--wait-lock SEC`. The queue cannot be combined with `--join` or `--force`.
+- Set `--priority` to `high`, `normal` (default) or `low`. Equal priorities competing for a worker go in arrival order.
+- Run `fleet queue --json` in another terminal. Clients share a queue on the same computer with the same worker catalog and state directory. Tickets hold metadata without the command text. Keep secrets out of labels.
+- Copy the `id` of a `waiting` ticket. Run `fleet queue cancel ID --json`. The waiting command exits with 130 on cancellation or 75 on expiry.
+- A `submitting` ticket has entered worker preparation. After launch is confirmed, use `fleet kill HOST JOB_ID` to stop the job.
+
+With `--sync`, Fleet copies the project when a worker becomes available. Edits made while waiting are included. The project profile and branch label come from the time of the request. To run a particular commit, pass its full hash to `--ref`. Check the returned `commit` and `dirty` fields before attributing results to a revision.
+
+If the wait expires, check `last_refusal` in the JSON response when available. Resolve the cause before trying again.
+
+Closing the Mac window keeps requests in the queue. Quitting the app cancels its own requests that are still waiting. A request marked `submitting` can still start. Check the worker before submitting it again. Terminal requests are independent of the app.
+
+Launches without `--queue` behave as before. Priority does not affect other computers or preempt running jobs.
+
 ### Tests on multiple workers
 
 `fleet test` appends each target to the common command as one final argument. For example, run two independent integration suites from the Fleet repository.

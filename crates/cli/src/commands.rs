@@ -33,6 +33,12 @@ fn opt(key: &'static str) -> Arg {
             "CPU cores for build and test tools. Sets FLEET_CPUS and the tools' own variables"
         }
         "wait-lock" => "Wait for admission in seconds (600 if omitted)",
+        "queue" => {
+            "Wait locally for a worker slot, even with --bg. Set a positive --wait-lock (default 600 seconds). Cannot combine with --join or --force"
+        }
+        "priority" => {
+            "Local queue priority (default normal). Equal priorities start in arrival order"
+        }
         "cache" => "Enable shared package caches and reuse compiled Cargo dependencies",
         "no-profile" => "Ignore .fleet.json",
         "no-setup" => "Skip the setup command from .fleet.json",
@@ -193,6 +199,15 @@ pub fn extend(base: Command) -> Command {
     )
     .subcommand(job("kill", "Stop one job by ID"))
     .subcommand(
+        Command::new("queue")
+            .about("List local launches waiting for this catalog, in priority order")
+            .subcommand(
+                Command::new("cancel")
+                    .about("Cancel a local queue entry before worker preparation starts")
+                    .arg(Arg::new("id").required(true).value_name("ID")),
+            ),
+    )
+    .subcommand(
         flags(
             job("pull", "Verify and download a job's artifacts"),
             &["overwrite"],
@@ -245,6 +260,8 @@ pub fn extend(base: Command) -> Command {
         .arg(optional("pull", "fleet-out"))
         .arg(number("tail"))
         .arg(optional("wait-lock", "600").value_parser(value_parser!(u64)))
+        .arg(opt("queue").action(ArgAction::SetTrue).conflicts_with_all(["join", "force"]))
+        .arg(opt("priority").requires("queue").value_parser(["low", "normal", "high"]))
         .arg(number("cpus").value_name("N"))
         .arg(opt("project"))
         .arg(opt("branch"))

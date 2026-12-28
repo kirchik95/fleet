@@ -249,6 +249,8 @@ impl FleetController {
             && self.active_modal == ActiveModal::None
             && !self.main_window_open()
             && !self.busy_action
+            // Confirming an update quits the app and cancels its pending tickets.
+            && self.queue_state.pending == 0
             && self.auto_refresh
             && self.last_error.is_none()
             && self

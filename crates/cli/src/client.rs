@@ -223,6 +223,7 @@ pub async fn dispatch(
         "forward" => crate::forward::run(&mut c, out).await,
         "test" => launch::distributed::run(&mut c, out).await,
         "jobs" => jobs::list(&c, out).await,
+        "queue" => crate::queue::dispatch(&c, out),
         "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,
         "run" if monitor.is_demo() => demo::start(&c, out).await,
         "sync" if monitor.is_demo() => {

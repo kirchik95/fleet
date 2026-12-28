@@ -77,6 +77,7 @@ impl FleetController {
     pub(crate) fn set_main_window_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.log.window_open = open;
         if open {
+            self.refresh_queue(cx);
             self.log.dock_hidden = false;
         }
         self.refresh_selected_log(cx);

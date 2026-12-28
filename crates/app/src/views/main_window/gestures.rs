@@ -1,5 +1,7 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
+mod queue;
+
 use super::{Dashboard, MainWindowView};
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use fleet_core::{FleetClient, HostProbeInfo, HostStatus, RunTaskRequest, monitor::Monitor};
@@ -463,6 +465,7 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
                 locks: vec![],
                 sync_local_dir: None,
                 capture_changes: false,
+                queue_priority: None,
             };
             c.submit_run_task(req, None, cx);
             assert!(c.busy_action);

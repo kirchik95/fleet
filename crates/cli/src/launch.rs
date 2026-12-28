@@ -421,6 +421,7 @@ async fn choose(
     dir: &str,
     image_sets: &[Vec<String>],
     check_pinned_busy: bool,
+    queue: Option<&mut crate::queue::Contention>,
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
     let target = value(c.a, "host");
     if target != "auto" {
@@ -443,7 +444,13 @@ async fn choose(
         if !req.allows_group(&host.capabilities) {
             return Err(Unsatisfiable(format!("{}: outside selected groups", host.name)).into());
         }
-        crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req)).await?;
+        if skip.contains(&host.name)
+            && let Some(turn) = queue
+        {
+            turn.local_only = true;
+            bail!("Another local launch has priority on {}", host.name);
+        }
+        crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req), queue).await?;
         return Ok((host, "explicit".into(), None));
     }
     // Advisory only. Never let a cached GUI preview affect worker selection.
@@ -456,8 +463,13 @@ async fn choose(
     let catalog = c.monitor.hosts()?;
     let mut candidates = Vec::new();
     let mut static_rejected = Vec::new();
+    let mut skipped = Vec::new();
     for machine in &catalog {
         if skip.contains(&machine.config.name) {
+            if queue.is_some() && req.catalog_rejection(&machine.config).is_none() {
+                // Earlier tickets and confirmed refusals are temporary, so keep our place.
+                skipped.push(machine.config.name.clone());
+            }
             continue;
         }
         let name = &machine.config.name;
@@ -493,6 +505,13 @@ async fn choose(
         {
             return Err(anyhow::Error::new(Unsatisfiable(reason)));
         }
+        if let Some(turn) = queue {
+            turn.local_only = !skipped.is_empty();
+            turn.targets = Some(skipped);
+            if turn.local_only {
+                bail!("Waiting for a turn on the selected workers");
+            }
+        }
         return Err(anyhow::Error::msg(reason));
     }
     let rows = c
@@ -512,7 +531,10 @@ async fn choose(
         .iter()
         .map(|r| &r.host)
         .filter(|h| !skip.contains(&h.name));
-    let h = req.pick(available).map_err(|why| {
+    let h = req.pick(available.clone()).map_err(|why| {
+        if let Some(turn) = queue {
+            turn.observe(req, skipped, available);
+        }
         if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
             anyhow::Error::msg(why)
         } else {
@@ -555,6 +577,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         "",
         &[],
         false,
+        None,
     )
     .await?;
     let script = format!(
@@ -666,8 +689,16 @@ async fn run_tracked(
             }
         }
     }
+    let queued = worker.is_none() && a.get_flag("queue") && !a.get_flag("dry-run");
+    let limit = Duration::from_secs(number(a, "wait-lock", if queued { 600 } else { 0 }));
+    let mut ticket = if queued {
+        c.stage = "queue";
+        let project = plan.meta["project"].as_str().unwrap_or_default();
+        Some(crate::queue::Ticket::enter(c, &plan.req, project, limit)?)
+    } else {
+        None
+    };
     let waited = Instant::now();
-    let limit = Duration::from_secs(number(a, "wait-lock", 0));
     let mut waiter = metrics::Waiter::default();
     let mut skip = HashSet::new();
     let mut refusals = Vec::new();
@@ -677,12 +708,22 @@ async fn run_tracked(
     loop {
         c.stage = "select";
         let start = Instant::now();
+        let mut turn = crate::queue::Contention::default();
         let choice = if let Some(worker) = &worker {
             ensure!(
                 &c.host(&worker.name)? == worker,
                 "Worker settings changed since test selection"
             );
             Ok((worker.clone(), "distinct test worker".into(), None))
+        } else if let Some(ticket) = &ticket {
+            let blocked = ticket.blocked(c)?;
+            let excluded = skip.union(&blocked).cloned().collect();
+            // The fresh catalog read belongs to choose(). A transient read failure
+            // delays this turn without authorizing a launch from stale settings.
+            tokio::select! {
+                result = choose(c, &plan.req, &excluded, warm, &plan.image_sets, true, Some(&mut turn)) => result,
+                () = ticket.interrupted() => continue,
+            }
         } else {
             choose(
                 c,
@@ -691,6 +732,7 @@ async fn run_tracked(
                 warm,
                 &plan.image_sets,
                 check_pinned_busy && copies.is_empty(),
+                None,
             )
             .await
         };
@@ -706,6 +748,9 @@ async fn run_tracked(
         let (h, reason, change) = match choice {
             Ok(result) => result,
             Err(e) if e.is::<Unsatisfiable>() => {
+                if let Some(ticket) = &ticket {
+                    ticket.withdraw(c)?;
+                }
                 if auto && !limit.is_zero() {
                     eprintln!(
                         "fleet: not waiting: no worker in the catalog meets the requirements"
@@ -713,11 +758,20 @@ async fn run_tracked(
                 }
                 return Err(e);
             }
-            Err(error) if waited.elapsed() < limit => {
+            Err(error) if queued || waited.elapsed() < limit => {
+                let local_only = turn.local_only && skip.is_empty();
                 skip.clear();
                 // Selection leaves out the workers that refused this round at launch.
-                refusals.push(error.to_string());
+                if !turn.local_only || refusals.is_empty() {
+                    refusals.push(error.to_string());
+                }
                 let why = std::mem::take(&mut refusals).join("; ");
+                if let Some(ticket) = &mut ticket {
+                    ticket.refused(c, why.clone(), Some(turn))?;
+                    obs.pause_queued(&mut waiter, c, ticket, &why, local_only)
+                        .await;
+                    continue;
+                }
                 let remaining = limit.saturating_sub(waited.elapsed());
                 let pinned = (!auto)
                     .then(|| obs.host.as_ref().map(|h| h.name.clone()))
@@ -744,6 +798,12 @@ async fn run_tracked(
                 return Err(e);
             }
         };
+        if let Some(ticket) = &mut ticket
+            && !ticket.claim(c, &h.name)?
+        {
+            // A higher-priority caller arrived during the snapshot. Select again.
+            continue;
+        }
         obs.host = Some(h.clone());
         if h.os == "linux"
             && !a.get_flag("allow-mac-paths")
@@ -815,7 +875,10 @@ async fn run_tracked(
         .await;
         *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
         // The pair lets a caller check the job with `wait`. It does not prove a start.
-        let unconfirmed = json!({"host":h.name,"job_id":id,"unconfirmed":true});
+        let mut unconfirmed = json!({"host":h.name,"job_id":id,"unconfirmed":true});
+        if let Some(queue_id) = c.extra.get("queue_id") {
+            unconfirmed["queue_id"] = queue_id.clone();
+        }
         let result = match submission {
             Ok(result) => result,
             Err(e) => {
@@ -833,8 +896,9 @@ async fn run_tracked(
                 .and_then(distributed::Target::before_retry);
             obs.blocked(&stderr);
             let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
-            // A named worker keeps its copy for the next attempt.
-            if !auto && interrupted.is_none() && waited.elapsed() < limit {
+            // Only an ordinary named launch retains its copy. A new queue turn can use
+            // a different worker or follow another sync into the same shared directory.
+            if !auto && !queued && interrupted.is_none() && waited.elapsed() < limit {
                 let remaining = limit.saturating_sub(waited.elapsed());
                 obs.pause_with(&mut waiter, c, &plan.req, remaining, Some(&h.name), &why)
                     .await;
@@ -850,6 +914,15 @@ async fn run_tracked(
             if let Some(code) = interrupted {
                 return Ok(code);
             }
+            if let Some(ticket) = &mut ticket {
+                copies.remove(&key);
+                ticket.retry()?;
+                ticket.refused(c, why.clone(), None)?;
+                if !auto {
+                    obs.pause_queued(&mut waiter, c, ticket, &why, false).await;
+                    continue;
+                }
+            }
             if auto {
                 refusals.push(why);
                 skip.insert(h.name);
@@ -863,6 +936,7 @@ async fn run_tracked(
             c.extra = unconfirmed;
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };
+        drop(ticket);
         obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
         if let Err(e) = jobs::record(c, &h, &meta, sync_dir) {

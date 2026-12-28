@@ -126,6 +126,41 @@ impl Observation {
         )
     }
 
+    fn notify_wait(&self, waiter: &mut Waiter, c: &Client<'_>, why: &str, remaining: Duration) {
+        // Callers often merge both streams, so a line on stderr would spoil the JSON answer.
+        if !c.json
+            && !c.a.get_flag("quiet")
+            && let Some(kind) = self.timing.pressure
+            && let Some(line) = waiter.notice(kind, why, remaining)
+        {
+            eprintln!("{line}");
+        }
+    }
+
+    pub async fn pause_queued(
+        &mut self,
+        waiter: &mut Waiter,
+        c: &Client<'_>,
+        ticket: &crate::queue::Ticket,
+        why: &str,
+        local_only: bool,
+    ) {
+        let remaining = ticket.remaining();
+        self.notify_wait(waiter, c, why, remaining);
+        let start = Instant::now();
+        let pinned = (value(c.a, "host") != "auto")
+            .then(|| self.host.as_ref().map(|h| h.name.as_str()))
+            .flatten();
+        tokio::select! {
+            () = ticket.interrupted() => {},
+            // Local priority changes send no daemon event. No SSH probe occurs
+            // while every suitable worker is already claimed by another ticket.
+            () = sleep(Duration::from_secs(1)), if local_only => {},
+            _ = waiter.pause(c, remaining, pinned), if !local_only => {},
+        }
+        self.timing.wait += start.elapsed();
+    }
+
     pub async fn pause_with(
         &mut self,
         waiter: &mut Waiter,
@@ -135,14 +170,7 @@ impl Observation {
         target_host: Option<&str>,
         why: &str,
     ) {
-        // Callers often merge both streams, so a line on stderr would spoil the JSON answer.
-        if !c.json
-            && !c.a.get_flag("quiet")
-            && let Some(kind) = self.timing.pressure
-            && let Some(line) = waiter.notice(kind, why, remaining)
-        {
-            eprintln!("{line}");
-        }
+        self.notify_wait(waiter, c, why, remaining);
         if target_host.is_some() {
             self.suggest(c, req).await;
         }
@@ -198,11 +226,11 @@ impl Observation {
     }
 
     pub fn failed(&mut self, c: &Client<'_>, error: &anyhow::Error) {
-        if self.accepted || c.a.get_flag("dry-run") {
+        if self.accepted || c.a.get_flag("dry-run") || (c.stage == "queue" && c.code == 130) {
             return;
         }
         let outcome = match c.stage {
-            "select" if c.code == 75 => Outcome::Rejected,
+            "select" | "queue" if c.code == 75 => Outcome::Rejected,
             "select" => Outcome::NoWorker,
             "sync" => Outcome::SyncFailed,
             "launch" if self.timing.submit.is_some() && c.code != 75 => Outcome::Unconfirmed,

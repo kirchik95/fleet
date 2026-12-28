@@ -18,6 +18,7 @@ mod launch;
 mod mcp;
 mod policy;
 mod project;
+mod queue;
 mod render;
 mod skill;
 mod stage;

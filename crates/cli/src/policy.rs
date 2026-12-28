@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use clap::{Arg, Command, value_parser};
 use fleet_core::{
     HostConfig,
-    monitor::{Query, Requirements, timestamp},
+    monitor::{PickRejection, Query, Requirements, timestamp},
     policy::{Mode, Settings, cleanup_below_gb},
 };
 use serde_json::json;
@@ -182,7 +182,7 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
 
 /// A pinned name may bypass scoring, never a maintenance window.
 pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
-    check_admission(c, h, None).await
+    check_admission(c, h, None, None).await
 }
 
 /// Checks worker policy and, when requested before syncing, current slot/lock availability
@@ -191,9 +191,13 @@ pub async fn check_admission(
     c: &Client<'_>,
     h: &HostConfig,
     pre_sync: Option<&Requirements>,
+    mut queue: Option<&mut crate::queue::Contention>,
 ) -> Result<()> {
     let p = &h.fleet_policy;
     if let Some(reason) = p.blocked() {
+        if let Some(turn) = queue {
+            turn.targets = Some(Vec::new());
+        }
         anyhow::bail!("{}: policy: {reason}", h.name)
     }
     let check_limits = p.enforce_limits || p.cpu_limit.is_some();
@@ -207,6 +211,13 @@ pub async fn check_admission(
             })
             .await?;
         let row = rows.pop().context("Worker missing")?.host;
+        if let Some(turn) = queue.as_mut() {
+            // Keep the previous targets on catalog or probe errors. A fresh refusal
+            // unrelated to contention leaves this worker open to other requests.
+            turn.targets = Some(Vec::new());
+            ensure!(row.reachable, "{}: offline", h.name);
+            ensure!(row.name == h.name, "Worker changed during selection");
+        }
         ensure!(
             row.reachable && row.ssh == h.ssh,
             "Worker unavailable or changed"
@@ -215,23 +226,40 @@ pub async fn check_admission(
             anyhow::bail!("{}: policy: {reason}", h.name)
         }
         if let Some(req) = pre_sync {
-            if row.reserved() {
-                anyhow::bail!("{}: exclusive lock active", h.name);
+            // Only an explicit queue requirement overrides the pinned worker's
+            // normal limits. Profile hints belong to automatic selection.
+            if queue.is_some()
+                && let Some(&min) = c.a.get_one::<f64>("min-ram-gb")
+                && min > 0.0
+                && row.ram_avail_gb < min
+            {
+                let reason = PickRejection::Ram {
+                    free: row.ram_avail_gb,
+                    min,
+                };
+                anyhow::bail!("{}: {reason}", h.name);
             }
             let max = row.effective_max_jobs() as usize;
             let active = row.occupied_slots();
-            if req.exclusive && active > 0 {
-                anyhow::bail!(
-                    "{}: {active} active job(s), cannot take --exclusive",
-                    h.name
-                );
+            let reason = if row.reserved() {
+                PickRejection::Reserved
+            } else if req.exclusive && active > 0 {
+                PickRejection::Exclusive(active)
+            } else if let Some(name) = req.conflicting_lock(&row) {
+                PickRejection::Resource(name.into())
+            } else if active >= max {
+                PickRejection::Slots { used: active, max }
+            } else {
+                return Ok(());
+            };
+            if let Some(turn) = queue {
+                let lock = match &reason {
+                    PickRejection::Resource(name) if active < max => Some(name.as_str()),
+                    _ => None,
+                };
+                turn.hold_named(&h.name, lock);
             }
-            if let Some(name) = req.conflicting_lock(&row) {
-                anyhow::bail!("{}: resource lock active ({name})", h.name);
-            }
-            if active >= max {
-                anyhow::bail!("{}: slots full ({active}/{max})", h.name);
-            }
+            anyhow::bail!("{}: {reason}", h.name);
         }
     }
     Ok(())
