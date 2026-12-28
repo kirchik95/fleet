@@ -368,7 +368,7 @@ pub(crate) fn replace_file<T: Serialize + ?Sized>(path: &Path, data: &T) -> Resu
 }
 
 /// Serialize read-modify-write across the app and separate CLI invocations.
-fn edit_lock(path: &Path) -> Result<fs::File> {
+pub(crate) fn edit_lock(path: &Path) -> Result<fs::File> {
     reject_linked_catalog(path)?;
     create_parent(path)?;
     let file = fs::OpenOptions::new()
