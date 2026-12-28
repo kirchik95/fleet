@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.26.0">
-  <link rel="stylesheet" href="changelog.css?v=0.26.0">
-  <script defer src="changelog.js?v=0.26.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.27.0">
+  <link rel="stylesheet" href="changelog.css?v=0.27.0">
+  <script defer src="changelog.js?v=0.27.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.26.0">v0.26.0</option>
 <option value="v0.25.0">v0.25.0</option>
 <option value="v0.24.0">v0.24.0</option>
 <option value="v0.23.0">v0.23.0</option>
@@ -107,10 +108,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.26.0">
+    <div id="entries" data-latest="0.27.0">
+<article id="v0.27.0" class="release" aria-labelledby="title-v0.27.0">
+<div class="stamp"><a href="#v0.27.0">v0.27.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.27.0"><span lang="ru">Фоновые тесты, повтор отдельных наборов и шаблоны задач</span><span lang="en">Background tests, selective retries and task templates</span></h2><ul>
+<li><span lang="ru">Запустите независимые наборы на разных машинах командой <code>fleet test --bg --json</code>. Fleet вернёт отчёт после отправки заявок. Успешный ответ означает, что машины приняли задачи. Проверьте результат каждой задачи командой <code>fleet wait HOST JOB_ID --json</code>.</span><span lang="en">Use <code>fleet test --bg --json</code> to launch independent suites on separate workers. Fleet returns once submissions finish. A successful response means the workers accepted the jobs. Use <code>fleet wait HOST JOB_ID --json</code> to check each outcome.</span></li>
+<li><span lang="ru">Если одну заявку отправить не удалось, проверьте остальные строки в <code>targets</code>. Сохраните каждую пару из имени машины и номера задачи. Получите файлы командой <code>fleet pull HOST JOB_ID</code>. При запуске без <code>--bg</code> можно по-прежнему использовать <code>--pull</code>.</span><span lang="en">If one submission fails, check the other rows in <code>targets</code>. Keep every returned worker and job ID. Use <code>fleet pull HOST JOB_ID</code> for the files. The foreground mode still supports <code>--pull</code>.</span></li>
+<li><span lang="ru">В приложении для Mac откройте <strong>Тесты</strong>. Проверьте план и запустите наборы. В сводке нажмите номер задачи, чтобы скопировать команду проверки результата.</span><span lang="en">Open <strong>Tests</strong> in the Mac app to preview the worker assignments, start the suites and track each job. Click a job ID to copy its wait command.</span></li>
+<li><span lang="ru">Нажмите <strong>Повторить наборы с ошибками</strong>. Проверьте план и подтвердите повтор. Fleet скопирует текущие файлы проекта и сохранит результаты остальных наборов.</span><span lang="en">Click <strong>Retry failed</strong> to review and rerun only suites with confirmed command failures. Fleet copies current project files and keeps the other results.</span></li>
+<li><span lang="ru">Откройте <strong>Новая задача → Шаблоны</strong>. Выбор шаблона заполняет форму без запуска. Fleet хранит на этом Mac до 32 шаблонов. По умолчанию Fleet исключает команду. Перед сохранением команды удалите секреты. Fleet запишет её открытым текстом.</span><span lang="en">Open <strong>New task → Templates</strong> to reuse a named form without launching it. Fleet saves up to 32 templates on this Mac. Commands are excluded by default. Remove secrets before opting in to plain-text storage.</span></li>
+<li><span lang="ru">Общие инструкции <strong>remote-hosts</strong> теперь описывают фоновые тесты, частичные отказы и работу с прежними клиентами. При обновлении Fleet сохраняет личные правила.</span><span lang="en">The shared <strong>remote-hosts</strong> guide now covers background test runs, partial submissions and older clients. Updates preserve your local rules.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.27.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.26.0...v0.27.0"><span lang="ru">Сравнить с v0.26.0</span><span lang="en">Compare with v0.26.0</span></a>
+</div></div>
+</article>
 <article id="v0.26.0" class="release" aria-labelledby="title-v0.26.0">
 <div class="stamp"><a href="#v0.26.0">v0.26.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.26.0"><span lang="ru">Параллельный запуск тестов, локальная очередь и прогноз времени выполнения</span><span lang="en">Parallel test suites, a local queue and job time estimates</span></h2><ul>
 <li><span lang="ru">В команде <code>fleet test</code> укажите отдельный <code>--target</code> для каждого независимого набора тестов. Fleet выбирает для них разные адреса SSH и запускает наборы параллельно в отдельных копиях проекта. Проверьте план с помощью <code>--dry-run</code>. В отчёте JSON для каждого запущенного набора есть поля <code>host</code> и <code>job_id</code>.</span><span lang="en">Use <code>fleet test</code> with one <code>--target</code> per independent suite. Fleet selects a different SSH address for each suite and runs them in parallel in separate project copies. Preview the plan with <code>--dry-run</code>. The JSON report lists <code>host</code> and <code>job_id</code> for each suite that started.</span></li>
@@ -400,7 +415,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.26.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.27.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
