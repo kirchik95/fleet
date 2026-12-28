@@ -20,6 +20,14 @@ fn pct(v: Option<f64>) -> String {
     v.map_or_else(|| "—".into(), |x| format!("{x:.0}%"))
 }
 
+fn ratio(n: u64, total: u64) -> String {
+    if total > 0 {
+        format!("{n}/{total}")
+    } else {
+        "—".into()
+    }
+}
+
 fn cell(width: f32, text: impl Into<String>) -> Div {
     div().w(px(width)).text_right().child(text.into())
 }
@@ -104,11 +112,7 @@ fn detail(ctrl: &FleetController, w: &Worker, days: u32, l: Language, t: &FleetT
                     "Все слоты заняты или машина зарезервирована, мин",
                     "All slots in use or worker reserved, min",
                 ),
-                if w.capacity_minutes > 0 {
-                    format!("{}/{}", w.full_minutes, w.capacity_minutes)
-                } else {
-                    "—".into()
-                },
+                ratio(w.full_minutes, w.capacity_minutes),
                 L10n::pick(l, "Пик задач", "Peak jobs"),
                 if w.capacity_minutes > 0 {
                     w.peak_jobs.to_string()
