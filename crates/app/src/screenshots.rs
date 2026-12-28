@@ -527,7 +527,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             ctrl.dock_tab=crate::controller::DockTab::Queue;
                         }
                         if file.starts_with("parallel-tests") {
-                            ctrl.parallel.example();
+                            ctrl.parallel.example(&mut ctrl.hosts);
+                            forecast_history(&mut ctrl.hosts[1]);
                         }
                         if file.starts_with("history") {
                             ctrl.show_rerun_example(file.starts_with("history-check"));
@@ -676,7 +677,7 @@ fn capture(
     }
 }
 
-fn forecast_history(host: &mut fleet_core::HostStatus) {
+pub(crate) fn forecast_history(host: &mut fleet_core::HostStatus) {
     let active = &mut host.jobs[0];
     active.started_at = Some(1_797_753_600);
     active.cwd = "~/fleet-work/catalog".into();

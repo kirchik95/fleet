@@ -63,30 +63,78 @@ fn typical_duration(host: &HostStatus, job: &FleetJob) -> Option<(u64, usize)> {
     (n >= MIN_RUNS && n * 3 >= attempts.len() * 2).then(|| (median(&durations), n))
 }
 
-pub(super) fn label(host: &HostStatus, job: &FleetJob, lang: Language) -> Option<String> {
-    let (seconds, n) = typical_duration(host, job)?;
-    let usual = L10n::duration(lang, seconds);
-    let delta = L10n::duration(lang, seconds.abs_diff(job.elapsed_s));
-    let summary = match lang {
-        Language::Ru => {
-            let runs = ru_plural(n, "запуск", "запуска", "запусков");
-            format!("Обычно {usual}  ·  {n} {runs}")
+pub(super) struct JobProgress {
+    pub elapsed: String,
+    pub outlook: String,
+    pub reference: Option<String>,
+    /// Time relative to the typical duration. Never imply that an active job has finished.
+    pub time_fraction: Option<f32>,
+    pub current: bool,
+}
+
+impl JobProgress {
+    pub fn new(host: &HostStatus, job: &FleetJob, lang: Language, current: bool) -> Self {
+        let current = current
+            && host.reachable
+            && !matches!(host.transport.as_str(), "disabled" | "deferred");
+        let elapsed = if job.elapsed_s == 0 && job.started_at.is_none_or(|t| t <= 0) {
+            L10n::pick(lang, "Время неизвестно", "Elapsed time unknown").into()
+        } else {
+            let time = L10n::duration(lang, job.elapsed_s);
+            match lang {
+                Language::Ru => format!("Прошло {time}"),
+                Language::En => format!("{time} elapsed"),
+            }
+        };
+        let Some((seconds, n)) = current.then(|| typical_duration(host, job)).flatten() else {
+            return Self {
+                elapsed,
+                outlook: if current {
+                    L10n::pick(
+                        lang,
+                        "Недостаточно данных для прогноза",
+                        "Not enough data for an estimate",
+                    )
+                } else {
+                    L10n::pick(lang, "Прогноз недоступен", "Estimate unavailable")
+                }
+                .into(),
+                reference: None,
+                time_fraction: None,
+                current,
+            };
+        };
+        let usual = L10n::duration(lang, seconds);
+        let delta = L10n::duration(lang, seconds.abs_diff(job.elapsed_s));
+        let reference = match lang {
+            Language::Ru => {
+                let runs = ru_plural(n, "запуск", "запуска", "запусков");
+                format!("Обычно {usual}  ·  {n} {runs}")
+            }
+            Language::En => format!("Typically {usual}  ·  {n} runs"),
+        };
+        let outlook = match job.elapsed_s.cmp(&seconds) {
+            std::cmp::Ordering::Less => match lang {
+                Language::Ru => format!("Осталось около {delta}"),
+                Language::En => format!("About {delta} left"),
+            },
+            std::cmp::Ordering::Equal => {
+                L10n::pick(lang, "Прогноз истёк", "Estimate reached").into()
+            }
+            std::cmp::Ordering::Greater => match lang {
+                Language::Ru => format!("На {delta} дольше прогноза"),
+                Language::En => format!("{delta} over estimate"),
+            },
+        };
+        Self {
+            elapsed,
+            outlook,
+            reference: Some(reference),
+            time_fraction: (job.elapsed_s < seconds)
+                .then_some(job.elapsed_s as f32 / seconds as f32),
+            current,
         }
-        Language::En => format!("Typically {usual}  ·  {n} runs"),
-    };
-    Some(if job.elapsed_s < seconds {
-        match lang {
-            Language::Ru => format!("Осталось около {delta}  ·  {summary}"),
-            Language::En => format!("About {delta} left  ·  {summary}"),
-        }
-    } else if job.elapsed_s > seconds {
-        match lang {
-            Language::Ru => format!("На {delta} дольше прогноза  ·  {summary}"),
-            Language::En => format!("{delta} over estimate  ·  {summary}"),
-        }
-    } else {
-        summary
-    })
+    }
 }
 
 #[cfg(test)]
@@ -243,27 +291,49 @@ mod tests {
     fn reports_the_stable_sample_and_handles_a_job_past_its_estimate() {
         let (host, mut job) = sample(&[102, 3_600, 98, 100]);
         job.elapsed_s = 70;
-        assert_eq!(
-            label(&host, &job, Language::Ru).unwrap(),
-            "Осталось около 30 с  ·  Обычно 1 мин 40 с  ·  3 запуска"
-        );
-        assert_eq!(
-            label(&host, &job, Language::En).unwrap(),
-            "About 30 s left  ·  Typically 1 min 40 s  ·  3 runs"
-        );
+        let ru = JobProgress::new(&host, &job, Language::Ru, true);
+        assert_eq!(ru.elapsed, "Прошло 1 мин 10 с");
+        assert_eq!(ru.outlook, "Осталось около 30 с");
+        assert_eq!(ru.reference.unwrap(), "Обычно 1 мин 40 с  ·  3 запуска");
+        assert_eq!(ru.time_fraction, Some(0.7));
+        let en = JobProgress::new(&host, &job, Language::En, true);
+        assert_eq!(en.elapsed, "1 min 10 s elapsed");
+        assert_eq!(en.outlook, "About 30 s left");
+        assert_eq!(en.reference.unwrap(), "Typically 1 min 40 s  ·  3 runs");
         job.elapsed_s = 100;
-        assert_eq!(
-            label(&host, &job, Language::En).unwrap(),
-            "Typically 1 min 40 s  ·  3 runs"
-        );
+        let at_limit = JobProgress::new(&host, &job, Language::En, true);
+        assert_eq!(at_limit.outlook, "Estimate reached");
+        assert_eq!(at_limit.time_fraction, None);
         job.elapsed_s = 110;
+        let over = JobProgress::new(&host, &job, Language::Ru, true);
+        assert_eq!(over.outlook, "На 10 с дольше прогноза");
+        assert_eq!(over.time_fraction, None);
         assert_eq!(
-            label(&host, &job, Language::Ru).unwrap(),
-            "На 10 с дольше прогноза  ·  Обычно 1 мин 40 с  ·  3 запуска"
+            JobProgress::new(&host, &job, Language::En, true).outlook,
+            "10 s over estimate"
         );
-        assert_eq!(
-            label(&host, &job, Language::En).unwrap(),
-            "10 s over estimate  ·  Typically 1 min 40 s  ·  3 runs"
-        );
+    }
+
+    #[test]
+    fn no_time_bar_for_a_paused_stale_or_incomplete_snapshot() {
+        let (mut host, mut job) = sample(&[60; 3]);
+        job.elapsed_s = 20;
+        let paused = JobProgress::new(&host, &job, Language::Ru, false);
+        assert_eq!(paused.elapsed, "Прошло 20 с");
+        assert!(!paused.current);
+        assert_eq!(paused.time_fraction, None);
+        assert_eq!(paused.reference, None);
+        host.transport = "deferred".into();
+        let stale = JobProgress::new(&host, &job, Language::En, true);
+        assert!(!stale.current);
+        assert_eq!(stale.time_fraction, None);
+        host.transport = "daemon".into();
+        job.started_at = None;
+        job.elapsed_s = 0;
+        let missing = JobProgress::new(&host, &job, Language::En, true);
+        assert!(missing.current);
+        assert_eq!(missing.elapsed, "Elapsed time unknown");
+        assert_eq!(missing.outlook, "Not enough data for an estimate");
+        assert_eq!(missing.time_fraction, None);
     }
 }

@@ -284,10 +284,18 @@ impl MainWindowView {
                         configured.then(|| div().mx(px(7.)).w(px(1.)).h(px(22.)).bg(theme.border)),
                     )
                     .children(configured.then(|| {
+                        let badge = crate::views::parallel_sheet::badge(ctrl, theme);
                         button("titlebar-tests")
                             .debug_selector(|| "titlebar-tests".into())
                             .text_color(theme.text)
+                            .when(compact && badge.is_some(), |btn| {
+                                btn.flex_col()
+                                    .justify_center()
+                                    .gap(px(1.))
+                                    .line_height(px(14.))
+                            })
                             .child(L10n::pick(lang, "Тесты", "Tests"))
+                            .children(badge)
                             .when(ctrl.parallel.busy, |btn| {
                                 btn.child(div().size(px(6.)).rounded_full().bg(theme.amber.fg))
                             })

@@ -1,7 +1,7 @@
 mod retry;
 
 use super::{ActiveModal, FleetController};
-use fleet_core::{HostStatus, L10n, ParallelRequest, ParallelState, ParallelTarget};
+use fleet_core::{FleetJob, HostStatus, L10n, ParallelRequest, ParallelState, ParallelTarget};
 use gpui_kit::Context;
 use std::collections::HashMap;
 
@@ -17,6 +17,21 @@ pub(crate) struct ParallelTests {
 }
 
 impl ParallelTests {
+    pub(crate) fn running_job<'a>(
+        &self,
+        hosts: &'a [HostStatus],
+        row: &ParallelTarget,
+    ) -> Option<(&'a HostStatus, &'a FleetJob)> {
+        if row.state != ParallelState::Running {
+            return None;
+        }
+        let ssh = self.workers.get(&row.target)?;
+        let id = row.job_id.as_deref()?;
+        let host = hosts.iter().find(|h| h.name == row.host && &h.ssh == ssh)?;
+        let job = host.jobs.iter().find(|job| job.id == id)?;
+        Some((host, job))
+    }
+
     pub(super) fn observe(&mut self, hosts: &[HostStatus]) {
         for row in &mut self.rows {
             if row.job_id.is_none()
@@ -48,7 +63,7 @@ impl ParallelTests {
     }
 
     #[cfg(feature = "screenshots")]
-    pub(crate) fn example(&mut self) {
+    pub(crate) fn example(&mut self, hosts: &mut [HostStatus]) {
         use ParallelState::*;
         let rows: Vec<_> = [
             ("checkout", "forge", "104258-test-checkout-3e1701b2", Passed),
@@ -74,6 +89,21 @@ impl ParallelTests {
             command: "cargo test --locked --test".into(),
             targets: rows.iter().map(|r| r.target.clone()).collect(),
         };
+        for row in &rows {
+            if row.state == Running
+                && let Some(host) = hosts.iter_mut().find(|h| h.name == row.host)
+            {
+                self.workers.insert(row.target.clone(), host.ssh.clone());
+                host.jobs = vec![FleetJob {
+                    id: row.job_id.clone().unwrap(),
+                    label: row.target.clone(),
+                    project: "catalog".into(),
+                    cmd: format!("{} {}", request.command, row.target),
+                    elapsed_s: 84,
+                    ..Default::default()
+                }];
+            }
+        }
         self.finish(request, rows);
     }
 }
@@ -195,5 +225,44 @@ impl FleetController {
             },
         );
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_time_is_only_for_the_running_job_on_the_original_worker() {
+        let mut batch = ParallelTests::default();
+        let mut row = ParallelTarget {
+            target: "tests".into(),
+            host: "forge".into(),
+            job_id: Some("abc".into()),
+            state: ParallelState::Submitted,
+            error: None,
+        };
+        batch.workers.insert(row.target.clone(), "original".into());
+        let mut hosts = [HostStatus {
+            name: row.host.clone(),
+            ssh: "original".into(),
+            jobs: vec![FleetJob {
+                id: "abc".into(),
+                elapsed_s: 12,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }];
+        assert!(batch.running_job(&hosts, &row).is_none());
+        row.state = ParallelState::Running;
+        assert_eq!(batch.running_job(&hosts, &row).unwrap().1.elapsed_s, 12);
+        hosts[0].name = "other".into();
+        assert!(batch.running_job(&hosts, &row).is_none());
+        hosts[0].name = "forge".into();
+        hosts[0].jobs[0].id = "previous".into();
+        assert!(batch.running_job(&hosts, &row).is_none());
+        hosts[0].jobs[0].id = "abc".into();
+        hosts[0].ssh = "replacement".into();
+        assert!(batch.running_job(&hosts, &row).is_none());
     }
 }

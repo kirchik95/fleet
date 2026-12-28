@@ -4,6 +4,7 @@ pub mod clean_sheet;
 mod controls;
 mod design;
 mod groups;
+mod job_progress;
 mod parallel_sheet;
 mod reservation;
 use main_window::art::Artwork;
