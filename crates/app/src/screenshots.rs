@@ -180,6 +180,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("main-filtered-dark", ThemePreference::Dark, ActiveModal::None),
                     ("main-expanded", ThemePreference::Light, ActiveModal::None),
                     ("main-expanded-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("forecast", ThemePreference::Light, ActiveModal::None),
+                    ("forecast-dark", ThemePreference::Dark, ActiveModal::None),
                     ("reserved-light", ThemePreference::Light, ActiveModal::None),
                     ("reserved-dark", ThemePreference::Dark, ActiveModal::None),
                     ("map-light", ThemePreference::Light, ActiveModal::None),
@@ -293,6 +295,9 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             ctrl.hosts[0].history[0].label = "Сборка".into();
                             ctrl.hosts[1].history[0].label = "Сборка образа Docker".into();
                             ctrl.hosts[2].history[0].label = "Модульные тесты".into();
+                        }
+                        if matches!(file, "forecast" | "forecast-dark") {
+                            forecast_history(&mut ctrl.hosts[0]);
                         }
                         ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         ctrl.theme_preference = theme;
@@ -644,6 +649,28 @@ fn capture(
             view.update(cx, |v, _| v.enlarge_log_example());
         }
         save_canvas(handle, canvas, path, cx)
+    }
+}
+
+fn forecast_history(host: &mut fleet_core::HostStatus) {
+    let active = &mut host.jobs[0];
+    active.started_at = Some(1_797_753_600);
+    active.cwd = "~/fleet-work/catalog".into();
+    for (i, duration_s) in [170, 172, 174, 168, 181].into_iter().enumerate() {
+        let finished_at = 1_797_750_600 + i as i64 * 600;
+        host.history.push(fleet_core::HistoryJob {
+            host: host.name.clone(),
+            id: format!("demo-forecast-{i}"),
+            project: active.project.clone(),
+            branch: active.branch.clone(),
+            cwd: Some(active.cwd.clone()),
+            cmd: active.cmd.clone(),
+            label: active.label.clone(),
+            started_at: finished_at - duration_s as i64,
+            finished_at,
+            duration_s,
+            ..Default::default()
+        });
     }
 }
 

@@ -231,6 +231,9 @@ pub struct FleetJob {
     pub session: String,
     pub worktree: String,
     pub cwd: String,
+    /// Stable across isolated copies of the same source and working directory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_cwd_key: Option<String>,
     pub cmd: String,
     pub exclusive: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -328,6 +331,11 @@ pub struct HistoryJob {
     pub caller: String,
     pub session: String,
     pub worktree: String,
+    /// Missing in older history rows. An explicit empty string means the worker's home.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub isolated_cwd_key: Option<String>,
     pub cmd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclusive: Option<bool>,

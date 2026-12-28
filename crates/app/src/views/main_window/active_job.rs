@@ -1,3 +1,5 @@
+mod estimate;
+
 use super::MainWindowView;
 use super::overview::{caller, title};
 use crate::controller::FleetController;
@@ -107,6 +109,11 @@ impl MainWindowView {
         let log_host = host.name.clone();
         let log_id = job.id.clone();
         let can_stop = can_stop_job(ctrl, host, &job.id);
+        let estimate = if ctrl.auto_refresh && ctrl.last_error.is_none() {
+            estimate::label(host, job, lang)
+        } else {
+            None
+        };
 
         let mut details = format!(
             "{}{}  ·  {}",
@@ -210,6 +217,7 @@ impl MainWindowView {
                         }),
                     ),
             )
+            .children(estimate.map(|text| design::hint(text, theme).truncate()))
             .child(
                 div()
                     .id("active-job-cmd-box")

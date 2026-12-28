@@ -211,9 +211,23 @@ impl Plan {
             "branch":a.get_one::<String>("branch").unwrap_or(&project.branch),"worktree":project.worktree,
             "caller":c.caller(),"session":c.session(),"exclusive":req.exclusive,"bg":a.get_flag("bg"),
             "cmd":command.chars().take(300).collect::<String>()});
+        let inside_copy = !cwd.starts_with(['/', '~', '$']) && !cwd.split('/').any(|p| p == "..");
+        // The worker saves the resolved cwd, which includes a per-launch suffix. Match
+        // repeated copies without guessing names or exposing the local path in history.
+        if let Some(copy) = &copy
+            && copy.isolated
+            && inside_copy
+        {
+            use sha2::{Digest, Sha256};
+            let mut key = Sha256::new();
+            key.update(copy.local.as_os_str().as_encoded_bytes());
+            key.update([0]);
+            key.update(cwd.as_bytes());
+            meta["isolated_cwd_key"] = stage::hex(key.finalize()).into();
+        }
         if capture_changes {
             ensure!(
-                !cwd.starts_with(['/', '~', '$']) && !cwd.split('/').any(|p| p == ".."),
+                inside_copy,
                 "--capture-changes requires a working directory inside the isolated copy"
             );
             meta["capture_changes"] = true.into();

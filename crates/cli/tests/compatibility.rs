@@ -2415,6 +2415,49 @@ fn join_from_a_subdirectory_compares_the_files_of_that_directory() {
 }
 
 #[test]
+fn isolated_duration_keys_track_the_source_and_relative_working_directory() {
+    let p = Pool::new();
+    let rsync = p.root().join("rsync");
+    executable(&rsync, "#!/bin/sh\nexec rsync \"$@\"\n");
+    for folder in ["a/catalog/api", "a/catalog/web", "b/catalog/web"] {
+        fs::create_dir_all(p.root().join(folder)).unwrap();
+        fs::write(p.root().join(folder).join("input"), "sample").unwrap();
+    }
+    let run = |source: &str, cwd: &str| {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &rsync)
+            .args([
+                "run",
+                "--json",
+                "--host",
+                "w1",
+                "--sync",
+                source,
+                "--isolated",
+                "--cwd",
+                cwd,
+                "--",
+                "test -f input",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        result["job"]["isolated_cwd_key"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let web = run("a/catalog", "web");
+    assert_ne!(web, run("a/catalog", "api"));
+    assert_ne!(web, run("b/catalog", "web"));
+    assert_eq!(web, run("a/catalog", "web"));
+    let status = p.ok(&["status", "w1", "--history", "1", "--no-rex"]);
+    assert_eq!(status["hosts"][0]["history"][0]["isolated_cwd_key"], web);
+}
+
+#[test]
 fn profile_validation_setup_and_isolation() {
     let p = Pool::new();
     let dir = p.root().join("project");

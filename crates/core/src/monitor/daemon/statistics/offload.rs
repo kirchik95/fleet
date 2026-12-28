@@ -96,7 +96,10 @@ impl Samples {
     }
 
     pub(super) fn finish(self) -> Option<Offload> {
-        (self.jobs > 0).then(|| Offload {
+        if self.jobs == 0 {
+            return None;
+        }
+        Some(Offload {
             jobs: self.jobs,
             avg_wait_ms: self.wait / self.jobs as f64,
             avg_sync_ms: self.sync / self.jobs as f64,
