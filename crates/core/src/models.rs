@@ -186,7 +186,7 @@ impl HostStatus {
 
     pub fn metadata_line(&self) -> String {
         let os_label = if self.os.eq_ignore_ascii_case("linux") {
-            "Ubuntu"
+            "Linux"
         } else if self.os.eq_ignore_ascii_case("macos") {
             "macOS"
         } else {
