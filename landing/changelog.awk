@@ -3,14 +3,17 @@ function fail(msg) {
     print "changelog: " msg > "/dev/stderr"
     exit 1
 }
-function html(text,   parts,n,i,result) {
+function html(text) {
     gsub(/&/, "\\&amp;", text)
     gsub(/</, "\\&lt;", text)
     gsub(/>/, "\\&gt;", text)
-    n = split(text, parts, "\140")
-    if (n % 2 == 0) fail("unclosed code span")
+    return spans(spans(text, "\140", "code"), "\\*\\*", "strong")
+}
+function spans(text,mark,tag,   parts,n,i,result) {
+    n = split(text, parts, mark)
+    if (n % 2 == 0) fail("unclosed " tag " span")
     result = parts[1]
-    for (i=2; i<=n; i+=2) result = result "<code>" parts[i] "</code>" parts[i+1]
+    for (i=2; i<=n; i+=2) result = result "<" tag ">" parts[i] "</" tag ">" parts[i+1]
     return result
 }
 function translated(ru,en) {

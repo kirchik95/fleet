@@ -2,6 +2,33 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · 2026-12-28
+
+### Machine search, settings in groups and fixes in the app and the CLI
+
+**App**
+
+- **⌘F** searches the machines. The search works together with the status filters.
+- The settings have a sidebar. Rex has its own section **Integrations**. The form for a new machine hides rare fields under **Advanced**.
+- You can drag the edge of the log panel to resize it. The map animates active connections and respects **Reduce Motion**.
+- **History** lists all jobs of a machine. Before, it stopped at 20. The map shows the end time of older jobs.
+- One failed poll no longer replaces the log that you opened. A silent job shows that Fleet waits for output.
+- A failed operation shows a message even after its panel closed. The SSH and Rex buttons say why Terminal did not open.
+- The menu bar panel opens on the display with the clicked icon.
+
+**CLI and workers**
+
+- `fleet wait` can read the result of every stopped job. Before, `fleet kill` could rarely leave a result without an exit code, and `wait` then failed on that job.
+- `fleet sync --dry-run --delete` lists the files that it would delete. JSON has the fields `delete` and `delete_count`.
+- `fleet clean` reports every Mutagen problem and still checks the workers if Mutagen does not answer.
+- `fleet gc` has 15 minutes for a long cleanup instead of 2.
+- `fleet run --join` compares files that Git hides, for example with `skip-worktree`.
+- The daemon connects again when you change a worker in the catalog. `fleet daemon stop` no longer fails if the daemon closes the connection first.
+- Fleet names an agent as the caller of a job only if that agent runs the command. Before, a setting such as `CODEX_HOME` was enough.
+- `fleet status` no longer accepts the undocumented options `--stream` and `--defer-offline`.
+
+[Compare with v0.23.0](https://github.com/kirchik95/fleet/compare/v0.23.0...v0.24.0) · [#63](https://github.com/kirchik95/fleet/pull/63) · [#64](https://github.com/kirchik95/fleet/pull/64) · [#65](https://github.com/kirchik95/fleet/pull/65) · [#66](https://github.com/kirchik95/fleet/pull/66) · [#67](https://github.com/kirchik95/fleet/pull/67) · [#68](https://github.com/kirchik95/fleet/pull/68) · [#69](https://github.com/kirchik95/fleet/pull/69) · [#70](https://github.com/kirchik95/fleet/pull/70)
+
 ## [v0.23.0](https://github.com/kirchik95/fleet/releases/tag/v0.23.0) · 2026-12-27
 
 ### Switch for Rex and fixes for copies, cleanup and logs

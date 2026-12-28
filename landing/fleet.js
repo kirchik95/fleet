@@ -5,7 +5,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const defaults = new Map($$('[data-ru]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
-const version = '0.23.0';
+const version = '0.24.0';
 let english = url.searchParams.get('lang') !== 'ru';
 let view = 'main';
 let light = true;
