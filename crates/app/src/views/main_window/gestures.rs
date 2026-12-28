@@ -655,6 +655,46 @@ fn clicking_a_failed_test_reveals_its_output_and_preserves_the_log(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn polling_preserves_a_pending_project_check_but_editing_replaces_it(cx: &mut TestAppContext) {
+    use super::ProjectAccess;
+
+    let (bench, cx) = Bench::new("slow-project", cx);
+    bench.ctrl.update(cx, |c, _| {
+        c.client = FleetClient::configured(
+            Monitor::read_only(bench.dir.join("hosts.json"), bench.dir.join("ssh"), None),
+            bench.dir.join("fleet"),
+            String::new(),
+            vec![],
+        );
+    });
+    bench.view.update_in(cx, |view, window, cx| {
+        view.run_form.sync_dir_input.update(cx, |input, cx| {
+            input.set_value(bench.dir.display().to_string(), window, cx);
+        });
+    });
+    cx.run_until_parked();
+    bench.view.update(cx, |view, cx| {
+        // Model a slow filesystem without a network mount or a timer.
+        view.run_form.sync_before_run = true;
+        view.run_form.project = ProjectAccess::Checking;
+        view.project_check = Some(cx.spawn(async |_, _| std::future::pending::<()>().await));
+    });
+    bench
+        .ctrl
+        .update(cx, |_, cx| cx.emit(AppEvent::StatusUpdated));
+    cx.run_until_parked();
+    bench.view.update(cx, |view, cx| {
+        assert!(matches!(view.run_form.project, ProjectAccess::Checking));
+        view.check_project(true, cx);
+    });
+    cx.run_until_parked();
+    bench.view.read_with(cx, |view, _| {
+        assert!(matches!(view.run_form.project, ProjectAccess::Allowed(_)));
+        assert!(view.project_check.is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn inspecting_a_busy_candidate_closes_the_sheet_and_reveals_the_worker(cx: &mut TestAppContext) {
     use super::filters::MachineFilter;
     let (bench, cx) = Bench::new("inspect-candidate", cx);

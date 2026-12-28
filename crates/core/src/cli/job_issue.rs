@@ -33,7 +33,6 @@ impl HistoryJob {
         match self.failed_stage.as_deref() {
             Some("setup") => Some(JobIssue::Setup),
             Some("run") => Some(JobIssue::Command),
-            _ if self.artifact_error == Some(true) => Some(JobIssue::Artifacts),
             // Legacy workers have no supervisor flag. Require both a positive
             // limit and evidence that the worker reached it.
             _ if self.timed_out.is_none()
@@ -44,6 +43,8 @@ impl HistoryJob {
             {
                 Some(JobIssue::JobTimeout)
             }
+            // Hashing runs after the command. A hash failure cannot produce exit 124.
+            _ if self.artifact_error == Some(true) => Some(JobIssue::Artifacts),
             _ => Some(JobIssue::Unknown),
         }
     }

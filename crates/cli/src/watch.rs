@@ -172,6 +172,36 @@ fn include_tests(result: &mut Value, tests: Option<TestSummary>) {
     }
 }
 
+// Fetch missing bytes only after DONE, outside the watch window. Losing this
+// connection must never discard the job result or its requested tail.
+async fn direct_tests(
+    c: &Client<'_>,
+    h: &HostConfig,
+    id: &str,
+    size: usize,
+    tail: &[u8],
+) -> Option<TestSummary> {
+    if !(1..=MAX_LOG_BYTES).contains(&size) || tail.len() > size {
+        return None;
+    }
+    if tail.len() == size {
+        return parse_tests(std::str::from_utf8(tail).ok()?);
+    }
+    // Recheck the path on this connection and read one extra byte to detect growth.
+    let script = format!(
+        r#"logs="$HOME/.local/state/fleet/logs"
+log="$logs/{id}.log"
+[ ! -L "$logs" ] && [ ! -L "$log" ] && [ -f "$log" ] || exit 1
+head -c {} "$log""#,
+        size + 1
+    );
+    let output = c.remote(h, &script, 3).await.ok()?;
+    if !output.status.success() || output.stdout.len() != size || !output.stdout.ends_with(tail) {
+        return None;
+    }
+    parse_tests(std::str::from_utf8(&output.stdout).ok()?)
+}
+
 // Older agents return only the requested tail. Inspect a fixed window even
 // for --tail 0 and MCP. A hint can justify a read but cannot establish counts.
 const HINT_LINES: u64 = 80;
@@ -468,14 +498,8 @@ impl Watcher {
             if stopped {
                 errors.push("SSH watchdog timed out");
             }
-            let full = frames
-                .iter()
-                .find_map(|s| s.strip_prefix("__FLEET__ TEST_LOG "));
-            let tail = String::from_utf8_lossy(if full.is_some() {
-                last_lines(&bytes, self.tail)
-            } else {
-                &bytes
-            });
+            let mut test_log_size = None;
+            let tail = String::from_utf8_lossy(&bytes);
             let tail = tail.trim_end_matches('\n');
             let mut running = None;
             for frame in frames.iter().filter_map(|l| l.strip_prefix("__FLEET__ ")) {
@@ -485,17 +509,18 @@ impl Watcher {
                 } else if stopped {
                     // The end of the output can be missing. Read it again before its result.
                     break;
+                } else if let Some(raw) = frame.strip_prefix("TEST_LOG ") {
+                    test_log_size = raw.parse().ok();
                 } else if let Some(raw) = frame.strip_prefix("DONE ") {
                     self.emit_chunk(out, &[], true)?;
                     let mut result =
                         jobs::summary(&h.name, id, serde_json::from_str(raw)?, tail, self.verbose)?;
                     if self.tests
                         && success
-                        && bytes.len() <= MAX_LOG_BYTES
-                        && full.and_then(|s| s.parse::<usize>().ok()) == Some(bytes.len())
-                        && let Ok(log) = std::str::from_utf8(&bytes)
+                        && let Some(size) = test_log_size
                     {
-                        include_tests(&mut result, parse_tests(log));
+                        let tests = direct_tests(c, h, id, size, &bytes).await;
+                        include_tests(&mut result, tests);
                     }
                     return Ok(result);
                 } else if let Some(raw) = frame.strip_prefix("OFF ") {

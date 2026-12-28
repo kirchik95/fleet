@@ -74,13 +74,15 @@ impl Samples {
                 WHERE worker=?1 AND at>?2 AND at<=?3 AND outcome='accepted'
                 GROUP BY id HAVING count(*)=1
              ), results AS (
-                SELECT id, duration, code FROM completed
+                SELECT id, duration, code, kind FROM completed
+                LEFT JOIN job_facts USING(worker,finished,id)
                 WHERE worker=?1 AND finished>?2 AND finished<=?3
                 GROUP BY id HAVING count(*)=1
              )
              SELECT count(*), total(wait_ms), total(sync_ms), total(duration)
              FROM starts JOIN results USING(id)
-             WHERE code=0 AND sync_ms IS NOT NULL AND submit_ms IS NOT NULL",
+             WHERE code=0 AND (kind IS NULL OR kind='success')
+               AND sync_ms IS NOT NULL AND submit_ms IS NOT NULL",
         )?;
         let (jobs, wait, sync, seconds): (u64, f64, f64, f64) = stmt
             .query_row(params![hash, from, now], |r| {
@@ -104,10 +106,15 @@ impl Samples {
 }
 
 impl JobTiming {
+    /// A stopped command can return zero. Older observations may have only the code.
+    pub fn successful(&self) -> bool {
+        self.exit_code == Some(0) && self.result.as_deref().is_none_or(|kind| kind == "success")
+    }
+
     /// An estimate from measured phases, not an end-to-end wall clock.
     /// Setup is part of execution. A verified download, if recorded, counts once.
     pub(super) fn phase_sum(&self) -> Option<u64> {
-        if self.exit_code != Some(0) {
+        if !self.successful() {
             return None;
         }
         self.duration_s?
