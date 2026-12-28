@@ -298,6 +298,10 @@ impl FleetController {
     }
 
     pub fn start_polling(&mut self, cx: &mut Context<Self>) {
+        self.load_drafts();
+        if self.queue_state.draft_error || !self.queue_state.drafts.is_empty() {
+            self.dock_tab = super::DockTab::Queue;
+        }
         self.subscribe_to_jobs(cx);
         self.refresh_status_opts(true, Vec::new(), false, cx);
         self.refresh_mutagen_background(cx);

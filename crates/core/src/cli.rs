@@ -235,6 +235,13 @@ impl FleetClient {
         let mut cmd = Command::new(&self.fleet_bin);
         cmd.env("PATH", &self.enriched_path);
         cmd.env("FLEET_CALLER", "fleet-next");
+        for key in [
+            "FLEET_APP_QUEUE_ID",
+            "FLEET_APP_QUEUE_RESTORE",
+            "FLEET_APP_QUEUE_DRAFT",
+        ] {
+            cmd.env_remove(key);
+        }
         cmd.envs(self.extra_env.iter().map(|(k, v)| (k, v)));
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());

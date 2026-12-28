@@ -1,8 +1,8 @@
 use fleet_core::{L10n, Language, ThemePreference, l10n::ru_plural};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAppearance, NSAppearanceCustomization,
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSAlert, NSAlertSecondButtonReturn, NSAlertStyle, NSAlertThirdButtonReturn, NSAppearance,
+    NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
 };
 use objc2_foundation::{NSString, ns_string};
 
@@ -45,13 +45,33 @@ fn message(lang: Language, pending: PendingLaunches) -> String {
     paragraphs.join("\n\n")
 }
 
-pub fn confirm_quit(lang: Language, theme: ThemePreference, pending: PendingLaunches) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QuitChoice {
+    Stay,
+    Quit,
+    Save,
+}
+
+fn save_notice(lang: Language) -> &'static str {
+    L10n::pick(
+        lang,
+        "«Сохранить и выйти» сохранит названия, пути и параметры ожидающих заявок на этом Mac без шифрования. Не сохраняйте секреты. Fleet не сохранит команды и заявки со статусом «Запуск…». До конца срока ожидания введите команду заново и подтвердите заявку в «Очереди».",
+        "Save and Quit saves waiting task names, paths and options in plain text on this Mac. Leave out secrets. Fleet skips commands and requests marked “Submitting…”. Before the original deadline, enter the command again and confirm in Queue.",
+    )
+}
+
+pub fn confirm_quit(
+    lang: Language,
+    theme: ThemePreference,
+    pending: PendingLaunches,
+) -> QuitChoice {
     show_alert(
         lang,
         theme,
         pending,
         L10n::pick(lang, "Выйти из Fleet Next?", "Quit Fleet Next?"),
         L10n::pick(lang, "Выйти", "Quit"),
+        pending.queued > 0,
     )
 }
 
@@ -70,7 +90,8 @@ pub fn confirm_quit_for_update(
             "Quit to update Fleet Next?",
         ),
         L10n::pick(lang, "Выйти и обновить", "Quit and update"),
-    )
+        false,
+    ) == QuitChoice::Quit
 }
 
 /// An app-modal alert also works when only the menu bar is visible.
@@ -80,14 +101,20 @@ fn show_alert(
     pending: PendingLaunches,
     title: &str,
     action: &str,
-) -> bool {
+    offer_save: bool,
+) -> QuitChoice {
     let Some(mtm) = MainThreadMarker::new() else {
-        return false;
+        return QuitChoice::Stay;
     };
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(title));
-    alert.setInformativeText(&NSString::from_str(&message(lang, pending)));
+    let mut body = message(lang, pending);
+    if offer_save {
+        body.push_str("\n\n");
+        body.push_str(save_notice(lang));
+    }
+    alert.setInformativeText(&NSString::from_str(&body));
     let stay = alert.addButtonWithTitle(&NSString::from_str(L10n::pick(
         lang,
         "Продолжить ожидание",
@@ -96,6 +123,13 @@ fn show_alert(
     stay.setKeyEquivalent(ns_string!("\u{1b}"));
     let quit = alert.addButtonWithTitle(&NSString::from_str(action));
     quit.setHasDestructiveAction(true);
+    if offer_save {
+        let _ = alert.addButtonWithTitle(&NSString::from_str(L10n::pick(
+            lang,
+            "Сохранить и выйти",
+            "Save and Quit",
+        )));
+    }
     let window = alert.window();
     window.setInitialFirstResponder(Some(&stay));
     // SAFETY: AppKit provides these immutable names on every supported macOS version.
@@ -105,7 +139,14 @@ fn show_alert(
         ThemePreference::Dark => NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }),
     };
     window.setAppearance(appearance.as_deref());
-    alert.runModal() == NSAlertSecondButtonReturn
+    let choice = alert.runModal();
+    if choice == NSAlertSecondButtonReturn {
+        QuitChoice::Quit
+    } else if offer_save && choice == NSAlertThirdButtonReturn {
+        QuitChoice::Save
+    } else {
+        QuitChoice::Stay
+    }
 }
 
 #[cfg(test)]

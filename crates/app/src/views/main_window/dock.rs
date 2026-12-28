@@ -517,6 +517,7 @@ impl MainWindowView {
                             .when(
                                 !ctrl.client.is_demo()
                                     || !ctrl.queue.is_empty()
+                                    || !ctrl.queue_state.drafts.is_empty()
                                     || !ctrl.queue_state.failures.is_empty()
                                     || active_tab == DockTab::Queue,
                                 |el| {
@@ -530,22 +531,49 @@ impl MainWindowView {
                                             ctrl.queue.len()
                                         ),
                                     );
-                                    el.child(button.when(count > 0, |button| {
-                                        let hint =
-                                            L10n::pick(lang, "Ошибки запуска", "Launch errors");
-                                        button
-                                            .child(
-                                                div()
-                                                    .px(px(5.))
-                                                    .rounded_full()
-                                                    .text_size(px(11.))
-                                                    .text_color(theme.orange.fg)
-                                                    .bg(theme.orange.bg)
-                                                    .child(format!("! {count}")),
-                                            )
-                                            .tooltip(move |window, cx| {
-                                                Tooltip::new(hint).build(window, cx)
-                                            })
+                                    let drafts = ctrl.queue_state.drafts.len();
+                                    let button = button.when(drafts > 0, |button| {
+                                        button.child(
+                                            div()
+                                                .px(px(5.))
+                                                .rounded_full()
+                                                .text_size(px(11.))
+                                                .text_color(theme.blue.fg)
+                                                .bg(theme.blue.bg)
+                                                .child(drafts.to_string()),
+                                        )
+                                    });
+                                    let button = button.when(count > 0, |button| {
+                                        button.child(
+                                            div()
+                                                .px(px(5.))
+                                                .rounded_full()
+                                                .text_size(px(11.))
+                                                .text_color(theme.orange.fg)
+                                                .bg(theme.orange.bg)
+                                                .child(format!("! {count}")),
+                                        )
+                                    });
+                                    let hint = match (drafts > 0, count > 0) {
+                                        (true, true) => Some(L10n::pick(
+                                            lang,
+                                            "Черновики · Ошибки запуска",
+                                            "Drafts · Launch errors",
+                                        )),
+                                        (true, false) => {
+                                            Some(L10n::pick(lang, "Черновики", "Drafts"))
+                                        }
+                                        (false, true) => Some(L10n::pick(
+                                            lang,
+                                            "Ошибки запуска",
+                                            "Launch errors",
+                                        )),
+                                        (false, false) => None,
+                                    };
+                                    el.child(button.when_some(hint, |button, hint| {
+                                        button.tooltip(move |window, cx| {
+                                            Tooltip::new(hint).build(window, cx)
+                                        })
                                     }))
                                 },
                             )

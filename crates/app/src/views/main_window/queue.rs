@@ -1,12 +1,147 @@
 use super::MainWindowView;
+use crate::controller::ActiveModal;
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::design::{self, Action};
-use fleet_core::L10n;
+use crate::views::run_task_sheet::draft_time;
+use fleet_core::{L10n, settings::drafts::QueueDraft};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 impl MainWindowView {
+    fn review_draft(&mut self, draft: &QueueDraft, window: &mut Window, cx: &mut Context<Self>) {
+        let ctrl = self.controller.read(cx);
+        if ctrl.active_modal != ActiveModal::None
+            || ctrl.map.launching()
+            || ctrl.needs_first_worker()
+            || ctrl.queue_state.confirming_quit
+            || draft.remaining() == 0
+            || !ctrl.queue_state.drafts.contains(draft)
+        {
+            return;
+        }
+        self.run_form.review(draft.clone(), window, cx);
+        self.check_project(true, cx);
+        self.controller.update(cx, |c, cx| {
+            c.active_modal = ActiveModal::RunTask;
+            cx.notify();
+        });
+        window.focus(&self.run_form.cmd_input.read(cx).focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn draft_rows(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+        let ctrl = self.controller.read(cx);
+        let lang = ctrl.language;
+        let state = &ctrl.queue_state;
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .flex_shrink_0()
+            .child(design::label(
+                L10n::pick(lang, "Черновики", "Drafts"),
+                theme,
+            ))
+            .when(state.draft_error, |el| {
+                el.child(
+                    design::hint(
+                        L10n::pick(
+                            lang,
+                            "Не удалось прочитать черновики. Проверьте файл и права доступа.",
+                            "Could not read drafts. Check the file and its permissions.",
+                        ),
+                        theme,
+                    )
+                    .text_color(theme.orange.fg),
+                )
+            })
+            .children(state.drafts.iter().map(|draft| {
+                let expired = draft.remaining() == 0;
+                let host = if draft.host == "auto" {
+                    L10n::pick(lang, "Авто", "Auto")
+                } else {
+                    ctrl.title(&draft.host)
+                };
+                let detail = if expired {
+                    format!("{host} · {}", L10n::pick(lang, "Срок истёк", "Expired"))
+                } else {
+                    format!(
+                        "{host} · {} {}",
+                        L10n::pick(lang, "до", "until"),
+                        draft_time(draft)
+                    )
+                };
+                let label = if draft.label.is_empty() {
+                    &draft.id
+                } else {
+                    &draft.label
+                };
+                let review = draft.clone();
+                let remove = draft.clone();
+                let owner = self.controller.clone();
+                let can_review = !expired && !state.confirming_quit;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .py(px(6.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .bg(theme.blue.bg)
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(design::label(label.clone(), theme).truncate())
+                            .child(
+                                design::hint(detail, theme)
+                                    .text_color(theme.blue.fg)
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        design::button(
+                            format!("review-{}", draft.id),
+                            if can_review {
+                                Action::Primary
+                            } else {
+                                Action::Disabled
+                            },
+                            theme,
+                        )
+                        .debug_selector({
+                            let id = draft.id.clone();
+                            move || format!("review-{id}")
+                        })
+                        .h(px(28.))
+                        .px(px(10.))
+                        .child(L10n::pick(lang, "Проверить", "Review"))
+                        .when(can_review, |el| {
+                            el.on_click(cx.listener(move |view, _, window, cx| {
+                                view.review_draft(&review, window, cx);
+                            }))
+                        }),
+                    )
+                    .child(
+                        design::button(format!("discard-{}", draft.id), Action::Secondary, theme)
+                            .debug_selector({
+                                let id = draft.id.clone();
+                                move || format!("discard-{id}")
+                            })
+                            .h(px(28.))
+                            .px(px(10.))
+                            .child(L10n::pick(lang, "Удалить", "Delete"))
+                            .on_click(move |_, _, cx| {
+                                owner.update(cx, |c, cx| c.discard_draft(&remove, cx))
+                            }),
+                    )
+            }))
+    }
+
     pub(super) fn queue_list(&self, theme: &FleetTheme, cx: &Context<Self>) -> AnyElement {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
@@ -15,6 +150,9 @@ impl MainWindowView {
             .flex()
             .flex_col()
             .gap(px(4.))
+            .when(state.draft_error || !state.drafts.is_empty(), |el| {
+                el.child(self.draft_rows(theme, cx))
+            })
             .children(state.failures.iter().rev().map(|failure| {
                 let key = failure.key;
                 let owner = self.controller.clone();
@@ -69,7 +207,7 @@ impl MainWindowView {
         if ctrl.queue.is_empty() {
             let text = if state.pending > 0 {
                 L10n::pick(lang, "Fleet готовит запуск…", "Preparing to launch…")
-            } else if state.failures.is_empty() {
+            } else if state.failures.is_empty() && state.drafts.is_empty() && !state.draft_error {
                 L10n::pick(
                     lang,
                     "Очередь пуста. Чтобы дождаться свободной машины, выберите приоритет в новой задаче.",
@@ -109,7 +247,8 @@ impl MainWindowView {
                 let detail = format!("{label} · {}\n{host} · {}", ticket.project, ticket.id);
                 let id = ticket.id.clone();
                 let owner = self.controller.clone();
-                let can_cancel = state.cancelling.is_none() && !ctrl.client.is_demo();
+                let can_cancel =
+                    state.cancelling.is_none() && !ctrl.client.is_demo() && !state.confirming_quit;
                 div()
                     .id(format!("ticket-{id}"))
                     .flex()

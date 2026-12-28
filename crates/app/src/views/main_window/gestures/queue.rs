@@ -464,3 +464,143 @@ esac
         assert!(failures[1].title(c).contains("q-1111111111111111"));
     });
 }
+
+#[gpui_kit::test]
+fn restored_requests_require_a_fresh_command_and_keep_the_deadline(cx: &mut TestAppContext) {
+    use fleet_core::settings::drafts::{self, QueueDraft};
+    let (b, cx) = Bench::new("queue-drafts", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+case "$1 $2" in
+  'queue --json')
+    [ "$FLEET_APP_QUEUE_PROBE" = 1 ] || exit 2
+    echo '{"ok":true,"drafts":1,"queue":[]}' ;;
+  'run --host')
+    [ -n "$FLEET_APP_QUEUE_RESTORE" ] || exit 3
+    [ "$FLEET_APP_QUEUE_ID" != q-aabbccdd00112233 ] || exit 4
+    printf '%s\n' "$@" > request
+    echo '[]' > hosts.queue-drafts.json
+    echo '{"ok":true,"host":"a","job_id":"demo-1"}' ;;
+  *) exit 5 ;;
+esac
+"#,
+    )
+    .unwrap();
+    configure(&b, cx, script);
+    let mut draft = QueueDraft::pending(&queue_request()).unwrap();
+    draft.id = "q-aabbccdd00112233".into();
+    draft.expires_at = fleet_core::monitor::timestamp() as u64 + 240;
+    let catalog = b.dir.join("hosts.json");
+    drafts::insert(&catalog, draft.clone()).unwrap();
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .cmd_input
+            .update(cx, |i, cx| i.set_value("previous command", w, cx));
+    });
+    b.ctrl.update(cx, |c, cx| {
+        // The fixture sets reachable but leaves the deserialized worker state offline.
+        // With an eligible target, only the missing command should block this form.
+        c.hosts[0].state = fleet_core::HostState::Idle;
+        c.open_queue(cx);
+    });
+    settle(&b, cx, |c| c.queue_state.drafts.len() == 1);
+    let review = "review-q-aabbccdd00112233";
+    for lang in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            b.ctrl.update(cx, |c, cx| {
+                c.language = lang;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let button = cx.debug_bounds(review).unwrap();
+            assert!(button.right() < px(1160.) && button.bottom() < px(800.));
+            cx.simulate_click(button.center(), Modifiers::default());
+            cx.run_until_parked();
+            b.view.update_in(cx, |v, w, cx| {
+                assert_eq!(v.controller.read(cx).active_modal, ActiveModal::RunTask);
+                let req = v.run_form.build_request(cx);
+                assert!(req.cmd.is_empty());
+                assert_eq!(req.host, "a");
+                assert_eq!(req.queue_priority.as_deref(), Some("high"));
+                assert!(!v.run_form.can_submit(v.controller.read(cx), cx));
+                v.submit_run_form(w, cx);
+            });
+            b.ctrl.update(cx, |c, cx| c.close_modal(cx));
+            cx.run_until_parked();
+        }
+    }
+    assert!(drafts::load(&catalog).unwrap() == [draft]);
+    assert!(!b.dir.join("request").exists());
+    let button = cx.debug_bounds(review).unwrap().center();
+    cx.simulate_click(button, Modifiers::default());
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .cmd_input
+            .update(cx, |i, cx| i.set_value("cargo test", w, cx));
+        assert!(v.run_form.can_submit(v.controller.read(cx), cx));
+        v.submit_run_form(w, cx);
+        v.submit_run_form(w, cx);
+        assert_eq!(v.controller.read(cx).queue_state.pending, 1);
+    });
+    settle(&b, cx, |c| c.queue_state.pending == 0);
+    let text = fs::read_to_string(b.dir.join("request")).unwrap();
+    assert!(text.contains("--queue\n--priority\nhigh\n") && text.ends_with("--\ncargo test\n"));
+    let wait = text
+        .split_once("--wait-lock\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap()
+        .parse::<u64>()
+        .unwrap();
+    assert!((1..=240).contains(&wait));
+    assert!(drafts::load(&catalog).unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn unsupported_cli_keeps_drafts_and_does_not_cancel_or_launch(cx: &mut TestAppContext) {
+    use fleet_core::settings::drafts::{self, QueueDraft};
+    let (b, cx) = Bench::new("queue-legacy", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+if [ "$1 $2" = "queue --json" ]; then
+    echo '{"ok":true,"queue":[]}'
+    exit 0
+fi
+echo "$1" >> modified
+exit 1
+"#,
+    )
+    .unwrap();
+    configure(&b, cx, script);
+    let mut draft = QueueDraft::pending(&queue_request()).unwrap();
+    draft.expires_at = fleet_core::monitor::timestamp() as u64 + 120;
+    let catalog = b.dir.join("hosts.json");
+    drafts::insert(&catalog, draft.clone()).unwrap();
+    b.ctrl.update(cx, |c, cx| {
+        c.load_drafts();
+        c.save_and_quit(cx);
+        c.submit_run_task(queue_request(), None, cx);
+        assert_eq!(c.queue_state.pending, 0);
+    });
+    settle(&b, cx, |c| !c.queue_state.confirming_quit);
+    b.ctrl.update(cx, |c, cx| {
+        assert_eq!(c.dock_tab, DockTab::Queue);
+        assert!(c.toast.as_ref().unwrap().is_error);
+        c.submit_run_task_inner(queue_request(), None, None, Some(&draft), cx);
+    });
+    settle(&b, cx, |c| c.queue_state.pending == 0);
+    assert!(!b.dir.join("modified").exists());
+    assert!(drafts::load(&catalog).unwrap() == [draft]);
+    b.ctrl
+        .read_with(cx, |c, _| assert_eq!(c.queue_state.failures.len(), 1));
+}

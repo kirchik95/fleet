@@ -2,8 +2,9 @@ use super::{AppEvent, DockTab, FleetController};
 use fleet_core::{
     L10n, Language, ThemePreference,
     cli::{QueueDetails, QueueEnd, UnconfirmedLaunch},
+    settings::drafts::{self, QueueDraft},
 };
-use fleet_macos::PendingLaunches;
+use fleet_macos::{PendingLaunches, QuitChoice};
 use gpui_kit::Context;
 
 #[derive(Default)]
@@ -12,7 +13,10 @@ pub(crate) struct QueueState {
     pub(crate) error: Option<String>,
     pub(crate) cancelling: Option<String>,
     pub(crate) pending: usize,
-    pub(super) confirming_quit: bool,
+    pub(super) owned: Vec<QueueDraft>,
+    pub(crate) drafts: Vec<QueueDraft>,
+    pub(crate) draft_error: bool,
+    pub(crate) confirming_quit: bool,
     // Local failures outlive both a CLI refresh and the window that started the launch.
     pub(crate) failures: Vec<QueueFailure>,
     next_key: usize,
@@ -92,12 +96,93 @@ fn launch_error(error: &anyhow::Error, lang: Language) -> String {
 }
 
 impl FleetController {
+    pub(crate) fn load_drafts(&mut self) {
+        if self.client.is_demo() {
+            return;
+        }
+        let drafts = drafts::load(self.client.catalog());
+        self.queue_state.draft_error = drafts.is_err();
+        self.queue_state.drafts = drafts.unwrap_or_default();
+    }
+
+    pub(crate) fn discard_draft(&mut self, draft: &QueueDraft, cx: &mut Context<Self>) {
+        if self.queue_state.confirming_quit || !self.queue_state.drafts.contains(draft) {
+            return;
+        }
+        if self.client.is_demo() {
+            self.queue_state.drafts.retain(|d| d != draft);
+            cx.notify();
+            return;
+        }
+        let catalog = self.client.catalog().to_owned();
+        let draft = draft.clone();
+        self.queue_state.drafts.retain(|d| d != &draft);
+        self.background(
+            async move { drafts::remove(&catalog, &draft) },
+            cx,
+            |c, result, cx| {
+                c.load_drafts();
+                if result.is_err() {
+                    c.set_toast(
+                        L10n::pick(
+                            c.language,
+                            "Не удалось удалить черновик.",
+                            "Could not delete the draft.",
+                        ),
+                        true,
+                        cx,
+                    );
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     pub(crate) fn request_quit(&mut self, cx: &mut Context<Self>) {
-        self.confirm_quit(fleet_macos::confirm_quit, cx, |_, confirmed, cx| {
-            if confirmed {
+        self.choose_quit(
+            fleet_macos::confirm_quit,
+            cx,
+            |c, choice, cx| match choice {
+                QuitChoice::Stay => {}
+                QuitChoice::Quit => cx.quit(),
+                QuitChoice::Save => c.save_and_quit(cx),
+            },
+        );
+    }
+
+    pub(crate) fn save_and_quit(&mut self, cx: &mut Context<Self>) {
+        if self.client.is_demo() || self.queue_state.confirming_quit {
+            return;
+        }
+        if self.queue_state.cancelling.is_some() {
+            self.set_toast(
+                L10n::pick(
+                    self.language,
+                    "Дождитесь отмены заявки.",
+                    "Wait for cancellation to finish.",
+                ),
+                true,
+                cx,
+            );
+            return;
+        }
+        self.queue_state.confirming_quit = true;
+        let pending = self.queue_state.owned.clone();
+        let client = self.client.clone();
+        self.background(async move { client.save_waiting(&pending).await }, cx, |c, result, cx| {
+            c.queue_state.confirming_quit = false;
+            if result.is_ok() {
                 cx.quit();
+                return;
             }
+            cx.emit(AppEvent::OpenMainWindow);
+            c.open_queue(cx);
+            c.set_toast(L10n::pick(c.language,
+                "Fleet не подтвердил сохранение заявок. Проверьте сроки ожидания, параметры задач и доступ к файлу черновиков.",
+                "Fleet could not confirm that requests were saved. Check deadlines, task options and draft file permissions."), true, cx);
         });
+        cx.notify();
     }
 
     pub(crate) fn confirm_quit(
@@ -106,6 +191,25 @@ impl FleetController {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
     ) {
+        self.choose_quit(
+            move |lang, theme, pending| {
+                if show(lang, theme, pending) {
+                    QuitChoice::Quit
+                } else {
+                    QuitChoice::Stay
+                }
+            },
+            cx,
+            move |c, choice, cx| done(c, choice == QuitChoice::Quit, cx),
+        );
+    }
+
+    fn choose_quit(
+        &mut self,
+        show: impl FnOnce(Language, ThemePreference, PendingLaunches) -> QuitChoice + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, QuitChoice, &mut Context<Self>) + 'static,
+    ) {
         // The queue snapshot includes requests from terminals and other app instances.
         // Only this controller's pending launches are tied to the current process.
         let pending = PendingLaunches {
@@ -113,9 +217,9 @@ impl FleetController {
             direct: self.map.launching(),
         };
         if self.queue_state.confirming_quit {
-            done(self, false, cx);
+            done(self, QuitChoice::Stay, cx);
         } else if pending.queued == 0 && !pending.direct {
-            done(self, true, cx);
+            done(self, QuitChoice::Quit, cx);
         } else {
             self.queue_state.confirming_quit = true;
             let language = self.language;
@@ -146,6 +250,11 @@ impl FleetController {
             }
         }
         if error.downcast_ref::<QueueEnd>() == Some(&QueueEnd::Cancelled) {
+            // A late cancellation must not hide a failed handoff or a lost receipt.
+            if self.queue_state.confirming_quit || self.toast.as_ref().is_some_and(|t| t.is_error) {
+                cx.notify();
+                return;
+            }
             self.set_toast(
                 L10n::pick(
                     self.language,
@@ -177,6 +286,7 @@ impl FleetController {
     }
 
     pub(crate) fn open_queue(&mut self, cx: &mut Context<Self>) {
+        self.load_drafts();
         self.dock_tab = DockTab::Queue;
         self.refresh_selected_log(cx);
         cx.emit(AppEvent::JobInspected);
@@ -224,6 +334,7 @@ impl FleetController {
 
     pub(crate) fn cancel_queued(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.client.is_demo()
+            || self.queue_state.confirming_quit
             || self.queue_state.cancelling.is_some()
             || !self
                 .queue

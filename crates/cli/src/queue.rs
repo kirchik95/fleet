@@ -5,14 +5,15 @@ use anyhow::{Context, Result, bail, ensure};
 use fleet_core::{
     HostStatus,
     monitor::{PickRejection, Requirements, timestamp},
+    settings::drafts::{self, QueueDraft},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Seek, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::io::{Read, Seek, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,8 @@ struct Entry {
     #[serde(flatten)]
     row: Row,
     catalog: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    app_parent: Option<libc::pid_t>,
     sequence: u64,
     targets: Vec<String>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
@@ -135,11 +138,94 @@ impl Directory {
     }
 }
 
+// Called with the queue lock held. Validate the entire batch and the destination
+// before withdrawing any tickets. A failed transfer preserves FIFO sequence numbers.
+fn save_drafts(
+    c: &Client<'_>,
+    dir: &Directory,
+    entries: &[Entry],
+    mut pending: Vec<QueueDraft>,
+) -> Result<Vec<String>> {
+    // SAFETY: getppid reads the current parent PID without any arguments.
+    let parent = unsafe { libc::getppid() };
+    ensure!(
+        parent > 1 && !pending.is_empty(),
+        "Expected an app queue batch"
+    );
+    for draft in &mut pending {
+        let entry = entries
+            .iter()
+            .find(|e| e.row.id == draft.id)
+            .context("Queue changed during quit")?;
+        ensure!(
+            entry.app_parent == Some(parent) && entry.row.status == "waiting",
+            "Expected a waiting request from this app"
+        );
+        draft.expires_at = (entry.row.queued_at as u64).saturating_add(entry.row.timeout_s);
+    }
+    let batch = drafts::PreparedDrafts::append(c.monitor.path(), &pending)?;
+    let suffix = nonce(8)?;
+    let mut moved = Vec::with_capacity(pending.len());
+    let result = pending
+        .iter()
+        .try_for_each(|draft| -> Result<()> {
+            let ticket = dir.file(&draft.id);
+            let held = dir.path.join(format!(".{}-{suffix}.saving", draft.id));
+            fs::rename(&ticket, &held)?;
+            moved.push((ticket, held));
+            Ok(())
+        })
+        .and_then(|_| {
+            ensure!(
+                pending.iter().all(|d| d.remaining() > 0),
+                "Queue entry expired"
+            );
+            batch.commit()
+        });
+    if let Err(error) = result {
+        // Try every rollback even if one of the files has become inaccessible.
+        let mut failed = false;
+        for (ticket, held) in moved.into_iter().rev() {
+            failed |= fs::rename(held, ticket).is_err();
+        }
+        ensure!(!failed, "Could not return all requests to the queue");
+        return Err(error);
+    }
+    for (_, held) in moved {
+        let _ = fs::remove_file(held);
+    }
+    Ok(pending.into_iter().map(|d| d.id).collect())
+}
+
 pub fn dispatch(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
+    // Read the bounded private request before locking. No input pipe can stall selection.
+    let pending = if std::env::var_os("FLEET_APP_QUEUE_DRAFT").is_some() {
+        ensure!(
+            c.json
+                && std::env::var("FLEET_APP_QUEUE_DRAFT").as_deref() == Ok("2")
+                && c.a
+                    .subcommand_matches("cancel")
+                    .is_some_and(|a| value(a, "id") == "desktop-drafts"),
+            "Unsupported queue draft transfer"
+        );
+        const MAX_BATCH: u64 = 512 * 1024;
+        let mut bytes = Vec::new();
+        std::io::stdin()
+            .take(MAX_BATCH + 1)
+            .read_to_end(&mut bytes)?;
+        ensure!(bytes.len() as u64 <= MAX_BATCH, "Queue batch too large");
+        Some(serde_json::from_slice::<Vec<QueueDraft>>(&bytes)?)
+    } else {
+        None
+    };
     let dir = Directory::open(c)?;
     let lock = dir.lock()?;
     let mut entries = dir.live("")?;
-    if let Some(args) = c.a.subcommand_matches("cancel") {
+    if let Some(pending) = pending {
+        let saved = save_drafts(c, &dir, &entries, pending)?;
+        drop(lock);
+        writeln!(out, "{}", json!({"ok":true,"saved":saved}))?;
+    } else if let Some(args) = c.a.subcommand_matches("cancel") {
         let id = value(args, "id");
         ensure!(valid(id), "Invalid queue ID");
         let entry = entries
@@ -162,7 +248,11 @@ pub fn dispatch(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         entries.sort_by_key(Entry::order);
         let rows: Vec<_> = entries.into_iter().map(|e| e.row).collect();
         if c.json {
-            writeln!(out, "{}", json!({"ok":true,"queue":rows}))?;
+            let mut list = json!({"ok":true,"queue":rows});
+            if std::env::var("FLEET_APP_QUEUE_PROBE").as_deref() == Ok("1") {
+                list["drafts"] = json!(1);
+            }
+            writeln!(out, "{list}")?;
         } else if rows.is_empty() {
             writeln!(out, "No local launches in the queue.")?;
         } else {
@@ -231,6 +321,7 @@ pub struct Ticket {
     entry: Entry,
     exclusive: bool,
     app_parent: Option<libc::pid_t>,
+    deadline: Option<u64>,
     file: File,
     started: Instant,
     last_refusal: Option<String>,
@@ -274,7 +365,26 @@ impl Ticket {
             c.a.get_one::<String>("priority")
                 .cloned()
                 .unwrap_or_else(|| "normal".into());
-        let id = format!("q-{}", nonce(8)?);
+        // Only a child of the submitting app may use a preassigned ID or consume a draft.
+        // SAFETY: getppid reads the current parent PID without any arguments.
+        let desktop = app_parent.is_some_and(|pid| pid > 1 && pid == unsafe { libc::getppid() });
+        let id = match std::env::var("FLEET_APP_QUEUE_ID") {
+            Ok(id) if desktop => {
+                ensure!(valid(&id), "Invalid desktop queue ID");
+                id
+            }
+            _ => format!("q-{}", nonce(8)?),
+        };
+        let restore: Option<QueueDraft> = std::env::var("FLEET_APP_QUEUE_RESTORE")
+            .ok()
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?;
+        if let Some(draft) = &restore {
+            ensure!(
+                desktop && draft.id != id,
+                "Expected a new desktop queue request"
+            );
+        }
         let lock = dir.lock()?;
         let sequence = dir
             .live("")?
@@ -290,6 +400,17 @@ impl Ticket {
         } else {
             String::new()
         };
+        let queued_at = timestamp();
+        let timeout_s = restore.as_ref().map_or(limit.as_secs(), |draft| {
+            draft
+                .expires_at
+                .saturating_sub(queued_at as u64)
+                .min(limit.as_secs())
+        });
+        // The app also shows and saves a wall-clock deadline. On macOS, sleep can
+        // advance that clock without advancing Instant. Terminal tickets keep their own timer.
+        let deadline = desktop.then(|| (queued_at as u64).saturating_add(timeout_s));
+        ensure!(timeout_s > 0, "Queue draft expired");
         let row = Row {
             id,
             host: if host == "auto" {
@@ -301,11 +422,12 @@ impl Ticket {
             project: project.into(),
             priority,
             status: "waiting".into(),
-            queued_at: timestamp(),
-            timeout_s: limit.as_secs(),
+            queued_at,
+            timeout_s,
         };
         let entry = Entry {
             row,
+            app_parent: app_parent.filter(|_| desktop),
             catalog: dir.catalog.clone(),
             sequence,
             targets,
@@ -315,6 +437,14 @@ impl Ticket {
         let mut file = options().create_new(true).open(dir.file(&entry.row.id))?;
         file.lock()?;
         file.write_all(&serde_json::to_vec(&entry)?)?;
+        // Consume once under the same queue lock, before exposing a runnable ticket.
+        // Any earlier validation or file error leaves the draft available for review.
+        if let Some(draft) = restore
+            && let Err(error) = drafts::remove(c.monitor.path(), &draft)
+        {
+            let _ = fs::remove_file(dir.file(&entry.row.id));
+            return Err(error);
+        }
         drop(lock);
         c.extra["queue_id"] = json!(entry.row.id);
         if !c.json && !c.a.get_flag("quiet") {
@@ -328,6 +458,7 @@ impl Ticket {
             entry,
             exclusive: req.exclusive,
             app_parent,
+            deadline,
             file,
             started: Instant::now(),
             last_refusal: None,
@@ -336,6 +467,15 @@ impl Ticket {
 
     fn path(&self) -> PathBuf {
         self.dir.file(&self.entry.row.id)
+    }
+
+    fn owns_ticket(&self) -> Result<bool> {
+        let current = match self.path().symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            other => other?,
+        };
+        let owned = self.file.metadata()?;
+        Ok(current.ino() == owned.ino() && current.dev() == owned.dev())
     }
 
     // On app exit the CLI is reparented. Only stop a waiting ticket, never
@@ -348,13 +488,13 @@ impl Ticket {
 
     fn check(&self, c: &mut Client<'_>) -> Result<()> {
         let id = &self.entry.row.id;
-        if self.app_exited() || !self.path().try_exists()? {
+        if self.app_exited() || !self.owns_ticket()? {
             c.stage = "queue";
             c.code = 130;
             c.extra = json!({"queue_id":id,"status":"cancelled"});
             bail!("Queue entry {id} was cancelled")
         }
-        if self.started.elapsed().as_secs() >= self.entry.row.timeout_s {
+        if self.remaining().is_zero() {
             fs::remove_file(self.path())?;
             c.stage = "queue";
             c.code = 75;
@@ -433,7 +573,12 @@ impl Ticket {
     }
 
     pub fn remaining(&self) -> Duration {
-        Duration::from_secs(self.entry.row.timeout_s).saturating_sub(self.started.elapsed())
+        remaining_wait(
+            self.entry.row.timeout_s,
+            self.started.elapsed(),
+            self.deadline,
+            timestamp() as u64,
+        )
     }
 
     pub fn withdraw(&self, c: &mut Client<'_>) -> Result<()> {
@@ -444,14 +589,12 @@ impl Ticket {
     }
 
     pub async fn interrupted(&self) {
-        let limit = Duration::from_secs(self.entry.row.timeout_s);
-        while !self.app_exited() && self.path().exists() && self.started.elapsed() < limit {
-            tokio::time::sleep(
-                limit
-                    .saturating_sub(self.started.elapsed())
-                    .min(Duration::from_millis(150)),
-            )
-            .await;
+        while !self.app_exited() && self.path().exists() {
+            let remaining = self.remaining();
+            if remaining.is_zero() {
+                break;
+            }
+            tokio::time::sleep(remaining.min(Duration::from_millis(150))).await;
         }
     }
 
@@ -493,8 +636,40 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        if let Ok(_lock) = self.dir.lock() {
+        if let Ok(_lock) = self.dir.lock()
+            && self.owns_ticket().unwrap_or(false)
+        {
             let _ = fs::remove_file(self.path());
         }
     }
+}
+
+fn remaining_wait(timeout_s: u64, elapsed: Duration, deadline: Option<u64>, now: u64) -> Duration {
+    let remaining = Duration::from_secs(timeout_s).saturating_sub(elapsed);
+    deadline.map_or(remaining, |end| {
+        remaining.min(Duration::from_secs(end.saturating_sub(now)))
+    })
+}
+
+#[test]
+fn sleep_cannot_extend_an_app_request_or_shorten_a_terminal_request() {
+    // Ten seconds awake, then the laptop slept through the absolute deadline.
+    let elapsed = Duration::from_secs(10);
+    assert_eq!(
+        remaining_wait(600, elapsed, Some(1600), 1700),
+        Duration::ZERO
+    );
+    assert_eq!(
+        remaining_wait(600, elapsed, Some(1600), 1598),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        remaining_wait(600, elapsed, None, 1700),
+        Duration::from_secs(590)
+    );
+    // A backwards wall clock cannot extend the monotonic timer.
+    assert_eq!(
+        remaining_wait(600, elapsed, Some(1600), 900),
+        Duration::from_secs(590)
+    );
 }

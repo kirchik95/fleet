@@ -172,6 +172,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("queue-errors-dark", ThemePreference::Dark, ActiveModal::None),
                     ("queue", ThemePreference::Light, ActiveModal::None),
                     ("queue-dark", ThemePreference::Dark, ActiveModal::None),
+                    ("queue-drafts", ThemePreference::Light, ActiveModal::None),
+                    ("queue-drafts-dark", ThemePreference::Dark, ActiveModal::None),
                     ("map-queue", ThemePreference::Light, ActiveModal::None),
                     ("map-queue-dark", ThemePreference::Dark, ActiveModal::None),
                     ("history", ThemePreference::Light,ActiveModal::None),
@@ -540,6 +542,24 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             };
                             ctrl.queue = vec![demo("studio","high","Проверка сборки","Build verification", 33u64),demo("auto","normal","Модульные тесты","Unit tests", 76),demo("studio","low","Проверка документации","Documentation checks", 102)];
                             ctrl.dock_tab=crate::controller::DockTab::Queue;
+                            if file.starts_with("queue-drafts") {
+                                ctrl.queue.truncate(2);
+                                ctrl.queue_state.drafts.push(fleet_core::settings::drafts::QueueDraft {
+                                    id: "q-1234567890abcdef".into(),
+                                    label: fleet_core::L10n::pick(lang, "Сборка сайта", "Website build").into(),
+                                    host: "auto".into(),
+                                    priority: "normal".into(),
+                                    expires_at: now + 420,
+                                    groups: vec![],
+                                    cwd: String::new(),
+                                    sync_local_dir: None,
+                                    locks: vec![],
+                                    bg: true,
+                                    exclusive: false,
+                                    capture_changes: false,
+                                    prefer_measured: false,
+                                });
+                            }
                         }
                         if file.starts_with("parallel-tests") {
                             ctrl.parallel.example(&mut ctrl.hosts);

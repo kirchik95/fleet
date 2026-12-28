@@ -12,6 +12,7 @@ use crate::selection::ProjectAccess;
 use crate::theme::FleetTheme;
 use crate::views::{decimal, gib, reservation};
 use fleet_core::monitor::{Requirements, valid_locks};
+use fleet_core::settings::drafts::QueueDraft;
 use fleet_core::{HostState, HostStatus, L10n, Language, RunTaskRequest};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -35,6 +36,7 @@ pub struct RunTaskFormState {
     reasons: Option<reasons::Panel>,
     pub capture_changes: bool,
     pub(super) queue_priority: Option<&'static str>,
+    pub(super) restore: Option<QueueDraft>,
 }
 
 fn lock_names(text: &str) -> Vec<String> {
@@ -114,7 +116,38 @@ impl RunTaskFormState {
             reasons: None,
             capture_changes: false,
             queue_priority: None,
+            restore: None,
         }
+    }
+
+    pub(super) fn review(&mut self, draft: QueueDraft, window: &mut Window, cx: &mut App) {
+        self.close_templates();
+        self.clear_reasons();
+        self.target_host = draft.host.clone();
+        self.groups = draft.groups.clone();
+        self.exclusive = draft.exclusive;
+        self.bg_in_rex = draft.bg;
+        self.capture_changes = draft.capture_changes;
+        self.prefer_measured = draft.prefer_measured;
+        self.sync_before_run = draft.sync_local_dir.is_some();
+        self.queue_priority = Some(match draft.priority.as_str() {
+            "high" => "high",
+            "low" => "low",
+            _ => "normal",
+        });
+        for (input, value) in [
+            (&self.label_input, draft.label.clone()),
+            (&self.cmd_input, String::new()),
+            (
+                &self.sync_dir_input,
+                draft.sync_local_dir.clone().unwrap_or_default(),
+            ),
+            (&self.cwd_input, draft.cwd.clone()),
+            (&self.locks_input, draft.locks.join(", ")),
+        ] {
+            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        self.restore = Some(draft);
     }
 
     pub fn can_submit(&self, ctrl: &FleetController, cx: &App) -> bool {
@@ -156,12 +189,28 @@ impl RunTaskFormState {
                 "Refresh worker status.",
             ));
         }
-        if ctrl.busy_action {
+        if ctrl.busy_action || ctrl.queue_state.confirming_quit {
             return Some(L10n::pick(
                 lang,
                 "Дождитесь завершения операции.",
                 "Wait for the current operation to finish.",
             ));
+        }
+        if let Some(draft) = &self.restore {
+            if draft.remaining() == 0 {
+                return Some(L10n::pick(
+                    lang,
+                    "Срок ожидания истёк.",
+                    "The queue deadline has passed.",
+                ));
+            }
+            if self.queue_priority.is_none() || !ctrl.queue_state.drafts.contains(draft) {
+                return Some(L10n::pick(
+                    lang,
+                    "Черновик недоступен. Проверьте очередь.",
+                    "Draft unavailable. Check the queue.",
+                ));
+            }
         }
         if let Some(reason) = lock_error(requirements, lang) {
             return Some(reason);
@@ -300,7 +349,10 @@ pub fn render_run_task_sheet(
     let busy = ctrl.busy_action;
     let stale = ctrl.last_error.is_some();
     let demo = ctrl.client.is_demo();
-    let preview = ctrl.client.preview(&form.build_request(cx));
+    let preview = ctrl.client.preview_with_wait(
+        &form.build_request(cx),
+        form.restore.as_ref().map(QueueDraft::remaining),
+    );
     let ctrl_cancel = controller.clone();
     let requirements = form.requirements(cx);
     let blocked = form.block_reason(ctrl, cx, &requirements);
@@ -311,6 +363,12 @@ pub fn render_run_task_sheet(
                 lang,
                 "Демо. Fleet не запустит команду на машине.",
                 "Demo. Fleet will not run the command on a worker.",
+            )
+        } else if form.restore.is_some() {
+            L10n::pick(
+                lang,
+                "Проверьте параметры и подтвердите заявку.",
+                "Review the options and confirm the request.",
             )
         } else if form.queue_priority.is_some() {
             L10n::pick(
@@ -338,23 +396,36 @@ pub fn render_run_task_sheet(
                 .child(
                     design::header(theme)
                         .child(
-                            design::title(L10n::pick(lang, "Новая задача", "New task"), theme)
+                            design::title(if form.restore.is_some() {
+                                L10n::pick(lang, "Черновик заявки", "Queue draft")
+                            } else {
+                                L10n::pick(lang, "Новая задача", "New task")
+                            }, theme)
                                 .flex_1(),
                         )
-                        .child(
+                        .when(form.restore.is_none(), |el| el.child(
                             design::choice("open-templates", false, theme)
                                 .debug_selector(|| "open-templates".into())
                                 .child(L10n::pick(lang, "Шаблоны", "Templates"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_templates(window, cx)
                                 })),
-                        )
+                        ))
                         .child(
                             close_button("run-close-btn", controller, theme)
                                 .border_color(theme.surface),
                         ),
                 )
                 .when(stale, |el| el.child(stale_banner(lang, theme)))
+                .when_some(form.restore.as_ref(), |el, draft| {
+                    let time = draft_time(draft);
+                    let text = match lang {
+                        Language::Ru => format!("Введите команду. Заявка получит новое место в очереди. Срок прежний — до {time}."),
+                        Language::En => format!("Enter a command. You’ll get a new place in the queue. The deadline stays at {time}."),
+                    };
+                    el.child(design::hint(text, theme).bg(theme.blue.bg).text_color(theme.blue.fg)
+                        .px(px(design::GUTTER)).py(px(8.)).flex_shrink_0())
+                })
                 .child(
                     div()
                         .id("run-modal-body")
@@ -517,6 +588,14 @@ pub fn render_run_task_sheet(
         .into_any_element()
 }
 
+pub(super) fn draft_time(draft: &QueueDraft) -> String {
+    use chrono::TimeZone;
+    chrono::Local
+        .timestamp_opt(draft.expires_at as i64, 0)
+        .single()
+        .map_or_else(|| "—".into(), |time| time.format("%H:%M:%S").to_string())
+}
+
 fn command_preview(
     preview: String,
     lang: Language,
@@ -590,6 +669,7 @@ fn priority_selector(
             ]
             .into_iter()
             .enumerate()
+            .filter(|(_, (priority, _))| priority.is_some() || form.restore.is_none())
             .map(|(i, (priority, text))| {
                 design::choice(("run-priority", i), form.queue_priority == priority, theme)
                     .debug_selector(move || format!("run-priority-{i}"))

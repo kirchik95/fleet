@@ -1,5 +1,8 @@
 use super::{ActiveModal, FleetController};
-use fleet_core::{L10n, Language, RunTaskRequest, RunTaskResponse, cli::MeasuredPick};
+use fleet_core::{
+    L10n, Language, RunTaskRequest, RunTaskResponse, cli::MeasuredPick,
+    settings::drafts::QueueDraft,
+};
 use gpui_kit::Context;
 
 /// Return a localized explanation and whether the measurements overrode the usual ranking.
@@ -156,23 +159,50 @@ impl FleetController {
         preview: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        self.submit_run_task_inner(req, preview, None, cx);
+        self.submit_run_task_inner(req, preview, None, None, cx);
     }
 
-    pub(super) fn submit_run_task_inner(
+    pub(crate) fn submit_run_task_inner(
         &mut self,
         req: RunTaskRequest,
         preview: Option<String>,
         origin: Option<(String, String)>,
+        restore: Option<&QueueDraft>,
         cx: &mut Context<Self>,
     ) {
-        if self.busy_action {
+        if self.busy_action || self.queue_state.confirming_quit {
             return;
         }
         let queued = req.queue_priority.is_some();
         let prefer_measured = req.prefer_measured && req.host.trim() == "auto";
+        if restore.is_some_and(|draft| {
+            !queued || draft.remaining() == 0 || !self.queue_state.drafts.contains(draft)
+        }) {
+            return;
+        }
         let queue_target = queued.then(|| (req.host.clone(), req.label.clone()));
+        let mut client = self.client.clone();
+        let mut ticket = None;
         if queued {
+            let prepared = QueueDraft::pending(&req).and_then(|draft| {
+                let runner = client.queued_launch(&draft.id, restore)?;
+                Ok((runner, draft))
+            });
+            let Ok((runner, draft)) = prepared else {
+                self.set_toast(
+                    L10n::pick(
+                        self.language,
+                        "Не удалось создать заявку.",
+                        "Could not create the queue request.",
+                    ),
+                    true,
+                    cx,
+                );
+                return;
+            };
+            client = runner;
+            ticket = Some(draft.id.clone());
+            self.queue_state.owned.push(draft);
             // The CLI stays alive until admission. Do not block unrelated actions or
             // steal focus when a worker becomes available several minutes later.
             self.queue_state.pending += 1;
@@ -180,12 +210,15 @@ impl FleetController {
                 self.close_modal(cx);
             }
             self.open_queue(cx);
+            if let Some(draft) = restore {
+                self.queue_state.drafts.retain(|d| d != draft);
+            }
         } else {
             self.busy_action = true;
             cx.notify();
         }
         let original_request = req.clone();
-        let client = self.client.clone();
+        let restoring = restore.is_some();
         let estimate = preview.clone();
         let progress = (!queued).then(|| self.watch_launch(cx));
         let work = async move {
@@ -199,8 +232,12 @@ impl FleetController {
         };
         self.background(work, cx, move |ctrl, result, cx| {
             ctrl.finish_launch(origin.as_ref(), &result, original_request);
-            if queued {
+            if let Some(id) = ticket {
+                ctrl.queue_state.owned.retain(|draft| draft.id != id);
                 ctrl.queue_state.pending -= 1;
+                if restoring {
+                    ctrl.load_drafts();
+                }
                 ctrl.refresh_queue(cx);
             } else {
                 ctrl.map.launch = None;
