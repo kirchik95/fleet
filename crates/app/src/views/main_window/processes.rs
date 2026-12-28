@@ -1,6 +1,6 @@
 use super::{MainWindowView, sidebar::decimal};
 use crate::assets::icons;
-use crate::theme::{FleetTheme, MONO_FONT};
+use crate::theme::{FleetTheme, MONO_FONT, StatePalette};
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -97,6 +97,35 @@ impl MainWindowView {
                 .text_size(px(12.))
                 .text_color(theme.text_secondary)
                 .child(text)
+        };
+        let container = |tag: &'static str, palette: StatePalette, name: Div| {
+            div()
+                .flex_shrink_0()
+                .py(px(7.0))
+                .border_b_1()
+                .border_color(theme.border_row)
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .bg(theme.surface_subtle)
+                .child(render_row_tag(tag, palette))
+                .child(
+                    name.flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.5)),
+                )
+        };
+        let age = |status: &str| {
+            div()
+                .flex_shrink_0()
+                .font_family(MONO_FONT)
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .max_w(px(185.))
+                .truncate()
+                .child(container_status(status, lang))
         };
         let mut rows: Vec<AnyElement> = Vec::new();
         let has_containers =
@@ -245,76 +274,50 @@ impl MainWindowView {
                 && host.reachable
                 && !id.is_empty();
             rows.push(
-                div()
-                    .flex_shrink_0()
-                    .py(px(7.0))
-                    .border_b_1()
-                    .border_color(theme.border_row)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .bg(theme.surface_subtle)
-                    .child(render_row_tag(
-                        L10n::pick(lang, "Временный", "Temporary"),
-                        theme.blue,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(c.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .max_w(px(185.))
-                            .truncate()
-                            .child(container_status(&c.status, lang)),
-                    )
-                    .child(
-                        div()
-                            .id(("stop-temp-container", idx))
-                            .w(px(88.0))
-                            .flex_shrink_0()
-                            .text_right()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(if can_stop {
-                                theme.text
-                            } else {
-                                theme.text_muted
-                            })
-                            .child(L10n::pick(lang, "Остановить", "Stop"))
-                            .when(can_stop, |el| {
-                                el.cursor_pointer()
-                                    .hover(|s| s.text_color(theme.orange.fg))
-                                    .on_click(move |_, _, cx| {
-                                        ctrl_stop.update(cx, |ctrl, cx| {
-                                            if ctrl.can_change_containers()
-                                                && !ctrl.busy_action
-                                                && ctrl.hosts.iter().any(|h| {
-                                                    h.ssh == ssh && can_stop_container(h, &id)
-                                                })
-                                            {
-                                                ctrl.stop_containers_on_host(
-                                                    ssh.clone(),
-                                                    vec![id.clone()],
-                                                    cx,
-                                                );
-                                            }
-                                        });
-                                    })
-                            }),
-                    )
-                    .into_any_element(),
+                container(
+                    L10n::pick(lang, "Временный", "Temporary"),
+                    theme.blue,
+                    div().font_weight(FontWeight::MEDIUM).child(c.name.clone()),
+                )
+                .child(age(&c.status))
+                .child(
+                    div()
+                        .id(("stop-temp-container", idx))
+                        .w(px(88.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if can_stop {
+                            theme.text
+                        } else {
+                            theme.text_muted
+                        })
+                        .child(L10n::pick(lang, "Остановить", "Stop"))
+                        .when(can_stop, |el| {
+                            el.cursor_pointer()
+                                .hover(|s| s.text_color(theme.orange.fg))
+                                .on_click(move |_, _, cx| {
+                                    ctrl_stop.update(cx, |ctrl, cx| {
+                                        if ctrl.can_change_containers()
+                                            && !ctrl.busy_action
+                                            && ctrl
+                                                .hosts
+                                                .iter()
+                                                .any(|h| h.ssh == ssh && can_stop_container(h, &id))
+                                        {
+                                            ctrl.stop_containers_on_host(
+                                                ssh.clone(),
+                                                vec![id.clone()],
+                                                cx,
+                                            );
+                                        }
+                                    });
+                                })
+                        }),
+                )
+                .into_any_element(),
             );
         }
 
@@ -327,97 +330,54 @@ impl MainWindowView {
                 shown_names.join(" · ")
             };
             rows.push(
-                div()
-                    .flex_shrink_0()
-                    .py(px(7.0))
-                    .border_b_1()
-                    .border_color(theme.border_row)
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .bg(theme.surface_subtle)
-                    .child(render_row_tag(
-                        L10n::pick(lang, "Старые", "Stale"),
-                        theme.amber,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
-                            .text_color(theme.text_secondary)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .text_color(theme.amber.fg)
-                            .child(match lang {
-                                Language::Ru => format!("Всего {}", stale.len()),
-                                Language::En => format!("{} stale", stale.len()),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("stale-clean-link")
-                            .w(px(88.0))
-                            .flex_shrink_0()
-                            .text_right()
-                            .cursor_pointer()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.amber.fg)
-                            .child(L10n::pick(lang, "Очистить…", "Clean…"))
-                            .on_click(move |_, _, cx| {
-                                ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx));
-                            }),
-                    )
-                    .into_any_element(),
+                container(
+                    L10n::pick(lang, "Старые", "Stale"),
+                    theme.amber,
+                    div().text_color(theme.text_secondary).child(label),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.0))
+                        .text_color(theme.amber.fg)
+                        .child(match lang {
+                            Language::Ru => format!("Всего {}", stale.len()),
+                            Language::En => format!("{} stale", stale.len()),
+                        }),
+                )
+                .child(
+                    div()
+                        .id("stale-clean-link")
+                        .w(px(88.0))
+                        .flex_shrink_0()
+                        .text_right()
+                        .cursor_pointer()
+                        .font_family(MONO_FONT)
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.amber.fg)
+                        .child(L10n::pick(lang, "Очистить…", "Clean…"))
+                        .on_click(move |_, _, cx| {
+                            ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx));
+                        }),
+                )
+                .into_any_element(),
             );
         }
 
         if show_prot {
             for c in protected {
                 rows.push(
-                    div()
-                        .py(px(6.0))
-                        .border_b_1()
-                        .border_color(theme.border_row)
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .bg(theme.surface_subtle)
-                        .child(render_row_tag(
-                            L10n::pick(lang, "Защищён", "Protected"),
-                            theme.neutral,
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.5))
-                                .text_color(theme.text_secondary)
-                                .child(c.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .font_family(MONO_FONT)
-                                .text_size(px(10.5))
-                                .text_color(theme.text_muted)
-                                .max_w(px(185.))
-                                .truncate()
-                                .child(container_status(&c.status, lang)),
-                        )
-                        .child(cell("—".into(), 88.))
-                        .into_any_element(),
+                    container(
+                        L10n::pick(lang, "Защищён", "Protected"),
+                        theme.neutral,
+                        div().text_color(theme.text_secondary).child(c.name.clone()),
+                    )
+                    .py(px(6.0))
+                    .child(age(&c.status).text_size(px(10.5)))
+                    .child(cell("—".into(), 88.))
+                    .into_any_element(),
                 );
             }
         }
@@ -441,7 +401,7 @@ impl MainWindowView {
             )
     }
 }
-fn render_row_tag(label: &'static str, pal: crate::theme::StatePalette) -> Div {
+fn render_row_tag(label: &'static str, pal: StatePalette) -> Div {
     div()
         .w(px(75.0))
         .py(px(2.0))
