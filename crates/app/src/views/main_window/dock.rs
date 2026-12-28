@@ -1,4 +1,5 @@
 use super::MainWindowView;
+use super::overview::{caller, title};
 use crate::controller::DockTab;
 use crate::theme::{FleetTheme, MONO_FONT};
 use fleet_core::{HostStatus, L10n, Language};
@@ -158,16 +159,6 @@ impl MainWindowView {
                             let ctrl_open = self.controller.clone();
                             let host_c = j.host.clone();
                             let id_c = j.id.clone();
-                            let caller = if j.caller.is_empty() {
-                                "user"
-                            } else {
-                                j.caller.as_str()
-                            };
-                            let title = if j.project.is_empty() {
-                                j.label.clone()
-                            } else {
-                                format!("{} / {}", j.project, j.label)
-                            };
                             div()
                                 .id(("history-row", idx))
                                 .py(px(5.0))
@@ -206,7 +197,11 @@ impl MainWindowView {
                                         .font_family(MONO_FONT)
                                         .text_size(px(13.))
                                         .text_color(theme.text)
-                                        .child(format!("[{caller}] {title}")),
+                                        .child(format!(
+                                            "[{}] {}",
+                                            caller(&j.caller),
+                                            title(&j.project, &j.label)
+                                        )),
                                 )
                                 .child(
                                     div()
