@@ -476,7 +476,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         } else {
                             ctrl.editor.tab = HostsTab::Notifications;
                         }
-                        ctrl.notifications.enabled = false;
+                        ctrl.notifications.jobs = false;
+                        ctrl.notifications.recoveries = false;
                         ctrl.cleanup.audit.ok = true;
                         ctrl.cleanup.audit.stale_containers =
                             vec![fleet_core::StaleContainerFinding {

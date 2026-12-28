@@ -1,30 +1,54 @@
 use super::FleetController;
 use fleet_core::test_summary::TestSummary;
-use fleet_core::{HistoryJob, L10n, Language};
+use fleet_core::{HistoryJob, HostStatus, L10n, Language};
 use fleet_macos::{
-    defaults::{job_notifications_enabled, save_job_notifications},
+    defaults::{
+        job_notifications_enabled, recovery_notifications_enabled, save_job_notifications,
+        save_recovery_notifications,
+    },
     notifications::{NotificationCenter, Permission},
 };
 use gpui_kit::Context;
 
-pub(crate) struct JobNotifications {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NotificationKind {
+    Job,
+    Recovery,
+}
+
+impl NotificationKind {
+    fn save(self, enabled: bool) {
+        match self {
+            Self::Job => save_job_notifications(enabled),
+            Self::Recovery => save_recovery_notifications(enabled),
+        }
+    }
+}
+
+pub(crate) struct Notifications {
     center: Option<NotificationCenter>,
-    pub(crate) enabled: bool,
-    pub(crate) requesting: bool,
+    pub(crate) jobs: bool,
+    pub(crate) recoveries: bool,
+    pending: Vec<NotificationKind>,
     pub(crate) permission: Permission,
     revision: u64,
 }
 
-impl JobNotifications {
+impl Notifications {
     pub(super) fn new() -> Self {
-        Self::with_preference(NotificationCenter::for_app(), job_notifications_enabled())
+        Self::with_preferences(
+            NotificationCenter::for_app(),
+            job_notifications_enabled(),
+            recovery_notifications_enabled(),
+        )
     }
 
-    fn with_preference(center: Option<NotificationCenter>, enabled: bool) -> Self {
+    fn with_preferences(center: Option<NotificationCenter>, jobs: bool, recoveries: bool) -> Self {
         Self {
             center,
-            enabled,
-            requesting: false,
+            jobs,
+            recoveries,
+            pending: Vec::new(),
             permission: Permission::Undetermined,
             revision: 0,
         }
@@ -34,48 +58,95 @@ impl JobNotifications {
         self.center.is_some()
     }
 
-    fn disable(&mut self) {
-        self.revision += 1;
-        self.enabled = false;
-        self.requesting = false;
-        self.permission = Permission::Undetermined;
+    pub(crate) fn requesting(&self) -> bool {
+        !self.pending.is_empty()
     }
 
-    fn begin_check(&mut self, request: bool) -> u64 {
-        self.requesting = request;
-        self.revision += 1;
-        self.revision
+    pub(crate) fn checked(&self, kind: NotificationKind) -> bool {
+        let enabled = match kind {
+            NotificationKind::Job => self.jobs,
+            NotificationKind::Recovery => self.recoveries,
+        };
+        enabled || self.pending.contains(&kind)
     }
 
-    /// Only the latest explicit request may change the saved preference.
-    fn complete(&mut self, revision: u64, permission: Permission) -> Option<bool> {
-        if self.revision != revision {
+    fn set(&mut self, kind: NotificationKind, enabled: bool) {
+        match kind {
+            NotificationKind::Job => self.jobs = enabled,
+            NotificationKind::Recovery => self.recoveries = enabled,
+        }
+    }
+
+    fn disable(&mut self, kind: NotificationKind) {
+        self.pending.retain(|&other| other != kind);
+        self.set(kind, false);
+        if !self.requesting() {
+            self.revision += 1;
+            if !self.jobs && !self.recoveries {
+                self.permission = Permission::Undetermined;
+            }
+        }
+    }
+
+    /// Both switches can share one macOS prompt. A passive check never joins it.
+    fn begin_check(&mut self, request: Option<NotificationKind>) -> Option<u64> {
+        let waiting = self.requesting();
+        if let Some(kind) = request
+            && !self.checked(kind)
+        {
+            self.pending.push(kind);
+        }
+        if waiting {
             return None;
+        }
+        self.revision += 1;
+        Some(self.revision)
+    }
+
+    /// Only switches still pending when the reply arrives may change.
+    fn complete(&mut self, revision: u64, permission: Permission) -> Vec<NotificationKind> {
+        if self.revision != revision {
+            return Vec::new();
         }
         self.permission = permission;
-        if !self.requesting {
-            return None;
+        let pending = std::mem::take(&mut self.pending);
+        for &kind in &pending {
+            self.set(kind, permission == Permission::Allowed);
         }
-        self.requesting = false;
-        self.enabled = permission == Permission::Allowed;
-        Some(self.enabled)
+        pending
     }
 
     pub(super) fn post(&self, job: &HistoryJob, text: &str, demo: bool) {
-        if self.enabled
+        if self.jobs
             && let Some(center) = &self.center
         {
             let id = format!("fleet.job.{}.{}", job.host, job.id);
-            center.post(
-                &id,
-                if demo {
-                    "Fleet Next · Demo"
-                } else {
-                    "Fleet Next Live"
-                },
-                text,
-            );
+            center.post(&id, title(demo), text);
         }
+    }
+
+    pub(super) fn post_recovery(&self, host: &HostStatus, lang: Language, demo: bool) {
+        if self.recoveries
+            && let Some(center) = &self.center
+        {
+            let id = format!("fleet.recovery.{}", host.name);
+            center.post(&id, title(demo), &recovery_body(host.title(), lang));
+        }
+    }
+}
+
+fn title(demo: bool) -> &'static str {
+    if demo {
+        "Fleet Next · Demo"
+    } else {
+        "Fleet Next Live"
+    }
+}
+
+fn recovery_body(machine: &str, lang: Language) -> String {
+    match lang {
+        Language::Ru => format!("Машина «{machine}» снова в сети."),
+        Language::En => format!("{machine} is back online."),
     }
 }
 
@@ -98,7 +169,7 @@ fn notification_body(text: String, tests: Option<&TestSummary>, lang: Language) 
 
 impl FleetController {
     pub(super) fn notify_job_result(&self, job: &HistoryJob, text: &str, cx: &mut Context<Self>) {
-        if !self.notifications.enabled || !self.notifications.available() {
+        if !self.notifications.jobs || !self.notifications.available() {
             return;
         }
         let client = self.client.clone();
@@ -128,38 +199,47 @@ impl FleetController {
         );
     }
 
-    pub(crate) fn toggle_notifications(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_notifications(&mut self, kind: NotificationKind, cx: &mut Context<Self>) {
         let state = &mut self.notifications;
-        if state.enabled || state.requesting {
-            state.disable();
-            save_job_notifications(false);
+        if state.checked(kind) {
+            state.disable(kind);
+            kind.save(false);
             cx.notify();
         } else {
-            self.check_notification_permission(true, cx);
+            self.check_notification_permission(Some(kind), cx);
         }
     }
 
     pub(super) fn refresh_notification_permission(&mut self, cx: &mut Context<Self>) {
-        if self.notifications.enabled && !self.notifications.requesting {
-            self.check_notification_permission(false, cx);
+        if self.notifications.jobs || self.notifications.recoveries {
+            self.check_notification_permission(None, cx);
         }
     }
 
-    fn check_notification_permission(&mut self, request: bool, cx: &mut Context<Self>) {
+    fn check_notification_permission(
+        &mut self,
+        request: Option<NotificationKind>,
+        cx: &mut Context<Self>,
+    ) {
         let state = &mut self.notifications;
-        let Some(center) = &state.center else { return };
-        let mut reply = if request {
+        if !state.available() {
+            return;
+        }
+        let revision = state.begin_check(request);
+        cx.notify();
+        let (Some(revision), Some(center)) = (revision, &state.center) else {
+            return;
+        };
+        let mut reply = if request.is_some() {
             center.request_permission()
         } else {
             center.permission()
         };
-        let revision = state.begin_check(request);
-        cx.notify();
         cx.spawn(async move |this, cx| {
             let permission = reply.recv().await.unwrap_or(Permission::Failed);
             let _ = this.update(cx, |ctrl, cx| {
-                if let Some(enabled) = ctrl.notifications.complete(revision, permission) {
-                    save_job_notifications(enabled);
+                for kind in ctrl.notifications.complete(revision, permission) {
+                    kind.save(permission == Permission::Allowed);
                 }
                 cx.notify();
             });
@@ -171,6 +251,7 @@ impl FleetController {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use NotificationKind::{Job, Recovery};
 
     #[test]
     fn a_zero_run_with_a_successful_exit_still_warns_in_the_selected_language() {
@@ -209,37 +290,67 @@ mod tests {
 
     #[test]
     fn only_a_granted_request_turns_on_notifications() {
-        let mut state = JobNotifications::with_preference(None, false);
-        for reply in [Permission::Denied, Permission::Failed, Permission::Allowed] {
-            let revision = state.begin_check(true);
-            assert!(!state.enabled);
-            let expected = reply == Permission::Allowed;
-            assert_eq!(state.complete(revision, reply), Some(expected));
-            assert_eq!(state.enabled, expected);
-            assert!(!state.requesting);
+        for kind in [Job, Recovery] {
+            let mut state = Notifications::with_preferences(None, false, false);
+            for reply in [Permission::Denied, Permission::Failed, Permission::Allowed] {
+                let revision = state.begin_check(Some(kind)).unwrap();
+                assert!(state.checked(kind));
+                assert!(!state.jobs && !state.recoveries);
+                assert_eq!(state.complete(revision, reply), [kind]);
+                let allowed = reply == Permission::Allowed;
+                assert_eq!(state.jobs, allowed && kind == Job);
+                assert_eq!(state.recoveries, allowed && kind == Recovery);
+                assert!(!state.requesting());
+            }
+            state.disable(kind);
+            assert!(!state.jobs && !state.recoveries);
         }
-        state.disable();
-        assert!(!state.enabled);
     }
 
     #[test]
     fn turning_off_while_the_prompt_is_open_ignores_a_late_grant() {
-        let mut state = JobNotifications::with_preference(None, false);
-        let revision = state.begin_check(true);
-        state.disable();
-        assert_eq!(state.complete(revision, Permission::Allowed), None);
-        assert!(!state.enabled);
-        assert!(!state.requesting);
+        let mut state = Notifications::with_preferences(None, true, false);
+        let revision = state.begin_check(Some(Recovery)).unwrap();
+        state.disable(Recovery);
+        assert!(state.complete(revision, Permission::Allowed).is_empty());
+        assert!(state.jobs);
+        assert!(!state.recoveries);
+        assert!(!state.requesting());
+    }
+
+    #[test]
+    fn a_shared_permission_reply_only_affects_switches_still_selected() {
+        let mut state = Notifications::with_preferences(None, false, false);
+        let revision = state.begin_check(Some(Job)).unwrap();
+        assert!(state.begin_check(Some(Recovery)).is_none());
+        state.disable(Job);
+        assert_eq!(state.complete(revision, Permission::Allowed), [Recovery]);
+        assert!(!state.jobs && state.recoveries);
+        let revision = state.begin_check(Some(Job)).unwrap();
+        assert_eq!(state.complete(revision, Permission::Denied), [Job]);
+        assert!(!state.jobs && state.recoveries);
     }
 
     #[test]
     fn reading_system_settings_preserves_the_saved_preference() {
-        for saved in [true, false] {
-            let mut state = JobNotifications::with_preference(None, saved);
-            let revision = state.begin_check(false);
-            assert_eq!(state.complete(revision, Permission::Denied), None);
-            assert_eq!(state.enabled, saved);
+        for saved in [(true, false), (false, true), (true, true), (false, false)] {
+            let mut state = Notifications::with_preferences(None, saved.0, saved.1);
+            let revision = state.begin_check(None).unwrap();
+            assert!(state.complete(revision, Permission::Denied).is_empty());
+            assert_eq!((state.jobs, state.recoveries), saved);
             assert_eq!(state.permission, Permission::Denied);
         }
+    }
+
+    #[test]
+    fn recovery_uses_the_machine_label_in_the_selected_language() {
+        assert_eq!(
+            recovery_body("Mac mini", Language::En),
+            "Mac mini is back online."
+        );
+        assert_eq!(
+            recovery_body("Mac mini", Language::Ru),
+            "Машина «Mac mini» снова в сети."
+        );
     }
 }

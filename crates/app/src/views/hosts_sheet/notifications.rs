@@ -1,5 +1,5 @@
 use crate::assets::icons;
-use crate::controller::FleetController;
+use crate::controller::{FleetController, NotificationKind};
 use crate::theme::FleetTheme;
 use crate::views::controls::render_toggle_row;
 use crate::views::design;
@@ -13,6 +13,7 @@ pub(super) fn render(
     theme: &FleetTheme,
 ) -> Div {
     let owner = controller.clone();
+    let recovery_owner = controller.clone();
     let lang = ctrl.language;
     let state = &ctrl.notifications;
     let panel = div()
@@ -25,11 +26,11 @@ pub(super) fn render(
                 .bg(theme.surface_subtle)
                 .child(design::heading(
                     icons::BELL,
-                    L10n::pick(lang, "Завершение задач", "Task completion"),
+                    L10n::pick(lang, "Уведомления macOS", "macOS notifications"),
                     L10n::pick(
                         lang,
-                        "Для задач, которые выполнялись от 20 секунд",
-                        "For tasks that ran for at least 20 seconds",
+                        "Fleet отправляет уведомления, даже когда его окно закрыто.",
+                        "Get alerts even when the Fleet window is closed.",
                     ),
                     theme,
                 )),
@@ -41,7 +42,7 @@ pub(super) fn render(
             "Launch the Fleet .app bundle to use macOS notifications.",
         ));
     }
-    let hint = if state.requesting {
+    let hint = if state.requesting() {
         L10n::pick(
             lang,
             "Ожидаем разрешения macOS…",
@@ -59,7 +60,7 @@ pub(super) fn render(
                 "Не удалось проверить разрешение macOS. Попробуйте ещё раз.",
                 "Could not check notification permissions. Try again.",
             ),
-            _ if state.enabled => L10n::pick(
+            _ if state.jobs || state.recoveries => L10n::pick(
                 lang,
                 "Вид баннеров можно изменить в системных настройках macOS.",
                 "Choose a banner style in macOS System Settings.",
@@ -74,19 +75,35 @@ pub(super) fn render(
     panel
         .child(render_toggle_row(
             "settings-job-notifications",
+            L10n::pick(lang, "Завершение задач", "Task completion"),
             L10n::pick(
                 lang,
-                "Показывать уведомления macOS",
-                "Show macOS notifications",
+                "Для задач, которые выполнялись не менее 20 секунд",
+                "For tasks that ran for at least 20 seconds",
             ),
-            L10n::pick(
-                lang,
-                "Получать результат, даже когда окно Fleet закрыто",
-                "Get results even when the Fleet window is closed",
-            ),
-            state.enabled || state.requesting,
+            state.checked(NotificationKind::Job),
             theme,
-            move |_, _, cx| owner.update(cx, |c, cx| c.toggle_notifications(cx)),
+            move |_, _, cx| {
+                owner.update(cx, |c, cx| {
+                    c.toggle_notifications(NotificationKind::Job, cx)
+                })
+            },
+        ))
+        .child(render_toggle_row(
+            "settings-recovery-notifications",
+            L10n::pick(lang, "Машина снова в сети", "Machine back online"),
+            L10n::pick(
+                lang,
+                "Когда Fleet восстановит связь с машиной",
+                "When Fleet reconnects to a machine after losing contact",
+            ),
+            state.checked(NotificationKind::Recovery),
+            theme,
+            move |_, _, cx| {
+                recovery_owner.update(cx, |c, cx| {
+                    c.toggle_notifications(NotificationKind::Recovery, cx)
+                })
+            },
         ))
         .child(
             div()

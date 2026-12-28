@@ -4,6 +4,7 @@ use objc2_foundation::{NSString, NSUserDefaults};
 const KEY_LANGUAGE: &str = "fleet.next.language";
 const KEY_THEME: &str = "fleet.next.theme";
 const KEY_JOB_NOTIFICATIONS: &str = "fleet.next.jobNotifications";
+const KEY_RECOVERY_NOTIFICATIONS: &str = "fleet.next.recoveryNotifications";
 
 fn string(key: &str) -> Option<String> {
     NSUserDefaults::standardUserDefaults()
@@ -27,6 +28,17 @@ pub fn job_notifications_enabled() -> bool {
 pub fn save_job_notifications(enabled: bool) {
     NSUserDefaults::standardUserDefaults()
         .setBool_forKey(enabled, &NSString::from_str(KEY_JOB_NOTIFICATIONS));
+}
+
+pub fn recovery_notifications_enabled() -> bool {
+    // Upgrades never inherit the preference for job results.
+    NSUserDefaults::standardUserDefaults()
+        .boolForKey(&NSString::from_str(KEY_RECOVERY_NOTIFICATIONS))
+}
+
+pub fn save_recovery_notifications(enabled: bool) {
+    NSUserDefaults::standardUserDefaults()
+        .setBool_forKey(enabled, &NSString::from_str(KEY_RECOVERY_NOTIFICATIONS));
 }
 
 pub fn load_language() -> Language {

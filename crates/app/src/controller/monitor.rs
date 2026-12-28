@@ -29,6 +29,17 @@ struct FailedProbe {
 struct Retries(HashMap<String, FailedProbe>);
 
 impl Retries {
+    // Only a completed failed probe creates a retry. The first snapshot, a
+    // changed SSH target and a re-enabled machine have no matching retry.
+    fn recovered(&self, host: &HostStatus) -> bool {
+        host.reachable
+            && !matches!(host.transport.as_str(), "disabled" | "deferred")
+            && self
+                .0
+                .get(&host.name)
+                .is_some_and(|last| last.ssh == host.ssh)
+    }
+
     fn record(&mut self, hosts: &[HostStatus], started: Instant) {
         // Only a completed poll can forget a worker or change its retry interval.
         let mut previous = std::mem::take(&mut self.0);
@@ -425,6 +436,17 @@ impl FleetController {
                 match result {
                     Ok(elapsed_ms) => {
                         order.finish(&mut ctrl.hosts);
+                        if ctrl.notifications.recoveries {
+                            for host in &ctrl.hosts {
+                                if ctrl.monitor.retries.recovered(host) {
+                                    ctrl.notifications.post_recovery(
+                                        host,
+                                        ctrl.language,
+                                        ctrl.client.is_demo(),
+                                    );
+                                }
+                            }
+                        }
                         ctrl.monitor.retries.record(&ctrl.hosts, started);
                         ctrl.commit_status(elapsed_ms, cx);
                     }
@@ -524,6 +546,57 @@ mod tests {
             reachable: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_recovery_follows_an_actual_failure_once_across_deferred_polls() {
+        let mut retries = Retries::default();
+        let mut worker = host("test");
+        worker.ssh = "test-worker".into();
+        let mut poll = |reachable: bool, transport: &str| {
+            worker.reachable = reachable;
+            worker.transport = transport.into();
+            let recovered = retries.recovered(&worker);
+            retries.record(std::slice::from_ref(&worker), Instant::now());
+            recovered
+        };
+        assert!(!poll(true, "daemon"));
+        assert!(!poll(true, "ssh"));
+        assert!(!poll(false, "deferred"));
+        assert!(!poll(true, "ssh"));
+        assert!(!poll(false, "ssh"));
+        assert!(!poll(false, "deferred"));
+        assert!(poll(true, "daemon"));
+        assert!(!poll(true, "daemon"));
+        assert!(!poll(false, "ssh"));
+        assert!(poll(true, "ssh"));
+    }
+
+    #[test]
+    fn new_changed_removed_and_reenabled_workers_do_not_trigger_recovery() {
+        let mut retries = Retries::default();
+        let mut online = host("mac");
+        online.ssh = "worker".into();
+        let mut offline = online.clone();
+        offline.reachable = false;
+        offline.transport = "ssh".into();
+        let now = Instant::now();
+        assert!(!retries.recovered(&online));
+        retries.record(std::slice::from_ref(&offline), now);
+        assert!(!retries.recovered(&HostStatus {
+            ssh: "replacement".into(),
+            ..online.clone()
+        }));
+        assert!(!retries.recovered(&HostStatus {
+            name: "new".into(),
+            ..online.clone()
+        }));
+        retries.record(&[], now);
+        assert!(!retries.recovered(&online));
+        retries.record(std::slice::from_ref(&offline), now);
+        offline.transport = "disabled".into();
+        retries.record(&[offline], now);
+        assert!(!retries.recovered(&online));
     }
 
     #[test]

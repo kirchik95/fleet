@@ -205,7 +205,11 @@ Use `⌘,` for settings. `⌘P` pauses the window's automatic updates. `⌘R` re
 | **Background monitoring** | **Native macOS notifications** |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/monitoring.png"><img alt="Per-worker connections and reading ages" src="docs/screenshots/monitoring-light.png" width="100%"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/notifications-dark.png"><img alt="Notifications turned off in Settings" src="docs/screenshots/notifications.png" width="100%"></picture> |
 
-**Notifications are off by default.** Choose **Settings → Notifications → Show macOS notifications** to request permission. Fleet uses Apple's notification center for jobs that run for at least 20 seconds. In-app messages remain visible with the switch off.
+**macOS notifications are off by default.** Open [Settings → Notifications](docs/fleet-settings.md#macos-notifications). In Fleet 0.25.0, turn on **Show macOS notifications** for jobs that ran for at least 20 seconds.
+
+The development build has two independent switches. **Task completion** keeps the 20-second threshold. **Machine back online** alerts you when Fleet reconnects to a worker after losing contact.
+
+Allow notifications if macOS asks. In-app messages remain visible even with notifications off.
 
 </details>
 
