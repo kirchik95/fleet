@@ -1056,7 +1056,7 @@ fn pull_after_a_stop_does_not_hide_the_files_of_the_job() {
 #[test]
 fn a_failed_download_keeps_the_code_of_a_stop_and_never_looks_like_success() {
     let p = Pool::new();
-    for (trap, code) in [("", None), ("trap 'exit 0' TERM; ", Some(1))] {
+    for trap in ["", "trap 'exit 0' TERM; "] {
         let cmd =
             format!("{trap}echo x > \"$FLEET_OUT/f\"; echo ready; while :; do sleep 0.1; done");
         let mut c = p.cmd(CLI);
@@ -1084,22 +1084,29 @@ fn a_failed_download_keeps_the_code_of_a_stop_and_never_looks_like_success() {
         let o = child.wait_with_output().unwrap();
         let answer: Value = serde_json::from_slice(&o.stdout).unwrap();
         assert!(answer["pulled"].is_null(), "{answer}");
-        match code {
-            Some(code) => {
-                assert_eq!(
-                    (o.status.code(), &answer["stage"]),
-                    (Some(code), &json!("pull"))
-                );
-            }
-            None => {
-                assert_eq!(answer["stopped"], true, "{answer}");
-                assert_eq!(o.status.code().map(i64::from), answer["exit_code"].as_i64());
-                assert_ne!(o.status.code(), Some(0));
-                assert!(!o.stderr.is_empty());
-            }
+        if answer["stage"] == "pull" {
+            // The command ended with 0, so only the download can fail.
+            assert!(!trap.is_empty() && o.status.code() == Some(1), "{answer}");
+        } else {
+            // The stop can also hit the runner before it has the code or the list of files.
+            assert_eq!(answer["stopped"], true, "{answer}");
+            assert_eq!(o.status.code().map(i64::from), answer["exit_code"].as_i64());
+            assert_ne!(o.status.code(), Some(0));
+            assert!(!o.stderr.is_empty());
         }
         eventually(|| (!p.state().join(format!("jobs/{id}.json")).exists()).then_some(()));
     }
+}
+
+#[test]
+fn a_code_that_a_stop_cut_off_still_gives_a_readable_result() {
+    let p = Pool::new();
+    // The writer of the code opened its file and got the signal before the write.
+    let cmd = "writer=$(ps -o ppid= -p $PPID); kill -KILL $writer; \
+        : > \"$HOME/.local/state/fleet/logs/$FLEET_JOB_ID.rc\"";
+    let id = p.launch(cmd);
+    let answer = p.get(&["wait", "w1", &id], 1);
+    assert_eq!(answer["exit_code"], 1, "{answer}");
 }
 
 #[test]
