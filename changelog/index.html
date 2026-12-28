@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.30.0">
-  <link rel="stylesheet" href="changelog.css?v=0.30.0">
-  <script defer src="changelog.js?v=0.30.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.31.0">
+  <link rel="stylesheet" href="changelog.css?v=0.31.0">
+  <script defer src="changelog.js?v=0.31.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.30.0">v0.30.0</option>
 <option value="v0.29.0">v0.29.0</option>
 <option value="v0.28.0">v0.28.0</option>
 <option value="v0.27.0">v0.27.0</option>
@@ -111,10 +112,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.30.0">
+    <div id="entries" data-latest="0.31.0">
+<article id="v0.31.0" class="release" aria-labelledby="title-v0.31.0">
+<div class="stamp"><a href="#v0.31.0">v0.31.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-29">2026-12-29</time></div>
+<div class="notes"><h2 id="title-v0.31.0"><span lang="ru">Копирование проекта при подготовке папки задачи</span><span lang="en">Reuse a matching Git base while preparing an isolated copy</span></h2><ul>
+<li><span lang="ru">Если коммит совпадает, Fleet может использовать базовую копию Git при создании папки для <code>--sync --isolated</code>. При этом клиент может сэкономить один вызов SSH.</span><span lang="en">For eligible <code>--sync --isolated</code> runs, Fleet copies a matching Git base while creating the job directory. This can save one SSH call.</span></li>
+<li><span lang="ru">Перед передачей файлов Fleet повторно проверяет локальные изменения. Если во время проверки коммит меняется несколько раз, дождитесь завершения работы Git. Повторите запуск.</span><span lang="en">Fleet checks local changes again before transfer. If the Git commit keeps changing during the check, let Git finish and retry.</span></li>
+<li><span lang="ru">В ответе <code>fleet run --sync --bg --json</code> поле <code>sync.duration_s</code> показывает время синхронизации. Fleet добавляет <code>sync.base_hit</code> и <code>sync.base_applied_in_prepare</code> только со значением <code>true</code>.</span><span lang="en">Check <code>sync.duration_s</code> in <code>fleet run --sync --bg --json</code> for total sync time. Fleet only reports <code>sync.base_hit</code> and <code>sync.base_applied_in_prepare</code> when true.</span></li>
+<li><span lang="ru">Правила выбора машины остались прежними.</span><span lang="en">The default worker selection rules stay the same.</span></li>
+<li><span lang="ru">Агенты предыдущей версии продолжат выполнять запущенные задачи. Менять настройки и очищать кеш не нужно.</span><span lang="en">Existing worker agents can finish running jobs. No changes to settings or cache are required.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.31.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.30.0...v0.31.0"><span lang="ru">Сравнить с v0.30.0</span><span lang="en">Compare with v0.30.0</span></a>
+</div></div>
+</article>
 <article id="v0.30.0" class="release" aria-labelledby="title-v0.30.0">
 <div class="stamp"><a href="#v0.30.0">v0.30.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.30.0"><span lang="ru">Выбор машины перед запуском и сравнение двух задач</span><span lang="en">Check a worker choice before launch and compare two jobs</span></h2><ul>
 <li><span lang="ru">В окне «Новая задача» проверьте, какую машину выберет Fleet и почему другие не подошли. Учёт времени прошлых запусков включается отдельно.</span><span lang="en">Preview automatic selection in New task. See which worker Fleet would use and why other workers did not qualify. Enable recent timings explicitly to consider comparable runs.</span></li>
@@ -458,7 +472,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.30.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.31.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
