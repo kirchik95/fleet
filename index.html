@@ -21,10 +21,10 @@
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="fleet.css?v=0.27.0">
-  <link rel="stylesheet" href="gallery.css?v=0.27.0">
-  <script defer src="gallery.js?v=0.27.0"></script>
-  <script defer src="fleet.js?v=0.27.0"></script>
+  <link rel="stylesheet" href="fleet.css?v=0.28.0">
+  <link rel="stylesheet" href="gallery.css?v=0.28.0">
+  <script defer src="gallery.js?v=0.28.0"></script>
+  <script defer src="fleet.js?v=0.28.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -154,10 +154,20 @@
       <div class="wrap split" id="terminal">
         <div class="detail">
           <span class="kicker" data-ru="Интерактивное демо">Interactive demo</span>
-          <h2 id="demo-title" data-ru="Запустите задачу">Run your first job</h2>
-          <p data-ru="Выберите машину и задачу. Демо работает в браузере без подключения к вашим компьютерам.">Choose a worker and a task. This simulation runs in your browser without connecting to your machines.</p>
+          <h2 id="demo-title">
+            <span class="single" data-ru="Запустите задачу">Run your first job</span>
+            <span class="parallel" data-ru="Тесты на двух машинах">Test on two workers</span>
+          </h2>
+          <p>
+            <span class="single" data-ru="Выберите машину и задачу.">Choose a worker and a task.</span>
+            <span class="parallel" data-ru="Fleet запустит каждый набор тестов на отдельной машине.">Fleet runs each test suite on a separate worker.</span>
+            <span data-ru="Демо работает в браузере без подключения к вашим компьютерам.">This simulation runs in your browser without connecting to your machines.</span>
+          </p>
           <fieldset id="workers">
-            <legend data-ru="Машина">Worker</legend>
+            <legend>
+              <span class="single" data-ru="Машина">Worker</span>
+              <span class="parallel" data-ru="Машины выбирает Fleet">Fleet picks the workers</span>
+            </legend>
             <label>
               <input type="radio" name="worker" value="auto" checked>
               <strong data-ru="Автовыбор">Auto</strong>
@@ -182,15 +192,20 @@
               <button type="button" data-task="test" aria-pressed="true" data-ru="Тесты">Tests</button>
               <button type="button" data-task="build" aria-pressed="false" data-ru="Сборка">Build</button>
               <button type="button" data-task="docker" aria-pressed="false">Docker</button>
+              <button type="button" data-task="parallel" aria-pressed="false" data-ru="2 машины">2 workers</button>
             </div>
             <button type="button" class="copy" data-copy="command"><svg aria-hidden="true"><use href="#copy"/></svg></button>
           </div>
           <pre><code id="command">fleet run --host auto --sync --isolated -- cargo test</code></pre>
           <p id="command-info" aria-live="polite"></p>
-          <ol class="steps" aria-live="polite" aria-atomic="true">
+          <ol class="steps" id="job-steps" aria-live="polite" aria-atomic="true">
             <li><span data-ru="Машина">Worker</span><samp></samp></li>
             <li><span data-ru="Синхронизация">Sync</span><samp></samp></li>
             <li><span id="job-label">Tests</span><samp></samp></li>
+          </ol>
+          <ol class="steps" id="suite-steps" aria-live="polite" aria-atomic="true" hidden>
+            <li><span></span><samp></samp><code></code></li>
+            <li><span></span><samp></samp><code></code></li>
           </ol>
           <div class="demo-actions">
             <button type="button" class="button primary" id="run-demo">
@@ -283,12 +298,11 @@
             </div>
           </div>
           <div id="gallery-shot">
-            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.27.0" alt="Worker load and test logs. This screenshot uses demo data.">
+            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.28.0" alt="Worker load and test logs. This screenshot uses demo data.">
             <div id="map-motion" hidden>
               <svg viewBox="0 0 1160 800" aria-hidden="true">
-                <path d="M225 426 L265 418" pathLength="100"/>
-                <path d="M328 397 L438 341" pathLength="100"/>
-                <path d="M329 423 L441 474" pathLength="100"/>
+                <g transform="translate(438 341)"><circle r="7"/><circle r="4.5"/></g>
+                <g transform="translate(441 474)"><circle r="7"/><circle r="4.5"/></g>
               </svg>
               <button type="button" id="motion-toggle"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg></button>
             </div>
@@ -303,6 +317,7 @@
           <label id="task-label" hidden><span data-ru="Экран">Screen</span>
             <select id="task-screen">
               <option value="run-task" data-ru="Новая задача">New task</option>
+              <option value="command-palette" data-ru="Палитра команд">Command palette</option>
               <option value="parallel-tests" data-ru="Параллельные тесты">Parallel tests</option>
               <option value="task-templates" data-ru="Шаблоны задач">Task templates</option>
               <option value="priority" data-ru="Приоритет">Priority</option>
@@ -314,7 +329,7 @@
           </label>
         </span>
         <span id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</span>
-        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.27.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
+        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.28.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
       </div>
       <dialog id="gallery-zoom" aria-labelledby="gallery-title">
         <form method="dialog"><button class="dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
@@ -329,7 +344,7 @@
         <div class="resources">
           <a class="line" href="#quick-start" data-ru="Настроить с ИИ-агентом">Set up with an AI agent</a>
           <a class="line" href="https://github.com/kirchik95/fleet/blob/main/landing/install.sh" data-ru="Текст скрипта">Read the script</a>
-          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.27.0/SHA256SUMS">SHA256SUMS</a>
+          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS">SHA256SUMS</a>
           <a class="line" href="docs/" data-doc="" data-ru="Подключить машину">Connect a worker</a>
         </div>
       </div>
@@ -344,14 +359,14 @@
           <code id="installer">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh</code>
           <button type="button" class="copy" data-copy="installer"><svg aria-hidden="true"><use href="#copy"/></svg></button>
         </div>
-        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.27.0 · ZIP</span></a>
+        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.28.0 · ZIP</span></a>
         <div id="notice"></div>
       </div>
     </section>
   </main>
   <footer class="wrap">
     <a href="#top" class="brand"><img src="fleet.svg" alt="" width="24" height="24">Fleet</a>
-    <a href="https://github.com/kirchik95/fleet/blob/v0.27.0/LICENSE">MIT</a>
+    <a href="https://github.com/kirchik95/fleet/blob/v0.28.0/LICENSE">MIT</a>
     <a href="changelog/" data-changes data-ru="Изменения">Changelog</a>
     <a href="https://github.com/kirchik95/fleet/releases" data-ru="Выпуски">Releases</a>
     <a href="https://github.com/kirchik95/fleet">GitHub</a>

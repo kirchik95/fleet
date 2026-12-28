@@ -71,7 +71,7 @@
 <p>Используйте доверенную сборку той же версии Fleet для системы и процессора рабочей машины.
 Например, для Mac с Apple Silicon и Linux на x86-64 нужны разные файлы.
 Rust нужен только на машине, где вы собираете агент. Сначала проверьте связь командой <code dir="auto">fleet status builder --direct</code>.</p>
-<p><strong>Установка из архива.</strong> Каждый <a href="https://github.com/kirchik95/fleet/releases/tag/v0.27.0">архив Fleet 0.27.0</a> содержит агенты для обеих платформ.
+<p><strong>Установка из архива.</strong> Каждый <a href="https://github.com/kirchik95/fleet/releases/tag/v0.28.0">архив Fleet 0.28.0</a> содержит агенты для обеих платформ.
 Откройте распакованный каталог. Проверьте контрольные суммы перед установкой.
 На Linux вместо <code dir="auto">shasum -a 256 -c SHA256SUMS</code> можно выполнить <code dir="auto">sha256sum -c SHA256SUMS</code>.
 Если рабочая машина использует процессор Apple Silicon, замените в команде <code dir="auto">linux-x86_64</code> на <code dir="auto">macos-arm64</code>.</p>

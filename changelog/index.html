@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.27.0">
-  <link rel="stylesheet" href="changelog.css?v=0.27.0">
-  <script defer src="changelog.js?v=0.27.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.28.0">
+  <link rel="stylesheet" href="changelog.css?v=0.28.0">
+  <script defer src="changelog.js?v=0.28.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.27.0">v0.27.0</option>
 <option value="v0.26.0">v0.26.0</option>
 <option value="v0.25.0">v0.25.0</option>
 <option value="v0.24.0">v0.24.0</option>
@@ -108,10 +109,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.27.0">
+    <div id="entries" data-latest="0.28.0">
+<article id="v0.28.0" class="release" aria-labelledby="title-v0.28.0">
+<div class="stamp"><a href="#v0.28.0">v0.28.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.28.0"><span lang="ru">Палитра команд, анимация схемы и ход задач</span><span lang="en">Command palette, map activity and job progress</span></h2><ul>
+<li><span lang="ru">Нажмите <strong>⇧⌘P</strong> и введите название действия на русском или английском языке. Выберите действие стрелками и нажмите Enter. Сочетание <strong>⌘K</strong> по-прежнему открывает очистку.</span><span lang="en">Press <strong>⇧⌘P</strong> to find Fleet actions by name in English or Russian. Use the arrow keys to select an action and Enter to open it. <strong>⌘K</strong> still opens cleanup.</span></li>
+<li><span lang="ru">На схеме видны запуск задачи, передача файлов и подтверждённый результат. Если в macOS включено «Уменьшение движения», Fleet показывает подписи и стрелки без анимации.</span><span lang="en">The map shows launch activity, file transfers and confirmed job results. With Reduce Motion on, labels and arrows stay visible without animation.</span></li>
+<li><span lang="ru">При выходе Fleet попросит подтверждение, если в очереди есть заявки из этого приложения. Закрытие окна сохраняет очередь. При выходе запущенные задачи продолжат работу. Заявки из терминала останутся в очереди.</span><span lang="en">Fleet asks before you quit with pending requests from this app. Closing the window keeps the queue. Quitting leaves running jobs and requests from the terminal alone.</span></li>
+<li><span lang="ru">В карточке задачи видно, сколько времени прошло с запуска. Когда в истории достаточно похожих запусков, Fleet покажет прогноз. Шкала сравнивает прошедшее время с обычной длительностью задачи.</span><span lang="en">Job cards show elapsed time and an estimate when comparable runs are available. The bar compares elapsed time with typical duration. It does not measure work completed.</span></li>
+<li><span lang="ru">Счётчик на кнопке <strong>Тесты</strong> показывает число завершённых наборов. Откройте сводку, чтобы узнать результаты и прогноз времени для работающих наборов.</span><span lang="en">The <strong>Tests</strong> button counts finished suites. Open the summary for outcomes and time estimates for running suites.</span></li>
+<li><span lang="ru">В демо на сайте выберите <strong>2 машины</strong>. Запустите два набора и повторите только тот, в котором произошла ошибка. Демо работает без подключения к вашим компьютерам.</span><span lang="en">Select <strong>2 workers</strong> in the browser demo to follow two suites and retry the one that fails. The demo never connects to your machines.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.28.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.27.0...v0.28.0"><span lang="ru">Сравнить с v0.27.0</span><span lang="en">Compare with v0.27.0</span></a>
+</div></div>
+</article>
 <article id="v0.27.0" class="release" aria-labelledby="title-v0.27.0">
 <div class="stamp"><a href="#v0.27.0">v0.27.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.27.0"><span lang="ru">Фоновые тесты, повтор отдельных наборов и шаблоны задач</span><span lang="en">Background tests, selective retries and task templates</span></h2><ul>
 <li><span lang="ru">Запустите независимые наборы на разных машинах командой <code>fleet test --bg --json</code>. Fleet вернёт отчёт после отправки заявок. Успешный ответ означает, что машины приняли задачи. Проверьте результат каждой задачи командой <code>fleet wait HOST JOB_ID --json</code>.</span><span lang="en">Use <code>fleet test --bg --json</code> to launch independent suites on separate workers. Fleet returns once submissions finish. A successful response means the workers accepted the jobs. Use <code>fleet wait HOST JOB_ID --json</code> to check each outcome.</span></li>
@@ -415,7 +430,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.27.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.28.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
