@@ -236,11 +236,15 @@
 </tr>
 <tr>
 <td>Result contains <code dir="auto">"stopped":true</code></td>
-<td><code dir="auto">fleet kill</code> or Ctrl-C ended the job, maybe from another session. Exit code <code dir="auto">137</code> without this field has another cause: the command returned it, or the system killed the command, for example on low memory. The worker needs an agent of the same version as the client.</td>
+<td><code dir="auto">fleet kill</code> or Ctrl-C ended the job, possibly from another session. Older agents may omit this field. Exit code <code dir="auto">137</code> alone cannot establish the cause.</td>
 </tr>
 <tr>
 <td>A connection drops or <code dir="auto">stage=wait</code> reports a lost connection</td>
 <td>Look up <code dir="auto">fleet jobs HOST --history 10 --json</code> and resume with the original ID. Check before submitting a duplicate.</td>
+</tr>
+<tr>
+<td><code dir="auto">Worker settings changed during preparation. Retry selection</code></td>
+<td>The selected worker’s settings changed during preparation or sync. Fleet canceled the launch. Review the settings and repeat <code dir="auto">fleet run</code> to select a worker again.</td>
 </tr>
 <tr>
 <td><code dir="auto">stage=setup</code></td>

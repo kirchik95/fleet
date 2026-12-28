@@ -201,7 +201,14 @@
 #machine-job strong::before { background: var(--signal); width: .5em; height: .5em }
 #machine-job strong:only-child::before { background: var(--subtle) }
 #machine-job code { display: block; font-size: .94em; padding: .65em 1em; margin-top: .75em; background: var(--panel); border: 1px solid var(--edge); border-radius: 7px }
-#machine-split { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0,1fr) 24px var(--log-height,54%) }
+#test-preview, #test-summary { display: flex; align-items: center; flex-wrap: wrap; gap: .3em .8em; color: var(--subtle) }
+#test-preview { margin-bottom: .65em; font-weight: 550 }
+#test-case { color: var(--fg); border: 1px solid var(--edge); background: var(--panel); padding: .35em; border-radius: 6px }
+#test-summary { font-size: 12px; padding-bottom: 5px }
+#test-summary.empty { color: var(--amber) }
+#test-error { font: 500 12px var(--mono); color: var(--amber); background: var(--active); border: 1px solid var(--border); padding: 4px 7px; border-radius: 5px }
+#test-error:hover { border-color: currentColor }
+#machine-split { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0,1fr) 24px auto var(--log-height,54%) }
 #machine-processes, #machine-log { overflow: auto; scrollbar-width: thin }
 #machine-processes > div { display: grid; grid-template-columns: minmax(0, 1fr) 16% 20%; gap: .5em; text-align: right; padding-block: .48em; border-bottom: 1px solid var(--edge); color: var(--subtle) }
 #machine-processes > div > :first-child { color: var(--fg); text-align: left; overflow-wrap: anywhere }
@@ -209,15 +216,16 @@
 #log-handle { cursor: row-resize; touch-action: none; user-select: none; display: grid; place-items: center; border-radius: 7px }
 #log-handle::before { content: ""; width: 50px; height: 5px; background: var(--subtle); opacity: .45; border-radius: 5px; transition: background .2s, width .2s }
 #log-handle:is(:hover, :focus-visible, :active)::before { width: 80px; opacity: 1; background: var(--border) }
-.machine-console { color: #f2f4f8; background: #1a1e25; border-radius: 10px; display: flex; flex-direction: column; min-height: 0 }
+.machine-console { grid-row: 4; color: #f2f4f8; background: #1a1e25; border-radius: 10px; display: flex; flex-direction: column; min-height: 0 }
 .log-bar { padding: 0 .65em 0 1.1em; border-bottom: 1px solid #333a44; gap: .85em }
 .log-bar strong { padding: .77em 0; border-bottom: 2px solid var(--signal) }
 #log-file { color: #c3ccda; font-size: .88em; margin-left: auto }
 #log-size { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 6px }
 #log-size:hover { background: #303741 }
 #log-size.expanded { transform: rotate(180deg) }
-#machine-log { color: #c3ccda; font: 500 .9em/1.58 var(--mono); padding: .5em 1.15em; overflow-wrap: anywhere }
+#machine-log { position: relative; color: #c3ccda; font: 500 .9em/1.58 var(--mono); padding: .5em 1.15em; overflow-wrap: anywhere }
 .log-success { color: #4ee1a0 }
+.log-error { color: #ffba42 }
 @media (max-width: 1050px) {
   .gallery .toolbar { gap: .5rem }
   .gallery .tabs button { padding-inline: .62rem }
@@ -261,7 +269,8 @@
   #machine-job { min-height: 6em; padding-block: .6em }
   #machine-job strong { font-size: 1.13em }
   #machine-job code { font-size: .85em; padding: .5em }
-  #machine-split { flex: none; height: 286px; grid-template-rows: minmax(0,1fr) 32px var(--log-height,54%) }
+  #machine-split { flex: none; height: 286px; grid-template-rows: minmax(0,1fr) 32px auto var(--log-height,54%) }
+  #machine-split:has(#test-summary:not([hidden])) { height: 376px }
   #machine-processes > div { padding-block: .5em }
   #motion-toggle { bottom: 14%; left: 1.5%; width: 28px }
 }
@@ -269,6 +278,8 @@
   #machine-cards button { padding: .56em .7em }
   #machine-cards img { height: 3.1em }
   .machine-total { padding-block: .85em }
+  #machine-metrics { padding-block: .8em }
+  #machine-job { min-height: 6em; padding-block: .8em }
 }
 @container (max-width: 350px) {
   .demo-online { visibility: hidden; width: 0 }

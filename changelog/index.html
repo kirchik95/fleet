@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.24.0">
-  <link rel="stylesheet" href="changelog.css?v=0.24.0">
-  <script defer src="changelog.js?v=0.24.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.25.0">
+  <link rel="stylesheet" href="changelog.css?v=0.25.0">
+  <script defer src="changelog.js?v=0.25.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.24.0">v0.24.0</option>
 <option value="v0.23.0">v0.23.0</option>
 <option value="v0.22.0">v0.22.0</option>
 <option value="v0.21.1">v0.21.1</option>
@@ -105,10 +106,33 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.24.0">
+    <div id="entries" data-latest="0.25.0">
+<article id="v0.25.0" class="release" aria-labelledby="title-v0.25.0">
+<div class="stamp"><a href="#v0.25.0">v0.25.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-28">2026-12-28</time></div>
+<div class="notes"><h2 id="title-v0.25.0"><span lang="ru">Сводки тестов, группы машин и доступ к проектам</span><span lang="en">Test summaries, worker groups and project access</span></h2><ul>
+<li><span lang="ru">После завершения задачи <code>fleet run --json</code> и <code>fleet wait --json</code> могут вернуть сводку тестов. Fleet распознаёт вывод Cargo, pytest, Jest и подробный вывод <code>go test</code>. При <code>tests.no_tests=true</code> ни один тест не запустился. Если поля <code>tests</code> нет, число тестов неизвестно.</span><span lang="en">Final <code>fleet run --json</code> and <code>fleet wait --json</code> results can include a test summary from Cargo, pytest, Jest or verbose <code>go test</code> output. <code>tests.no_tests=true</code> means no tests ran. If <code>tests</code> is absent, the counts are unknown.</span></li>
+<li><span lang="ru">Приложение показывает сводку над журналом и в уведомлениях, если вы их включили. Нажмите имя теста с ошибкой, чтобы увидеть его вывод.</span><span lang="en">The app shows test counts above the log and in notifications if you enable them. Click a failed test to see its output.</span></li>
+<li><span lang="ru">Приложение и CLI объясняют причину сбоя и подсказывают, что проверить дальше. Fleet сообщает, истекло ли время ожидания ответа или сама задача превысила лимит времени.</span><span lang="en">The app and CLI explain failures and suggest what to check next. Fleet tells you whether the wait or the job itself timed out.</span></li>
+<li><span lang="ru">Со старым агентом мониторинга Fleet может определить число тестов по журналу даже при <code>--tail 0</code>. При этом CLI не показывает строки журнала.</span><span lang="en">With an older monitoring agent, Fleet can read test counts from the log even with <code>--tail 0</code>. The CLI still hides the log lines.</span></li>
+<li><span lang="ru">Для каждой машины можно выбрать папки проектов, которые разрешено на неё копировать. Параметр <code>--group</code> задаёт группу машин, а <code>--fallback-group</code> разрешает запасную группу. Приложение объясняет автоматический выбор машины.</span><span lang="en">You can limit which project directories Fleet copies to each worker. Use <code>--group</code> to choose a group of workers and <code>--fallback-group</code> to allow a second one. The app explains the automatic choice.</span></li>
+<li><span lang="ru">При обновлении списка машин приложение продолжает проверку папки проекта.</span><span lang="en">Refreshing the machine list lets an ongoing project folder check finish.</span></li>
+<li><span lang="ru">Команда <code>fleet forward HOST JOB_ID PORT</code> и кнопка «Открыть в браузере» открывают туннель SSH к сервису работающей задачи. Туннель доступен только на этом компьютере.</span><span lang="en"><code>fleet forward HOST JOB_ID PORT</code> and <strong>Open in browser</strong> connect to a running job’s service through an SSH tunnel available only on this computer.</span></li>
+<li><span lang="ru">С агентом 0.25.0 команда <code>fleet run --sync --isolated --capture-changes</code> сохраняет изменения исходников для проверки. Скачайте их командой <code>fleet pull</code>. Локальные файлы останутся без изменений.</span><span lang="en">With worker agent 0.25.0, <code>fleet run --sync --isolated --capture-changes</code> saves source changes for review. Download them with <code>fleet pull</code>. Your local files stay untouched.</span></li>
+<li><span lang="ru">Сервер <code>fleet mcp --project DIR</code> по умолчанию выключен. Через него ИИ-агенты могут только читать данные о машинах, задачах и тестах одного проекта. Для доступа к последним строкам журналов нужен параметр <code>--logs</code>.</span><span lang="en">The <code>fleet mcp --project DIR</code> server is off by default. It gives AI agents read-only access to worker status, jobs and test results for one project. Log tails require <code>--logs</code>.</span></li>
+<li><span lang="ru">При медленном соединении SSH Fleet сохраняет код завершения и запрошенные строки, даже если весь журнал не успел загрузиться. В старых отчётах теперь видно, что истёк лимит задачи, даже если позже произошла ошибка проверки файлов.</span><span lang="en">On slow SSH connections, Fleet keeps the exit code and requested log lines even if the full test log takes too long to download. A later file verification error no longer hides a timeout in older job reports.</span></li>
+<li><span lang="ru">Если команда <code>fleet kill</code> прервала запись кода завершения, Fleet возвращает код <code>143</code>. Если задача уже выполнила команду, Fleet сохраняет её результат при остановке оставшихся процессов.</span><span lang="en">If <code>fleet kill</code> interrupts the worker as it saves the exit code, Fleet reports <code>143</code>. A later stop during child process cleanup preserves the completed command’s exit code and outcome.</span></li>
+<li><span lang="ru">Для успешных задач с <code>--sync</code> статистика показывает время ожидания, передачи проекта и выполнения. Fleet отдельно считает подключения через <code>--join</code>. Чтобы оценить экономию времени, укажите в <code>--local-seconds</code>, сколько секунд та же задача заняла на вашем компьютере.</span><span lang="en">Statistics show wait, sync and execution times for successful jobs with <code>--sync</code>. Fleet counts attachments via <code>--join</code> separately. Use <code>--local-seconds</code> with a measured local runtime to estimate savings for one job.</span></li>
+<li><span lang="ru">Fleet исключает остановленные задачи из расчёта экономии времени даже при коде завершения <code>0</code>.</span><span lang="en">Fleet excludes stopped jobs from time saved, even when the command exits with <code>0</code>.</span></li>
+<li><span lang="ru">В <code>docs/experiments/</code> описаны два эксперимента. В первом сравнили способы выбора машины на учебных данных. Во втором измерили время выполнения тестов Fleet на одном и двух компьютерах Mac.</span><span lang="en">Two experiments in <code>docs/experiments/</code> compare worker selection methods on synthetic data and measure how long Fleet’s tests take on one Mac and on two.</span></li>
+<li><span lang="ru">На сайте можно выбрать экран приложения и перейти от сводки тестов к сообщению об ошибке. В начале README теперь есть пример первого запуска и команды для поиска задачи.</span><span lang="en">The website lets you choose an app screen and jump from a test summary to the error message. The README opens with a first run and commands to find the job again.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.25.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.24.0...v0.25.0"><span lang="ru">Сравнить с v0.24.0</span><span lang="en">Compare with v0.24.0</span></a>
+</div></div>
+</article>
 <article id="v0.24.0" class="release" aria-labelledby="title-v0.24.0">
 <div class="stamp"><a href="#v0.24.0">v0.24.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-28">2026-12-28</time></div>
 <div class="notes"><h2 id="title-v0.24.0"><span lang="ru">Поиск машин, настройки по разделам, исправления приложения и CLI</span><span lang="en">Machine search, settings in groups and fixes in the app and the CLI</span></h2><ul>
 <li><span lang="ru"><strong>⌘F</strong> ищет машины. Поиск работает вместе с фильтрами состояния.</span><span lang="en"><strong>⌘F</strong> searches the machines. The search works together with the status filters.</span></li>
@@ -360,7 +384,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.24.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1632" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.25.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
