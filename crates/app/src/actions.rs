@@ -4,6 +4,7 @@ gpui_kit::actions!(
         Quit,
         OpenMainWindow,
         OpenSettings,
+        FindMachine,
         RefreshNow,
         OpenCleanSheet,
         OpenRunTaskSheet,

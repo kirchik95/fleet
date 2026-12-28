@@ -35,7 +35,9 @@ pub enum HostsTab {
     List,
     Add,
     Monitoring,
+    Appearance,
     Notifications,
+    Integrations,
     Diagnostics,
     Infrastructure,
     Statistics,
@@ -275,14 +277,28 @@ impl FleetController {
     }
 
     pub fn cycle_theme(&mut self, cx: &mut Context<Self>) {
-        self.theme_preference = self.theme_preference.cycle();
+        self.set_theme(self.theme_preference.cycle(), cx);
+    }
+
+    pub(crate) fn set_theme(&mut self, preference: ThemePreference, cx: &mut Context<Self>) {
+        if self.theme_preference == preference {
+            return;
+        }
+        self.theme_preference = preference;
         save_theme_preference(self.theme_preference);
         cx.emit(AppEvent::ThemeChanged);
         cx.notify();
     }
 
     pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
-        self.language = self.language.toggle();
+        self.set_language(self.language.toggle(), cx);
+    }
+
+    pub(crate) fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        if self.language == language {
+            return;
+        }
+        self.language = language;
         save_language(self.language);
         cx.emit(AppEvent::LanguageChanged);
         cx.notify();

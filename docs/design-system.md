@@ -26,7 +26,11 @@ Use [shared components](../crates/app/src/views/design.rs) for actions, choices,
 - Use the system typeface for labels and headings. Reserve monospace for commands, paths, output and measurements.
 - Use 24 px sheet gutters, 36 px buttons, 8 px control corners and 12 px panel corners. Keep the header and actions fixed while the body scrolls.
 - Keep Machines and Map connected to the same selection. Identify a task by both worker name and job ID.
+- Keep search and filters above the scrolling machine list. Filtering changes only the visible rows. Keep fleet totals and the selected worker stable.
+- Use a 14 px drag target above the bottom panel. Keep both panes usable and restore the default split on double-click.
 - Reuse the embedded device illustrations. Render them once per application and scale them to fit their container.
+
+Settings keeps a fixed sidebar and a scrolling content area. Group Machines, Monitoring and Statistics under Workspace. Group Appearance, Notifications, Integrations and Updates under Application. Keep the shared Rex switch in Integrations and the worker address in Add. Show Add, Manage and Diagnostics inside Machines.
 
 ## Motion
 
@@ -37,6 +41,10 @@ Use [shared components](../crates/app/src/views/design.rs) for actions, choices,
 | Sheet opening | Enter over 190 ms with 12 px of travel |
 | Notice | Fade in over 170 ms with 8 px of travel |
 | View selector, switches and resource bars | Follow state changes with damped springs |
+| Map with active jobs | A dot travels along each active route every 2.2 seconds. A shared animation caps redraws at 30 fps. |
+| Selected machine and settings sidebar | Offset the selected caption and slide the section highlight with damped springs. |
+
+Use static arrows when Reduce Motion is on, the window is inactive, a modal is open, polling has failed or auto-refresh is paused. Reservations and CPU usage alone do not trigger motion.
 
 Keep animation IDs stable during polling. Reserve a separate ID for each view or tab. The app reads Reduce Motion on startup and when its main window becomes active. The screenshot exporter always renders the settled state.
 

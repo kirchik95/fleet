@@ -152,7 +152,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
 
 To render only some views, add the beginnings of their file names after the output directory, for example `map menu`.
 
-Review all 52 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines, Reserved and Map views, monitoring panel, add-worker form, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all 62 PNG files per language, including the [component catalog](design-system.md). Check both appearances of the Machines view, filtered list, expanded log, Reserved and Map views, appearance settings, integrations, monitoring panel, collapsed and expanded add-worker forms, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/

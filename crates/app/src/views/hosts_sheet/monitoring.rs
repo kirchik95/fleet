@@ -138,9 +138,13 @@ pub(super) fn render(
         panel = panel.child(row.render(w, cfg.os.eq_ignore_ascii_case("linux")));
     }
     if running {
-        panel = panel.child(L10n::pick(lang,
-            "Счётчики учитывают только канал демона. После перезагрузки Mac включите мониторинг снова.",
-            "Counters cover the daemon connection only. Start monitoring again after restarting your Mac."));
+        if ctrl.agent.host.is_some() {
+            panel = panel.child(L10n::pick(
+                lang,
+                "Счётчики учитывают только данные, которые проходят через демон.",
+                "Counters cover only traffic through the daemon.",
+            ));
+        }
     } else {
         panel = panel.child(L10n::pick(
             lang,
@@ -305,23 +309,25 @@ impl WorkerRow<'_> {
             })
             .child(header);
         if let Some(w) = worker {
-            let stats = match lang {
-                Language::Ru => format!(
-                    "Запросы {}   ·   Принято {}   ·   Отправлено {}   ·   Сэкономлено {}",
-                    w.rpc_requests,
-                    bytes(w.rx_bytes),
-                    bytes(w.tx_bytes),
-                    bytes(w.saved_bytes)
-                ),
-                Language::En => format!(
-                    "Requests {}   ·   Received {}   ·   Sent {}   ·   Saved {}",
-                    w.rpc_requests,
-                    bytes(w.rx_bytes),
-                    bytes(w.tx_bytes),
-                    bytes(w.saved_bytes)
-                ),
-            };
-            row = row.child(design::hint(stats, theme));
+            if open {
+                let stats = match lang {
+                    Language::Ru => format!(
+                        "Запросы {}   ·   Принято {}   ·   Отправлено {}   ·   Сэкономлено {}",
+                        w.rpc_requests,
+                        bytes(w.rx_bytes),
+                        bytes(w.tx_bytes),
+                        bytes(w.saved_bytes)
+                    ),
+                    Language::En => format!(
+                        "Requests {}   ·   Received {}   ·   Sent {}   ·   Saved {}",
+                        w.rpc_requests,
+                        bytes(w.rx_bytes),
+                        bytes(w.tx_bytes),
+                        bytes(w.saved_bytes)
+                    ),
+                };
+                row = row.child(design::hint(stats, theme));
+            }
             if let Some(error) = &w.error {
                 row = row.child(div().text_color(theme.amber.fg).child(error.clone()));
             }

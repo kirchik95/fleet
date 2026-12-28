@@ -145,6 +145,7 @@ fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-0", OpenMainWindow, None),
         KeyBinding::new("cmd-r", RefreshNow, None),
+        KeyBinding::new("cmd-f", FindMachine, None),
         KeyBinding::new("cmd-n", OpenRunTaskSheet, None),
         KeyBinding::new("cmd-k", OpenCleanSheet, None),
         KeyBinding::new("cmd-,", OpenSettings, None),

@@ -2,9 +2,10 @@ use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
 use crate::controller::HostsTab;
 use crate::theme::FleetTheme;
-use crate::views::controls::mode_badge;
+use crate::views::controls::{mode_badge, refresh_hint};
 use crate::views::design::{self, Action};
 use fleet_core::{L10n, Language};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -97,6 +98,7 @@ impl MainWindowView {
         let ctrl_theme = self.controller.clone();
         let ctrl_monitor = self.controller.clone();
         let ctrl_manage = self.controller.clone();
+        let refresh_tip = refresh_hint(lang, ctrl.auto_refresh);
         let button = |id: &'static str| {
             div()
                 .id(id)
@@ -140,6 +142,14 @@ impl MainWindowView {
                     .child(mode_badge(ctrl.client.is_demo(), lang, theme))
                     .child(
                         button("titlebar-monitoring")
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(L10n::pick(
+                                    lang,
+                                    "Открыть мониторинг",
+                                    "Open monitoring",
+                                ))
+                                .build(window, cx)
+                            })
                             .child(div().size(px(7.)).rounded_full().bg(if online > 0 {
                                 theme.green.fg
                             } else {
@@ -168,6 +178,7 @@ impl MainWindowView {
                     .gap(px(3.))
                     .child(
                         button("titlebar-refresh-btn")
+                            .tooltip(move |window, cx| Tooltip::new(refresh_tip).build(window, cx))
                             .child(svg().path(icons::REFRESH).size(px(14.)).text_color(
                                 if ctrl.is_polling {
                                     theme.amber.fg
@@ -209,11 +220,31 @@ impl MainWindowView {
                                 ctrl_clean.update(cx, |c, cx| c.open_clean_modal(cx))
                             }),
                     )
-                    .child(button("titlebar-lang-btn").child(lang.badge()).on_click(
-                        move |_, _, cx| ctrl_lang.update(cx, |c, cx| c.toggle_language(cx)),
-                    ))
+                    .child(
+                        button("titlebar-lang-btn")
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(L10n::pick(
+                                    lang,
+                                    "Switch to English · ⌘L",
+                                    "Переключить на русский · ⌘L",
+                                ))
+                                .build(window, cx)
+                            })
+                            .child(lang.badge())
+                            .on_click(move |_, _, cx| {
+                                ctrl_lang.update(cx, |c, cx| c.toggle_language(cx))
+                            }),
+                    )
                     .child(
                         button("titlebar-theme-btn")
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(L10n::pick(
+                                    lang,
+                                    "Сменить тему · ⌘T",
+                                    "Switch theme · ⌘T",
+                                ))
+                                .build(window, cx)
+                            })
                             .child(
                                 svg()
                                     .path(if theme.is_dark {
@@ -230,6 +261,10 @@ impl MainWindowView {
                     )
                     .child(
                         button("titlebar-settings")
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(L10n::pick(lang, "Настройки · ⌘,", "Settings · ⌘,"))
+                                    .build(window, cx)
+                            })
                             .child(
                                 svg()
                                     .path(icons::SETTINGS)

@@ -106,7 +106,7 @@ If the SSH connection drops during launch, `fleet run --json` returns `"unconfir
 
 ## Rust worker agents
 
-In Fleet Next Live, open **Settings → Add**. Enter the SSH address and turn on **Set up the agent after adding this worker**. Click **Check SSH**, review the settings and click **Add and set up**. Verify the target in **Monitoring** before you click **Install**. For an existing agent, use [Settings → Updates](docs/fleet-settings.md#update-fleet) or the [CLI](docs/worker-agent.md#upgrade-or-stop).
+In Fleet Next Live, open **Settings → Machines → Add machine**. Enter the SSH address and turn on **Set up the agent after adding this worker**. Click **Check SSH**, review the settings and click **Add and set up**. Verify the target in **Monitoring** before you click **Install**. For an existing agent, use [Settings → Updates](docs/fleet-settings.md#update-fleet) or the [CLI](docs/worker-agent.md#upgrade-or-stop).
 
 Fleet runs without Python on the client and workers. A worker can run jobs over plain SSH. For streaming updates, install `fleet-agent` on that worker. It samples the machine once for all connected clients and pauses sampling when the last one disconnects.
 

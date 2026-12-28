@@ -184,36 +184,7 @@ pub(in crate::views::hosts_sheet) fn diagnostics(
 ) -> Div {
     let l = ctrl.language;
     let state = &ctrl.health;
-    let name = state.name.clone();
-    let top = row()
-        .child(action(
-            owner,
-            t,
-            "diagnose-back",
-            L10n::pick(l, "‹ Машины", "‹ Machines"),
-            false,
-            |c, cx| c.set_hosts_modal_tab(HostsTab::List, cx),
-        ))
-        .child(heading(
-            t,
-            format!(
-                "{}  /  {}",
-                L10n::pick(l, "Диагностика", "Diagnostics"),
-                ctrl.title(&name)
-            ),
-        ))
-        .child(div().flex_1())
-        .when(!state.busy, |r| {
-            r.child(action(
-                owner,
-                t,
-                "diagnose-refresh",
-                L10n::pick(l, "Проверить ещё раз", "Check again"),
-                false,
-                move |c, cx| c.diagnose(name.clone(), false, cx),
-            ))
-        });
-    let mut page = panel(t).child(top);
+    let mut page = panel(t);
     if state.busy {
         return page.child(L10n::pick(
             l,

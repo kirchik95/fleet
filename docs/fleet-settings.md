@@ -10,7 +10,11 @@ Fleet Next Live 0.23.0 gives you two views of the same workers. Switch between t
 | --- | --- |
 | [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
 
-**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. A dot travels toward each worker with a starting or running job. With Reduce Motion enabled in macOS, Fleet shows arrows. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+
+Press ⌘F to [find a machine](screenshots/main-filtered.png) by name, short code or SSH address. Combine the search with **Available** for free slots, **Running** for active jobs or **Offline** for unreachable machines. Filtering keeps the current selection.
+
+Drag the divider up to [expand the log](screenshots/main-expanded-dark.png) or down to see more processes. Double-click the divider to restore the default height.
 
 With more than four machines, Fleet places them on both sides of the laptop and scales the map to the window. To zoom, click **−** or **+**, pinch on the trackpad or scroll while holding ⌘. The middle button shows all machines again.
 
@@ -26,7 +30,7 @@ A slot is room for one job. The menu shows used slots and the machine list shows
 ### Rename a machine
 
 1. Open **Settings → Machines**.
-2. Click **Rename** next to a machine.
+2. Click the pencil icon next to the machine name.
 3. Enter a name. Change the menu code if needed.
 4. Click **Save**.
 
@@ -72,14 +76,18 @@ Open **Clean** (⌘K). In the [cleanup panel](screenshots/clean-hygiene.png), se
 
 ## Settings
 
-Press Command-Comma to open Settings. Use **Machines** and **Add** to manage the [worker catalog](screenshots/workers.png). Open [Monitoring](monitoring.md) for connections and agents. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
+Press Command-Comma to open Settings. Select a section in the sidebar. To add a worker to the [catalog](screenshots/workers.png), choose **Machines → Add machine**. Use the back arrow to return to the list. Open [Monitoring](monitoring.md) for connections and agents. Under [Appearance](screenshots/appearance.png), choose a language and theme. **System** follows the macOS theme. Under [Notifications](screenshots/notifications.png), enable **Show macOS notifications** for completion alerts. The job must run for at least 20 seconds.
+
+In the [new machine form](screenshots/add-worker.png), enter the SSH address, name and slot count. Expand [**Advanced**](screenshots/add-worker-advanced.png) to adjust the system, Docker and Rex settings. Collapsing the section keeps your edits in the form.
+
+To remove a machine from the catalog, click the trash icon next to its name. [Check the machine name](screenshots/remove-worker.png) and click **Remove**. Jobs and files stay on the machine.
 
 ### Turn off Rex
 
 If the Rex terminal is installed on this Mac, `fleet run --bg` opens a session named `fleet` on the worker and a tab for each job. The tabs only show the output. Jobs, logs and results do not need them.
 
-1. Open **Settings → Machines**.
-2. Turn off **Rex integration** below the list of machines.
+1. Open [**Settings → Integrations**](screenshots/integrations.png).
+2. Turn off **Rex**.
 
 New background jobs then start over SSH. The window hides **Rex Tabs**, **Open Rex** and **Use Rex in background**. The CLI follows the same choice, including the jobs that agents start. Fleet leaves the sessions that are already open. Close them in Rex after their jobs finish.
 
@@ -117,7 +125,7 @@ If `can_start_docker` is true, `fleet diagnose builder --start-docker-at SSH_TAR
 2. Review worker names, targets and versions. Turn off **Also update agents** for a client-only update.
 3. Click **Update Fleet…** or **Update agents…**. Review the changes, then click **Install**.
 
-By default, the app checks GitHub at startup and once a day while running. Turn off automatic checks to check manually through the **Updates** tab. Fleet does not send the worker list or job history to GitHub.
+By default, the app checks GitHub at startup and once a day while running. Turn off automatic checks to check manually in **Updates**. Fleet does not send the worker list or job history to GitHub.
 
 **Background installation is off by default.** To opt in, enable automatic checks and wait for every worker to respond. Turn on **Install updates in the background**, review the list and click **Allow**. Changes to worker names, SSH targets, agent platforms or which agents are installed require new approval.
 

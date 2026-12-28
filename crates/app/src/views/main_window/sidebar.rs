@@ -2,6 +2,7 @@ use super::MainWindowView;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::movable;
+use crate::views::design;
 use crate::views::reservation::{self, exclusive};
 use fleet_core::{HostStatus, L10n, Language};
 use gpui_kit::prelude::FluentBuilder;
@@ -161,10 +162,23 @@ impl MainWindowView {
             })
     }
 
-    pub(super) fn render_sidebar(&self, theme: &FleetTheme, cx: &Context<Self>) -> Div {
+    pub(super) fn render_sidebar(
+        &self,
+        theme: &FleetTheme,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
         let selected = ctrl.selected_host_data();
+        let query = self.machine_search.read(cx).value().trim().to_lowercase();
+        let visible: Vec<_> = ctrl
+            .hosts
+            .iter()
+            .filter(|host| self.machine_filter.matches(host, &query))
+            .collect();
+        let filtered =
+            !query.is_empty() || self.machine_filter != super::filters::MachineFilter::All;
         div()
             .w(px(276.))
             .h_full()
@@ -177,7 +191,7 @@ impl MainWindowView {
             .flex_col()
             .child(
                 div()
-                    .h(px(64.))
+                    .h(px(48.))
                     .px(px(12.))
                     .flex_shrink_0()
                     .flex()
@@ -193,35 +207,41 @@ impl MainWindowView {
                         div()
                             .text_size(px(13.))
                             .text_color(theme.text_secondary)
-                            .child(L10n::pick(lang, "Свободно", "Free slots")),
+                            .child(if filtered {
+                                format!("{} / {}", visible.len(), ctrl.hosts.len())
+                            } else {
+                                L10n::pick(lang, "Свободно", "Free slots").to_owned()
+                            }),
                     ),
             )
+            .child(self.machine_filters(theme, window, cx))
             .child(
                 div()
                     .id("sidebar-hosts-scroll")
-                    .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(px(4.))
-                    .children(ctrl.hosts.iter().enumerate().map(|(i, h)| {
+                    .when(filtered && visible.is_empty(), |el| {
+                        el.child(self.no_matches(lang, theme, cx))
+                    })
+                    .children(visible.into_iter().map(|h| {
                         self.render_host_card(
-                            i,
                             h,
                             selected.is_some_and(|s| s.name == h.name),
                             ctrl,
                             theme,
                         )
-                    }))
-                    .child(self.add_machine(theme, lang)),
+                    })),
             )
+            .child(self.add_machine(theme, lang).my(px(5.)))
+            .child(div().flex_1())
             .child(div().mx(px(12.)).child(summary(ctrl, theme, false)))
     }
 
     fn render_host_card(
         &self,
-        idx: usize,
         h: &HostStatus,
         selected: bool,
         state: &FleetController,
@@ -238,15 +258,15 @@ impl MainWindowView {
             .collect::<Vec<_>>()
             .join(" · ");
         let mut card = div()
-            .id(("host-card", idx))
+            .id(format!("host-card-{name}"))
             .map(|el| reservation::with_hint(el, h, lang))
             .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap(px(11.))
+            .gap(px(8.))
             .px(px(12.))
-            .py(px(15.))
+            .py(px(12.))
             .rounded(px(10.))
             .border_1()
             .border_color(theme.sidebar_bg)
@@ -325,7 +345,9 @@ impl MainWindowView {
                             .rounded_full()
                             .bg(theme.track_subtle)
                             .overflow_hidden()
-                            .child(div().h_full().w(relative(cpu.min(100) as f32 / 100.)).bg(
+                            .child(design::meter_fill(
+                                "sidebar-cpu",
+                                cpu as f32 / 100.,
                                 if selected {
                                     theme.amber.bar
                                 } else {

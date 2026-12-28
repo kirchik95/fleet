@@ -279,6 +279,15 @@ pub(super) fn render_toggle_row(
         .child(design::switch(checked, theme))
 }
 
+pub(super) fn refresh_hint(l: Language, auto_refresh: bool) -> &'static str {
+    match (l, auto_refresh) {
+        (Language::Ru, true) => "Обновить · ⇧ + щелчок — пауза автообновления",
+        (Language::Ru, false) => "Обновить · ⇧ + щелчок — включить автообновление",
+        (Language::En, true) => "Refresh · Shift-click to pause auto-refresh",
+        (Language::En, false) => "Refresh · Shift-click to resume auto-refresh",
+    }
+}
+
 pub(super) fn mode_badge(demo: bool, lang: Language, theme: &FleetTheme) -> Div {
     let color = if demo { theme.neutral } else { theme.green };
     div()

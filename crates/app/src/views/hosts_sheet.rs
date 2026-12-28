@@ -1,7 +1,10 @@
 mod add;
+mod appearance;
 mod form;
+mod integrations;
 mod list;
 mod monitoring;
+mod navigation;
 mod notifications;
 mod operations;
 
@@ -10,7 +13,6 @@ use super::{
     Artwork,
     design::{self, Action},
 };
-use crate::assets::icons;
 use crate::controller::{FleetController, HostsTab};
 use crate::theme::FleetTheme;
 use add::render_add_host_tab;
@@ -29,6 +31,7 @@ pub struct HostsSheetCallbacks<V: 'static> {
     pub on_set_arch: fn(&mut V, String, &mut Window, &mut Context<V>),
     pub on_set_docker: fn(&mut V, String, &mut Window, &mut Context<V>),
     pub on_adjust_slots: fn(&mut V, i32, &mut Context<V>),
+    pub on_toggle_advanced: fn(&mut V, &mut Context<V>),
     pub on_toggle_primary: fn(&mut V, &mut Context<V>),
     pub on_submit: fn(&mut V, &mut Window, &mut Context<V>),
     pub on_rename: fn(&mut V, &mut Window, &mut Context<V>),
@@ -47,126 +50,44 @@ pub fn render_hosts_sheet<V: 'static>(
     let tab = ctrl.editor.tab;
     let saving = ctrl.editor.saving;
     let disabled = saving || ctrl.editor.probing || (ctrl.editor.setup_agent && ctrl.agent.busy);
-    let configs = &ctrl.editor.configs;
-    let notifications = tab == HostsTab::Notifications;
-    let monitoring = tab == HostsTab::Monitoring;
-    let local = !matches!(tab, HostsTab::List | HostsTab::Add);
-    // The rename form shows its own error next to the fields.
-    let form_error = ctrl
-        .editor
-        .error
-        .as_ref()
-        .filter(|_| !local && ctrl.editor.renaming.is_none());
-    let cfg_path = ctrl.client.catalog();
-    let cfg_display = compact_home_path(&cfg_path.display().to_string());
-
+    let form_error = ctrl.editor.error.as_ref().filter(|_| {
+        matches!(tab, HostsTab::List | HostsTab::Add | HostsTab::Integrations)
+            && ctrl.editor.renaming.is_none()
+    });
     let on_submit = cb.on_submit;
     let art = cx.global::<Artwork>();
     let ctrl_cancel = controller.clone();
-    let ctrl_add = controller.clone();
-    let available = ctrl
-        .updates
-        .plan
-        .as_ref()
-        .is_some_and(|p| p.available || p.agents.iter().any(|a| a.upgrade));
-    let current_tab = if matches!(tab, HostsTab::Diagnostics | HostsTab::Infrastructure) {
-        HostsTab::List
-    } else {
-        tab
-    };
-    let tabs = [
-        (
-            "hosts-tab-list",
-            HostsTab::List,
-            format!(
-                "{}  {}",
-                L10n::pick(lang, "Машины", "Machines"),
-                configs.len()
-            ),
-        ),
-        (
-            "hosts-tab-add",
-            HostsTab::Add,
-            L10n::pick(lang, "Добавить", "Add").into(),
-        ),
-        (
-            "settings-tab-monitoring",
-            HostsTab::Monitoring,
-            L10n::pick(lang, "Мониторинг", "Monitoring").into(),
-        ),
-        (
-            "settings-tab-notifications",
-            HostsTab::Notifications,
-            L10n::pick(lang, "Уведомления", "Notifications").into(),
-        ),
-        (
-            "settings-tab-statistics",
-            HostsTab::Statistics,
-            L10n::pick(lang, "Статистика", "Statistics").into(),
-        ),
-        (
-            "settings-tab-updates",
-            HostsTab::Updates,
-            format!(
-                "{}{}",
-                L10n::pick(lang, "Обновления", "Updates"),
-                if available { " •" } else { "" }
-            ),
-        ),
-    ];
-    let detail = if tab == HostsTab::Statistics {
-        L10n::pick(lang, "Статистика задач", "Job statistics").into()
-    } else if tab == HostsTab::Updates {
-        L10n::pick(lang, "Версии Fleet и агентов", "Fleet and agent versions").into()
-    } else if tab == HostsTab::Diagnostics {
-        L10n::pick(lang, "Диагностика машины", "Machine diagnostics").into()
-    } else if tab == HostsTab::Infrastructure {
-        L10n::pick(
+    let info = match tab {
+        HostsTab::Integrations if ctrl.client.is_demo() => L10n::pick(
             lang,
-            "Режим работы и ресурсы машины",
-            "Availability and resources",
-        )
-        .into()
-    } else if monitoring {
-        L10n::pick(
+            "В демоверсии изменения не сохраняются",
+            "Changes are not saved in the demo",
+        ),
+        HostsTab::Integrations => L10n::pick(
             lang,
-            "Соединения и агенты на машинах",
-            "Connections and worker agents",
-        )
-        .to_string()
-    } else if notifications {
-        L10n::pick(lang, "Уведомления на этом Mac", "Notifications on this Mac").into()
-    } else {
-        cfg_display
-    };
-    let info = if notifications {
-        L10n::pick(
+            "Общие настройки приложения и CLI",
+            "Shared by the app and CLI",
+        ),
+        HostsTab::Appearance | HostsTab::Notifications => L10n::pick(
             lang,
             "Изменения сохраняются сразу",
             "Changes are saved automatically",
-        )
-    } else if monitoring {
-        "fleet daemon status"
-    } else if tab == HostsTab::Diagnostics {
-        "fleet diagnose <host>"
-    } else if tab == HostsTab::Infrastructure {
-        "fleet policy <host>"
-    } else if tab == HostsTab::Statistics {
-        match ctrl.stats.days {
+        ),
+        HostsTab::Monitoring => "fleet daemon status",
+        HostsTab::Diagnostics => "fleet diagnose <host>",
+        HostsTab::Infrastructure => "fleet policy <host>",
+        HostsTab::Statistics => match ctrl.stats.days {
             1 => "fleet stats --days 1",
             30 => "fleet stats --days 30",
             _ => "fleet stats --days 7",
-        }
-    } else if tab == HostsTab::Updates {
-        "github.com/kirchik95/fleet/releases"
-    } else if ctrl.client.is_demo() {
-        L10n::pick(lang, "Тестовые машины", "Demo machines")
-    } else {
-        L10n::pick(
+        },
+        HostsTab::Updates => "github.com/kirchik95/fleet/releases",
+        _ if ctrl.client.is_demo() => L10n::pick(lang, "Тестовые машины", "Demo machines"),
+        _ => L10n::pick(
             lang,
             "Общий каталог Fleet и CLI",
             "Shared Fleet and CLI catalog",
-        )
+        ),
     };
     let body = match tab {
         HostsTab::Infrastructure => operations::infrastructure(controller, ctrl, theme),
@@ -178,161 +99,108 @@ pub fn render_hosts_sheet<V: 'static>(
         }
         HostsTab::Add => render_add_host_tab(controller, form, ctrl, theme, cx, cb),
         HostsTab::Monitoring => monitoring::render(controller, ctrl, theme, art),
+        HostsTab::Appearance => appearance::render(controller, ctrl, theme),
+        HostsTab::Integrations => integrations::render(controller, ctrl, theme),
         HostsTab::Notifications => notifications::render(controller, ctrl, theme),
     };
-    modal_backdrop("hosts-modal-backdrop", controller, theme)
-        .py(px(16.))
+    let content = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .child(navigation::header(controller, ctrl, theme))
         .child(
-            modal_card("hosts-modal-card", 818., 728., theme)
-                .child(
-                    design::header(theme)
-                        .child(design::heading(
-                            icons::SETTINGS,
-                            L10n::pick(lang, "Настройки", "Settings"),
-                            detail,
-                            theme,
-                        ))
-                        .child(close_button("hosts-close-btn", controller, theme)),
-                )
+            div()
+                .id(("settings-body", tab as usize))
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(design::GUTTER))
+                .py(px(16.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .when_some(form_error, |el, err| {
+                    el.child(
+                        design::hint(err.clone(), theme)
+                            .p(px(10.))
+                            .bg(theme.orange.bg)
+                            .text_color(theme.orange.fg)
+                            .rounded(px(8.)),
+                    )
+                })
+                .child(design::enter(
+                    ("tab-entry", tab as usize),
+                    body.relative().flex_shrink_0(),
+                )),
+        )
+        .child(
+            design::footer(theme)
+                .child(design::hint(info, theme).min_w_0().truncate())
                 .child(
                     div()
-                        .mx(px(design::GUTTER))
-                        .mt(px(16.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
                         .flex_shrink_0()
-                        .flex()
-                        .gap(px(3.))
-                        .rounded(px(10.))
-                        .p(px(3.))
-                        .bg(theme.track_bg)
-                        .children(tabs.into_iter().map(|(id, mode, label)| {
-                            let ctrl = controller.clone();
-                            div()
-                                .id(id)
-                                .flex_1()
-                                .h(px(32.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(7.))
-                                .cursor_pointer()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .when(mode == current_tab, |el| {
-                                    el.bg(theme.surface_selected)
-                                        .text_color(theme.text)
-                                        .shadow_sm()
-                                })
-                                .when(mode != current_tab, |el| {
-                                    el.hover(|s| s.bg(theme.surface_hover))
-                                })
-                                .child(label)
-                                .on_click(move |_, _, cx| {
-                                    ctrl.update(cx, |c, cx| c.set_hosts_modal_tab(mode, cx))
-                                })
-                        })),
-                )
-                .child(
-                    div()
-                        .id(("settings-body", tab as usize))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .px(px(design::GUTTER))
-                        .py(px(16.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .when_some(form_error, |el, err| {
-                            el.child(
-                                design::hint(err.clone(), theme)
-                                    .p(px(10.))
-                                    .bg(theme.orange.bg)
-                                    .text_color(theme.orange.fg)
-                                    .rounded(px(8.)),
-                            )
-                        })
-                        .child(design::enter(
-                            ("tab-entry", tab as usize),
-                            body.relative().flex_shrink_0(),
-                        )),
-                )
-                .child(
-                    design::footer(theme)
-                        .child(design::hint(info, theme).min_w_0().truncate())
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .flex_shrink_0()
-                                .child(
-                                    design::button("hosts-cancel-btn", Action::Secondary, theme)
-                                        .child(if tab == HostsTab::Add {
-                                            L10n::pick(lang, "Отмена", "Cancel")
-                                        } else {
-                                            L10n::pick(lang, "Закрыть", "Close")
-                                        })
-                                        .on_click(move |_, _, cx| {
-                                            ctrl_cancel.update(cx, |c, cx| c.close_modal(cx))
-                                        }),
-                                )
-                                .when(!local, |row| {
-                                    row.child(if tab == HostsTab::List {
-                                        design::button(
-                                            "hosts-footer-go-add-btn",
-                                            Action::Primary,
-                                            theme,
-                                        )
-                                        .child(L10n::pick(
-                                            lang,
-                                            "＋ Добавить машину",
-                                            "＋ Add machine",
-                                        ))
-                                        .on_click(
-                                            move |_, _, cx| {
-                                                ctrl_add.update(cx, |c, cx| {
-                                                    c.set_hosts_modal_tab(HostsTab::Add, cx)
-                                                })
-                                            },
-                                        )
-                                    } else {
-                                        design::button(
-                                            "hosts-submit-add-btn",
-                                            if disabled {
-                                                Action::Disabled
-                                            } else {
-                                                Action::Primary
-                                            },
-                                            theme,
-                                        )
-                                        .when(!disabled, |el| {
-                                            el.on_click(cx.listener(move |this, _, w, cx| {
-                                                on_submit(this, w, cx)
-                                            }))
-                                        })
-                                        .child(if saving {
-                                            L10n::pick(lang, "Сохранение…", "Saving…")
-                                        } else if ctrl.editor.probing {
-                                            L10n::pick(lang, "Проверка…", "Checking…")
-                                        } else if ctrl.editor.needs_setup_probe() {
-                                            L10n::pick(lang, "Проверить SSH", "Check SSH")
-                                        } else if ctrl.editor.setup_agent {
-                                            L10n::pick(
-                                                lang,
-                                                "Добавить и настроить",
-                                                "Add and set up",
-                                            )
-                                        } else {
-                                            L10n::pick(lang, "Добавить машину", "Add machine")
-                                        })
-                                    })
+                            design::button("hosts-cancel-btn", Action::Secondary, theme)
+                                .child(if tab == HostsTab::Add {
+                                    L10n::pick(lang, "Отмена", "Cancel")
+                                } else {
+                                    L10n::pick(lang, "Закрыть", "Close")
+                                })
+                                .on_click(move |_, _, cx| {
+                                    ctrl_cancel.update(cx, |c, cx| c.close_modal(cx))
                                 }),
-                        ),
+                        )
+                        .when(tab == HostsTab::Add, |row| {
+                            row.child(
+                                design::button(
+                                    "hosts-submit-add-btn",
+                                    if disabled {
+                                        Action::Disabled
+                                    } else {
+                                        Action::Primary
+                                    },
+                                    theme,
+                                )
+                                .when(!disabled, |el| {
+                                    el.on_click(
+                                        cx.listener(move |this, _, w, cx| on_submit(this, w, cx)),
+                                    )
+                                })
+                                .child(if saving {
+                                    L10n::pick(lang, "Сохранение…", "Saving…")
+                                } else if ctrl.editor.probing {
+                                    L10n::pick(lang, "Проверка…", "Checking…")
+                                } else if ctrl.editor.needs_setup_probe() {
+                                    L10n::pick(lang, "Проверить SSH", "Check SSH")
+                                } else if ctrl.editor.setup_agent {
+                                    L10n::pick(lang, "Добавить и настроить", "Add and set up")
+                                } else {
+                                    L10n::pick(lang, "Добавить машину", "Add machine")
+                                }),
+                            )
+                        }),
                 ),
+        );
+    // A definite height keeps the navigation and header still as sections change.
+    const HEIGHT: f32 = 688.;
+    modal_backdrop("hosts-modal-backdrop", controller, theme)
+        .child(
+            modal_card("hosts-modal-card", 980., HEIGHT, theme).child(
+                div()
+                    .flex()
+                    .min_h_0()
+                    .h(px(HEIGHT - 2.))
+                    .child(navigation::sidebar(controller, ctrl, theme))
+                    .child(content),
+            ),
         )
         .into_any_element()
 }
+
 fn compact_home_path(path: &str) -> String {
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()

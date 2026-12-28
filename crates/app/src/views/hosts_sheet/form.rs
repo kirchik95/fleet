@@ -17,6 +17,7 @@ pub struct AddHostFormState {
     pub ram_total_gb: f64,
     pub max_jobs: u32,
     pub primary: bool,
+    pub advanced: bool,
     pub caps_manually_edited: bool,
     /// The fields hold what a probe found on the machine in `ssh_input`.
     probed: bool,
@@ -51,6 +52,7 @@ impl AddHostFormState {
             ram_total_gb: 0.0,
             max_jobs: 4,
             primary: false,
+            advanced: false,
             caps_manually_edited: false,
             probed: false,
         }
@@ -77,6 +79,7 @@ impl AddHostFormState {
     pub fn reset(&mut self, window: &mut Window, cx: &mut App) {
         self.reset_machine(window, cx);
         self.primary = false;
+        self.advanced = false;
 
         for input in [
             &self.ssh_input,

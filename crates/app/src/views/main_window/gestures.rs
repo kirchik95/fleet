@@ -158,8 +158,97 @@ fn dragging_in_the_sidebar_uses_the_same_order(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     // The second card onto the first one.
-    bench.drag(point(px(140.), px(260.)), point(px(140.), px(160.)), cx);
+    bench.drag(point(px(140.), px(330.)), point(px(140.), px(230.)), cx);
     bench.eventually(cx, |b| b.order() == "bacdef");
+}
+
+#[gpui_kit::test]
+fn finding_a_machine_from_the_map_keeps_the_selection_until_a_click(cx: &mut TestAppContext) {
+    use super::filters::MachineFilter;
+    let (bench, cx) = Bench::new("search", cx);
+    cx.update(|_, cx| crate::register_keybindings(cx));
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
+    cx.simulate_input("F");
+    cx.run_until_parked();
+    bench.view.read_with(cx, |v, cx| {
+        assert!(v.dashboard == Dashboard::Machines);
+        assert_eq!(v.machine_search.read(cx).value().as_ref(), "F");
+        assert_eq!(v.controller.read(cx).selected_host, "a");
+    });
+    cx.simulate_click(point(px(140.), px(230.)), Modifiers::default());
+    cx.run_until_parked();
+    bench
+        .ctrl
+        .read_with(cx, |c, _| assert_eq!(c.selected_host, "f"));
+    // All six machines are reachable. Offline offers a reset for both filters.
+    cx.simulate_click(point(px(232.), px(162.)), Modifiers::default());
+    cx.run_until_parked();
+    bench.view.read_with(cx, |v, _| {
+        assert!(v.machine_filter == MachineFilter::Offline)
+    });
+    cx.simulate_click(point(px(138.), px(250.)), Modifiers::default());
+    cx.run_until_parked();
+    bench.view.read_with(cx, |v, cx| {
+        assert!(v.machine_filter == MachineFilter::All);
+        assert!(v.machine_search.read(cx).value().is_empty());
+        assert_eq!(v.controller.read(cx).selected_host, "f");
+    });
+    assert_eq!(bench.order(), "abcdef");
+}
+
+#[gpui_kit::test]
+fn dragging_the_log_grip_resizes_and_double_click_resets_it(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("dock", cx);
+    bench
+        .view
+        .update(cx, |v, cx| v.set_dashboard(Dashboard::Machines, cx));
+    cx.run_until_parked();
+    let at = point(px(710.), px(505.));
+    bench.drag(point(px(710.), px(581.)), at, cx);
+    assert!(bench.view.read_with(cx, |v, _| v.dock_height) > Some(px(240.)));
+    cx.simulate_event(gpui_kit::MouseDownEvent {
+        position: at,
+        click_count: 2,
+        modifiers: Modifiers::default(),
+        button: MouseButton::Left,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert_eq!(bench.view.read_with(cx, |v, _| v.dock_height), None);
+}
+
+#[gpui_kit::test]
+fn collapsing_advanced_fields_keeps_the_machine_configuration(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("advanced", cx);
+    bench.ctrl.update(cx, |c, cx| {
+        c.open_hosts_modal(HostsTab::Add, cx);
+        c.editor.setup_agent = true;
+    });
+    cx.run_until_parked();
+    // The asynchronous SSH alias list can move the disclosure between clicks.
+    let toggle = |cx: &mut VisualTestContext| {
+        let at = cx
+            .debug_bounds("host-advanced")
+            .expect("advanced button")
+            .center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+    };
+    assert!(!bench.view.read_with(cx, |v, _| v.add_host_form.advanced));
+    toggle(cx);
+    bench.view.update_in(cx, |v, window, cx| {
+        assert!(v.add_host_form.advanced);
+        v.add_host_form
+            .role_input
+            .update(cx, |field, cx| field.set_value("build", window, cx));
+    });
+    toggle(cx);
+    bench.view.read_with(cx, |v, cx| {
+        assert!(!v.add_host_form.advanced);
+        assert_eq!(v.add_host_form.build_config(cx).role, "build");
+    });
 }
 
 #[gpui_kit::test]
@@ -234,6 +323,60 @@ fn turning_rex_off_leaves_its_panel_and_writes_nothing_in_the_demo(cx: &mut Test
         assert!(c.rex);
     });
     assert!(!bench.dir.join("settings.json").exists());
+}
+
+#[gpui_kit::test]
+fn integrations_switch_controls_rex_across_settings_pages(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("integrations", cx);
+    bench
+        .ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    cx.run_until_parked();
+
+    // Click the sidebar entry, then the switch. Returning to Machines must
+    // preserve the selection in the demo without writing to disk.
+    for enabled in [false, true] {
+        cx.simulate_click(point(px(180.), px(410.)), Modifiers::default());
+        cx.run_until_parked();
+        bench.ctrl.read_with(cx, |c, _| {
+            assert_eq!(c.editor.tab, HostsTab::Integrations);
+            assert_ne!(c.rex, enabled);
+        });
+        cx.simulate_click(point(px(1010.), px(190.)), Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_click(point(px(180.), px(172.)), Modifiers::default());
+        cx.run_until_parked();
+        bench.ctrl.read_with(cx, |c, _| {
+            assert_eq!(c.editor.tab, HostsTab::List);
+            assert_eq!(c.rex, enabled);
+        });
+    }
+    assert!(!bench.dir.join("settings.json").exists());
+}
+
+#[gpui_kit::test]
+fn settings_navigation_and_back_keep_the_window_open(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("settings-nav", cx);
+    bench
+        .ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    cx.run_until_parked();
+
+    // The full-size sheet starts at (90, 56). The sidebar stays visible on subpages.
+    for (x, y, tab) in [
+        (180., 330., HostsTab::Appearance),
+        (180., 172., HostsTab::List),
+        (915., 96., HostsTab::Add),
+        (333., 96., HostsTab::List),
+    ] {
+        cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+        cx.run_until_parked();
+        bench.ctrl.read_with(cx, |c, _| {
+            assert_eq!(c.active_modal, ActiveModal::ManageHosts);
+            assert_eq!(c.editor.tab, tab);
+        });
+    }
+    assert_eq!(bench.order(), "abcdef");
 }
 
 #[gpui_kit::test]
