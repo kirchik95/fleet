@@ -25,6 +25,28 @@ pub(super) fn render_add_host_tab<V: 'static>(
     let on_toggle_advanced = cb.on_toggle_advanced;
     let on_adjust_slots = cb.on_adjust_slots;
 
+    let slot_button = |id: &'static str, label: &'static str, delta: i32| {
+        div()
+            .id(id)
+            .size(px(24.0))
+            .rounded(px(5.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(MONO_FONT)
+            .text_size(px(13.0))
+            .text_color(theme.text)
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                on_adjust_slots(this, delta, cx);
+            }))
+    };
+
     let current_ssh = form.ssh_input.read(cx).value().trim().to_string();
     let owner = controller.clone();
 
@@ -233,27 +255,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    div()
-                                        .id("host-slots-dec")
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text)
-                                        .child("−")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_adjust_slots(this, -1, cx);
-                                        })),
-                                )
+                                .child(slot_button("host-slots-dec", "−", -1))
                                 .child(
                                     div()
                                         .font_family(MONO_FONT)
@@ -262,27 +264,7 @@ pub(super) fn render_add_host_tab<V: 'static>(
                                         .text_color(theme.text)
                                         .child(form.max_jobs.to_string()),
                                 )
-                                .child(
-                                    div()
-                                        .id("host-slots-inc")
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.surface)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(theme.surface_hover))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text)
-                                        .child("+")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            on_adjust_slots(this, 1, cx);
-                                        })),
-                                ),
+                                .child(slot_button("host-slots-inc", "+", 1)),
                         ),
                 ),
         )
