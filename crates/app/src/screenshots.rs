@@ -152,6 +152,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("design-system", ThemePreference::Light,ActiveModal::None),
                     ("design-system-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("command-palette", ThemePreference::Light, ActiveModal::CommandPalette),
+                    ("command-palette-dark", ThemePreference::Dark, ActiveModal::CommandPalette),
                     ("parallel-tests", ThemePreference::Light, ActiveModal::ParallelTests),
                     ("parallel-tests-dark", ThemePreference::Dark, ActiveModal::ParallelTests),
                     ("task-templates", ThemePreference::Light, ActiveModal::RunTask),

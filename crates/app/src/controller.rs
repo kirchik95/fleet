@@ -53,6 +53,7 @@ pub enum HostsTab {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActiveModal {
     None,
+    CommandPalette,
     StopJob { host: String, job_id: String },
     Clean,
     RunTask,
@@ -347,6 +348,13 @@ impl FleetController {
         cx.notify();
     }
 
+    pub(crate) fn open_command_palette(&mut self, cx: &mut Context<Self>) {
+        if self.active_modal == ActiveModal::None {
+            self.active_modal = ActiveModal::CommandPalette;
+            cx.notify();
+        }
+    }
+
     pub fn open_clean_modal(&mut self, cx: &mut Context<Self>) {
         self.icon_picker = None;
         self.active_modal = ActiveModal::Clean;
@@ -373,6 +381,11 @@ impl FleetController {
     }
 
     pub fn close_modal(&mut self, cx: &mut Context<Self>) {
+        if self.active_modal == ActiveModal::CommandPalette {
+            self.active_modal = ActiveModal::None;
+            cx.notify();
+            return;
+        }
         if self.active_modal != ActiveModal::None {
             self.editor.generation = self.editor.generation.wrapping_add(1);
             if self.active_modal == ActiveModal::ManageHosts && self.editor.tab == HostsTab::Updates
