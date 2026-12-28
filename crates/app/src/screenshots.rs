@@ -178,6 +178,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("history-dark", ThemePreference::Dark,ActiveModal::None),
                     ("history-check", ThemePreference::Light,ActiveModal::None),
                     ("history-check-dark", ThemePreference::Dark,ActiveModal::None),
+                    ("history-filters", ThemePreference::Light,ActiveModal::None),
+                    ("history-filters-dark", ThemePreference::Dark,ActiveModal::None),
                     ("test-results", ThemePreference::Light,ActiveModal::None),
                     ("test-results-dark", ThemePreference::Dark,ActiveModal::None),
                     ("test-results-empty", ThemePreference::Light,ActiveModal::None),
@@ -324,6 +326,9 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         }
                         if matches!(file, "forecast" | "forecast-dark") {
                             forecast_history(&mut ctrl.hosts[0]);
+                        }
+                        if file.starts_with("history-filters") {
+                            history_filters_example(&mut ctrl.hosts, lang);
                         }
                         ctrl.history = fleet_core::StatusSnapshot::history_from(&ctrl.hosts);
                         ctrl.theme_preference = theme;
@@ -697,10 +702,34 @@ fn capture(
                 view.update(cx, |v, cx| v.show_filter_example(window, cx))
             })?;
         }
+        if file.starts_with("history-filters") {
+            view.update(cx, |v, _| v.show_history_filters_example());
+        }
         if file.starts_with("main-expanded") || file.starts_with("queue") {
             view.update(cx, |v, _| v.enlarge_log_example());
         }
         save_canvas(handle, canvas, path, cx)
+    }
+}
+
+fn history_filters_example(hosts: &mut [fleet_core::HostStatus], lang: Language) {
+    let rows = [
+        ("Интеграционные тесты", "Integration tests", 106, 1),
+        ("Сборка", "Build", 124, 0),
+        ("Модульные тесты", "Unit tests", 34, 0),
+    ];
+    for (index, (ru, en, duration_s, exit_code)) in rows.into_iter().enumerate() {
+        hosts[index].history.push(fleet_core::HistoryJob {
+            id: format!("demo-filter-{index}"),
+            project: "catalog".into(),
+            caller: "codex".into(),
+            label: fleet_core::L10n::pick(lang, ru, en).into(),
+            finished_at: 1_797_751_200 - index as i64 * 300,
+            duration_s,
+            exit_code,
+            failed_stage: (exit_code != 0).then(|| "run".into()),
+            ..Default::default()
+        });
     }
 }
 
