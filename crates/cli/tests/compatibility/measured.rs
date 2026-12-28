@@ -1,0 +1,267 @@
+use super::*;
+
+const CMD: &str = "true # private-argument";
+
+fn setup(p: &Pool) {
+    p.fixed_worker_metrics();
+    p.catalog(json!([
+        {"name":"w1", "ssh":"w1", "primary":true, "capabilities":["group:first"]},
+        {"name":"w2", "ssh":"w2", "capabilities":["group:second"]}
+    ]));
+}
+
+fn write_history(p: &Pool, worker: &str, seconds: i64, cmd: &str) {
+    write_rows(
+        p,
+        worker,
+        seconds,
+        cmd,
+        &json!({
+            "comparison_settings":{"cache":false, "source":"worker", "keep":false}
+        }),
+    );
+}
+
+fn write_rows(p: &Pool, worker: &str, seconds: i64, cmd: &str, extra: &Value) {
+    let state = p
+        .root()
+        .join("workers")
+        .join(worker)
+        .join(".local/state/fleet");
+    fs::create_dir_all(&state).unwrap();
+    let now = fleet_core::monitor::timestamp();
+    let mut history = String::new();
+    for i in [3, 2, 1] {
+        let end = now - 100 * i;
+        let mut row = json!({
+            "project":"shop", "branch":"main", "worktree":"", "cwd":"", "cmd":cmd,
+            "exclusive":false, "id":format!("old-{i}"), "started_at":end-seconds,
+            "finished_at":end, "duration_s":seconds, "exit_code":0
+        });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        history.push_str(&row.to_string());
+        history.push('\n');
+    }
+    fs::write(state.join("history.jsonl"), history).unwrap();
+}
+
+fn run(p: &Pool, options: &[&str], cmd: &str) -> Value {
+    let mut args = vec!["run", "--project", "shop", "--branch", "main", "--no-rex"];
+    args.extend_from_slice(options);
+    args.extend(["--", cmd]);
+    p.ok(&args)
+}
+
+#[test]
+fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
+    for mode in ["--bg", "--quiet"] {
+        let p = Pool::new();
+        setup(&p);
+        write_history(&p, "w1", 50, CMD);
+        write_history(&p, "w2", 24, CMD);
+        let ordinary = run(&p, &["--dry-run"], CMD);
+        assert_eq!(ordinary["host"], "w1");
+        assert!(
+            !ordinary["pick_reason"]
+                .as_str()
+                .unwrap()
+                .contains("measured")
+        );
+        let preview = run(
+            &p,
+            &["--host", "auto", "--prefer-measured", "--dry-run"],
+            CMD,
+        );
+        assert_eq!(preview["host"], "w2", "{preview}");
+        let reason = preview["pick_reason"].as_str().unwrap();
+        assert!(reason.contains("measured=median 24s vs 50s"));
+        assert!(!reason.contains("private-argument"));
+        assert!(!reason.contains("shop"));
+        let launch = run(&p, &["--prefer-measured", mode], CMD);
+        assert_eq!(launch["host"], preview["host"], "{launch}");
+        assert_eq!(launch["pick_reason"], reason);
+        if mode == "--bg" {
+            p.ok(&["wait", "w2", launch["job_id"].as_str().unwrap()]);
+        } else {
+            assert_eq!(launch["exit_code"], 0);
+        }
+    }
+}
+
+#[test]
+fn sparse_wrong_or_truncated_history_never_changes_the_standard_pick() {
+    let p = Pool::new();
+    setup(&p);
+    let preview = |extra: &[&str], cmd: &str| {
+        let options = [&["--prefer-measured", "--dry-run"][..], extra].concat();
+        let data = run(&p, &options, cmd);
+        assert_eq!(data["host"], "w1", "{data}");
+        data
+    };
+    write_history(&p, "w2", 24, CMD);
+    let no_base = preview(&[], CMD);
+    assert!(
+        no_base["pick_reason"]
+            .as_str()
+            .unwrap()
+            .contains("measured=standard pick")
+    );
+    write_history(&p, "w1", 50, CMD);
+    preview(&["--cache"], CMD);
+    preview(&["--cwd", "other"], CMD);
+    preview(&[], "true # another-argument");
+    preview(&["--group", "first", "--fallback-group", "second"], CMD);
+    assert_eq!(preview(&["--host", "w1"], CMD)["pick_reason"], "explicit");
+    // Legacy rows cannot prove which cache or profile settings applied.
+    write_rows(&p, "w2", 24, CMD, &json!({}));
+    preview(&[], CMD);
+    let prefix = "ю".repeat(300);
+    write_history(&p, "w1", 50, &prefix);
+    write_history(&p, "w2", 24, &prefix);
+    preview(&[], &prefix);
+    preview(&[], &format!("{prefix}x"));
+}
+
+#[test]
+fn cache_and_cpu_hints_can_match_but_custom_environment_disables_measurements() {
+    let p = Pool::new();
+    setup(&p);
+    let profile = p.root().join(".fleet.json");
+    fs::write(&profile, r#"{"cache":true,"cpus":3}"#).unwrap();
+    // Pinned, ordinary runs also provide evidence without an agent upgrade.
+    run(&p, &["--host", "w1"], CMD);
+    let status = p.ok(&["status", "w1", "--history", "1", "--no-rex"]);
+    let settings = &status["hosts"][0]["history"][0]["comparison_settings"];
+    assert_eq!(
+        *settings,
+        json!({"cache":true,"source":"worker","keep":false})
+    );
+    let extra = json!({"comparison_settings":settings,"cpus":3});
+    write_rows(&p, "w1", 50, CMD, &extra);
+    write_rows(&p, "w2", 24, CMD, &extra);
+    let preview = || run(&p, &["--prefer-measured", "--dry-run"], CMD);
+    assert_eq!(preview()["host"], "w2");
+    fs::write(
+        &profile,
+        r#"{"cache":true,"cpus":3,"env":{"TOKEN":"private-setting"}}"#,
+    )
+    .unwrap();
+    let custom = preview();
+    assert_eq!(custom["host"], "w1");
+    assert!(custom.get("comparison_settings").is_none());
+    assert!(!custom.to_string().contains("private-setting"));
+}
+
+#[test]
+fn shared_copies_and_unverified_git_paths_do_not_produce_comparison_history() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    setup(p);
+    let run_copy = |extra: &[&str]| {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &r.rsync)
+            .args([
+                "run", "--json", "--host", "w1", "--no-rex", "--sync", "repo",
+            ])
+            .args(extra)
+            .args(["--", "true"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let data = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        assert_eq!(data["dirty"], false, "{data}");
+        assert_eq!(data["job"]["dirty"], false, "{data}");
+        data["job"].get("comparison_settings").is_some()
+    };
+    assert!(!run_copy(&[]));
+    assert!(run_copy(&["--isolated"]));
+    r.git(&["update-index", "--assume-unchanged", "one/active"]);
+    let file = r.repo.join("one/active");
+    fs::write(&file, "hidden change").unwrap();
+    assert!(!run_copy(&["--isolated"]));
+    fs::remove_file(file).unwrap();
+    assert!(!run_copy(&["--isolated"]));
+}
+
+#[test]
+fn isolated_git_runs_match_the_source_folder_and_commit_even_after_copy_cleanup() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    setup(p);
+    let preview = |cwd: &str, extra: &[&str]| {
+        let out = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &r.rsync)
+            .args([
+                "run",
+                "--dry-run",
+                "--json",
+                "--prefer-measured",
+                "--project",
+                "shop",
+                "--branch",
+                "main",
+                "--sync",
+                "repo",
+                "--isolated",
+                "--cwd",
+                cwd,
+            ])
+            .args(extra)
+            .args(["--", CMD])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let reference = ["--ref", "HEAD"];
+    let plan = preview("one", &reference);
+    assert_eq!(plan["host"], "w1");
+    let mut copy = json!({
+        "cwd":plan["cwd"], "isolated_cwd_key":plan["isolated_cwd_key"],
+        "commit":plan["commit"], "dirty":false, "comparison_settings":plan["comparison_settings"]
+    });
+    write_rows(p, "w1", 50, CMD, &copy);
+    write_rows(p, "w2", 24, CMD, &copy);
+    assert_eq!(preview("one", &reference)["host"], "w2");
+    assert_eq!(preview("one", &[])["host"], "w1");
+    assert_eq!(preview("two", &reference)["host"], "w1");
+    copy["comparison_settings"]["source"] = json!("git");
+    write_rows(p, "w1", 50, CMD, &copy);
+    write_rows(p, "w2", 24, CMD, &copy);
+    fs::write(r.repo.join(".env.local"), "excluded").unwrap();
+    assert_eq!(preview("one", &[])["host"], "w2");
+    fs::write(r.repo.join("one/active"), "change").unwrap();
+    assert_eq!(preview("one", &[])["host"], "w1");
+    copy["comparison_settings"]["source"] = json!("ref");
+    write_rows(p, "w1", 50, CMD, &copy);
+    write_rows(p, "w2", 24, CMD, &copy);
+    assert_eq!(preview("one", &reference)["host"], "w2");
+    r.git(&["commit", "-qam", "new inputs"]);
+    let current = preview("one", &reference);
+    assert_eq!(current["host"], "w1");
+    // The branch advances during the probe. Selection must not pin the old
+    // revision before the normal archive step, even when it would win.
+    r.git(&["branch", "moving", "HEAD~1"]);
+    let ssh = p.root().join("ssh");
+    let script = fs::read_to_string(&ssh).unwrap().replace(
+        "probe=$(",
+        r#"if [ "$host" = w1 ]; then
+            git -C "$FLEET_FAKE_ROOT/../repo" branch -f moving HEAD || exit 1
+        fi
+        probe=$("#,
+    );
+    executable(&ssh, &script);
+    assert_eq!(
+        preview("one", &["--ref", "moving"])["commit"],
+        current["commit"]
+    );
+    p.catalog(json!([
+        {"name":"w1", "ssh":"w1", "primary":true},
+        {"name":"w2", "ssh":"w2", "allowed_projects":[]}
+    ]));
+    assert_eq!(preview("one", &["--ref", "HEAD~1"])["host"], "w1");
+}

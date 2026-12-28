@@ -20,6 +20,26 @@ With `fleet run --host auto`, Fleet checks the catalog for required capabilities
 
 The [optional daemon](monitoring.md) shares readings for display. Worker selection and slot checks use direct probes. For a short diagnostic, `fleet exec --host builder -- df -h` bypasses scheduling and job history. Use `run` for builds and tests.
 
+### Use recent job durations
+
+Fleet CLI 0.29.0+ can use worker history for a repeated command. This is off by default. Preview the actual `fleet run` command with all requirements in place. `fleet pick` uses ordinary selection.
+
+```sh
+fleet run --host auto --prefer-measured --need linux --sync --isolated --dry-run --json -- cargo test
+```
+
+Fleet first chooses a worker using fresh readings. A named `--host` stays pinned. With `auto`, Fleet changes its choice only if another eligible worker meets all three conditions.
+
+1. Both workers have no occupied slots and the same load state (`idle` or `light`). Their OS, architecture, group priority, project copy and image readiness match. A requested `--fast-single` preference still applies. Fleet rejects a candidate with materially higher CPU use or load per core.
+2. Among the last 50 history entries on **each** worker, the three latest comparable attempts all succeeded within seven days. Fleet matches the project, branch, worktree, full command, directory, reservations, CPU and time limits, change capture, cache settings, source type and `--keep`. With sync, Fleet requires isolated copies of the same clean Git commit (`--isolated`, `sync.isolated` or `--ref`). It skips worktrees with hidden changes such as `assume-unchanged` files. Missing project names and commands of 300 characters or more rule out a comparison.
+3. Each duration is within 20% of its worker’s median. Even the slowest run on the other worker beat the fastest run on the original worker. The median fell by at least **20% and 5 seconds**.
+
+Fleet checks all three attempts for overlap with other jobs in those 50 entries. An overlap rules out the comparison. Two jobs can finish and start in the same second. The history does not cover work outside Fleet.
+
+Fleet 0.29.0 records the comparison settings for eligible runs, even without the flag. Older entries lack those settings and remain visible in history. They cannot change the choice. Fleet skips comparisons for syncs outside Git, custom sync exclusions, included environment files, project environment variables, setup commands or project images. Without a sync, Fleet cannot verify the contents of the worker directory. Only compare commands that use equivalent inputs.
+
+For example, `measured=median 24s vs 50s` in `pick_reason` means Fleet chose the worker with a 24-second median. With insufficient or inconsistent data, `measured=standard pick` means Fleet kept its original choice. The duration covers work on the worker. It excludes waiting and transfers. To estimate the total time saved, [compare a single job with a local run](fleet-settings.md#job-analytics).
+
 ### Optional SSH connection reuse
 
 OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first.

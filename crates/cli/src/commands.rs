@@ -47,6 +47,9 @@ fn opt(key: &'static str) -> Arg {
         }
         "exclusive" => "Reserve the entire worker",
         "fast-single" => "Prefer high single-core performance",
+        "prefer-measured" => {
+            "With --host auto, prefer a free worker with consistently shorter recent runs of this task"
+        }
         "mine" => "Only show this session's jobs",
         "history" => "Include N recent results per worker",
         "last" => "Resolve the most recent job from the local index",
@@ -242,6 +245,7 @@ pub fn extend(base: Command) -> Command {
                 "capture-changes",
                 "keep",
                 "allow-mac-paths",
+                "prefer-measured",
                 "cache",
                 "bg",
                 "no-rex",

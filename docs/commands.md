@@ -35,6 +35,7 @@ The job gets `$FLEET_OUT` for files to keep, `$FLEET_JOB_ID` and, with `--sync`,
 | `--need LABEL` | Accept only machines with this label, for example `linux`, `macos` or `docker`. Repeat it for each requirement. |
 | `--min-ram-gb N` | Require this much free memory. |
 | `--fast-single` | Prefer a machine with the label `fast-single-core`, for example for linters. |
+| `--prefer-measured` | Fleet CLI 0.29.0+. With `--host auto`, prefer a comparable worker with [consistently shorter runs](operations.md#use-recent-job-durations). Off by default. |
 | `--exclusive` | Reserve the whole machine. |
 | `--lock NAME` | [Reserve a shared resource](operations.md#reserve-resources-on-one-worker) on the machine. Repeat it for each resource. |
 | `--wait-lock SEC` | Wait for a free slot instead of failing. Without a number Fleet waits up to 600 seconds. |
@@ -258,6 +259,7 @@ Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wai
 | Field | Content |
 | --- | --- |
 | `host`, `job_id` | The machine and the identifier. Save both to find the job again. |
+| `pick_reason` | Explains worker selection in a preview. With `--host auto --prefer-measured`, the launch also reports whether recent timings changed the choice. |
 | `exit_code`, `duration_s` | The code of the command and the time in seconds. |
 | `tail` | The last lines of the log. |
 | `tests` | Optional [test summary](#test-summary) from the job log. |

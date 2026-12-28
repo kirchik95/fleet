@@ -2,6 +2,7 @@
 pub(crate) mod distributed;
 mod hint;
 mod join;
+mod measured;
 mod metrics;
 mod rex;
 use crate::{
@@ -10,7 +11,7 @@ use crate::{
     jobs,
     project::{self, Profile, Project, source},
     stage::{self, Stage, slug},
-    transfer::{self, CopyPlan},
+    transfer::{self, CopyPlan, SentCopy},
     watch,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -158,12 +159,6 @@ impl Plan {
             "--cpus requires an integer from 1 to {}",
             project::MAX_CPUS
         );
-        // A value from the profile's own env wins over the hint.
-        if cpus > 0 {
-            for (key, value) in project::cpu_env(cpus) {
-                profile.env.entry(key).or_insert(value);
-            }
-        }
         // With --ref the worker hashes the committed files, which can differ from this tree.
         let image_sets = if value(a, "ref").is_empty() {
             profile.image_sets(&local)
@@ -238,8 +233,22 @@ impl Plan {
         if profile.timeout > 0 {
             meta["timeout_s"] = profile.timeout.into();
         }
+        // Check before adding the deterministic --cpus values. At the storage limit
+        // two different commands can have the same prefix.
+        if meta["project"]
+            .as_str()
+            .is_some_and(|p| !p.trim().is_empty())
+            && command.chars().take(300).count() < 300
+            && let Some(settings) = measured::settings(&profile, copy.as_ref(), a.get_flag("keep"))
+        {
+            meta["comparison_settings"] = settings;
+        }
         if cpus > 0 {
             meta["cpus"] = cpus.into();
+            // A value from the profile's own env wins over the hint.
+            for (key, value) in project::cpu_env(cpus) {
+                profile.env.entry(key).or_insert(value);
+            }
         }
         Ok(Self {
             req,
@@ -255,8 +264,12 @@ impl Plan {
     fn prepares(&self) -> bool {
         !self.profile.setup.is_empty() || !self.profile.images.is_empty()
     }
-    fn resolve(&self, copy: &Value) -> Value {
+    fn resolve(&self, sent: &SentCopy) -> Value {
         let mut meta = self.meta.clone();
+        if sent.unverified_paths {
+            meta.as_object_mut().unwrap().remove("comparison_settings");
+        }
+        let copy = &sent.data;
         let base = copy["remote"].as_str().unwrap_or("");
         let cwd = if base.is_empty() || self.cwd.starts_with(['/', '~', '$']) {
             self.cwd.clone()
@@ -277,10 +290,11 @@ impl Plan {
         c: &Client<'_>,
         h: &HostConfig,
         reason: &str,
-        copy: &Value,
+        sent: &SentCopy,
         out: Writer<'_>,
     ) -> Result<u8> {
-        let mut data = self.resolve(copy);
+        let mut data = self.resolve(sent);
+        let copy = &sent.data;
         let env = self
             .profile
             .env
@@ -432,8 +446,7 @@ async fn choose(
     c: &Client<'_>,
     req: &Requirements,
     skip: &HashSet<String>,
-    dir: &str,
-    image_sets: &[Vec<String>],
+    plan: Option<&Plan>,
     check_pinned_busy: bool,
     queue: Option<&mut crate::queue::Contention>,
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
@@ -528,24 +541,38 @@ async fn choose(
         }
         return Err(anyhow::Error::msg(reason));
     }
+    // Only tracked automatic launches can ask for history. Reuse the direct
+    // selection probe so the measurements and admission checks have one source.
+    let prefer = plan.is_some() && c.a.get_flag("prefer-measured");
+    let workload = match plan {
+        Some(plan) if prefer && candidates.len() > 1 => measured::Workload::new(plan).await,
+        _ => None,
+    };
     let rows = c
         .monitor
         .snapshot(Query {
             names: candidates,
             project_dir: req.project_dir.clone(),
             groups: req.groups.clone(),
-            affinity_dir: dir.into(),
-            image_sets: image_sets.to_vec(),
+            affinity_dir: plan
+                .and_then(|p| p.copy.as_ref())
+                .filter(|p| !p.isolated)
+                .map(|p| p.remote.clone())
+                .unwrap_or_default(),
+            image_sets: plan.map(|p| p.image_sets.clone()).unwrap_or_default(),
+            history: if workload.is_some() {
+                measured::HISTORY
+            } else {
+                0
+            },
             skip_docker: true,
             ..Default::default()
         })
         .await?;
     // The catalog can change between filtering and the fresh snapshot.
-    let available = rows
-        .iter()
-        .map(|r| &r.host)
-        .filter(|h| !skip.contains(&h.name));
-    let h = req.pick(available.clone()).map_err(|why| {
+    let candidates = rows.iter().filter(|r| !skip.contains(&r.host.name));
+    let available = candidates.clone().map(|r| &r.host);
+    let standard = req.pick(available.clone()).map_err(|why| {
         if let Some(turn) = queue {
             turn.observe(req, skipped, available);
         }
@@ -557,6 +584,16 @@ async fn choose(
             anyhow::Error::msg(combined.join("; "))
         }
     })?;
+    let (h, detail) = workload
+        .and_then(|work| work.prefer(req, standard, candidates))
+        .unwrap_or_else(|| {
+            let detail = if prefer {
+                ", measured=standard pick (no clear advantage from comparable runs)"
+            } else {
+                ""
+            };
+            (standard, detail.into())
+        });
     let host = catalog
         .into_iter()
         .find(|m| m.config.name == h.name)
@@ -571,7 +608,7 @@ async fn choose(
             })
         }
     });
-    Ok((host, selection_reason(h), change))
+    Ok((host, selection_reason(h) + &detail, change))
 }
 
 async fn exec(c: &Client<'_>) -> Result<u8> {
@@ -588,8 +625,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         c,
         &args::requirements(c.a).map_err(anyhow::Error::msg)?,
         &HashSet::new(),
-        "",
-        &[],
+        None,
         false,
         None,
     )
@@ -676,11 +712,6 @@ async fn run_tracked(
     } else {
         Choice::Named
     });
-    let warm = plan
-        .copy
-        .as_ref()
-        .filter(|p| !p.isolated)
-        .map_or("", |p| &p.remote);
     let mut shared = join::prepare(c, &plan).await?;
     while let Some(key) = shared.as_ref().map(|s| s.key.clone())
         && let Some((h, id, home)) = join::running(c, &key, &plan.req).await
@@ -735,7 +766,7 @@ async fn run_tracked(
             // The fresh catalog read belongs to choose(). A transient read failure
             // delays this turn without authorizing a launch from stale settings.
             tokio::select! {
-                result = choose(c, &plan.req, &excluded, warm, &plan.image_sets, true, Some(&mut turn)) => result,
+                result = choose(c, &plan.req, &excluded, Some(&plan), true, Some(&mut turn)) => result,
                 () = ticket.interrupted() => continue,
             }
         } else {
@@ -743,8 +774,7 @@ async fn run_tracked(
                 c,
                 &plan.req,
                 &skip,
-                warm,
-                &plan.image_sets,
+                Some(&plan),
                 check_pinned_busy && copies.is_empty(),
                 None,
             )
@@ -852,9 +882,11 @@ async fn run_tracked(
             *obs.timing.sync.get_or_insert(Duration::ZERO) += start.elapsed();
             copies.insert(key.clone(), sent?);
         }
-        let copy = copies.get(&key).unwrap_or(&Value::Null);
+        let no_copy = SentCopy::default();
+        let sent = copies.get(&key).unwrap_or(&no_copy);
+        let copy = &sent.data;
         if a.get_flag("dry-run") {
-            return plan.preview(c, &h, &reason, copy, out);
+            return plan.preview(c, &h, &reason, sent, out);
         }
         c.stage = "launch";
         let current = c.host(&h.name)?;
@@ -865,7 +897,7 @@ async fn run_tracked(
         if plan.copy.is_some() {
             crate::policy::check(c, &current).await?;
         }
-        let mut meta = plan.resolve(copy);
+        let mut meta = plan.resolve(sent);
         let label = meta["label"].as_str().unwrap_or("job");
         let id = format!(
             "{}-{}-{}",
@@ -921,7 +953,7 @@ async fn run_tracked(
             if !a.get_flag("keep")
                 && copy["isolated"] == true
                 && let Some(copy) = copies.remove(&key)
-                && let Some(remote) = copy["remote"].as_str()
+                && let Some(remote) = copy.data["remote"].as_str()
             {
                 let _ = transfer::cleanup_isolated(c, &h, remote).await;
             }
@@ -951,6 +983,13 @@ async fn run_tracked(
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };
         drop(ticket);
+        if auto && a.get_flag("prefer-measured") {
+            if c.json {
+                c.extra["pick_reason"] = reason.into();
+            } else if !a.get_flag("quiet") {
+                eprintln!("[fleet] {} ({reason})", h.name);
+            }
+        }
         obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
         if let Err(e) = jobs::record(c, &h, &meta, sync_dir) {
@@ -964,7 +1003,7 @@ async fn run_tracked(
             if let Some(change) = change {
                 answer["pick_change"] = json!(change);
             }
-            add_hint(c, &mut answer);
+            add_launch_details(c, &mut answer);
             if rex::requested(c, &h)
                 && let Err(error) = rex::launch(c, &h, &id, &mut answer).await
             {
@@ -998,9 +1037,11 @@ async fn run_tracked(
 }
 
 /// JSON callers see no line on stderr, so the answer carries the advice, also after a wait.
-fn add_hint(c: &Client<'_>, answer: &mut Value) {
-    if let Some(hint) = c.extra.get("hint") {
-        answer["hint"] = hint.clone();
+fn add_launch_details(c: &Client<'_>, answer: &mut Value) {
+    for key in ["hint", "pick_reason"] {
+        if let Some(detail) = c.extra.get(key) {
+            answer[key] = detail.clone();
+        }
     }
 }
 
@@ -1139,7 +1180,7 @@ async fn follow(
             Err(e) => return Err(e),
         }
     }
-    add_hint(c, &mut result);
+    add_launch_details(c, &mut result);
     if c.json {
         writeln!(out, "{result}")?;
     } else if let Some(tail) = result["tail"].as_str().filter(|s| !s.is_empty()) {
