@@ -107,6 +107,16 @@ impl FleetController {
         preview: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.submit_run_task_inner(req, preview, None, cx);
+    }
+
+    pub(super) fn submit_run_task_inner(
+        &mut self,
+        req: RunTaskRequest,
+        preview: Option<String>,
+        origin: Option<(String, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy_action {
             return;
         }
@@ -124,6 +134,7 @@ impl FleetController {
             self.busy_action = true;
             cx.notify();
         }
+        let original_request = req.clone();
         let client = self.client.clone();
         let estimate = preview.clone();
         let work = async move {
@@ -132,6 +143,7 @@ impl FleetController {
                 .await
         };
         self.background(work, cx, move |ctrl, result, cx| {
+            ctrl.finish_launch(origin.as_ref(), &result, original_request);
             if queued {
                 ctrl.queue_state.pending -= 1;
                 ctrl.refresh_queue(cx);

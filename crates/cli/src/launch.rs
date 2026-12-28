@@ -951,8 +951,12 @@ async fn run_tracked(
                 answer["pick_change"] = json!(change);
             }
             add_hint(c, &mut answer);
-            if rex::requested(c, &h) {
-                rex::launch(c, &h, &id, &mut answer).await?;
+            if rex::requested(c, &h)
+                && let Err(error) = rex::launch(c, &h, &id, &mut answer).await
+            {
+                // Either launcher may have started the staged job before losing its reply.
+                c.extra = unconfirmed;
+                return Err(error.context(format!("Launch unconfirmed for {id} on {}", h.name)));
             }
             c.emit(
                 out,

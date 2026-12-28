@@ -13,6 +13,7 @@ mod notifications;
 pub(crate) use notifications::NotificationKind;
 mod operations;
 mod queue;
+mod rerun;
 
 use fleet_core::{
     FleetClient, FleetJob, HistoryJob, HostProbeInfo, HostStatus, Language, ThemePreference,
@@ -111,6 +112,7 @@ pub struct FleetController {
 
     pub(crate) log: logs::LogSession,
     pub(crate) forward: Option<forward::Preview>,
+    reruns: rerun::LaunchHistory,
 
     // History cache (arrives with every status poll)
     pub history: Vec<HistoryJob>,
@@ -175,6 +177,7 @@ impl FleetController {
             cleanup: Default::default(),
             log: logs::LogSession::default(),
             forward: None,
+            reruns: Default::default(),
             history: Vec::new(),
             active_modal: ActiveModal::None,
             run_task_default_host: "auto".to_string(),

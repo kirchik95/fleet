@@ -2934,6 +2934,46 @@ exit 1
 }
 
 #[test]
+fn lost_rex_and_ssh_replies_keep_the_job_key_for_reconciliation() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1","rex":"Mock Mac mini"}]));
+    let rex = p.root().join("rex");
+    executable(&rex, "#!/bin/sh\nexit 1\n");
+    let fake = include_str!("fixtures/ssh.sh").replace(
+        r#"exec /bin/sh -c "$*""#,
+        r#"case "$*" in
+    *fleet-detach*) /bin/sh -c "$*"; exit 255 ;;
+esac
+exec /bin/sh -c "$*""#,
+    );
+    executable(&p.root().join("ssh"), &fake);
+    let result = p.get(
+        &[
+            "run",
+            "--rex-bin",
+            rex.to_str().unwrap(),
+            "--host",
+            "w1",
+            "--bg",
+            "--queue",
+            "--",
+            "echo once >> count",
+        ],
+        1,
+    );
+    assert_eq!(result["host"], "w1", "{result}");
+    assert_eq!(result["unconfirmed"], true, "{result}");
+    assert_eq!(result["diagnostic"]["kind"], "launch_unconfirmed");
+    assert!(result["queue_id"].as_str().unwrap().starts_with("q-"));
+    let id = result["job_id"].as_str().unwrap();
+    p.ok(&["wait", "w1", id, "--timeout", "10"]);
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "once\n"
+    );
+}
+
+#[test]
 fn the_shared_setting_turns_rex_off_for_every_command() {
     let p = Pool::new();
     p.catalog(json!([{"name":"w1","rex":"w1"}]));
