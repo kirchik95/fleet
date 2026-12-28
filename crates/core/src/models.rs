@@ -42,14 +42,6 @@ impl ThemePreference {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct FleetStatusResponse {
-    pub ok: bool,
-    pub timestamp: i64,
-    pub hosts: Vec<HostStatus>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
 pub struct HostStatus {
     pub name: String,
     /// A label for people. Commands and stored keys use `name`.

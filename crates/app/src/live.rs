@@ -16,7 +16,7 @@ fn main() -> anyhow::Result<()> {
         .block_on(async {
             client.check_live_cli().await?;
             let snapshot = client.fetch_status_opts(true).await?;
-            let hosts = snapshot.response.hosts;
+            let hosts = snapshot.hosts;
             let online = hosts.iter().filter(|h| h.reachable).count();
             anyhow::ensure!(
                 hosts

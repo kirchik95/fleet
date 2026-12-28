@@ -220,10 +220,7 @@ impl FleetController {
             let result = rt
                 .spawn(async move {
                     let latest = client.fetch_status_opts(true).await?;
-                    if !latest.response.ok
-                        || removal_targets(&latest.response.hosts, &selected).as_ref()
-                            != Some(&by_host)
-                    {
+                    if removal_targets(&latest.hosts, &selected).as_ref() != Some(&by_host) {
                         anyhow::bail!("{invalid}");
                     }
                     let mut removed = 0usize;
