@@ -73,7 +73,7 @@ RAM and disk values use GiB. Strict mode checks both even for a named worker. Us
 
 ## Project sync
 
-> **In development.** Project restrictions require a client built from this branch. The 0.24.0 client ignores `allowed_projects`.
+> Fleet clients enforce project restrictions starting with version 0.25.0. Older clients ignore `allowed_projects`.
 
 By default all projects can sync to a worker. Open **Settings → Machines → Manage → Projects**. Click **Selected only**, add the folders on this Mac and click **Save**. An empty selection blocks all project syncs.
 

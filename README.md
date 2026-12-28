@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [In development](#in-development) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.25.0](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,16 +70,16 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.24.0 |
+| Platform | Stable 0.25.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.24.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
-In Fleet 0.8.0 through 0.23.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
+In Fleet 0.8.0 through 0.24.0, open **Settings → Updates**. For 0.7.0 or earlier, upgrade from the archive. [Upgrade notes](MIGRATION.md)
 
 </details>
 
@@ -187,7 +187,7 @@ Future upgrades preserve local files and per-agent overrides. [Migration guide](
 
 The app renders these screenshots with demo data. [Light theme](docs/screenshots/main-light.png) · [Dark theme](docs/screenshots/main-dark.png)
 
-In 0.24.0, press `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
+Press `⌘F` to search your machines. Switching between **Map** and **Machines** keeps the selected worker. [Choose a machine icon](docs/screenshots/icons.png) in [Settings → Machines](docs/fleet-settings.md#settings).
 
 <details>
 <summary>Launch controls, logs, cleanup and notifications</summary>
@@ -283,15 +283,15 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 </details>
 
-## In development
+## New features
 
-**These features require a build from this branch.** The [stable 0.24.0 release](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) does not include them. [All upcoming changes](CHANGELOG.md#unreleased)
+Fleet 0.25.0 adds test summaries, worker groups and local access to remote services. [Full changelog](CHANGELOG.md)
 
 | Goal | How it works |
 | --- | --- |
 | Choose where code goes | [Limit project sync](docs/infrastructure.md#project-sync) per worker. Use `fleet run --group home --sync -- cargo build` to select only the `home` group. |
 | Open a remote service locally | [`fleet forward HOST JOB_ID 5173`](docs/commands.md#open-a-web-service) prints a local address for the running job's service. |
-| Review remote edits before applying them | [`fleet run --sync --isolated --capture-changes --pull -- cargo fmt`](docs/commands.md#review-source-changes) downloads changes to a separate folder. This requires a compatible worker agent. |
+| Review remote edits before applying them | [`fleet run --sync --isolated --capture-changes --pull -- cargo fmt`](docs/commands.md#review-source-changes) downloads changes to a separate folder. The worker needs `fleet-agent` 0.25.0 or later. |
 | Give an AI client read-only access to one project | Enable **Settings → Integrations → MCP** and configure [`fleet mcp --project DIR`](docs/commands.md#local-mcp-server). Log tails require `--logs`. |
 
 **The local Model Context Protocol (MCP) server is off by default.** It lets an AI client check worker status and read jobs and test results for one project. The server cannot start or stop jobs. Agents with the `remote-hosts` skill can run jobs through the CLI without MCP.

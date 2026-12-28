@@ -2,19 +2,38 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
-## Unreleased
+## [v0.25.0](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) · 2026-12-28
 
-* Final `fleet run --json` and `fleet wait --json` results can include a test summary from Cargo, pytest, Jest or verbose `go test` output. `tests.no_tests=true` means no tests ran. If `tests` is absent, the counts are unknown.
-* The app shows test counts above the log and in notifications if you enable them. Click a failed test to see its output.
-* The app and CLI explain failures and suggest what to check next. Fleet tells you whether the wait or the job itself timed out.
-* You can limit which project directories Fleet copies to each worker. Use `--group` to choose a group of workers and `--fallback-group` to allow a second one. The app explains the automatic choice.
-* `fleet forward HOST JOB_ID PORT` and **Open in browser** connect to a running job’s service through an SSH tunnel available only on this computer.
-* With a compatible worker agent, `fleet run --sync --isolated --capture-changes` saves source changes for review. Download them with `fleet pull`. Your local files stay untouched.
-* The optional `fleet mcp --project DIR` server gives AI agents read-only access to worker status, jobs and test results for one project. Log tails require `--logs`.
-* Statistics show wait, sync and execution times for successful jobs with `--sync`. Fleet counts attachments via `--join` separately. Use `--local-seconds` with a measured local runtime to estimate savings for one job.
-* Two experiments in `docs/experiments/` compare worker selection methods on synthetic data and measure how long Fleet’s tests take on one Mac and on two.
-* On slow SSH connections, Fleet keeps the exit code and requested log lines even if the full test log takes too long to download. A later file verification error no longer hides a timeout in older job reports.
-* Refreshing the machine list lets an ongoing project folder check finish. Stopped jobs no longer count toward time saved, even when the command exits with 0.
+### Test summaries, worker groups and project access
+
+**Tests and diagnostics**
+
+- Final `fleet run --json` and `fleet wait --json` results can include a test summary from Cargo, pytest, Jest or verbose `go test` output. `tests.no_tests=true` means no tests ran. If `tests` is absent, the counts are unknown.
+- The app shows test counts above the log and in notifications if you enable them. Click a failed test to see its output.
+- The app and CLI explain failures and suggest what to check next. Fleet tells you whether the wait or the job itself timed out.
+- With an older monitoring agent, Fleet can read test counts from the log even with `--tail 0`. The CLI still hides the log lines.
+
+**Workers and projects**
+
+- You can limit which project directories Fleet copies to each worker. Use `--group` to choose a group of workers and `--fallback-group` to allow a second one. The app explains the automatic choice.
+- Refreshing the machine list lets an ongoing project folder check finish.
+- `fleet forward HOST JOB_ID PORT` and **Open in browser** connect to a running job’s service through an SSH tunnel available only on this computer.
+- With worker agent 0.25.0, `fleet run --sync --isolated --capture-changes` saves source changes for review. Download them with `fleet pull`. Your local files stay untouched.
+- The `fleet mcp --project DIR` server is off by default. It gives AI agents read-only access to worker status, jobs and test results for one project. Log tails require `--logs`.
+
+**Job results and statistics**
+
+- On slow SSH connections, Fleet keeps the exit code and requested log lines even if the full test log takes too long to download. A later file verification error no longer hides a timeout in older job reports.
+- If `fleet kill` interrupts the worker as it saves the exit code, Fleet reports `143`. A later stop during child process cleanup preserves the completed command’s exit code and outcome.
+- Statistics show wait, sync and execution times for successful jobs with `--sync`. Fleet counts attachments via `--join` separately. Use `--local-seconds` with a measured local runtime to estimate savings for one job.
+- Fleet excludes stopped jobs from time saved, even when the command exits with `0`.
+- Two experiments in `docs/experiments/` compare worker selection methods on synthetic data and measure how long Fleet’s tests take on one Mac and on two.
+
+**Website and documentation**
+
+- The website lets you choose an app screen and jump from a test summary to the error message. The README opens with a first run and commands to find the job again.
+
+[Compare with v0.24.0](https://github.com/kirchik95/fleet/compare/v0.24.0...v0.25.0) · [#71](https://github.com/kirchik95/fleet/pull/71) · [#72](https://github.com/kirchik95/fleet/pull/72) · [#73](https://github.com/kirchik95/fleet/pull/73) · [#74](https://github.com/kirchik95/fleet/pull/74) · [#75](https://github.com/kirchik95/fleet/pull/75) · [#76](https://github.com/kirchik95/fleet/pull/76) · [#77](https://github.com/kirchik95/fleet/pull/77) · [#78](https://github.com/kirchik95/fleet/pull/78) · [#79](https://github.com/kirchik95/fleet/pull/79) · [#80](https://github.com/kirchik95/fleet/pull/80) · [#81](https://github.com/kirchik95/fleet/pull/81) · [#82](https://github.com/kirchik95/fleet/pull/82)
 
 ## [v0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · 2026-12-28
 

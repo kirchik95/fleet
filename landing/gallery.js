@@ -56,8 +56,8 @@ function createGallery({ $, $$, t, pressed, version }) {
       : name + (dark ? '-dark' : '');
     const src = 'docs/screenshots/' + t('ru/', '') + frame + '.webp?v=' + version;
     const text = {
-      main: t('На forge выберите «Ошибка». Нажмите имя теста, чтобы найти ошибку в журнале. В текущей версии Fleet сводки ещё нет.',
-              'Choose Failure on forge. Click the test name to find the error in the log. Test summaries are not yet available in the current release.'),
+      main: t('На машине forge выберите «Ошибка». Нажмите имя теста в сводке, чтобы перейти к ошибке в журнале.',
+              'Choose Failure on forge. Click the test name in the summary to jump to the error in the log.'),
       map: t('На forge и studio выполняются задачи. Машина mini свободна.',
              'Jobs are running on forge and studio. The mini is available.'),
       'run-task': t('Укажите имя общего ресурса, например test-db. На одной машине этот ресурс может занять только одна задача за раз.',

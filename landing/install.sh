@@ -30,7 +30,7 @@ older() {
 
 main() {
   site=https://kirchik95.github.io/fleet
-  latest=0.24.0
+  latest=0.25.0
   version="${FLEET_VERSION:-$latest}"
   downloads="${FLEET_DOWNLOADS:-https://github.com/kirchik95/fleet/releases/download}/v$version"
   app=--app

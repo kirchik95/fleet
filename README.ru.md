@@ -2,7 +2,7 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [В разработке](#в-разработке) · [English](README.md)
+[Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.25.0](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,16 +70,16 @@ Fleet запустит тесты в отдельной копии проект�
 <details>
 <summary>Архивы, системные требования и обновление</summary>
 
-| Система | Стабильная версия 0.24.0 |
+| Система | Стабильная версия 0.25.0 |
 | --- | --- |
-| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-macos-arm64.zip) |
-| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.24.0/fleet-0.24.0-linux-x86_64.tar.gz) |
+| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-macos-arm64.zip) |
+| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.25.0/fleet-0.25.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.24.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.25.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 Приложение не проходило нотариализацию Apple. Чтобы установить только команду `fleet`, выполните `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
 
-В версиях с 0.8.0 по 0.23.0 откройте «Настройки → Обновления». Для версии 0.7.0 или более ранней установите обновление из архива. [Инструкция по переходу](MIGRATION.md)
+В версиях с 0.8.0 по 0.24.0 откройте «Настройки → Обновления». Для версии 0.7.0 или более ранней установите обновление из архива. [Инструкция по переходу](MIGRATION.md)
 
 </details>
 
@@ -187,7 +187,7 @@ fleet run --sync --isolated --bg --json -- \
 
 На снимках Fleet показывает демонстрационные данные. [Светлая тема](docs/screenshots/ru/main-light.png) · [Тёмная тема](docs/screenshots/ru/main-dark.png)
 
-В версии 0.24.0 сочетание `⌘F` открывает поиск машин. При переходе между вкладками «Схема» и «Машины» Fleet сохраняет выбор. В разделе [«Настройки → Машины»](docs/fleet-settings.ru.md#настройки) можно [выбрать значок машины](docs/screenshots/ru/icons.png).
+Сочетание `⌘F` открывает поиск машин. При переходе между вкладками «Схема» и «Машины» Fleet сохраняет выбор. В разделе [«Настройки → Машины»](docs/fleet-settings.ru.md#настройки) можно [выбрать значок машины](docs/screenshots/ru/icons.png).
 
 <details>
 <summary>Запуск, журнал, очистка и уведомления</summary>
@@ -302,15 +302,15 @@ fleet daemon stop            # Остановите мониторинг без 
 
 </details>
 
-## В разработке
+## Что нового
 
-**Для этих функций соберите Fleet из этой ветки.** В [стабильной версии 0.24.0](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) их ещё нет. [Все изменения ветки](CHANGELOG.ru.md#ещё-не-выпущено)
+В Fleet 0.25.0 появились сводки тестов, группы машин и доступ к удалённым сервисам через SSH. [Все изменения](CHANGELOG.ru.md)
 
 | Задача | Как это работает |
 | --- | --- |
 | Выбрать, куда попадёт код | [Ограничьте передачу проектов](docs/infrastructure.ru.md#передача-проектов) для каждой машины. Команда `fleet run --group home --sync -- cargo build` выберет машину только из группы `home`. |
 | Открыть удалённый сервис на своём компьютере | Команда [`fleet forward HOST JOB_ID 5173`](docs/commands.ru.md#как-открыть-веб-сервис) покажет локальный адрес сервиса работающей задачи. |
-| Проверить правки перед применением | Команда [`fleet run --sync --isolated --capture-changes --pull -- cargo fmt`](docs/commands.ru.md#проверка-изменений-исходников) скачает изменения в отдельную папку. Для этого нужен совместимый агент на рабочей машине. |
+| Проверить правки перед применением | Команда [`fleet run --sync --isolated --capture-changes --pull -- cargo fmt`](docs/commands.ru.md#проверка-изменений-исходников) скачает изменения в отдельную папку. На рабочей машине нужен `fleet-agent` версии 0.25.0 или новее. |
 | Разрешить ИИ-клиенту читать данные одного проекта | Включите MCP в разделе «Настройки → Интеграции». Укажите в клиенте команду [`fleet mcp --project DIR`](docs/commands.ru.md#локальный-сервер-mcp). Для доступа к последним строкам журналов добавьте `--logs`. |
 
 **По умолчанию локальный сервер Model Context Protocol (MCP) выключен.** Через него ИИ-клиент может проверить состояние машин и посмотреть задачи и результаты тестов одного проекта. Сервер не позволяет запускать или останавливать задачи. Агенты с навыком `remote-hosts` могут запускать задачи через команду `fleet` без MCP.

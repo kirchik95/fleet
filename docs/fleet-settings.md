@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.24.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.25.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -60,8 +60,6 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 
 ### Check automatic selection
 
-> **In development.** Version 0.24.0 supports **Auto**. The **Why this worker?** button requires a build from this branch.
-
 With **Auto** selected, click **Why this worker?** to see a score for each eligible worker and a reason for each rejection. Hover over a worker on the map for its estimate.
 
 If no worker qualifies, Fleet shows the reasons immediately. For example, all slots may be full or another job may hold a requested resource. Click a worker name with an arrow to inspect its jobs. The estimate updates with each status check and does not reserve a slot.
@@ -92,6 +90,10 @@ In the [new machine form](screenshots/add-worker.png), enter the SSH address, na
 
 To remove a machine from the catalog, click the trash icon next to its name. [Check the machine name](screenshots/remove-worker.png) and click **Remove**. Jobs and files stay on the machine.
 
+### Give an AI client read-only access through MCP
+
+MCP is off by default. To share data for one project, open **Settings → Integrations**. Turn on MCP before launching jobs, then [configure your client](commands.md#local-mcp-server). Turning off MCP blocks further data requests.
+
 ### Turn off Rex
 
 If the Rex terminal is installed on this Mac, `fleet run --bg` opens a session named `fleet` on the worker and a tab for each job. The tabs only show the output. Jobs, logs and results do not need them.
@@ -101,9 +103,9 @@ If the Rex terminal is installed on this Mac, `fleet run --bg` opens a session n
 
 New background jobs then start over SSH. The window hides **Rex Tabs**, **Open Rex** and **Use Rex in background**. The CLI follows the same choice, including the jobs that agents start. Fleet leaves the sessions that are already open. Close them in Rex after their jobs finish.
 
-Fleet saves the choice in `settings.json` next to `hosts.json`. On a computer without the app, create `~/.config/fleet/settings.json` with `{"rex": false}`. To skip Rex for one job, use `--no-rex`.
+Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.23.0, use [Updates](#update-fleet) to install 0.24.0. From 0.7.0 or earlier, install the [0.24.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.24.0, use [Updates](#update-fleet) to install 0.25.0. From 0.7.0 or earlier, install the [0.25.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -245,8 +247,6 @@ Pass `--local-seconds` only after timing the same successful command with equiva
 The CLI records submissions, results from `wait` and verified `pull` downloads even with the daemon off. Monitoring collects other background completions. Repeated observations of the same job count once.
 
 The local database also stores caller categories, constraints, phase durations and downloaded byte counts. The new metrics exclude commands, program output, environment variables and session IDs. Earlier jobs may have an unknown caller.
-
-> **In development.** In 0.24.0, `--local-seconds` compares execution time only. The metrics below require a build from this branch.
 
 **Remote runs** shows mean wait, sync and remote runtime for the same successful jobs (`analytics.offload`). Each needs one accepted launch with measured sync and submission, and one result on the same worker in the period. `joined_requests` counts observed attachments via `--join` separately, even if a caller later detaches. Older clients did not record attachments. A stopped job can lead to a separate launch.
 

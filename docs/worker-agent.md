@@ -4,6 +4,8 @@
 
 Fleet can run jobs, verify files and read status directly over SSH on a worker without an agent. Install `fleet-agent` to use the Rust job helpers and to share monitoring across clients. Starting the monitor is a separate step. Replace `builder` below with a name from `fleet hosts`.
 
+To [capture source changes](commands.md#review-source-changes), install `fleet-agent` 0.25.0 or later. You can leave monitoring off.
+
 ```text
 fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
          |
@@ -18,7 +20,7 @@ Fleet also supports [first installation in Fleet Next Live](monitoring.md#add-a-
 
 Use a trusted binary built from the same Fleet release for the worker's OS and CPU. For instance, an Apple Silicon Mac and an x86-64 Linux worker need different binaries. The worker needs a Rust toolchain only if you build there. Check SSH with `fleet status builder --direct`.
 
-**Use a release archive.** Both [Fleet 0.24.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.24.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
+**Use a release archive.** Both [Fleet 0.25.0 archives](https://github.com/kirchik95/fleet/releases/tag/v0.25.0) include both worker binaries. Check the hashes in the extracted directory before installing. On Linux you can substitute `sha256sum -c SHA256SUMS` for `shasum -a 256 -c SHA256SUMS`. For an Apple Silicon worker, replace `linux-x86_64` with `macos-arm64`.
 
 ```sh
 (cd dist/agents && shasum -a 256 -c SHA256SUMS)
