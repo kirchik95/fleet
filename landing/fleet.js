@@ -99,14 +99,14 @@ function pickWorker(worker, commitOnly) {
 
 function demoCpu(host, selected) {
   const machine = workers[host];
-  return selected && stage === 'run' ? machine.busy : machine.cpu;
+  return selected && ['run', 'submitted', 'retried'].includes(stage) ? machine.busy : machine.cpu;
 }
 
-function updateWorkers(host, progress) {
+function updateWorkers(hosts) {
   for (const input of $$('#workers input:not([value="auto"])')) {
     input.disabled = !supportsTask(input.value);
     const label = input.closest('label');
-    const selected = input.value === host && progress > 0;
+    const selected = hosts.includes(input.value);
     label.classList.toggle('picked', selected);
     const cpu = demoCpu(input.value, selected);
     const load = label.querySelector('.load');
@@ -120,7 +120,7 @@ function updateSteps(host, progress, output) {
   const reason = task === 'docker' ? 'Docker' : 'CPU ' + demoCpu(host, true) + '%';
   const results = [host + ' · ' + reason, t('128 файлов', '128 files'), output];
   const active = [t('Выбор…', 'Selecting…'), t('Копирование…', 'Copying…'), t('Выполняется…', 'Running…')];
-  $$('.steps li').forEach((row, i) => {
+  $$('#job-steps li').forEach((row, i) => {
     row.classList.toggle('complete', progress > i);
     row.classList.toggle('active', progress === i);
     const pending = i === 0 && stage === 'stopped' ? t('Демо остановлено', 'Demo stopped') : '—';
@@ -130,19 +130,82 @@ function updateSteps(host, progress, output) {
   });
 }
 
+// A background launch returns receipts. Only a separate wait reveals each result.
+const suites = [
+  { target: 'compatibility', host: 'mini', id: '101032-test-compatibility-38ca008e' },
+  { target: 'contracts', host: 'forge', id: '101032-test-contracts-c39988ce', retryId: '101455-test-contracts-84c321a8' },
+];
+const nextParallelStage = { ready: 'submitted', submitted: 'failed', failed: 'retried', retried: 'done', done: 'ready' };
+
+function updateParallel(button) {
+  const waiting = stage === 'submitted' || stage === 'retried';
+  const retry = stage === 'failed' || stage === 'retried';
+  const retried = stage === 'retried' || stage === 'done';
+  const latest = suites.map(job => retried && job.retryId
+    ? { ...job, host: pickWorker('auto'), id: job.retryId } : job);
+  const jobs = retry ? latest.filter(job => job.retryId) : latest;
+  updateWorkers(waiting ? jobs.map(job => job.host) : []);
+  $('command').textContent = waiting
+    ? jobs.map(job => ['fleet wait ' + job.host, job.id + ' --json'].join(continuation)).join('\n')
+    : ['fleet test --bg --json', ...jobs.map(job => '--target ' + job.target),
+       '-- cargo test --locked', '  -p fleet-next-rs --test'].join(continuation);
+
+  $$('#suite-steps li').forEach((row, i) => {
+    const job = latest[i];
+    const active = waiting && jobs.includes(job);
+    const failed = stage === 'failed' && jobs.includes(job);
+    const passed = stage !== 'ready' && !active && !failed;
+    row.classList.toggle('active', active);
+    row.classList.toggle('failed', failed);
+    row.classList.toggle('complete', passed);
+    row.querySelector('span').textContent = job.target + ' · ' + job.host;
+    row.querySelector('samp').textContent = active ? t('Запущен', 'Started')
+      : failed ? t('Ошибка · 101', 'Failed · 101') : passed ? t('Пройден · 0', 'Passed · 0') : '—';
+    row.querySelector('code').textContent = 'job_id ' + (stage === 'ready' ? '—' : job.id);
+  });
+
+  const [action, info] = {
+    ready: [t('Запустить оба набора', 'Run both suites'),
+      t('Запустите команду из корня проекта Fleet. С флагом --bg Fleet вернёт идентификаторы задач до завершения тестов.',
+        'Run this from the Fleet repository root. With --bg, you get job IDs before the tests finish.')],
+    submitted: [t('Проверить результаты', 'Check results'),
+      t('Обе задачи запущены. Укажите машину и job_id каждой задачи в команде fleet wait.',
+        'Both jobs started. Use fleet wait with each worker name and job_id to get the results.')],
+    failed: [t('Повторить contracts', 'Retry contracts'),
+      t('Набор contracts завершился с кодом 101. После исправления повторите только этот набор.',
+        'The contracts suite exited with code 101. After the fix, retry just that suite.')],
+    retried: [t('Проверить contracts', 'Check contracts'),
+      t('Для повтора contracts Fleet заново выбрал машину. Проверьте результат по новому job_id.',
+        'Fleet picked a worker again for contracts. Check the result using the new job_id.')],
+    done: [t('Начать сначала', 'Start over'),
+      t('Все тесты прошли. Fleet запустил compatibility один раз, а contracts дважды.',
+        'Both suites passed. Fleet ran compatibility once and contracts twice.')],
+  }[stage];
+  $('command-info').textContent = info;
+  button.querySelector('use').setAttribute('href', stage === 'failed' || stage === 'done' ? '#repeat' : '#play');
+  button.querySelector('span').textContent = action;
+}
+
 function updateExample() {
   const worker = document.querySelector('#workers :checked').value;
   $('build-option').hidden = task !== 'build';
-  const commitOnly = $('commit-only').checked;
-  const sample = example(task, worker, commitOnly);
-  const host = pickWorker(worker, commitOnly);
+  const parallel = task === 'parallel';
+  $('terminal').classList.toggle('two-workers', parallel);
+  $('job-steps').hidden = parallel;
+  $('suite-steps').hidden = !parallel;
   const progress = stages.indexOf(stage);
   const running = progress >= 0 && stage !== 'done';
   pressed('task', task);
   for (const tab of $$('[data-task]')) tab.disabled = running;
-  $('workers').disabled = running;
+  $('workers').disabled = running || parallel;
   $('commit-only').disabled = running;
-  updateWorkers(host, progress);
+  const button = $('run-demo');
+  if (parallel) return updateParallel(button);
+
+  const commitOnly = $('commit-only').checked;
+  const sample = example(task, worker, commitOnly);
+  const host = pickWorker(worker, commitOnly);
+  updateWorkers(progress > 0 ? [host] : []);
   updateSteps(host, progress, sample.output);
 
   const lines = ['fleet run --host ' + worker, ...sample.flags, '-- ' + sample.command];
@@ -150,7 +213,6 @@ function updateExample() {
   $('command-info').textContent = sample.info;
 
   const repeat = stage === 'done' || stage === 'stopped';
-  const button = $('run-demo');
   button.querySelector('use').setAttribute('href', running ? '#stop' : repeat ? '#repeat' : '#play');
   button.querySelector('span').textContent = running ? t('Остановить', 'Stop demo')
     : repeat ? t('Повторить', 'Run again') : t('Запустить демо', 'Run demo');
@@ -163,9 +225,15 @@ function playDemo(index = 0) {
 }
 
 $('run-demo').onclick = () => {
+  if (task === 'parallel') {
+    stage = nextParallelStage[stage];
+    updateExample();
+    $('suite-steps').scrollIntoView({ block: 'nearest' });
+    return;
+  }
   if (!timer) {
     playDemo();
-    document.querySelector('.steps').scrollIntoView({ block: 'nearest' });
+    $('job-steps').scrollIntoView({ block: 'nearest' });
     return;
   }
   clearTimeout(timer);
@@ -184,7 +252,7 @@ $('start-demo').onclick = event => {
   if (compact.matches) {
     event.preventDefault();
     if (location.hash !== '#demo') history.pushState(null, '', '#demo');
-    document.querySelector('.steps').scrollIntoView({ block: 'end' });
+    $('job-steps').scrollIntoView({ block: 'end' });
   }
 };
 
