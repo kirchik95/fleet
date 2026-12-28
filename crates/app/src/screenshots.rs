@@ -162,6 +162,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("parallel-tests-dark", ThemePreference::Dark, ActiveModal::ParallelTests),
                     ("task-templates", ThemePreference::Light, ActiveModal::RunTask),
                     ("task-templates-dark", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("task-template-edit", ThemePreference::Light, ActiveModal::RunTask),
+                    ("task-template-edit-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("priority", ThemePreference::Light, ActiveModal::RunTask),
                     ("priority-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("measured-pick", ThemePreference::Light, ActiveModal::RunTask),
@@ -656,9 +658,11 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_choice_example(window, cx))
             })?;
         }
-        if file.starts_with("task-templates") {
+        if file.starts_with("task-template") {
             handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.fill_template_example(window, cx))
+                view.update(cx, |v, cx| {
+                    v.fill_template_example(file.starts_with("task-template-edit"), window, cx)
+                })
             })?;
         }
         if file.starts_with("priority") {

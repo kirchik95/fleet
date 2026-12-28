@@ -83,7 +83,7 @@ fn lock_error(requirements: &Requirements, lang: Language) -> Option<&'static st
 }
 
 impl RunTaskFormState {
-    pub fn new(window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<MainWindowView>) -> Self {
         let label_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("vitest-import-time")
@@ -98,7 +98,7 @@ impl RunTaskFormState {
         let locks_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("test-db, port-5432"));
         Self {
-            templates: templates::Panel::default(),
+            templates: templates::Panel::new(window, cx),
             target_host: "auto".to_string(),
             groups: Vec::new(),
             label_input,
@@ -345,7 +345,9 @@ pub fn render_run_task_sheet(
                             design::choice("open-templates", false, theme)
                                 .debug_selector(|| "open-templates".into())
                                 .child(L10n::pick(lang, "Шаблоны", "Templates"))
-                                .on_click(cx.listener(|this, _, _, cx| this.open_templates(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_templates(window, cx)
+                                })),
                         )
                         .child(
                             close_button("run-close-btn", controller, theme)
