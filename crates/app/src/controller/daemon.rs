@@ -47,36 +47,32 @@ impl FleetController {
             endpoint.status().await
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |ctrl, cx| {
-                let state = &mut ctrl.daemon;
-                if generation != state.generation {
-                    return;
-                }
-                state.checking = false;
-                state.changing = false;
-                match result {
-                    Ok(status) => {
-                        state.known = true;
-                        state.status = status;
-                        state.error = None;
-                        if change.is_some() && ctrl.auto_refresh {
-                            ctrl.refresh_status(cx);
-                        }
-                    }
-                    Err(error) => {
-                        state.known = false;
-                        state.error = Some(error.to_string());
-                        // The next check of the status clears the error in the panel.
-                        if change.is_some() {
-                            ctrl.set_toast(error.to_string(), true, cx);
-                        }
+        Self::on_done(async move { task.await? }, cx, move |ctrl, result, cx| {
+            let state = &mut ctrl.daemon;
+            if generation != state.generation {
+                return;
+            }
+            state.checking = false;
+            state.changing = false;
+            match result {
+                Ok(status) => {
+                    state.known = true;
+                    state.status = status;
+                    state.error = None;
+                    if change.is_some() && ctrl.auto_refresh {
+                        ctrl.refresh_status(cx);
                     }
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(error) => {
+                    state.known = false;
+                    state.error = Some(error.to_string());
+                    // The next check of the status clears the error in the panel.
+                    if change.is_some() {
+                        ctrl.set_toast(error.to_string(), true, cx);
+                    }
+                }
+            }
+            cx.notify();
+        });
     }
 }

@@ -216,29 +216,24 @@ impl FleetController {
             let aliases = client.available_aliases(&configs);
             Ok::<_, anyhow::Error>((configs, aliases))
         });
-        cx.spawn(async move |this, cx| {
-            let result = load.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.editor.generation != generation
-                    || ctrl.active_modal != ActiveModal::ManageHosts
-                {
-                    return;
+        Self::on_done(async move { load.await? }, cx, move |ctrl, result, cx| {
+            if ctrl.editor.generation != generation || ctrl.active_modal != ActiveModal::ManageHosts
+            {
+                return;
+            }
+            match result {
+                Ok((configs, aliases)) => {
+                    ctrl.editor.configs = configs;
+                    ctrl.editor.aliases = aliases;
                 }
-                match result {
-                    Ok((configs, aliases)) => {
-                        ctrl.editor.configs = configs;
-                        ctrl.editor.aliases = aliases;
-                    }
-                    Err(err) => {
-                        ctrl.editor.configs.clear();
-                        ctrl.editor.aliases.clear();
-                        ctrl.editor.error = Some(err.to_string());
-                    }
+                Err(err) => {
+                    ctrl.editor.configs.clear();
+                    ctrl.editor.aliases.clear();
+                    ctrl.editor.error = Some(err.to_string());
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            cx.notify();
+        });
     }
 
     pub fn clear_host_probe(&mut self, cx: &mut Context<Self>) {
@@ -272,31 +267,23 @@ impl FleetController {
         cx.notify();
 
         let client = self.client.clone();
-        let rt = self.runtime.clone();
-        cx.spawn(async move |this, cx| {
-            let result = rt
-                .spawn(async move { client.probe_new_host(&trimmed).await })
-                .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
-
-            let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.editor.probe_generation != generation {
-                    return;
+        let work = async move { client.probe_new_host(&trimmed).await };
+        self.background(work, cx, move |ctrl, result, cx| {
+            if ctrl.editor.probe_generation != generation {
+                return;
+            }
+            ctrl.editor.probing = false;
+            match result {
+                Ok(info) => {
+                    ctrl.editor.probe_result = Some(Ok(info.clone()));
+                    cx.emit(AppEvent::HostProbeFinished(info));
                 }
-                ctrl.editor.probing = false;
-                match result {
-                    Ok(info) => {
-                        ctrl.editor.probe_result = Some(Ok(info.clone()));
-                        cx.emit(AppEvent::HostProbeFinished(info));
-                    }
-                    Err(err) => {
-                        ctrl.editor.probe_result = Some(Err(err.to_string()));
-                    }
+                Err(err) => {
+                    ctrl.editor.probe_result = Some(Err(err.to_string()));
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+            cx.notify();
+        });
     }
 
     pub fn add_host(&mut self, config: HostConfig, cx: &mut Context<Self>) {
@@ -367,35 +354,31 @@ impl FleetController {
             let aliases = client.available_aliases(&configs);
             Ok::<_, anyhow::Error>((configs, aliases, edited))
         });
-        cx.spawn(async move |this, cx| {
-            let result = write.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |ctrl, cx| {
-                if ordering {
-                    ctrl.editor.ordering = false;
-                } else {
-                    ctrl.editor.saving = false;
+        Self::on_done(async move { write.await? }, cx, move |ctrl, result, cx| {
+            if ordering {
+                ctrl.editor.ordering = false;
+            } else {
+                ctrl.editor.saving = false;
+            }
+            let editing = ctrl.editor.generation == generation
+                && ctrl.active_modal == ActiveModal::ManageHosts;
+            match result {
+                Ok((configs, aliases, edited)) => {
+                    ctrl.editor.configs = configs;
+                    ctrl.editor.aliases = aliases;
+                    ctrl.finish_edit(edited, editing, setup_agent, cx);
+                    ctrl.hosts_changed(cx);
                 }
-                let editing = ctrl.editor.generation == generation
-                    && ctrl.active_modal == ActiveModal::ManageHosts;
-                match result {
-                    Ok((configs, aliases, edited)) => {
-                        ctrl.editor.configs = configs;
-                        ctrl.editor.aliases = aliases;
-                        ctrl.finish_edit(edited, editing, setup_agent, cx);
-                        ctrl.hosts_changed(cx);
-                    }
-                    Err(err) if ordering => {
-                        ctrl.set_toast(err.to_string(), true, cx);
-                        ctrl.reload_host_configs(cx);
-                        ctrl.hosts_changed(cx);
-                    }
-                    Err(err) if editing => ctrl.editor.error = Some(err.to_string()),
-                    Err(err) => ctrl.set_toast(err.to_string(), true, cx),
+                Err(err) if ordering => {
+                    ctrl.set_toast(err.to_string(), true, cx);
+                    ctrl.reload_host_configs(cx);
+                    ctrl.hosts_changed(cx);
                 }
-                cx.notify();
-            });
-        })
-        .detach();
+                Err(err) if editing => ctrl.editor.error = Some(err.to_string()),
+                Err(err) => ctrl.set_toast(err.to_string(), true, cx),
+            }
+            cx.notify();
+        });
     }
 
     fn finish_edit(

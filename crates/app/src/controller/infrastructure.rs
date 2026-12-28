@@ -53,18 +53,14 @@ impl FleetController {
             .runtime
             .spawn(async move { client.login_item(enable).await });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.login.busy = false;
-                match result {
-                    Ok(enabled) => c.login.enabled = Some(enabled),
-                    Err(e) => c.login.error = Some(e.to_string()),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.login.busy = false;
+            match result {
+                Ok(enabled) => c.login.enabled = Some(enabled),
+                Err(e) => c.login.error = Some(e.to_string()),
+            }
+            cx.notify()
+        });
     }
 
     pub(crate) fn load_rules(&mut self, name: String, cx: &mut Context<Self>) {
@@ -128,37 +124,33 @@ impl FleetController {
                 .await
         });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.infra.busy = false;
-                match result {
-                    Ok(data) if data.ssh == ssh => {
-                        c.infra.storage = None;
-                        c.infra.minutes = None;
-                        c.infra.original = Some(data.clone());
-                        c.infra.draft = Some(data);
-                        c.infra.saved = save;
-                        if save {
-                            c.refresh_status(cx);
-                        }
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.infra.busy = false;
+            match result {
+                Ok(data) if data.ssh == ssh => {
+                    c.infra.storage = None;
+                    c.infra.minutes = None;
+                    c.infra.original = Some(data.clone());
+                    c.infra.draft = Some(data);
+                    c.infra.saved = save;
+                    if save {
+                        c.refresh_status(cx);
                     }
-                    Ok(_) => {
-                        c.infra.error = Some(
-                            L10n::pick(
-                                c.language,
-                                "Адрес изменился. Откройте настройки заново.",
-                                "Worker target changed. Reopen settings.",
-                            )
-                            .into(),
-                        )
-                    }
-                    Err(e) => c.infra.error = Some(e.to_string()),
                 }
-                cx.notify()
-            });
-        })
-        .detach();
+                Ok(_) => {
+                    c.infra.error = Some(
+                        L10n::pick(
+                            c.language,
+                            "Адрес изменился. Откройте настройки заново.",
+                            "Worker target changed. Reopen settings.",
+                        )
+                        .into(),
+                    )
+                }
+                Err(e) => c.infra.error = Some(e.to_string()),
+            }
+            cx.notify()
+        });
     }
 
     pub(crate) fn check_disk(&mut self, confirm: bool, cx: &mut Context<Self>) {
@@ -195,17 +187,13 @@ impl FleetController {
             .runtime
             .spawn(async move { client.storage(&name, &ssh, action).await });
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            let result = task.await.unwrap_or_else(|e| Err(e.into()));
-            let _ = this.update(cx, |c, cx| {
-                c.infra.busy = false;
-                match result {
-                    Ok(disk) => c.infra.storage = Some(disk),
-                    Err(e) => c.infra.error = Some(e.to_string()),
-                }
-                cx.notify()
-            });
-        })
-        .detach();
+        Self::on_done(async move { task.await? }, cx, move |c, result, cx| {
+            c.infra.busy = false;
+            match result {
+                Ok(disk) => c.infra.storage = Some(disk),
+                Err(e) => c.infra.error = Some(e.to_string()),
+            }
+            cx.notify()
+        });
     }
 }

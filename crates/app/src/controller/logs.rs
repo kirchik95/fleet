@@ -211,45 +211,43 @@ impl FleetController {
             .runtime
             .spawn(async move { client.fetch_logs(&host, &job_id, LOG_TAIL_LINES).await });
         self.log.reader = Reader::Loading(fetch.abort_handle());
-        cx.spawn(async move |this, cx| {
-            let result = fetch
+        let joined = async {
+            fetch
                 .await
-                .unwrap_or_else(|e| Err(anyhow::anyhow!("join error: {e}")));
-
-            let _ = this.update(cx, |ctrl, cx| {
-                if ctrl.log.generation != generation {
-                    return;
+                .map_err(|e| anyhow::anyhow!("join error: {e}"))?
+        };
+        Self::on_done(joined, cx, move |ctrl, result, cx| {
+            if ctrl.log.generation != generation {
+                return;
+            }
+            ctrl.log.loading = false;
+            ctrl.log.reader = Reader::Loaded;
+            match result {
+                Ok(mut text) => {
+                    trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
+                    ctrl.log.text = text;
                 }
-                ctrl.log.loading = false;
-                ctrl.log.reader = Reader::Loaded;
-                match result {
-                    Ok(mut text) => {
-                        trim_log_head(&mut text, LOG_VIEW_MAX_BYTES);
-                        ctrl.log.text = text;
+                Err(err) => {
+                    let detail = err.to_string();
+                    // A removed log does not come back, so the poll does not ask for it again.
+                    let missing =
+                        detail.contains("log not found") || detail.contains("No such file");
+                    // Retry on the next poll unless the user pinned this log.
+                    if !ctrl.log.pinned && !missing {
+                        ctrl.log.reader = Reader::Idle;
                     }
-                    Err(err) => {
-                        let detail = err.to_string();
-                        // A removed log does not come back, so the poll does not ask for it again.
-                        let missing =
-                            detail.contains("log not found") || detail.contains("No such file");
-                        // Retry on the next poll unless the user pinned this log.
-                        if !ctrl.log.pinned && !missing {
-                            ctrl.log.reader = Reader::Idle;
-                        }
-                        if missing {
-                            ctrl.log.text = L10n::log_removed(ctrl.language).to_string();
-                        } else if ctrl.log.text.is_empty() {
-                            ctrl.log.text = match ctrl.language {
-                                Language::Ru => format!("(лог недоступен: {detail})"),
-                                Language::En => format!("(log unavailable: {detail})"),
-                            };
-                        }
+                    if missing {
+                        ctrl.log.text = L10n::log_removed(ctrl.language).to_string();
+                    } else if ctrl.log.text.is_empty() {
+                        ctrl.log.text = match ctrl.language {
+                            Language::Ru => format!("(лог недоступен: {detail})"),
+                            Language::En => format!("(log unavailable: {detail})"),
+                        };
                     }
                 }
-                cx.emit(AppEvent::LogUpdated);
-            });
-        })
-        .detach();
+            }
+            cx.emit(AppEvent::LogUpdated);
+        });
     }
 
     pub fn inspect_job_log(&mut self, host: String, job_id: String, cx: &mut Context<Self>) {

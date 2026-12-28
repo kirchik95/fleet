@@ -171,6 +171,30 @@ impl FleetController {
         }
     }
 
+    /// Give the result of a background task to `done` if the controller still exists.
+    fn on_done<T: 'static>(
+        task: impl Future<Output = anyhow::Result<T>> + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |ctrl, cx| done(ctrl, result, cx));
+        })
+        .detach();
+    }
+
+    fn background<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, anyhow::Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        let task = self.runtime.spawn(work);
+        let joined = async { task.await.map_err(|e| anyhow::anyhow!("join error: {e}"))? };
+        Self::on_done(joined, cx, done);
+    }
+
     pub fn selected_host_data(&self) -> Option<&HostStatus> {
         self.hosts
             .iter()
