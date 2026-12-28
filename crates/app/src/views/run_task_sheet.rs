@@ -1,3 +1,5 @@
+mod templates;
+
 use super::controls::{close_button, modal_backdrop, modal_card, render_input_field, stale_banner};
 use super::{
     Artwork, MainWindowView,
@@ -16,6 +18,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 pub struct RunTaskFormState {
+    templates: templates::Panel,
     pub target_host: String,
     pub groups: Vec<String>,
     pub label_input: Entity<InputState>,
@@ -93,6 +96,7 @@ impl RunTaskFormState {
         let locks_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("test-db, port-5432"));
         Self {
+            templates: templates::Panel::default(),
             target_host: "auto".to_string(),
             groups: Vec::new(),
             label_input,
@@ -112,6 +116,7 @@ impl RunTaskFormState {
 
     pub fn can_submit(&self, ctrl: &FleetController, cx: &App) -> bool {
         ctrl.active_modal == ActiveModal::RunTask
+            && !self.templates.open
             && self
                 .block_reason(ctrl, cx, &self.requirements(cx))
                 .is_none()
@@ -268,6 +273,10 @@ pub fn render_run_task_sheet(
     let ctrl = controller.read(cx);
     let lang = ctrl.language;
 
+    if form.templates.open {
+        return templates::sheet(controller, form, theme, cx);
+    }
+
     let busy = ctrl.busy_action;
     let stale = ctrl.last_error.is_some();
     let demo = ctrl.client.is_demo();
@@ -311,6 +320,12 @@ pub fn render_run_task_sheet(
                         .child(
                             design::title(L10n::pick(lang, "Новая задача", "New task"), theme)
                                 .flex_1(),
+                        )
+                        .child(
+                            design::choice("open-templates", false, theme)
+                                .debug_selector(|| "open-templates".into())
+                                .child(L10n::pick(lang, "Шаблоны", "Templates"))
+                                .on_click(cx.listener(|this, _, _, cx| this.open_templates(cx))),
                         )
                         .child(
                             close_button("run-close-btn", controller, theme)

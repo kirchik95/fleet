@@ -3,6 +3,7 @@
 mod onboarding;
 mod parallel;
 mod queue;
+mod templates;
 
 use super::{Dashboard, MainWindowView};
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};

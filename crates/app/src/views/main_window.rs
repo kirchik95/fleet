@@ -44,7 +44,7 @@ enum Dashboard {
 pub struct MainWindowView {
     dashboard: Dashboard,
     art: art::Artwork,
-    controller: Entity<FleetController>,
+    pub(super) controller: Entity<FleetController>,
     focus_handle: FocusHandle,
     machine_search: Entity<InputState>,
     pub(super) parallel_form: ParallelForm,
@@ -243,6 +243,7 @@ impl MainWindowView {
                 }
                 AppEvent::ModalOpened(ActiveModal::RunTask) => {
                     // A second group must be explicitly permitted for each new task.
+                    this.run_form.close_templates();
                     this.run_form.groups.truncate(1);
                     this.run_form.capture_changes = false;
                     this.run_form.queue_priority = None;

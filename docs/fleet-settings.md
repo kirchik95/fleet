@@ -70,6 +70,16 @@ Closing the sheet leaves running jobs alone. Click **Tests** again to see the la
 
 Click **Retry failed** to preview only the targets marked **Failed**. Review the list and click **Retry**. Fleet copies current project files and keeps the other results. Click **Back** to return without starting anything.
 
+### Task templates
+
+1. In **New task**, give the task a unique name of up to 80 characters. Fill in the fields and click **Templates**.
+2. Fleet leaves out the command by default. To include it, remove secrets first and turn on **Include command**. Click **Save**.
+3. Click **Use template** to replace the current draft. Review the fields and enter a command if needed. Click **Run** to start the task.
+
+Fleet saves the name, worker, primary group, paths, resource names and settings for copying, reservation and Rex. Choose a fallback group, queue priority and source change capture separately for each run. The project keeps its own `.fleet.json`.
+
+Fleet stores up to 32 templates in plain text on this Mac in `hosts.templates.json` next to `hosts.json`. Only the file owner can read or write it. Fleet blocks some common credential patterns but cannot identify every secret. Click **Delete** and **Confirm delete** to remove a template. The demo keeps templates in memory.
+
 ### Queue or rerun a task
 
 To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.
