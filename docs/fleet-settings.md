@@ -4,17 +4,25 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.27.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.28.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
 | [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
 
-**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. A dot travels toward each worker with a starting or running job. With Reduce Motion enabled in macOS, Fleet shows arrows. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+**Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
 
 Press ⌘F to [find a machine](screenshots/main-filtered.png) by name, short code or SSH address. Combine the search with **Available** for free slots, **Running** for active jobs or **Offline** for unreachable machines. Filtering keeps the current selection.
 
 Drag the divider up to [expand the log](screenshots/main-expanded-dark.png) or down to see more processes. Double-click the divider to restore the default height.
+
+The map shows the stages Fleet can observe. When Fleet selects a worker or submits a request, a dot pulses on the laptop’s connection. With Reduce Motion enabled in macOS, Fleet shows labels and direction arrows without animation.
+
+| What the dot does | What it means |
+| --- | --- |
+| Moves toward the worker | Fleet is syncing the project or starting a job. **Syncing** appears when you specify a worker folder and skip the queue. A combined `fleet run --sync` reports no separate copy stage. |
+| Pulses at the worker | The worker is running a job. |
+| Returns to the laptop | Fleet found a result for a job it saw running. **Completed**, **Failed** and **Stopped** report the outcome. **Downloading** means Fleet is retrieving changes for review. |
 
 With more than four machines, Fleet places them on both sides of the laptop and scales the map to the window. To zoom, click **−** or **+**, pinch on the trackpad or scroll while holding ⌘. The middle button shows all machines again.
 
@@ -26,6 +34,16 @@ A slot is room for one job. The menu shows used slots and the machine list shows
 **Reserved** means a job with `--exclusive` blocks other launches on this worker. For example, one job can occupy one of five slots and reserve the whole worker. CPU and memory still show actual usage. Hover over the status for the caller, project and elapsed time when available.
 
 [Reservation example](screenshots/reserved-light.png) · [Dark appearance](screenshots/reserved-dark.png)
+
+### Command palette
+
+[![Command palette](screenshots/command-palette.png)](screenshots/command-palette-dark.png)
+
+1. Press `⇧⌘P` or choose **Actions → Command Palette…**.
+2. Type part of an action name in English or Russian. For example, `tests` and `тесты` both find **Parallel tests…**.
+3. Use `↑` and `↓` to select an action. Press `Enter` or click the action. Press `Esc` to close the palette without choosing anything.
+
+**New task…**, **Parallel tests…** and **Clean up…** open their usual forms for review. You can also switch views, inspect the queue or open settings. Use `⌘P` without Shift to pause or resume automatic refresh.
 
 ### Rename a machine
 
@@ -58,6 +76,12 @@ Fleet saves the choice on this Mac immediately. The icon appears in Machines, Ma
 2. Select a worker or leave **Auto** on. Enter the **Folder on worker** and the **Command**, such as `cargo test`. To transfer local changes first, turn on **Copy project** and enter the **Project folder on this Mac**.
 3. Review the **Fleet command** and click **Run**. In the demo, **Simulate run** leaves the worker untouched.
 
+### Job progress
+
+In **Machines**, the job card shows elapsed time. If the job usually takes two minutes on this worker, the bar is half full after one minute, regardless of how many tests have run. The bar disappears when the job reaches its usual duration. If the job runs longer, Fleet shows the time over the estimate.
+
+Fleet looks for at least three comparable successful runs with similar durations in the past 30 days. It hides the estimate if there is too little history or the worker data is stale. **Last poll** shows the last known state. Resume automatic refresh with `⌘P` if you paused it.
+
 ### Run parallel tests
 
 Click **Tests** in Fleet Next Live. This requires the app and CLI version 0.27.0 or later. Each target needs its own worker.
@@ -66,7 +90,9 @@ Click **Tests** in Fleet Next Live. This requires the app and CLI version 0.27.0
 2. Click **Check plan**. Fleet appends each target to the command as one argument. Review the worker assignments.
 3. Click **Run**. Fleet selects available workers again and sends each one an isolated copy of the current project files.
 
-Closing the sheet leaves running jobs alone. Click **Tests** again to see the last batch from this app session. Click a job ID to copy `fleet wait HOST JOB_ID --json`. Check any unknown result before starting the job again.
+Closing the sheet leaves running jobs alone. The counter on **Tests** shows how many suites have finished. For example, `2/2` can mean one pass and one failure. Interrupted suites also count as finished.
+
+Click **Tests** again to see each suite’s status in the last batch from this app session. For running suites, Fleet shows elapsed time and an estimate when available. Click a job ID to copy `fleet wait HOST JOB_ID --json`. Check any unknown result before starting the job again.
 
 Click **Retry failed** to preview only the targets marked **Failed**. Review the list and click **Retry**. Fleet copies current project files and keeps the other results. Click **Back** to return without starting anything.
 
@@ -84,7 +110,14 @@ Fleet stores up to 32 templates in plain text on this Mac in `hosts.templates.js
 
 To [queue a task](commands.md#local-queue), choose a priority in **New task**. Launches skip the queue by default. With **Copy project** enabled, Fleet copies files when the worker becomes available. This includes edits made while waiting. Click **Queue** on the map to view requests and launch errors. Click **Cancel** to remove a waiting request.
 
-Closing the window leaves requests in the queue. Quitting the app (`⌘Q`) cancels only the app’s waiting requests. A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again. Quitting leaves terminal requests and running jobs intact.
+Closing the window leaves requests in the queue. To quit, press `⌘Q` or click **Quit** in the menu bar panel. If this app session has queued requests, Fleet shows how many and asks for confirmation.
+
+- **Keep waiting** leaves the app open and preserves the queue.
+- **Quit** cancels only requests from this session that are still waiting for a worker. Terminal requests remain queued and running jobs continue.
+
+Fleet also asks before quitting or updating if a direct launch has yet to be confirmed. Check the worker before retrying. Quitting from the Dock or logging out of macOS may bypass the prompt.
+
+A job marked **Submitting…** (`submitting`) can still start. Check the worker before submitting it again.
 
 In **History**, click **Run again** for a completed job launched in the current app session. Fleet keeps settings for the last 64 launches in memory. Running again copies the current project files if you enabled **Copy project**.
 
@@ -144,7 +177,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.26.0, use [Updates](#update-fleet) to install 0.27.0. From 0.7.0 or earlier, install the [0.27.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.27.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.27.0, use [Updates](#update-fleet) to install 0.28.0. From 0.7.0 or earlier, install the [0.28.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.28.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -175,6 +208,8 @@ If `can_start_docker` is true, `fleet diagnose builder --start-docker-at SSH_TAR
 1. Open **Settings → Updates**. Fleet checks the latest stable GitHub release and inspects worker agents over SSH.
 2. Review worker names, targets and versions. Turn off **Also update agents** for a client-only update.
 3. Click **Update Fleet…** or **Update agents…**. Review the changes, then click **Install**.
+
+If the update needs to close the app while this session has [queued requests](#queue-or-rerun-a-task), Fleet asks for confirmation. Choose **Keep waiting** to postpone installation or **Quit and update** to cancel waiting requests and continue.
 
 By default, the app checks GitHub at startup and once a day while running. Turn off automatic checks to check manually in **Updates**. Fleet does not send the worker list or job history to GitHub.
 

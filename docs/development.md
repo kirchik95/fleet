@@ -152,7 +152,7 @@ env -i HOME="$tmp/home" CFFIXED_USER_HOME="$tmp/home" PATH=/usr/bin:/bin LANG=en
 
 To render only some views, add the beginnings of their file names after the output directory, for example `map menu`.
 
-Review all 86 PNG files per language, including the [component catalog](design-system.md). Check both appearances of first-run setup, parallel tests, task templates, priority selection, the queue, launch errors, the queue on the map, rerun confirmation, the time estimate, the Machines view, filtered list, expanded log, Reserved and Map views, appearance settings, integrations, monitoring panel, collapsed and expanded add-worker forms, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
+Review all 88 PNG files per language, including the [component catalog](design-system.md). Check both appearances of first-run setup, the command palette, parallel tests, task templates, priority selection, the queue, launch errors, the queue on the map, rerun confirmation, the time estimate, the Machines view, filtered list, expanded log, Reserved and Map views, appearance settings, integrations, monitoring panel, collapsed and expanded add-worker forms, agent confirmation, diagnostics, statistics, job analytics and updates. Check worker schedules, limits, storage, the icon picker, the rename form, the map with six machines, menu bar, task launch, stop confirmation, cleanup and notifications. Confirm there are no personal paths, real job logs or worker names. After review, copy the images and check the README links.
 
 ```sh
 cp "$tmp"/frames/en/*.png docs/screenshots/
@@ -174,13 +174,19 @@ Keep [CHANGELOG.md](../CHANGELOG.md) and [CHANGELOG.ru.md](../CHANGELOG.ru.md) i
 
 Run `bash landing/build.sh` to build the bilingual site, the changelog and the documentation into `dist/landing`. The home page and the changelog use the WebP screenshots that the documentation build makes. [social.png](../landing/social.png) is the picture of a link preview. After a change of [social.html](../landing/social.html), open it in Chrome at 1200 × 630 and replace the picture with a screenshot. The pages open in English. Add `?lang=ru` to a link to open them in Russian. Preview the output under `/fleet/`, `/fleet/changelog/` and `/fleet/docs/`. Check the version filter after reloading the page. Return to the home page and check both languages, both themes and the zoom dialog. Keep the release number in the download links and asset URLs in sync with GitHub Releases, also in the [quick start](quick-start.md) and in [install.sh](../landing/install.sh), the script behind `curl … | sh`. The [tests of the script](../crates/cli/tests/site_installer.rs) use a local release and a fake system. GitHub Pages serves the root of the separate `gh-pages` branch. Publish the contents of `dist/landing` there and keep `.nojekyll`.
 
+### Two-worker demo
+
+1. In the local preview at `/fleet/?lang=en#demo`, select **2 workers** and click **Run both suites**. Check that the demo shows a worker and a job ID for each suite.
+2. Click **Check results**. Verify that `compatibility` passes and `contracts` fails. The next `fleet test` command should contain only `--target contracts`.
+3. Click **Retry contracts**. Check that only `contracts` gets a new job ID. Click **Check contracts** and verify that both suites now show a pass.
+
 ### App gallery
 
 The [gallery](../landing/gallery.js) runs locally in the browser with sample data. The build reuses the app's machine icons and the documentation's WebP files. If the app layout changes, check the map paths and the positions of the settings buttons against the 1160 × 800 demo window.
 
 1. In Machines, search for `ci@studio`, combine it with Offline, then reset the filters. Check that the selected machine stays open.
 2. Drag the log divider and double-click to reset. Try the arrow keys, Home, End and Enter. Enlarge the preview and check that the search and log height survive.
-3. In Map, check motion on the connections to forge and studio. Pause and resume. With reduced motion enabled, check that only the arrows remain.
+3. In Map, check for a pulse beside each running worker, forge and studio. Pause and resume. With reduced motion enabled, check that the map stays still and the pause button is hidden.
 4. Open all seven Settings sections using the sidebar and the section picker. Check both languages and both themes on desktop and mobile.
 
 ### Documentation on the website

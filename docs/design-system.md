@@ -41,10 +41,15 @@ Settings keeps a fixed sidebar and a scrolling content area. Group Machines, Mon
 | Sheet opening | Enter over 190 ms with 12 px of travel |
 | Notice | Fade in over 170 ms with 8 px of travel |
 | View selector, switches and resource bars | Follow state changes with damped springs |
-| Map with active jobs | A dot travels along each active route every 2.2 seconds. A shared animation caps redraws at 30 fps. |
+| Map during transfer or launch | Move a blue dot toward the worker. Use a local pulse while selecting a worker or submitting a request. |
+| Running job | Pulse an amber dot at the worker. Keep the route still. |
+| Job outcome | Send one dot back to the laptop after the worker’s history confirms the outcome. Use green for success and orange for failed or stopped jobs. |
+| Download for review | Move a blue dot toward the laptop while retrieving changes. |
 | Selected machine and settings sidebar | Offset the selected caption and slide the section highlight with damped springs. |
 
-Use static arrows when Reduce Motion is on, the window is inactive, a modal is open, polling has failed or auto-refresh is paused. Reservations and CPU usage alone do not trigger motion.
+Map animations share a 2.4-second cycle capped at 24 fps. Keep labels and direction arrows static when Reduce Motion is on, the window is inactive, a modal is open, polling has failed or auto-refresh is paused. Reservations and CPU usage alone do not trigger motion.
+
+On the job card, scale the bar to the usual duration on that worker. Hide the bar without a current estimate or once the estimate is reached. In the parallel test summary, count only suites that have passed, failed or been interrupted.
 
 Keep animation IDs stable during polling. Reserve a separate ID for each view or tab. The app reads Reduce Motion on startup and when its main window becomes active. The screenshot exporter always renders the settled state.
 

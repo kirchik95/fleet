@@ -45,22 +45,22 @@ Download the archive, check it and start the installer. You can leave out `--app
 **macOS 14 or later, Apple Silicon**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-macos-arm64.zip
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.27.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-macos-arm64.zip
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS
 shasum -a 256 --ignore-missing -c SHA256SUMS &&
-  unzip -q fleet-0.27.0-macos-arm64.zip &&
-  cd fleet-0.27.0-macos-arm64 &&
+  unzip -q fleet-0.28.0-macos-arm64.zip &&
+  cd fleet-0.28.0-macos-arm64 &&
   ./install.sh --from-dist --app --skill
 ```
 
 **Linux x86-64 with glibc 2.39 or later, for example Ubuntu 24.04**
 
 ```sh
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.27.0/fleet-0.27.0-linux-x86_64.tar.gz
-curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.27.0/SHA256SUMS
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.28.0/fleet-0.28.0-linux-x86_64.tar.gz
+curl -fLO https://github.com/kirchik95/fleet/releases/download/v0.28.0/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS &&
-  tar -xzf fleet-0.27.0-linux-x86_64.tar.gz &&
-  cd fleet-0.27.0-linux-x86_64 &&
+  tar -xzf fleet-0.28.0-linux-x86_64.tar.gz &&
+  cd fleet-0.28.0-linux-x86_64 &&
   ./install.sh --from-dist --skill
 ```
 

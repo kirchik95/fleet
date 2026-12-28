@@ -63,6 +63,8 @@ function createGallery({ $, $$, t, pressed, version }) {
              'Jobs are running on forge and studio. The mini is available.'),
       'run-task': t('Выберите машину или оставьте «Авто». Укажите папку и команду для запуска.',
                     'Choose a worker or leave Auto selected. Enter the working directory and command.'),
+      'command-palette': t('Нажмите ⇧⌘P, введите часть названия и выберите действие. Нажмите Esc, чтобы закрыть палитру.',
+                           'Press ⇧⌘P, type part of a name and choose an action. Press Esc to dismiss the palette.'),
       'parallel-tests': t('Проверьте план запуска. Fleet отправит каждый набор на отдельную машину. После запуска можно повторить только наборы с ошибками.',
                           'Preview the plan. Fleet sends each suite to a different worker. Retry failed suites without rerunning the others.'),
       'task-templates': t('Откройте шаблон в окне «Новая задача». Проверьте параметры перед запуском.',
