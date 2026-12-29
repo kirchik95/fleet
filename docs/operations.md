@@ -77,7 +77,7 @@ In Fleet CLI 0.34.0 and later, [`fleet predict`](commands.md#fleet-predict) esti
    fleet stats HOST --job JOB_ID --days 30 --json
    ```
 
-**What the time covers.** Fleet adds the measured phases for each run, then takes the median of those sums. The individual phase medians can add up to a different total. The range spans the shortest and longest qualifying totals, including unusually fast or slow runs.
+**What the time covers.** Fleet adds the measured phases for each run. Its starting estimate is the median of those sums. The individual phase medians can add up to a different total. The range spans the shortest and longest qualifying totals, including unusually fast or slow runs.
 
 ```text
 selection + waiting + [sync] + submission + worker time (including setup)
@@ -87,7 +87,21 @@ The estimate applies to workers available now. The waiting time comes from previ
 
 The sum excludes any pause after sync and all downloads. Submission and execution can overlap. A cold build cache, a slower connection or new work on the machine can change the result. The estimate and range give no guarantee of a finish time.
 
-**Why an estimate can be missing.** Fleet matches the project, branch, worktree, command, directory and job settings, including reservations, limits and cache settings. With sync, Fleet needs the same clean Git revision and a working directory inside the project. Without sync, Fleet cannot check whether the files on the worker have changed. Matching cache settings cannot confirm that cached files are still present.
+**Changes in sync speed.** From Fleet 0.35.0, Git sync speed is the size of files transferred by rsync divided by the entire sync time. This includes preparation. Fleet compares the last three qualifying runs with at least three earlier transfers of similar size on the same worker. Each transfer must cover at least 1 MiB. In the latest three, both sizes and speeds must stay within 25% of their respective minimums.
+
+If all three speeds reach at least 1.5 times the earlier median or fall to two thirds or less, Fleet can use the median sync time of those three runs. It shifts the total by the same amount. Fleet skips adjustments in the opposite direction or outside the observed range.
+
+**Confidence.** Fleet measures the distance from `total_ms` to the farther end of the range, with a minimum of one second for worker timing precision. **High** requires at least eight runs and a distance of at most 10% of the estimate. **Medium** requires at least five runs and at most 20%. Other estimates have **Low** confidence. This describes the observed timings. It gives no probability of finishing on time and has no effect on automatic selection.
+
+**Cache state.** Fleet checks the worker during its usual SSH probe. For isolated Git copies with caching enabled (`--cache` or the project profile) and a top-level `Cargo.lock`, Fleet looks for a free Cargo build directory with a `deps` subdirectory. This can belong to a different target or profile. Fleet skips this check with `--keep`. For project images, Fleet looks for markers covering the full set in the profile.
+
+With `--ref`, Fleet skips both cache checks. The local files may differ from the selected revision. Fleet still matches forecasts by the actual Git commit and the image configuration.
+
+When you force a named worker with `--force`, Fleet can skip the status probe. If the task needs a cache check, Fleet then records an unknown state. The run cannot supply a timing estimate.
+
+In [`cache_state`](commands.md#fleet-predict), `present` and `missing` describe those checks. `present` cannot guarantee reuse. Fleet needs three successful runs with the same cache state. If any applicable state is `unknown`, the worker gets no estimate. Older records without these checks are usable only when neither applies.
+
+**Why an estimate can be missing.** Fleet matches the project, branch, worktree, command, directory and job settings, including reservations, limits and cache settings. With sync, Fleet needs the same clean Git revision and a working directory inside the project. Without sync, Fleet cannot check whether the files on the worker have changed.
 
 Fleet skips jobs without a project name. It also skips commands of 300 characters or more and jobs with detected sensitive text. Custom environment variables, included environment files and extra sync exclusions also prevent an estimate.
 
@@ -103,7 +117,7 @@ Workers record whole seconds. A run with `duration_s = 0` remains in statistics.
 
 If a job had to wait for a slot or faced another recorded constraint (`pressure`), Fleet keeps its workload key in the local index. The same applies to a mixed submission (`mixed`). Fleet saves no forecast for those jobs and excludes their timings. A failure still rules out earlier successes.
 
-**When Fleet suggests another worker.** The two workers must be free and [comparable](#use-recent-job-durations), with the same group priority. Both ranges must stay within 20% of their respective medians. The alternative’s longest qualifying run must be shorter than the selected worker’s shortest.
+**When Fleet suggests another worker.** The two workers must be free and [comparable](#use-recent-job-durations), with the same group priority. Both ranges must stay within 20% of their respective estimates. The alternative’s longest qualifying run must be shorter than the selected worker’s shortest.
 
 Fleet compares the workers twice. In each comparison the alternative must reduce the time on the selected worker by at least **20% and 5 seconds**. A difference in selection or waiting alone cannot trigger a recommendation.
 
@@ -115,6 +129,16 @@ Fleet compares the workers twice. In each comparison the alternative must reduce
 Fleet reports the smaller gain in `savings_ms`. In this example it reports 18,000 ms.
 
 **Why a preview can show a time without a later comparison.** Before submission, Fleet estimates the time for the actual worker using only the local index. It saves that estimate once the worker accepts a qualifying job. If the index still lacks three suitable runs, [the comparison](fleet-settings.md#forecast-and-result) is unavailable even when older records supplied a preview estimate.
+
+### Compare worker choices
+
+Run `fleet stats --days 7 --json` on the submitting computer. [`analytics.pick_comparison`](commands.md#forecast-statistics) compares ordinary Auto runs with runs where you accepted a recommendation. Both jobs must start and finish within the report period on different workers in the report. Fleet matches the workload, sync mode and cache state.
+
+Fleet pairs each run with the most recent qualifying run of the other kind. The earlier run must have finished, with at most 24 hours between starts. Each run counts once.
+
+Only successful runs with complete timings and a choice recorded by a 0.35.0+ client qualify. Fleet excludes overlaps, duplicate IDs, zero durations, recorded constraints and mixed submissions. Manually named workers, distributed tests, `--force`, `--join` and `--prefer-measured` do not qualify.
+
+Fleet subtracts the recommended worker’s measured phase sum from the Auto worker’s, excluding downloads. A difference of up to one second in either direction counts as a tie. The median includes the original differences for ties. These observations cannot establish how long the same run would have taken on another worker.
 
 ### Optional SSH connection reuse
 

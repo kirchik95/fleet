@@ -136,9 +136,13 @@ If `forecast.workers[].statistics_unavailable` is `true`, Fleet could not read l
 
 `fleet predict` accepts only automatic selection. It rejects `--prefer-measured`. To preview a request with that option, use `fleet run --dry-run` with the requested flags. Keep the requested selection mode at launch. Never replace `--host auto` with a recommendation on your own. A named worker can bypass project requirements.
 
-Each worker’s `estimate.total_ms` is the median total of at least three comparable successful runs. It includes selection, past waiting time, sync when used, submission and worker time. Downloads are excluded. Report the sample count and full range from minimum to maximum. The forecast applies to available workers and cannot predict future queue delays. Treat `savings_ms` as a possible gain because cache contents and load can change.
+Each worker’s `estimate.total_ms` starts with the median total of at least three comparable successful runs. It includes selection, past waiting time, sync when used, submission and worker time. Downloads are excluded. Report the sample count and full range. The forecast cannot predict future queue delays. Treat `savings_ms` as a possible gain.
+
+Fleet 0.35.0+ can adjust the estimate after a sustained change in sync speed. `estimate.confidence` describes sample size and spread (`low`, `medium`, `high`). It gives no probability of success. In the optional worker `cache_state`, `cargo` and `images` describe what Fleet observed before launch. `present` cannot guarantee reuse. An `unknown` state prevents a timing estimate.
 
 To check a completed run, use the actual launch pair in `fleet stats HOST --job JOB_ID --days 30 --json` on the submitting computer. When available, `forecast_result.delta_ms` is actual time minus the forecast saved at launch.
+
+For a period, use `fleet stats --days 7 --json`. `analytics.forecast_accuracy` compares saved forecasts with measured times. `analytics.pick_comparison` compares matched Auto and accepted recommendation runs. Its `median_delta_ms` is Auto minus Recommended. Report the number of pairs and describe observed differences without claiming savings.
 
 ### Local queue
 
@@ -284,6 +288,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 - After `--sync`, the result has `"commit"` (the commit of the copied tree) and `"dirty"` (`true`: the copy also holds uncommitted or untracked files). Before you report "tests pass for commit X", check that `"dirty"` is `false` or use `--ref`.
 - For `connection_lost`, `launch_unconfirmed` or `result_unknown`, check the original job with `fleet wait <host> <job_id> --json`. Avoid starting another copy while the job may still be running. A command can itself return `255`.
 - `fleet run --bg --json` returns a receipt with `host`, `job_id`, `log`, `out_dir` and `result`. A joined launch omits `cwd`. Use `fleet wait` for the outcome.
+- If local statistics are busy, Fleet 0.35.0+ retries the write once after printing the receipt. A statistics warning can mean the record is missing. Never resubmit an accepted job because of that warning.
 - Paths in JSON (`cwd`, `log`, `out_dir`, `result`, and `remote` of `fleet sync`) are absolute paths on the worker. Use them as they are.
 - Exit code `2`: wrong arguments. For an unknown flag `fleet` prints the closest valid flags and the usage line of the subcommand, so read the message before you call `--help`.
 - Exit code `75` with `"status": "busy"` means the worker refused admission. With `--host auto` it means that no worker could take the job and at least one was only busy. Check slots, named resources and whole-worker reservations. Use `--wait-lock SEC` to wait.

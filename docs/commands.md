@@ -122,8 +122,10 @@ Exit code 0 means a worker qualified, even if `forecast` is `null`. Code 1 means
 | `workers` | Currently eligible workers, including those in the fallback group. Each entry has a `host` and an `estimate`. A `null` estimate means no forecast is available for that worker. |
 | `workers[].statistics_unavailable` | Fleet adds this field with value `true` only if it cannot read local statistics for that worker. Its `estimate` is `null`. Estimates for other workers remain available. |
 | `workers[].estimate.samples` | Number of past runs used for this worker. |
-| `total_ms`, `low_ms`, `high_ms` in each estimate | Median, minimum and maximum of all qualifying run totals, in milliseconds. |
-| `select_ms`, `wait_ms`, `sync_ms`, `submit_ms`, `worker_ms` in each estimate | Median per phase. `wait_ms` describes past waits. It cannot predict a future queue. Without sync, `sync_ms` is `null`. Worker time includes setup. The separate `setup_ms` is `null` if any setup timing is missing. |
+| `workers[].estimate.confidence` | Fleet 0.35.0+ rates the sample size and spread as `low`, `medium` or `high`. [How Fleet assigns confidence](operations.md#estimate-time-by-worker) |
+| `workers[].cache_state` | Optional in 0.35.0+. Both `cargo` and `images` use `present`, `missing`, `unknown` or `not_applicable`. Fleet omits the object if neither applies. |
+| `total_ms`, `low_ms`, `high_ms` in each estimate | Estimated total, shortest and longest qualifying runs in milliseconds. The estimate starts with the median total. |
+| `select_ms`, `wait_ms`, `sync_ms`, `submit_ms`, `worker_ms` in each estimate | Median per phase. Fleet can adjust `sync_ms` and `total_ms` for a sustained change in sync speed. `wait_ms` covers past waits. Without sync, `sync_ms` is `null`. Worker time includes setup. The separate `setup_ms` is `null` if any setup timing is missing. |
 | `recommended`, `savings_ms` | Suggested alternative and the smaller of two estimated gains against `host`, with and without selection and waiting. Both are `null` when there is no recommendation. |
 
 An automatic `fleet run --dry-run --json` preview can also include `forecast`. If local statistics are unavailable, retry the preview later. With too few comparable runs, Fleet omits `statistics_unavailable`. Older versions can omit it even on a read error. [How Fleet uses history and when estimates are unavailable](operations.md#estimate-time-by-worker)
@@ -300,6 +302,15 @@ Run `fleet stats HOST --job JOB_ID --days 30 --json` on the computer that submit
 
 Worker time is recorded in whole seconds. JSON retains `delta_ms` and `delta_pct` even when the [app](fleet-settings.md#forecast-and-result) hides the percentage for a small difference.
 
+### Forecast statistics
+
+Run `fleet stats --days 7 --json` on the submitting computer. In Fleet 0.35.0+, look under `analytics`. With `--compare`, check `previous.analytics` and `current.analytics` separately. [Read the same figures in the app](fleet-settings.md#forecast-accuracy).
+
+| Object | Fields |
+| --- | --- |
+| `analytics.forecast_accuracy` | `samples` counts successful runs with a saved forecast and matching timings. `median_abs_error_ms` is the median absolute error in milliseconds. `within_range` counts results inside the range extended by one second at each end. `large_errors` counts runs outside that wider range with an absolute error of at least 5 seconds and at least 20% of the forecast. Fleet omits the object without samples. |
+| `analytics.pick_comparison` | `samples` counts [matched pairs](operations.md#compare-worker-choices). `auto_faster` and `recommended_faster` count how often each choice was faster by more than one second. `median_delta_ms` is the median of all signed differences in milliseconds, Auto minus the accepted recommendation. A positive value favors the recommendation. Without pairs the value is `null`. |
+
 ## Local MCP server
 
 **MCP is off by default.**
@@ -396,6 +407,8 @@ Older workers may omit the cause. If `kind` is `unknown`, check the log before d
 In the `--dry-run --json` preview, `sync.isolated` tells you whether Fleet plans to use a separate directory. In Fleet 0.31.0+, a new background job with `--sync --bg --json` can return a different `sync` object. The `duration_s` field includes Git checks, SSH, file transfer and any retry. The optional flags `base_hit` and `base_applied_in_prepare` report [Git base reuse](operations.md#isolated-git-copies). Even with `base_hit=true`, Fleet can transfer files missing from the base. A joined job has no new copy.
 
 With `--bg --json`, `ok=true` confirms acceptance. The receipt includes `host`, `job_id` and the paths `log`, `out_dir` and `result` on the machine. A new job also has `cwd`. For `--join` with `joined=true`, keep the shared job's identifiers. Use the exact returned pair in `fleet wait HOST JOB_ID --json`. A second `wait` reads the same job without running the command again.
+
+If the local statistics database is busy, `fleet run --bg` prints the receipt and retries the local write once. It keeps the original launch time. If the retry fails, Fleet warns on standard error and the launch may be missing from statistics. Use the returned `host` and `job_id` to follow the accepted job. The retry never resubmits the job.
 
 ### Test summary
 
