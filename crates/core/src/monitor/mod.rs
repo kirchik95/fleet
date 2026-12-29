@@ -91,6 +91,8 @@ pub struct Query {
     pub affinity_dir: String,
     /// Stamp names of the profile images, one set per CPU architecture.
     pub image_sets: Vec<Vec<String>>,
+    /// Validated project slug, only for isolated copies with Cargo caching.
+    pub cargo_project: Option<String>,
     pub include_rex: bool,
     pub skip_docker: bool,
     pub deferred: Vec<(String, String)>,
@@ -106,6 +108,7 @@ impl Default for Query {
             history: 0,
             affinity_dir: String::new(),
             image_sets: Vec::new(),
+            cargo_project: None,
             include_rex: false,
             skip_docker: false,
             deferred: Vec::new(),
@@ -118,6 +121,9 @@ impl Default for Query {
 #[derive(Debug)]
 pub struct Reading {
     pub host: HostStatus,
+    /// Optional observations from the selection probe, never status fields.
+    pub cargo_cache: Option<bool>,
+    pub image_cache: Option<bool>,
     jobs: Vec<Value>,
     history: Vec<Value>,
 }
@@ -126,6 +132,8 @@ impl Reading {
     fn new(host: HostStatus) -> Self {
         Self {
             host,
+            cargo_cache: None,
+            image_cache: None,
             jobs: vec![],
             history: vec![],
         }

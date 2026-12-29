@@ -553,6 +553,31 @@ impl std::error::Error for Unsatisfiable {}
 struct SelectionReport {
     details: PickDetails,
     forecast: Option<Forecast>,
+    cache: Option<forecast::Observation>,
+}
+
+// A distributed test fixes its worker before any of the targets start syncing.
+struct Assignment {
+    host: HostConfig,
+    cache: forecast::Observation,
+}
+
+fn cache_query<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> (forecast::CacheProbe, Query) {
+    let mut plans = plans.into_iter().peekable();
+    let Some(&first) = plans.peek() else {
+        return Default::default();
+    };
+    let probe = forecast::CacheProbe::new(first);
+    // Targets share a profile, but only some command lengths may fit in history.
+    let history =
+        probe.cargo_project.is_some() && plans.any(|p| p.meta.get("comparison_settings").is_some());
+    let query = Query {
+        cargo_project: probe.cargo_project.clone(),
+        image_sets: first.image_sets.clone(),
+        history: if history { measured::HISTORY } else { 0 },
+        ..Default::default()
+    };
+    (probe, query)
 }
 
 async fn choose(
@@ -566,6 +591,7 @@ async fn choose(
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
     let report = &mut output.details;
     let target = value(c.a, "host");
+    let (probe, cache_query) = cache_query(plan);
     if target != "auto" {
         let host = c.host(target).map_err(|error| {
             // A catalog that cannot be read now may be readable at the next attempt.
@@ -603,7 +629,8 @@ async fn choose(
         }
         // A forecast can be stale on any attempt, even without sync or after a retry.
         let pre_sync = (check_pinned_busy || forecast_choice).then_some(req);
-        crate::policy::check_admission(c, &host, pre_sync, queue).await?;
+        let row = crate::policy::check_admission(c, &host, pre_sync, queue, cache_query).await?;
+        output.cache = Some(probe.selected(row.as_ref()));
         return Ok((host, "explicit".into(), None));
     }
     // Advisory only. Never let a cached GUI preview affect worker selection.
@@ -697,8 +724,8 @@ async fn choose(
                 .filter(|p| !p.isolated)
                 .map(|p| p.remote.clone())
                 .unwrap_or_default(),
-            image_sets: plan.map(|p| p.image_sets.clone()).unwrap_or_default(),
-            history: if workload.is_some()
+            history: if cache_query.history > 0
+                || workload.is_some()
                 || (explain && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
             {
                 measured::HISTORY
@@ -706,7 +733,7 @@ async fn choose(
                 0
             },
             skip_docker: true,
-            ..Default::default()
+            ..cache_query
         })
         .await?;
     // The catalog can change between filtering and the fresh snapshot.
@@ -757,8 +784,11 @@ async fn choose(
     } else {
         (standard, String::new())
     };
+    if !explain {
+        output.cache = Some(probe.selected(rows.iter().find(|r| r.host.name == h.name)));
+    }
     if explain && let Some(plan) = plan {
-        output.forecast = forecast::compare(c, plan, req, h, &rows).await;
+        output.forecast = forecast::compare(c, plan, req, h, &rows, &probe).await;
     }
     let host = catalog
         .into_iter()
@@ -848,7 +878,7 @@ pub async fn run(c: &mut Client<'_>, name: &str, out: Writer<'_>) -> Result<u8> 
 async fn tracked(
     c: &mut Client<'_>,
     out: Writer<'_>,
-    assigned: Option<(Plan, HostConfig)>,
+    assigned: Option<(Plan, &Assignment)>,
     target: Option<&distributed::Target>,
 ) -> Result<u8> {
     let mut observation = metrics::Observation::default();
@@ -863,7 +893,7 @@ async fn run_tracked(
     c: &mut Client<'_>,
     out: Writer<'_>,
     obs: &mut metrics::Observation,
-    assigned: Option<(Plan, HostConfig)>,
+    assigned: Option<(Plan, &Assignment)>,
     target: Option<&distributed::Target>,
 ) -> Result<u8> {
     let a = c.a;
@@ -922,7 +952,8 @@ async fn run_tracked(
         let start = Instant::now();
         let mut turn = crate::queue::Contention::default();
         let mut report = SelectionReport::default();
-        let choice = if let Some(worker) = &worker {
+        let choice = if let Some(assignment) = worker {
+            let worker = &assignment.host;
             ensure!(
                 &c.host(&worker.name)? == worker,
                 "Worker settings changed since test selection"
@@ -1078,20 +1109,31 @@ async fn run_tracked(
         // read Git again: resolve() describes the files actually sent. Discard
         // the estimate on refusal, cancellation or missing acknowledgement.
         let prediction = if !sent.unverified_paths
+            && let Some(observed) = report.cache.as_ref().or_else(|| worker.map(|w| &w.cache))
             && let Some(workload) = forecast::launched_key(&plan, &meta)
             && let Some(ep) = c.endpoint()
         {
             // A missing database on the first launch must not prevent learning.
             // A retry can carry costs from a different host. Keep its identity
             // so a failed run interrupts the streak, but don't score its timing.
-            let estimate = if obs.timing.pressure.is_none() {
-                ep.forecast(&h, &workload, &[], plan.copy.is_some())
-                    .ok()
-                    .flatten()
+            let cache = observed.state;
+            let estimate = if obs.timing.pressure.is_none()
+                && observed.allows_estimate(&plan, &meta, &h.name)
+            {
+                ep.forecast_with_cache(
+                    &h,
+                    &workload,
+                    &[],
+                    plan.copy.is_some(),
+                    cache,
+                    Duration::from_millis(15),
+                )
+                .ok()
+                .flatten()
             } else {
                 None
             };
-            Some((workload, estimate))
+            Some((workload, estimate, cache))
         } else {
             None
         };
@@ -1217,11 +1259,12 @@ async fn run_tracked(
                 eprintln!("[fleet] {} ({reason})", h.name);
             }
         }
-        if let Some((key, estimate)) = prediction {
+        if let Some((key, estimate, cache)) = prediction {
             obs.timing.submission.set_forecast(key, estimate);
             if let Some(bytes) = sent.transferred_bytes {
                 obs.timing.submission.set_sync_bytes(bytes);
             }
+            obs.timing.submission.set_forecast_cache(cache);
         }
         let pending_stats = obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());

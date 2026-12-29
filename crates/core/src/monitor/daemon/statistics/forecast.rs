@@ -17,6 +17,36 @@ pub enum ForecastConfidence {
     High,
 }
 
+/// A pre-launch observation. Presence does not imply the build will reuse it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum CacheSignal {
+    #[default]
+    NotApplicable = 0,
+    Missing = 2,
+    Present = 3,
+    #[serde(other)]
+    Unknown = 1,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheState {
+    pub cargo: CacheSignal,
+    pub images: CacheSignal,
+}
+
+impl CacheState {
+    // Two bits per signal. Zero means no applicable cache, including old rows.
+    fn code(self) -> u8 {
+        self.cargo as u8 | ((self.images as u8) << 2)
+    }
+
+    pub fn known(self) -> bool {
+        self.cargo != CacheSignal::Unknown && self.images != CacheSignal::Unknown
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeEstimate {
     pub samples: u32,
@@ -72,6 +102,7 @@ impl TimeEstimate {
 pub(super) fn prune(db: &Connection, oldest: i64) -> Result<()> {
     db.execute("DELETE FROM job_forecasts WHERE at<?", [oldest])?;
     db.execute("DELETE FROM sync_payloads WHERE at<?", [oldest])?;
+    db.execute("DELETE FROM forecast_cache WHERE at<?", [oldest])?;
     Ok(())
 }
 
@@ -84,15 +115,25 @@ pub(super) fn record(
     at: i64,
     workload: &[u8; 32],
     estimate: Option<&TimeEstimate>,
+    cache: CacheState,
 ) -> Result<()> {
     // An older writer can own the hourly retention pass.
     prune(db, at - RETENTION_SECONDS)?;
-    let snapshot = estimate.map(serde_json::to_string).transpose()?;
-    db.execute(
+    let snapshot = estimate
+        .filter(|_| cache.known())
+        .map(serde_json::to_string)
+        .transpose()?;
+    let inserted = db.execute(
         "INSERT OR IGNORE INTO job_forecasts(worker,id,at,workload,estimate)
          VALUES(?,?,?,?,?)",
         params![worker, id, at, workload.as_slice(), snapshot],
     )?;
+    if inserted != 0 && cache.code() != 0 {
+        db.execute(
+            "INSERT INTO forecast_cache(worker,id,at,state) VALUES(?,?,?,?)",
+            params![worker, id, at, cache.code()],
+        )?;
+    }
     Ok(())
 }
 
@@ -119,23 +160,48 @@ impl Endpoint {
         sync: bool,
         wait: Duration,
     ) -> Result<Option<TimeEstimate>> {
+        self.forecast_with_cache(host, workload, history, sync, CacheState::default(), wait)
+    }
+
+    /// Keep the workload key stable across cache states. A later unsuccessful
+    /// attempt still invalidates earlier successes, even in a different state.
+    pub fn forecast_with_cache(
+        &self,
+        host: &HostConfig,
+        workload: &[u8; 32],
+        history: &[String],
+        sync: bool,
+        cache: CacheState,
+        wait: Duration,
+    ) -> Result<Option<TimeEstimate>> {
+        if !cache.known() {
+            return Ok(None);
+        }
         let Some(mut conn) = self.stats_db(false)? else {
             return Ok(None);
         };
         conn.busy_timeout(wait)?;
         let db = conn.transaction()?;
-        let (timings, indexed, details, payloads): (bool, bool, bool, bool) = db.query_row(
-            "SELECT count(*) FILTER(WHERE name IN ('launches','completed','job_facts'))=3,
+        let (timings, indexed, details, payloads, cache_table): (bool, bool, bool, bool, bool) = db
+            .query_row(
+                "SELECT count(*) FILTER(WHERE name IN ('launches','completed','job_facts'))=3,
                     count(*) FILTER(WHERE name='job_forecasts')>0,
                     count(*) FILTER(WHERE name='submit_details')>0,
-                    count(*) FILTER(WHERE name='sync_payloads')>0
+                    count(*) FILTER(WHERE name='sync_payloads')>0,
+                    count(*) FILTER(WHERE name='forecast_cache')>0
              FROM sqlite_master WHERE type='table'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         if !timings || (!indexed && history.is_empty()) {
             return Ok(None);
         }
+        let same_cache = if cache_table {
+            "COALESCE((SELECT state FROM forecast_cache c
+              WHERE c.worker=?1 AND c.id=s.id AND c.at=indexed_at),0)=?8"
+        } else {
+            "?8=0"
+        };
         let completed = completed_in_period(&db)?;
         let candidates = if indexed {
             "SELECT id,at FROM job_forecasts
@@ -183,6 +249,7 @@ impl Endpoint {
                 FROM starts s JOIN results USING(id) JOIN candidates USING(id)
                 WHERE (indexed_at IS NULL OR indexed_at=s.at)
                   AND (sync_ms IS NOT NULL)=?6
+                  AND (({same_cache}) OR code<>0 OR kind<>'success' OR duration<=0)
                 ORDER BY finished DESC, measured_success ASC, s.at DESC, s.id DESC LIMIT ?7
              )
              SELECT select_ms, wait_ms, sync_ms, submit_ms, duration, setup_s,
@@ -206,6 +273,7 @@ impl Endpoint {
                 serde_json::to_string(ids)?,
                 sync,
                 MAX_SAMPLES,
+                cache.code(),
             ])?;
             let mut runs = Vec::new();
             while let Some(row) = rows.next()? {
@@ -358,6 +426,104 @@ mod tests {
         ep.record_launch(Some(host), Some(&job.id), "user", Outcome::Accepted, launch)
             .unwrap();
         ep.record_result(host, job, None).unwrap();
+    }
+
+    #[test]
+    fn forecasts_match_both_cache_signals_and_keep_failures_across_states() {
+        use CacheSignal::{Missing, Present, Unknown};
+        for zero in [false, true] {
+            let (_dir, ep, h) = fixture();
+            let now = timestamp() - 1500;
+            let cold = CacheState {
+                cargo: Missing,
+                images: Present,
+            };
+            let warm = CacheState {
+                cargo: Present,
+                images: Present,
+            };
+            let no_images = CacheState {
+                cargo: Present,
+                images: Missing,
+            };
+            let unknown = CacheState {
+                cargo: Unknown,
+                images: Present,
+            };
+            let mut launch = launch();
+            launch.sync = Some(Duration::from_secs(1));
+            launch.submission.set_forecast(KEY, None);
+            let read = |state| {
+                ep.forecast_with_cache(&h, &KEY, &[], true, state, Duration::ZERO)
+                    .unwrap()
+            };
+            for (i, state, seconds) in [
+                (0, cold, 40),
+                (1, warm, 8),
+                (2, warm, 9),
+                (3, no_images, 30),
+                (4, cold, 41),
+                (5, no_images, 32),
+                (6, unknown, 10),
+                (7, cold, 42),
+                (8, unknown, 11),
+                (9, warm, 10),
+                (10, unknown, 12),
+            ] {
+                launch.submission.set_forecast_cache(state);
+                save(
+                    &ep,
+                    &h,
+                    &launch,
+                    &job(&format!("run-{i}"), now + 60 * i, seconds),
+                );
+            }
+            assert_eq!(read(cold).unwrap().worker_ms, 41_000);
+            let fast = read(warm).unwrap();
+            assert_eq!((fast.samples, fast.worker_ms), (3, 9000));
+            assert!(read(no_images).is_none());
+            assert!(read(unknown).is_none());
+            assert!(read(CacheState::default()).is_none());
+            // A bad observation in a different state still ends every streak.
+            let mut failure = job("bad", now + 800, if zero { 0 } else { 6 });
+            if !zero {
+                failure.exit_code = 1;
+            }
+            save(&ep, &h, &launch, &failure);
+            assert!(read(cold).is_none() && read(warm).is_none());
+        }
+    }
+
+    #[test]
+    fn old_cacheless_index_is_only_usable_for_unaffected_forecasts() {
+        let (_dir, ep, h) = fixture();
+        let now = timestamp() - 300;
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        for i in 0..3 {
+            save(
+                &ep,
+                &h,
+                &launch,
+                &job(&format!("legacy-{i}"), now + 60 * i, 20),
+            );
+        }
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute_batch("DROP TABLE forecast_cache").unwrap();
+        let state = CacheState {
+            images: CacheSignal::Missing,
+            ..Default::default()
+        };
+        assert!(
+            ep.forecast_with_cache(&h, &KEY, &[], false, state, Duration::ZERO)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            ep.forecast(&h, &KEY, &[], false).unwrap().unwrap().samples,
+            3
+        );
+        assert!(db.prepare("SELECT * FROM forecast_cache").is_err());
     }
 
     #[test]

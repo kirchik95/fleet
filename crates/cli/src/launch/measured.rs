@@ -65,18 +65,27 @@ impl Directory<'_> {
 impl<'a> Workload<'a> {
     pub(super) async fn new(plan: &'a Plan) -> Option<Self> {
         plan.meta.get("comparison_settings")?;
-        let (directory, commit) = match &plan.copy {
-            Some(copy) => (
-                Directory::Isolated(plan.meta["isolated_cwd_key"].as_str()?),
-                Some(copy.comparison_commit().await?),
-            ),
-            None => (Directory::Exact(plan.cwd.as_str()), None),
-        };
+        if let Some(copy) = &plan.copy {
+            let directory = plan.meta["isolated_cwd_key"].as_str()?;
+            return Some(Self::isolated(
+                plan,
+                directory,
+                copy.comparison_commit().await?,
+            ));
+        }
         Some(Self {
             meta: &plan.meta,
-            directory,
-            commit,
+            directory: Directory::Exact(plan.cwd.as_str()),
+            commit: None,
         })
+    }
+
+    pub(super) fn isolated(plan: &'a Plan, key: &'a str, commit: String) -> Self {
+        Self {
+            meta: &plan.meta,
+            directory: Directory::Isolated(key),
+            commit: Some(commit),
+        }
     }
 
     fn matches(&self, job: &Value) -> bool {

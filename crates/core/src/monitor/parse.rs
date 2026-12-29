@@ -25,7 +25,13 @@ pub(super) fn reading(host: HostStatus, worker: &Machine, data: &str) -> Result<
             _ => {}
         }
         match section {
-            "===META===" => metadata.parse(&mut row.host, line)?,
+            "===META===" => match line {
+                "CARGO_CACHE=1" => row.cargo_cache = Some(true),
+                "CARGO_CACHE=0" => row.cargo_cache = Some(false),
+                "IMAGE_CACHE=1" => row.image_cache = Some(true),
+                "IMAGE_CACHE=0" => row.image_cache = Some(false),
+                _ => metadata.parse(&mut row.host, line)?,
+            },
             "===JOBS===" => parse_job(&mut row, line, metadata.now)?,
             "===HIST===" => parse_history(&mut row, line),
             "===DOCKER===" => parse_container(&mut row.host, worker, line),

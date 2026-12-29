@@ -1,9 +1,9 @@
 //! One explicit test target per worker. Select the entire set before uploading anything.
-use super::{Plan, Signals, tracked};
+use super::{Assignment, Plan, Signals, cache_query, tracked};
 use crate::{args, client::*, commands};
 use anyhow::{Result, bail, ensure};
 use clap::{Arg, ArgAction, ArgMatches, Command, value_parser};
-use fleet_core::{HostConfig, monitor::Query, test_summary::TestSummary};
+use fleet_core::{monitor::Query, test_summary::TestSummary};
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -118,7 +118,7 @@ fn client<'a>(c: &'a Client<'_>, invocation: &'a ArgMatches) -> Client<'a> {
     }
 }
 
-async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<HostConfig>> {
+async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<Assignment>> {
     let first = &plans[0];
     let catalog = c.monitor.hosts()?;
     let candidates: Vec<_> = catalog
@@ -133,15 +133,17 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<HostConfig>> {
         plans.len(),
         candidates.len()
     );
+    // Targets share a source and profile. Observe cache availability in the
+    // same snapshot as the admission checks, before any target starts syncing.
+    let (probe, query) = cache_query(plans);
     let readings = c
         .monitor
         .snapshot(Query {
             names: candidates,
             project_dir: first.req.project_dir.clone(),
             groups: first.req.groups.clone(),
-            image_sets: first.image_sets.clone(),
             skip_docker: true,
-            ..Default::default()
+            ..query
         })
         .await?;
     let mut used = HashSet::new();
@@ -173,7 +175,10 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<HostConfig>> {
             "macOS path on Linux. No jobs started"
         );
         used.insert(worker.ssh.clone());
-        workers.push(worker);
+        workers.push(Assignment {
+            host: worker,
+            cache: probe.selected(readings.iter().find(|r| std::ptr::eq(&r.host, winner))),
+        });
     }
     Ok(workers)
 }
@@ -222,7 +227,7 @@ async fn execute(
     c: &Client<'_>,
     args: ArgMatches,
     plan: Plan,
-    h: &HostConfig,
+    assignment: &Assignment,
     target: String,
     stop: watch::Receiver<u8>,
 ) -> (u8, Value) {
@@ -230,7 +235,7 @@ async fn execute(
     let mut buf = Vec::new();
     let control = Target::new(stop);
     let result = {
-        let launch = tracked(&mut job, &mut buf, Some((plan, h.clone())), Some(&control));
+        let launch = tracked(&mut job, &mut buf, Some((plan, assignment)), Some(&control));
         tokio::pin!(launch);
         tokio::select! {
             biased;
@@ -265,14 +270,14 @@ async fn execute(
         Err(e) => (job.code, job.failure(&e)),
     };
     row["target"] = target.into();
-    row["host"] = json!(h.name);
+    row["host"] = json!(assignment.host.name);
     row["ok"] = (code == 0).into();
     row["code"] = code.into();
     (code, row)
 }
 
 // A fast target must not download files into a source tree that is still being synced.
-async fn pull(c: &Client<'_>, hosts: &[HostConfig], rows: &mut [(u8, Value)], dest: &str) {
+async fn pull(c: &Client<'_>, hosts: &[Assignment], rows: &mut [(u8, Value)], dest: &str) {
     for (h, (code, row)) in hosts.iter().zip(rows) {
         if row["status"] != "finished" {
             continue;
@@ -280,7 +285,7 @@ async fn pull(c: &Client<'_>, hosts: &[HostConfig], rows: &mut [(u8, Value)], de
         let Some(id) = row["job_id"].as_str() else {
             continue;
         };
-        match crate::transfer::pull(c, h, id, dest, 500, false).await {
+        match crate::transfer::pull(c, &h.host, id, dest, 500, false).await {
             Ok(data) => row["pulled"] = data["dest"].clone(),
             Err(e) => {
                 *code = (*code).max(1);

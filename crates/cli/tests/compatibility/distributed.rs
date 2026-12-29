@@ -31,6 +31,100 @@ fn invoke(p: &Pool, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
+fn each_test_target_learns_from_its_own_cache_observation() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    p.catalog(json!([
+        {"name":"w1", "capabilities":["group:second"]},
+        {"name":"w2", "capabilities":["group:first"]}
+    ]));
+    p.fixed_worker_metrics();
+    let ssh = p.root().join("ssh");
+    let script = fs::read_to_string(&ssh).unwrap().replace(
+        "probe=$(",
+        r#"case "$*" in *"HIST_N=50"*) echo observed >> "$HOME/probes" ;; *) echo unexpected >> "$HOME/probes" ;; esac
+    probe=$("#,
+    );
+    executable(&ssh, &script);
+    // fleet test inherits the equivalent of run --cache from the shared profile.
+    fs::write(r.repo.join(".fleet.json"), r#"{"cache":true}"#).unwrap();
+    fs::write(r.repo.join("Cargo.lock"), "").unwrap();
+    r.git(&["add", ".fleet.json", "Cargo.lock"]);
+    r.git(&["commit", "-qm", "cached targets"]);
+    for host in ["w1", "w2"] {
+        let bin = p
+            .root()
+            .join("workers")
+            .join(host)
+            .join(".local/share/mise/shims");
+        fs::create_dir_all(&bin).unwrap();
+        executable(&bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+    }
+    let cache = p.worker().join("fleet-cache/cargo-target/repo");
+    fs::create_dir_all(cache.join("build-test/debug/deps")).unwrap();
+    fs::write(cache.join("build-test.lease-2147483647"), "").unwrap();
+    let launch = || {
+        let output = p
+            .cmd(CLI)
+            .env("FLEET_RSYNC", &r.rsync)
+            .current_dir(&r.repo)
+            .args([
+                "test",
+                "--json",
+                "--target",
+                "a",
+                "--target",
+                "b",
+                "--group",
+                "first",
+                "--fallback-group",
+                "second",
+                "--",
+                "sh",
+                "-c",
+                "sleep 1",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for _ in 0..3 {
+        launch();
+    }
+    let report = launch();
+    let path = fs::read_dir(p.root().join("state/daemon"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    use fleet_core::monitor::daemon::statistics::CacheSignal;
+    for (i, (host, signal)) in [("w2", CacheSignal::Missing), ("w1", CacheSignal::Present)]
+        .into_iter()
+        .enumerate()
+    {
+        let row = &report["targets"][i];
+        assert_eq!(row["host"], host);
+        let id = row["job_id"].as_str().unwrap();
+        let state: u8 = db
+            .query_row("SELECT state FROM forecast_cache WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(state, signal as u8);
+        let stats = p.ok(&["stats", host, "--job", id]);
+        assert_eq!(
+            stats["forecast_result"]["estimate"]["samples"], 3,
+            "{stats}"
+        );
+        let probes =
+            fs::read_to_string(p.root().join("workers").join(host).join("probes")).unwrap();
+        assert_eq!(probes, "observed\n".repeat(4));
+    }
+}
+
+#[test]
 fn targets_run_concurrently_once_in_order_and_return_both_artifacts_after_failure() {
     let p = project();
     // Require both jobs to have started before either can finish.

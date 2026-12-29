@@ -183,7 +183,9 @@ pub fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
 
 /// A pinned name may bypass scoring, never a maintenance window.
 pub async fn check(c: &Client<'_>, h: &HostConfig) -> Result<()> {
-    check_admission(c, h, None, None).await
+    check_admission(c, h, None, None, Query::default())
+        .await
+        .map(|_| ())
 }
 
 /// Checks worker policy and, when requested before syncing, current slot/lock availability
@@ -193,7 +195,8 @@ pub async fn check_admission(
     h: &HostConfig,
     pre_sync: Option<&Requirements>,
     mut queue: Option<&mut crate::queue::Contention>,
-) -> Result<()> {
+    cache_probe: Query,
+) -> Result<Option<fleet_core::monitor::Reading>> {
     let p = &h.fleet_policy;
     if let Some(reason) = p.blocked() {
         if let Some(turn) = queue {
@@ -211,10 +214,14 @@ pub async fn check_admission(
                 project_dir: forecast.and_then(|req| req.project_dir.clone()),
                 groups: forecast.map(|req| req.groups.clone()).unwrap_or_default(),
                 skip_docker: true,
+                image_sets: cache_probe.image_sets,
+                cargo_project: cache_probe.cargo_project,
+                history: cache_probe.history,
                 ..Default::default()
             })
             .await?;
-        let row = rows.pop().context("Worker missing")?.host;
+        let reading = rows.pop().context("Worker missing")?;
+        let row = &reading.host;
         if let Some(turn) = queue.as_mut() {
             // Keep the previous targets on catalog or probe errors. A fresh refusal
             // unrelated to contention leaves this worker open to other requests.
@@ -231,15 +238,15 @@ pub async fn check_admission(
             row.name == h.name && row.ssh == h.ssh,
             "Worker changed during selection"
         );
-        if check_limits && let Some(reason) = h.admission(&row) {
+        if check_limits && let Some(reason) = h.admission(row) {
             anyhow::bail!("{}: policy: {reason}", h.name)
         }
         if let Some(req) = forecast {
             // Recheck the merged profile on every queue turn. As in auto mode,
             // a RAM or disk refusal leaves the worker open to other requests.
-            if let Err(reason) = req.evaluate(&row) {
+            if let Err(reason) = req.evaluate(row) {
                 if let Some(turn) = queue {
-                    turn.observe(req, Vec::new(), std::iter::once(&row));
+                    turn.observe(req, Vec::new(), std::iter::once(row));
                 }
                 anyhow::bail!("{}: {reason}", h.name);
             }
@@ -258,7 +265,7 @@ pub async fn check_admission(
                 "{}: worker too busy for forecast choice",
                 h.name
             );
-            return Ok(());
+            return Ok(Some(reading));
         }
         if let Some(req) = pre_sync {
             // Only an explicit queue requirement overrides the pinned worker's
@@ -280,12 +287,12 @@ pub async fn check_admission(
                 PickRejection::Reserved
             } else if req.exclusive && active > 0 {
                 PickRejection::Exclusive(active)
-            } else if let Some(name) = req.conflicting_lock(&row) {
+            } else if let Some(name) = req.conflicting_lock(row) {
                 PickRejection::Resource(name.into())
             } else if active >= max {
                 PickRejection::Slots { used: active, max }
             } else {
-                return Ok(());
+                return Ok(Some(reading));
             };
             if let Some(turn) = queue {
                 let lock = match &reason {
@@ -296,6 +303,7 @@ pub async fn check_admission(
             }
             anyhow::bail!("{}: {reason}", h.name);
         }
+        return Ok(Some(reading));
     }
-    Ok(())
+    Ok(None)
 }

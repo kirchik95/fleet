@@ -49,6 +49,37 @@ async fn key_matches_actual_launch_and_ignores_labels_and_sessions() {
     assert!(key(&p).await.is_none());
 }
 
+#[test]
+fn cache_probe_only_requests_applicable_non_private_project_slugs() {
+    let mut p = plan();
+    p.profile.cache = true;
+    let dir = tempfile::tempdir().unwrap();
+    p.copy = Some(CopyPlan {
+        local: dir.path().to_owned(),
+        git: true,
+        isolated: true,
+        ..Default::default()
+    });
+    let observe = |p: &Plan| CacheProbe::new(p).observed(None);
+    assert_eq!(observe(&p), CacheState::default());
+    std::fs::write(dir.path().join("Cargo.lock"), "").unwrap();
+    p.meta["project"] = json!("two words");
+    assert_eq!(
+        CacheProbe::new(&p).cargo_project.as_deref(),
+        Some("two-words")
+    );
+    assert_eq!(observe(&p).cargo, CacheSignal::Unknown);
+    p.meta["project"] = json!("--token private");
+    assert!(CacheProbe::new(&p).cargo_project.is_none());
+    p.keep = true;
+    assert_eq!(observe(&p), CacheState::default());
+    p.keep = false;
+    p.copy.as_mut().unwrap().isolated = false;
+    assert_eq!(observe(&p), CacheState::default());
+    p.profile.images = serde_json::from_value(json!([{"name":"tests"}])).unwrap();
+    assert_eq!(observe(&p).images, CacheSignal::Unknown);
+}
+
 #[tokio::test]
 async fn isolated_ref_and_shared_git_have_distinct_keys_without_hashing_an_env() {
     let mut p = plan();
@@ -113,6 +144,7 @@ fn host(name: &str) -> HostStatus {
 fn estimate(name: &str, total: u64) -> WorkerForecast {
     WorkerForecast {
         host: name.into(),
+        cache_state: None,
         statistics_unavailable: false,
         estimate: Some(TimeEstimate {
             samples: 3,

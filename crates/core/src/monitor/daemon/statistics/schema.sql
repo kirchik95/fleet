@@ -94,6 +94,15 @@ CREATE TABLE IF NOT EXISTS sync_payloads (
 );
 CREATE INDEX IF NOT EXISTS sync_payload_time ON sync_payloads(at);
 
+-- Two optional observations from the selection probe. No paths or image names.
+-- Older writers can still insert a forecast with no observation.
+CREATE TABLE IF NOT EXISTS forecast_cache (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    state INTEGER NOT NULL CHECK(state BETWEEN 1 AND 15),
+    PRIMARY KEY (worker,id,at)
+);
+CREATE INDEX IF NOT EXISTS forecast_cache_time ON forecast_cache(at);
+
 -- Only a result already seen on this client can precede its worker timestamp.
 -- Preserve the raw completion key for older writers and repeated wait/pull.
 CREATE TABLE IF NOT EXISTS result_receipts (
