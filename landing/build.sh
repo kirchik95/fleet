@@ -22,7 +22,7 @@ cp fonts/*.woff2 fonts/*-OFL.txt "$out/fonts/"
 (cd docs && ASTRO_TELEMETRY_DISABLED=1 npm run --silent build)
 # The home page and the changelog use the WebP screenshots of the documentation.
 for frame in main-dark main-light map-dark map-light run-task run-task-light monitoring monitoring-light menu-bar-popover-light \
-             {workers,statistics,statistics-analytics,statistics-savings,statistics-workers,why-worker,measured-pick,task-template-edit,history-filters,queue-drafts,appearance,notifications,integrations,updates,command-palette,parallel-tests,task-templates,priority,queue,history,forecast,onboarding}{,-dark}; do
+             {workers,statistics,statistics-analytics,statistics-savings,statistics-workers,statistics-submission,worker-performance,launch-delay,why-worker,measured-pick,task-template-edit,history-filters,queue-drafts,appearance,notifications,integrations,updates,command-palette,parallel-tests,task-templates,priority,queue,history,forecast,onboarding}{,-dark}; do
   for file in "$out/docs/screenshots/$frame.webp" "$out/docs/screenshots/ru/$frame.webp"; do
     [[ -f "$file" ]] || { echo "Missing $file" >&2; exit 1; }
   done

@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.31.1. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.32.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
@@ -348,7 +348,7 @@ If `diagnostic.kind` is `setup`, `command`, `artifacts`, `stopped` or `job_timeo
 For `wait_timeout`, `connection_lost`, `launch_unconfirmed` or `result_unknown`, check the original `host` and `job_id` with `fleet wait`.
 Older workers may omit the cause. If `kind` is `unknown`, check the log before drawing a conclusion.
 
-In the `--dry-run --json` preview, `sync.isolated` tells you whether Fleet plans to use a separate directory. In Fleet 0.31.0+, a new background job with `--sync --bg --json` can return a different `sync` object. The `duration_s` field includes Git checks, SSH, file transfer and any retry. The optional flags `base_hit` and `base_applied_in_prepare` report [Git base reuse](operations.md). A joined job has no new copy.
+In the `--dry-run --json` preview, `sync.isolated` tells you whether Fleet plans to use a separate directory. In Fleet 0.31.0+, a new background job with `--sync --bg --json` can return a different `sync` object. The `duration_s` field includes Git checks, SSH, file transfer and any retry. The optional flags `base_hit` and `base_applied_in_prepare` report [Git base reuse](operations.md#isolated-git-copies). Even with `base_hit=true`, Fleet can transfer files missing from the base. A joined job has no new copy.
 
 With `--bg --json`, `ok=true` confirms acceptance. The receipt includes `host`, `job_id` and the paths `log`, `out_dir` and `result` on the machine. A new job also has `cwd`. For `--join` with `joined=true`, keep the shared job's identifiers. Use the exact returned pair in `fleet wait HOST JOB_ID --json`. A second `wait` reads the same job without running the command again.
 

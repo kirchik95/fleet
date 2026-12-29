@@ -22,6 +22,9 @@ function createGallery({ $, $$, t, pressed, version }) {
   ];
   const statsTabs = [
     ['statistics-analytics', 'Статистика · Аналитика', 'Statistics · Analytics'],
+    ['worker-performance', 'Статистика · Отправка', 'Statistics · Submission'],
+    ['statistics-submission', 'Статистика · Один запуск', 'Statistics · One run'],
+    ['launch-delay', 'Статистика · Задержка', 'Statistics · Delay'],
     ['statistics-savings', 'Статистика · Этот Mac', 'Statistics · This Mac'],
     ['statistics-workers', 'Статистика · Две машины', 'Statistics · Two workers'],
   ];
@@ -105,6 +108,12 @@ function createGallery({ $, $$, t, pressed, version }) {
                                 'Choose a period to see how long jobs spent on preparation and execution.'),
       'statistics-workers': t('Сравните два запуска одинаковой задачи. Проверьте, на каком этапе машины потратили разное время.',
                               'Compare two runs of the same job. See how waiting, transfer and execution contributed to the difference.'),
+      'worker-performance': t('Сравните типичное время отправки на разные машины. Чем дальше отметка P95 от медианы, тем сильнее разброс.',
+                              'Compare typical submission times across workers. A wider gap between the median and P95 means more variation.'),
+      'statistics-submission': t('Выберите запуск, чтобы проверить размер запроса, время его подготовки и обмена по SSH.',
+                                 'Choose a run to see its request size, preparation time and SSH round trip.'),
+      'launch-delay': t('Посмотрите, какой этап занял больше времени, чем в похожих запусках на этой машине.',
+                        'See which phase took longer than in similar runs on this worker.'),
       'statistics-savings': t('Укажите, сколько секунд та же задача заняла на вашем компьютере. Fleet учтёт время отправки задачи.',
                               'Enter the time in seconds for the same job on your computer. Fleet includes the time spent sending the job.'),
     }[name] ?? t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.');
@@ -128,7 +137,7 @@ function createGallery({ $, $$, t, pressed, version }) {
       for (const [key, ru, en] of statsTabs) {
         $('setting').querySelector('[value="' + key + '"]').text = t(ru, en);
       }
-      const section = name.startsWith('statistics-') ? 'statistics' : name;
+      const section = statsTabs.some(([key]) => key === name) ? 'statistics' : name;
       pressed('section', settings ? section : '');
       $('screen').src = src;
       $('screen').alt = settings ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
