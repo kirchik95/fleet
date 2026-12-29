@@ -50,137 +50,77 @@ struct Group {
     cache: u8,
 }
 
-fn sample(row: &rusqlite::Row<'_>, machine: usize) -> Option<(Group, Run)> {
-    let workload = row.get::<_, Vec<u8>>(0).ok()?.try_into().ok()?;
-    let recommended = row.get(1).ok()?;
-    let at = row.get::<_, i64>(2).ok()?;
-    let finish = row.get::<_, i64>(3).ok()?;
-    let seconds = row.get::<_, i64>(4).ok()?;
-    let select = row.get::<_, i64>(5).ok()?;
-    let wait = row.get::<_, i64>(6).ok()?;
-    let sync = row.get::<_, Option<i64>>(7).ok()?;
-    let submit = row.get::<_, i64>(8).ok()?;
-    let cache = row.get::<_, u8>(9).ok()?;
-    // Each cache component is inapplicable (0), absent (2) or present (3).
-    // An unknown observation (1) cannot establish comparable conditions.
-    if !matches!(cache, 0 | 2 | 3 | 8 | 10 | 11 | 12 | 14 | 15) {
-        return None;
-    }
-    // Same phases as ForecastResult. Setup is already included, pull is not.
-    let total = seconds
-        .checked_mul(1000)?
-        .checked_add(select)?
-        .checked_add(wait)?
-        .checked_add(sync.unwrap_or(0))?
-        .checked_add(submit)?;
-    Some((
-        Group {
-            workload,
-            synced: sync.is_some(),
-            cache,
-        },
-        Run {
-            machine,
-            recommended,
-            // The acknowledgement can follow a short job. Cover the whole
-            // worker interval and its client timestamp, even with clock skew.
-            start: at.min(finish.checked_sub(seconds)?),
-            end: finish.max(at),
-            total,
-        },
-    ))
+pub(super) struct Marker {
+    pub workload: [u8; 32],
+    pub recommended: bool,
+    pub cache: u8,
 }
 
-pub(super) fn read(
-    db: &Connection,
-    hosts: &[HostConfig],
-    from: i64,
-    now: i64,
-) -> Result<Option<PickComparison>> {
-    if hosts.len() < 2 {
-        return Ok(None);
-    }
-    let (ready, cache): (bool, bool) = db.query_row(
-        "SELECT count(*) FILTER(WHERE name IN ('pick_markers','job_forecasts','launches',
-                 'completed','job_facts','submit_details','joined_requests'))=7,
-                count(*) FILTER(WHERE name='forecast_cache')=1
-         FROM sqlite_master WHERE type='table'",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if !ready
-        || !db.query_row(
-            "SELECT count(DISTINCT method)=2 FROM pick_markers WHERE at>? AND at<=?",
-            [from, now],
-            |r| r.get::<_, bool>(0),
-        )?
-    {
-        return Ok(None);
-    }
-    let (state, join) = if cache {
-        (
-            "coalesce(k.state,0)",
-            "LEFT JOIN forecast_cache k
-            ON k.worker=f.worker AND k.id=f.id AND k.at=f.at",
-        )
-    } else {
-        ("0", "")
-    };
-    let completed = completed_in_period(db)?;
-    // Check ID uniqueness and concurrent work before applying period or
-    // outcome filters. In finish order, any overlap is detected by either
-    // the latest preceding finish or the earliest subsequent start. CROSS
-    // JOIN keeps the timeline as the outer loop for indexed result lookups.
-    let mut stmt = db.prepare(&format!(
-        "WITH starts AS (
-            SELECT id, at, select_ms, wait_ms, sync_ms, submit_ms
-            FROM launches WHERE worker=?1 AND id IS NOT NULL GROUP BY id
-            HAVING count(*)=1 AND at>?2 AND at<=?3 AND outcome='accepted'
-               AND pressure IS NULL AND select_ms>=0 AND wait_ms>=0
-               AND (sync_ms IS NULL OR sync_ms>=0) AND submit_ms>=0
-         ), timeline AS (
-            SELECT id, finished, count(*) OVER (PARTITION BY id) AS observations,
-                max(finished) FILTER(WHERE duration BETWEEN 1 AND finished)
-                    OVER (ORDER BY finished,id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prior_end,
-                min(finished-duration) FILTER(WHERE duration BETWEEN 1 AND finished)
-                    OVER (ORDER BY finished,id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_start
-            FROM completed WHERE worker=?1
-         )
-         SELECT f.workload, m.method='recommended', s.at, c.local_end, c.duration,
-                s.select_ms, s.wait_ms, s.sync_ms, s.submit_ms, {state}
-         FROM timeline t CROSS JOIN {completed} c ON c.id=t.id AND c.finished=t.finished
-         JOIN starts s ON t.id=s.id
-         JOIN job_facts j ON j.worker=c.worker AND j.finished=c.finished AND j.id=c.id
-         JOIN job_forecasts f ON f.worker=c.worker AND f.id=c.id AND f.at=s.at
-         JOIN pick_markers m ON m.worker=f.worker AND m.id=f.id AND m.at=f.at
-         LEFT JOIN submit_details d ON d.worker=f.worker AND d.id=f.id AND d.at=f.at
-         {join}
-         WHERE t.observations=1 AND c.code=0 AND j.kind='success' AND c.duration BETWEEN 1 AND c.finished
-           AND (t.prior_end IS NULL OR t.prior_end<=c.finished-c.duration)
-           AND (t.next_start IS NULL OR t.next_start>=c.finished)
-           AND (d.mode IS NULL OR d.mode!='mixed')
-           AND s.id NOT IN (SELECT id FROM joined_requests WHERE worker=?1)"
-    ))?;
-    let mut groups = BTreeMap::<Group, Vec<Run>>::new();
-    // Deduplicate repeated filters and never pair aliases for the same SSH target.
-    let targets: BTreeSet<_> = hosts.iter().map(|h| (&h.ssh, &h.name)).collect();
-    let mut machines = BTreeMap::new();
-    for (ssh, name) in targets {
-        let hash = key(name, ssh);
-        let next = machines.len();
-        let machine = *machines.entry(ssh).or_insert(next);
-        let mut rows = stmt.query(params![hash, from, now])?;
-        while let Some(row) = rows.next()? {
-            if let Some((group, run)) = sample(row, machine) {
-                groups.entry(group).or_default().push(run);
-            }
+#[derive(Default)]
+pub(super) struct Samples(BTreeMap<Group, Vec<Run>>);
+
+impl Samples {
+    pub(super) fn push(
+        &mut self,
+        marker: Marker,
+        machine: usize,
+        at: i64,
+        finish: i64,
+        job: &JobTiming,
+    ) {
+        let Marker {
+            workload,
+            recommended,
+            cache,
+        } = marker;
+        // Each cache component is inapplicable (0), absent (2) or present (3).
+        // An unknown observation (1) cannot establish comparable conditions.
+        if !matches!(cache, 0 | 2 | 3 | 8 | 10 | 11 | 12 | 14 | 15) {
+            return;
         }
+        let Some((total, start)) = measured(job, finish) else {
+            return;
+        };
+        self.0
+            .entry(Group {
+                workload,
+                synced: job.sync_ms.is_some(),
+                cache,
+            })
+            .or_default()
+            .push(Run {
+                machine,
+                recommended,
+                // The acknowledgement can follow a short job. Cover the whole
+                // worker interval and its client timestamp, even with clock skew.
+                start: at.min(start),
+                end: finish.max(at),
+                total,
+            });
     }
-    let mut deltas = Vec::new();
-    for runs in groups.values_mut() {
-        pair(runs, &mut deltas);
+
+    pub(super) fn finish(mut self) -> Option<PickComparison> {
+        let mut deltas = Vec::new();
+        for runs in self.0.values_mut() {
+            pair(runs, &mut deltas);
+        }
+        summarize(deltas)
     }
-    Ok(summarize(deltas))
+}
+
+fn measured(job: &JobTiming, finish: i64) -> Option<(i64, i64)> {
+    // Same phases as ForecastResult. Setup is already included, pull is not.
+    let seconds = job.duration_s?;
+    let total = seconds
+        .checked_mul(1000)?
+        .checked_add(job.select_ms?)?
+        .checked_add(job.wait_ms?)?
+        .checked_add(job.sync_ms.unwrap_or(0))?
+        .checked_add(job.submit_ms?)?;
+    Some((
+        i64::try_from(total).ok()?,
+        finish.checked_sub(i64::try_from(seconds).ok()?)?,
+    ))
 }
 
 // Maintain one latest start per machine. Excluding the current worker needs

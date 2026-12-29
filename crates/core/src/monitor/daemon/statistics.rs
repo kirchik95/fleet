@@ -4,6 +4,7 @@ mod delay;
 mod events;
 mod forecast;
 mod forecast_accuracy;
+mod forecast_observations;
 mod forecast_result;
 mod offload;
 mod pick_comparison;
@@ -43,32 +44,32 @@ pub fn latest_worker_finish(now: i64) -> i64 {
     now.saturating_add(CLOCK_SKEW_SECONDS)
 }
 
-/// Single-worker readers bind the worker hash to ?1.
+/// Bind the worker hash to ?1, exclusive start to ?2 and inclusive end to ?3.
 fn completed_in_period(db: &Connection) -> Result<String> {
-    completed_for_workers(db, "?1")
+    let history = completed_history(db)?;
+    // Raw bounds keep the (worker,finished,id) index useful even with receipts.
+    Ok(format!(
+        "(SELECT * FROM {history}
+          WHERE finished>?2 AND finished<=?3+{CLOCK_SKEW_SECONDS}
+            AND local_end>?2 AND local_end<=?3)"
+    ))
 }
 
-/// Bind the exclusive start and inclusive end to ?2 and ?3. Keep the raw
-/// finish for joins and use the first local receipt for period membership.
-fn completed_for_workers(db: &Connection, workers: &str) -> Result<String> {
+/// Keep the worker's raw finish for joins and overlap checks. Use the first
+/// local receipt for period membership, never a future timestamp by itself.
+fn completed_history(db: &Connection) -> Result<String> {
     let receipts: bool = db.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_receipts')",
     )?.query_row([], |r| r.get(0))?;
     if !receipts {
-        return Ok(format!(
-            "(SELECT *, finished AS local_end FROM completed
-                    WHERE worker IN ({workers}) AND finished>?2 AND finished<=?3)"
-        ));
+        return Ok("(SELECT *, finished AS local_end FROM completed WHERE worker=?1)".into());
     }
-    // The raw bounds keep the (worker,finished,id) index useful. A future
-    // timestamp alone never makes a result visible before its receipt.
     Ok(format!(
         "(SELECT c.*, coalesce(r.received,c.finished) AS local_end
           FROM completed c LEFT JOIN result_receipts r
             ON r.worker=c.worker AND r.finished=c.finished AND r.id=c.id
            AND r.received BETWEEN c.finished-{CLOCK_SKEW_SECONDS} AND c.finished-1
-          WHERE c.worker IN ({workers}) AND c.finished>?2 AND c.finished<=?3+{CLOCK_SKEW_SECONDS}
-            AND coalesce(r.received,c.finished)>?2 AND coalesce(r.received,c.finished)<=?3)"
+          WHERE c.worker=?1)"
     ))
 }
 
@@ -370,7 +371,6 @@ impl Endpoint {
         };
         let count = (days as i64 * DAY / step) as usize;
         let mut metrics = analytics::Accumulator::new(db)?;
-        let mut worker_keys = Vec::with_capacity(hosts.len());
         let mut projects = std::collections::BTreeMap::<String, Project>::new();
         for host in hosts {
             let hash = key(&host.name, &host.ssh);
@@ -405,18 +405,16 @@ impl Endpoint {
                 w.ram_series[b] = row.get(2)?;
             }
             metrics.worker(db, &hash, from, now, &mut w, &mut projects)?;
-            worker_keys.push(hash);
             if w.jobs > 0 || w.samples > 0 {
                 report.workers.push(w);
             }
         }
         report.analytics = metrics.finish(db, from, now, all && !hosts.is_empty())?;
         // A missing or unreadable optional index must not hide the rest of the report.
-        report.analytics.forecast_accuracy = forecast_accuracy::read(db, &worker_keys, from, now)
-            .ok()
-            .flatten();
-        report.analytics.pick_comparison =
-            pick_comparison::read(db, hosts, from, now).ok().flatten();
+        (
+            report.analytics.forecast_accuracy,
+            report.analytics.pick_comparison,
+        ) = forecast_observations::read(db, hosts, from, now).unwrap_or_default();
         report.projects = projects
             .into_values()
             .map(|mut p| {
