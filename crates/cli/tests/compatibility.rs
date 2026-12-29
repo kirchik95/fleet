@@ -5430,9 +5430,7 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     p.ok(&["kill", "w1", &id]);
 }
 
-#[test]
-fn foreground_launch_recovers_busy_statistics_without_resubmitting() {
-    let p = Pool::new();
+fn lock_launch_statistics(p: &Pool) -> rusqlite::Connection {
     p.ok(&["run", "--host", "w1", "--", "true"]);
     let path = fs::read_dir(p.root().join("state/daemon"))
         .unwrap()
@@ -5441,6 +5439,91 @@ fn foreground_launch_recovers_busy_statistics_without_resubmitting() {
         .unwrap();
     let db = rusqlite::Connection::open(path).unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
+}
+
+#[test]
+fn background_launch_retries_busy_statistics_once_after_reply() {
+    for release_on_reply in [true, false] {
+        let p = Pool::new();
+        let db = lock_launch_statistics(&p);
+        let ssh = include_str!("fixtures/ssh.sh").replace(
+            r#"exec /bin/sh -c "$*""#,
+            r#"case "$*" in *"exec sh -s"*) echo submit >> "$HOME/submissions" ;; esac
+exec /bin/sh -c "$*""#,
+        );
+        executable(&p.root().join("ssh"), &ssh);
+        let mut child = p
+            .cmd(CLI)
+            .args([
+                "--json",
+                "run",
+                "--host",
+                "w1",
+                "--bg",
+                "--no-rex",
+                "--",
+                "echo once >> count",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Keep the first write locked until the CLI actually sends the job ID.
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let line = lines.next().unwrap().unwrap();
+        if release_on_reply {
+            db.execute_batch("ROLLBACK").unwrap();
+        }
+        // Even a permanent lock must let the CLI exit with the original reply.
+        eventually(|| child.try_wait().unwrap());
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(lines.next().is_none());
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["host"], "w1");
+        let id = reply["job_id"].as_str().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if release_on_reply {
+            assert!(!stderr.contains("Fleet statistics:"), "{stderr}");
+            let job = p.ok(&["stats", "w1", "--job", id]);
+            assert!(job["select_ms"].is_u64(), "{job}");
+            check_submit_details(&job, "script", false);
+        } else {
+            assert_eq!(stderr.matches("Fleet statistics:").count(), 1, "{stderr}");
+            db.execute_batch("ROLLBACK").unwrap();
+        }
+        let (rows, at): (usize, Option<i64>) = db
+            .query_row(
+                "SELECT count(*), max(at) FROM launches WHERE id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(rows, usize::from(release_on_reply));
+        if let Some(at) = at {
+            let index = fs::read_to_string(p.root().join("state/client-jobs.jsonl")).unwrap();
+            let entry: Value = serde_json::from_str(index.lines().next_back().unwrap()).unwrap();
+            assert_eq!(entry["id"], id);
+            assert!(at <= entry["ts"].as_i64().unwrap());
+        }
+        assert_eq!(
+            fs::read_to_string(p.worker().join("submissions")).unwrap(),
+            "submit\n"
+        );
+        p.ok(&["wait", "w1", id]);
+        assert_eq!(
+            fs::read_to_string(p.worker().join("count")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+#[test]
+fn foreground_launch_recovers_busy_statistics_without_resubmitting() {
+    let p = Pool::new();
+    let db = lock_launch_statistics(&p);
     let child = p
         .cmd(CLI)
         .args([
