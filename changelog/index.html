@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.31.0">
-  <link rel="stylesheet" href="changelog.css?v=0.31.0">
-  <script defer src="changelog.js?v=0.31.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.31.1">
+  <link rel="stylesheet" href="changelog.css?v=0.31.1">
+  <script defer src="changelog.js?v=0.31.1"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.31.0">v0.31.0</option>
 <option value="v0.30.0">v0.30.0</option>
 <option value="v0.29.0">v0.29.0</option>
 <option value="v0.28.0">v0.28.0</option>
@@ -112,10 +113,22 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.31.0">
+    <div id="entries" data-latest="0.31.1">
+<article id="v0.31.1" class="release" aria-labelledby="title-v0.31.1">
+<div class="stamp"><a href="#v0.31.1">v0.31.1</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-29">2026-12-29</time></div>
+<div class="notes"><h2 id="title-v0.31.1"><span lang="ru">Запуск с резервированием машины и замеры времени отправки</span><span lang="en">Exclusive jobs and submission timing</span></h2><ul>
+<li><span lang="ru">Для задач с <code>--exclusive</code> Fleet может передать совместимому агенту только параметры задачи. Клиент проверяет работающий процесс и файл агента на машине. Прежним агентам Fleet передаёт полный сценарий.</span><span lang="en">For eligible <code>--exclusive</code> jobs, Fleet sends job parameters to a matching agent. It checks the installed executable as well as the running monitor. Older workers still receive the full launch script.</span></li>
+<li><span lang="ru">Fleet повторно отправляет задачу с полным сценарием только при явном отказе агента до запуска. Если подтверждение потеряно, проверьте задачу по имени машины и номеру задачи перед повторным запуском.</span><span lang="en">Fleet retries with the full script only if the worker explicitly declines the compact request before launch. If the acknowledgement is lost, check the job by host and job ID before starting another copy.</span></li>
+<li><span lang="ru">Выполните <code>fleet stats HOST --job JOB_ID --json</code>. Для новых задач поле <code>submit_details</code> показывает время подготовки и отправки по SSH, способ передачи и размер запроса.</span><span lang="en">Use <code>fleet stats HOST --job JOB_ID --json</code> to see how much time Fleet spent preparing and sending a new job over SSH. <code>submit_details</code> also reports the transfer mode and request size.</span></li>
+<li><span lang="ru">Скрипт сравнивает время отдельно для каждой машины и задачи. Контрольный запуск с одним и тем же клиентом помогает оценить разброс результатов.</span><span lang="en">The benchmark checks each worker and workload separately. A control run with the same client helps distinguish timing variation from a regression.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.31.1"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.31.0...v0.31.1"><span lang="ru">Сравнить с v0.31.0</span><span lang="en">Compare with v0.31.0</span></a>
+</div></div>
+</article>
 <article id="v0.31.0" class="release" aria-labelledby="title-v0.31.0">
 <div class="stamp"><a href="#v0.31.0">v0.31.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-29">2026-12-29</time></div>
 <div class="notes"><h2 id="title-v0.31.0"><span lang="ru">Копирование проекта при подготовке папки задачи</span><span lang="en">Reuse a matching Git base while preparing an isolated copy</span></h2><ul>
 <li><span lang="ru">Если коммит совпадает, Fleet может использовать базовую копию Git при создании папки для <code>--sync --isolated</code>. При этом клиент может сэкономить один вызов SSH.</span><span lang="en">For eligible <code>--sync --isolated</code> runs, Fleet copies a matching Git base while creating the job directory. This can save one SSH call.</span></li>
@@ -472,7 +485,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.31.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.31.1" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
