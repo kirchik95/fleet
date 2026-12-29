@@ -86,10 +86,9 @@ impl FleetClient {
             .push(("FLEET_APP_QUEUE_ID".into(), id.into()));
         if let Some(draft) = restore {
             ensure!(draft.remaining() > 0, "Queue draft expired");
-            client.extra_env.push((
-                "FLEET_APP_QUEUE_RESTORE".into(),
-                serde_json::to_string(draft)?,
-            ));
+            client
+                .extra_env
+                .push(("FLEET_APP_QUEUE_RESTORE".into(), draft.restore_payload()?));
         }
         Ok(client)
     }

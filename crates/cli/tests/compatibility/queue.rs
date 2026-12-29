@@ -748,6 +748,10 @@ while [ -d "$HOME" ] && [ ! -f can-exit ]; do sleep 0.05; done
 }
 
 fn desktop(p: &Pool, id: &str, restore: Option<&Value>) -> Child {
+    desktop_at(p, id, "w1", restore)
+}
+
+fn desktop_at(p: &Pool, id: &str, host: &str, restore: Option<&Value>) -> Child {
     let mut cmd = p.cmd(CLI);
     cmd.env("FLEET_APP_QUEUE_PARENT", std::process::id().to_string())
         .env("FLEET_APP_QUEUE_ID", id)
@@ -757,7 +761,7 @@ fn desktop(p: &Pool, id: &str, restore: Option<&Value>) -> Child {
             "fleet-next",
             "--queue",
             "--host",
-            "w1",
+            host,
             "--label",
             "build",
             "--wait-lock",
@@ -816,6 +820,52 @@ fn save(p: &Pool, pending: &[QueueDraft]) -> anyhow::Result<()> {
         .build()
         .unwrap()
         .block_on(client.save_waiting(pending))
+}
+
+#[test]
+fn desktop_033_can_choose_auto_and_consume_a_forecast_draft_once() {
+    use fleet_core::{monitor::timestamp, settings::drafts};
+    let p = Pool::new();
+    p.fixed_worker_metrics();
+    let catalog = p.root().join("hosts.json");
+    let path = catalog.with_extension("queue-drafts.json");
+    let mut forecast = draft("q-0707070707070707");
+    forecast.forecast_choice = true;
+    forecast.expires_at = timestamp() as u64 + 120;
+    drafts::insert(&catalog, forecast.clone()).unwrap();
+    // The old app returns the raw saved host after the user picks Auto.
+    let raw = serde_json::from_slice::<Vec<Value>>(&fs::read(&path).unwrap())
+        .unwrap()
+        .remove(0);
+    assert_eq!(raw["host"], "--forecast-choice=w1");
+    assert!(raw.get("forecast_choice").is_none());
+    let resume = |value: &Value| desktop_at(&p, "q-0808080808080808", "auto", Some(value));
+    for (field, changed) in [
+        ("label", json!("edited")),
+        ("host", json!("w1")),
+        ("forecast_choice", json!(false)),
+        ("forecast_choice", json!(true)),
+    ] {
+        let mut invalid = raw.clone();
+        invalid[field] = changed;
+        assert!(
+            !resume(&invalid)
+                .wait_with_output()
+                .unwrap()
+                .status
+                .success()
+        );
+        assert!(drafts::load(&catalog).unwrap() == [forecast.clone()]);
+    }
+    let job = answer(resume(&raw), 0);
+    p.ok(&["wait", "w1", job["job_id"].as_str().unwrap()]);
+    assert!(drafts::load(&catalog).unwrap().is_empty());
+    let replay = desktop_at(&p, "q-0909090909090909", "auto", Some(&raw));
+    assert!(!replay.wait_with_output().unwrap().status.success());
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "private-command\n"
+    );
 }
 
 #[test]

@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-// Fleet 0.33 rejects the entire file on any extra field. On disk only, use a
-// reserved host that is neither a worker name nor a valid value after --host.
-// The old app requires a fresh selection. The app/CLI protocol stays unchanged.
+// Fleet 0.33 rejects extra fields both on disk and in FLEET_APP_QUEUE_RESTORE.
+// Use a reserved host in both places so the old app requires a fresh selection.
+// The actual launch target and --forecast-choice travel in separate arguments.
 const FORECAST_HOST: &str = "--forecast-choice=";
 const MAX_FIELD_BYTES: usize = 8192;
 
@@ -34,6 +34,13 @@ pub struct QueueDraft {
     pub prefer_measured: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub forecast_choice: bool,
+}
+
+// The strict QueueDraft decoder rejects duplicate and unknown fields. Check
+// the same snapshot for an explicit false, also unreadable by the old client.
+#[derive(Deserialize)]
+struct Experimental {
+    forecast_choice: Option<bool>,
 }
 
 impl QueueDraft {
@@ -61,6 +68,37 @@ impl QueueDraft {
 
     pub fn remaining(&self) -> u64 {
         self.expires_at.saturating_sub(timestamp() as u64)
+    }
+
+    fn decode_stored(&mut self, field: Experimental) -> Result<()> {
+        if let Some(host) = self.host.strip_prefix(FORECAST_HOST) {
+            ensure!(field.forecast_choice.is_none(), "Ambiguous queue draft");
+            self.host = host.to_owned();
+            self.forecast_choice = true;
+        }
+        ensure!(self.valid(), "Invalid queue draft");
+        Ok(())
+    }
+
+    fn encode_stored(&mut self) {
+        if self.forecast_choice {
+            self.host.insert_str(0, FORECAST_HOST);
+            self.forecast_choice = false;
+        }
+    }
+
+    /// The original saved options identify the draft even after a new host choice.
+    pub fn from_restore(text: &str) -> Result<Self> {
+        let mut draft: Self = serde_json::from_str(text)?;
+        draft.decode_stored(serde_json::from_str(text)?)?;
+        Ok(draft)
+    }
+
+    pub(crate) fn restore_payload(&self) -> Result<String> {
+        ensure!(self.valid(), "Invalid queue draft");
+        let mut stored = self.clone();
+        stored.encode_stored();
+        Ok(serde_json::to_string(&stored)?)
     }
 
     fn valid(&self) -> bool {
@@ -99,37 +137,21 @@ fn read(path: &Path) -> Result<(Vec<QueueDraft>, bool)> {
     let Some(bytes) = read_private_bytes(path)? else {
         return Ok((Vec::new(), false));
     };
-    // The strict decoder rejects duplicate and unknown fields. Check the same
-    // snapshot for an explicit false, also unreadable by the old client.
-    #[derive(Deserialize)]
-    struct Experimental {
-        forecast_choice: Option<bool>,
-    }
     let mut drafts: Vec<QueueDraft> = serde_json::from_slice(&bytes)?;
     let fields: Vec<Experimental> = serde_json::from_slice(&bytes)?;
     let mut migrate = false;
     let mut ids = std::collections::HashSet::new();
     for (draft, field) in drafts.iter_mut().zip(fields) {
         migrate |= field.forecast_choice.is_some();
-        if let Some(host) = draft.host.strip_prefix(FORECAST_HOST) {
-            ensure!(field.forecast_choice.is_none(), "Ambiguous queue draft");
-            draft.host = host.to_owned();
-            draft.forecast_choice = true;
-        }
-        ensure!(
-            draft.valid() && ids.insert(&draft.id),
-            "Invalid queue drafts"
-        );
+        draft.decode_stored(field)?;
+        ensure!(ids.insert(&draft.id), "Invalid queue drafts");
     }
     Ok((drafts, migrate))
 }
 
 fn prepare_file(items: &mut [QueueDraft]) -> Result<()> {
     for item in items.iter_mut() {
-        if item.forecast_choice {
-            item.host.insert_str(0, FORECAST_HOST);
-            item.forecast_choice = false;
-        }
+        item.encode_stored();
     }
     ensure!(
         serde_json::to_vec_pretty(items)?.len() < MAX_BYTES as usize,
@@ -308,6 +330,90 @@ mod tests {
         [ordinary, draft]
     }
 
+    #[tokio::test]
+    async fn restore_for_033_preserves_the_original_draft_and_never_retries_without_the_flag() {
+        use crate::{FleetClient, monitor::Monitor};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let catalog = root.join("hosts.json");
+        let cli = root.join("fleet-033");
+        fs::write(
+            &cli,
+            r#"#!/bin/sh
+case "$1" in
+  queue) echo '{"ok":true,"drafts":1,"queue":[]}' ;;
+  run)
+    printf '%s\n' "$FLEET_APP_QUEUE_RESTORE" >> "$HOME/restore"
+    for arg in "$@"; do
+      if [ "$arg" = --forecast-choice ]; then
+        echo 'unknown option --forecast-choice' >&2
+        exit 2
+      fi
+    done
+    [ "$2" = --host ] && [ "$3" = auto ] || exit 3
+    echo '{"ok":true,"host":"studio","job_id":"test"}' ;;
+  *) exit 4 ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+        let client = FleetClient::configured(
+            Monitor::read_only(catalog.clone(), root.join("ssh"), None),
+            cli,
+            String::new(),
+            [
+                ("HOME", root.to_owned()),
+                ("FLEET_CONFIG", catalog.clone()),
+                ("FLEET_SSH", root.join("ssh")),
+                ("FLEET_RSYNC", root.join("rsync")),
+                ("FLEET_STATE_DIR", root.join("state")),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), value.display().to_string()))
+            .collect(),
+        );
+        let mut req = request();
+        req.host = "studio".into();
+        req.prefer_measured = false;
+        req.forecast_choice = true;
+        let mut draft = QueueDraft::pending(&req).unwrap();
+        draft.expires_at = timestamp() as u64 + 240;
+        insert(&catalog, draft.clone()).unwrap();
+        let restored = client
+            .queued_launch("q-0000000000000001", Some(&draft))
+            .unwrap();
+        let error = restored.run_task(&req).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("unknown option --forecast-choice")
+        );
+        assert!(load(&catalog).unwrap() == [draft.clone()]);
+
+        req.host = "auto".into();
+        req.forecast_choice = false;
+        let restored = client
+            .queued_launch("q-0000000000000002", Some(&draft))
+            .unwrap();
+        assert!(restored.run_task(&req).await.unwrap().ok);
+        let old: Vec<Draft033> =
+            super::super::templates::read_private(&catalog.with_extension("queue-drafts.json"))
+                .unwrap();
+        let payloads = fs::read_to_string(root.join("restore")).unwrap();
+        assert_eq!(payloads.lines().count(), 2);
+        for text in payloads.lines() {
+            let restore: Draft033 = serde_json::from_str(text).unwrap();
+            assert_eq!(
+                serde_json::to_value(restore).unwrap(),
+                serde_json::to_value(&old[0]).unwrap()
+            );
+            assert!(QueueDraft::from_restore(text).unwrap() == draft);
+        }
+        let experimental = serde_json::to_string(&draft).unwrap();
+        assert!(QueueDraft::from_restore(&experimental).unwrap() == draft);
+    }
+
     #[test]
     fn mixed_batch_keeps_ordinary_drafts_readable_and_forecast_workers_unavailable_on_033() {
         let tmp = tempfile::tempdir().unwrap();
@@ -442,6 +548,7 @@ mod tests {
             "--forecast-choice=studio",
         ] {
             rows[1]["host"] = format!("{FORECAST_HOST}{invalid}").into();
+            assert!(QueueDraft::from_restore(&rows[1].to_string()).is_err());
             replace_file(&path, &rows).unwrap();
             let before = fs::read(&path).unwrap();
             assert!(load(&catalog).is_err());
@@ -451,6 +558,7 @@ mod tests {
         rows[1]["host"] = "--forecast-choice=studio".into();
         for conflicting in [false, true] {
             rows[1]["forecast_choice"] = conflicting.into();
+            assert!(QueueDraft::from_restore(&rows[1].to_string()).is_err());
             replace_file(&path, &rows).unwrap();
             assert!(load(&catalog).is_err());
         }

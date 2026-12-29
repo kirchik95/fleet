@@ -353,7 +353,7 @@ impl FleetClient {
             .extra_env
             .iter()
             .find(|(k, _)| k == "FLEET_APP_QUEUE_RESTORE")
-            .map(|(_, text)| serde_json::from_str::<crate::settings::drafts::QueueDraft>(text))
+            .map(|(_, text)| crate::settings::drafts::QueueDraft::from_restore(text))
             .transpose()?
             .map(|draft| draft.remaining());
         if let Some(seconds) = wait {

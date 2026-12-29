@@ -375,9 +375,8 @@ impl Ticket {
             }
             _ => format!("q-{}", nonce(8)?),
         };
-        let restore: Option<QueueDraft> = std::env::var("FLEET_APP_QUEUE_RESTORE")
-            .ok()
-            .map(|s| serde_json::from_str(&s))
+        let restore = std::env::var_os("FLEET_APP_QUEUE_RESTORE")
+            .map(|s| QueueDraft::from_restore(s.to_str().context("Invalid queue draft encoding")?))
             .transpose()?;
         if let Some(draft) = &restore {
             ensure!(
