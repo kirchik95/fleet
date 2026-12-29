@@ -23,6 +23,14 @@ env:
   RUST_TOOLCHAIN: "1.100.1"
 
 jobs:
+  sync-check:
+    name: Sync regression checker (synthetic reports)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -B -m unittest discover -s docs/experiments/tests
+
   scripts:
     name: Formatting and shell scripts
     runs-on: ubuntu-24.04
