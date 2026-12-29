@@ -202,7 +202,7 @@ The forecast requires Fleet Next Live and Fleet CLI 0.34.0 or later. A recommend
 
 [![Time estimates and stages for two workers](screenshots/worker-forecast.png)](screenshots/worker-forecast-dark.png)
 
-**Range** spans the shortest and longest qualifying runs. Fleet estimates times for workers available now. It cannot predict future queue delays.
+**Range** spans the shortest and longest qualifying runs. From 0.35.0, **Confidence** reflects [the sample size and spread](operations.md#estimate-time-by-worker). Even **High** confidence cannot predict future queue delays. The rating never changes automatic selection.
 
 In this example, Fleet estimates 75 seconds on `mini` and 50 seconds on `forge`. The suggested 25 seconds are a possible gain. Actual times depend on the workload and cache state. While the panel is open, click **Check again** to refresh the forecast.
 
@@ -385,7 +385,15 @@ The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalo
 
 Open **Settings → Statistics → Analytics**, pick a period and click **Refresh** to reread the local report.
 
-[![Phase timings and agent activity](screenshots/statistics-analytics.png)](screenshots/statistics-analytics-dark.png)
+#### Forecast accuracy
+
+[![Forecast accuracy and measured times for Auto and Recommended](screenshots/statistics-analytics.png)](screenshots/statistics-analytics-dark.png)
+
+In Fleet 0.35.0+, **Forecast accuracy** compares [successful runs and saved forecasts](#forecast-and-result). Choose a period covering launch and completion. In the example, 42 of 50 runs (84%) fell within the forecast range, allowing one second at each end. The median absolute error was 1.24 seconds, measured without that allowance. Of the eight runs outside the extended range, three had large errors. Each missed the forecast by at least 5 seconds and at least 20%.
+
+**Auto and Recommended** appears only for [matched pairs](operations.md#compare-worker-choices). In the example, Auto was faster in three pairs and the recommended worker in seven. The two other pairs differed by at most one second. The median difference of +3.4 seconds means Auto took longer. This comparison alone cannot establish savings.
+
+#### Job counts and timings
 
 Use the worker name and job ID returned by `fleet run --bg --json` for an individual job.
 
@@ -453,7 +461,7 @@ When a comparison is available in **One run**, **Forecast and result** replaces 
 
 [![Forecast and measured times for one successful job](screenshots/forecast-result.png)](screenshots/forecast-result-dark.png)
 
-Here the phases took 104.32 seconds against a forecast of 98 seconds. The difference is +6.32 seconds (+6.4%). Submission accounted for the largest overrun at +4.22 seconds. The total excludes downloads and the pause after sync. Stage medians can add up to a different value from the [median of the totals](operations.md#estimate-time-by-worker).
+Here the phases took 104.32 seconds against a forecast of 98 seconds. The difference is +6.32 seconds (+6.4%). Submission accounted for the largest overrun at +4.22 seconds. The total excludes downloads and the pause after sync. The stage medians can add up to a different value from the [total estimate](operations.md#estimate-time-by-worker).
 
 Fleet records worker time in whole seconds. For **On worker** and **Phase sum**, a difference of up to one second in either direction appears in a neutral color. For totals in that range Fleet also hides the percentage. **Largest overrun** ignores worker overruns of a second or less. Other phases still count even if they ran just a few milliseconds over. The CLI retains the differences and percentage in [`forecast_result`](commands.md#check-a-forecast).
 
