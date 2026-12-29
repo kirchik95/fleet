@@ -1,6 +1,15 @@
 use super::*;
 use PickMethod::{Auto, Recommended};
 
+fn read(
+    db: &Connection,
+    hosts: &[HostConfig],
+    from: i64,
+    now: i64,
+) -> Result<Option<PickComparison>> {
+    Ok(forecast_observations::read(db, hosts, from, now)?.1)
+}
+
 fn fixture() -> (tempfile::TempDir, Endpoint, [HostConfig; 2]) {
     let dir = tempfile::tempdir().unwrap();
     let ep = Endpoint::new(dir.path(), "hosts".as_ref(), "ssh".as_ref());
