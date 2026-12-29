@@ -21,10 +21,10 @@
   <link rel="icon" href="fleet.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="fleet.css?v=0.34.0">
-  <link rel="stylesheet" href="gallery.css?v=0.34.0">
-  <script defer src="gallery.js?v=0.34.0"></script>
-  <script defer src="fleet.js?v=0.34.0"></script>
+  <link rel="stylesheet" href="fleet.css?v=0.35.0">
+  <link rel="stylesheet" href="gallery.css?v=0.35.0">
+  <script defer src="gallery.js?v=0.35.0"></script>
+  <script defer src="fleet.js?v=0.35.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -221,10 +221,10 @@
       <div id="forecast">
         <div>
           <a class="kicker" href="changelog/" data-changes="latest" data-ru="Что нового в Fleet ↗">What’s new in Fleet ↗</a>
-          <h2 id="forecast-title" data-ru="Сколько займёт задача?">How long will this job take?</h2>
+          <h2 id="forecast-title" data-ru="Насколько надёжен прогноз?">How reliable is the estimate?</h2>
         </div>
         <div>
-          <p><span data-ru="Сравните прогнозы для разных машин в приложении или командой">Compare estimates across workers in the app or with</span> <a class="line" href="docs/commands/#fleet-predict" data-doc="commands/#fleet-predict"><code>fleet predict</code></a><span data-ru=". Для прогноза нужны хотя бы три похожих успешных запуска на машине. После завершения задачи проверьте, какой этап занял больше времени, чем ожидалось.">. Fleet needs at least three similar successful runs per worker. After the job, see which stages took longer than expected.</span></p>
+          <p><span data-ru="Сравните прогнозы для разных машин в окне «Новая задача» или командой">Compare estimated times across workers in New Task or with</span> <a class="line" href="docs/commands/#fleet-predict" data-doc="commands/#fleet-predict"><code>fleet predict</code></a><span data-ru=". Чем больше похожих запусков и меньше разброс времени, тем надёжнее прогноз.">. More comparable runs and a narrower range of times increase confidence.</span> <a class="line" href="docs/fleet-settings/#forecast-accuracy" data-doc="fleet-settings/#точность-прогноза" data-ru="В статистике">In Statistics</a><span data-ru=" проверьте, как часто выбор по рекомендации оказывался быстрее автовыбора.">, see how often the recommendations you accepted were faster than Auto.</span></p>
           <div class="forecast-links" role="group" aria-labelledby="forecast-title">
             <button type="button" aria-controls="gallery-frame" data-forecast="worker-forecast" data-ru="Новая задача">New task</button>
             <button type="button" aria-controls="gallery-frame" data-forecast="map-forecast" data-ru="Прогноз на схеме">Forecast on map</button>
@@ -313,7 +313,7 @@
             </div>
           </div>
           <div id="gallery-shot">
-            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.34.0" alt="Worker load and test logs. This screenshot uses demo data.">
+            <img loading="lazy" id="screen" width="3480" height="2400" src="docs/screenshots/main-light.webp?v=0.35.0" alt="Worker load and test logs. This screenshot uses demo data.">
             <div id="map-motion" hidden>
               <svg viewBox="0 0 1160 800" aria-hidden="true">
                 <g transform="translate(438 341)"><circle r="7"/><circle r="4.5"/></g>
@@ -352,7 +352,7 @@
         </span>
         <a class="line" id="forecast-guide" hidden data-ru="Справка">Guide</a>
         <span id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</span>
-        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.34.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
+        <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.35.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
       </div>
       <dialog id="gallery-zoom" aria-labelledby="gallery-title">
         <form method="dialog"><button class="dismiss" aria-label="Close"><svg aria-hidden="true"><use href="#close"/></svg></button></form>
@@ -367,7 +367,7 @@
         <div class="resources">
           <a class="line" href="#quick-start" data-ru="Настроить с ИИ-агентом">Set up with an AI agent</a>
           <a class="line" href="https://github.com/kirchik95/fleet/blob/main/landing/install.sh" data-ru="Текст скрипта">Read the script</a>
-          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS">SHA256SUMS</a>
+          <a class="line" href="https://github.com/kirchik95/fleet/releases/download/v0.35.0/SHA256SUMS">SHA256SUMS</a>
           <a class="line" href="docs/" data-doc="" data-ru="Подключить машину">Connect a worker</a>
         </div>
       </div>
@@ -382,14 +382,14 @@
           <code id="installer">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh</code>
           <button type="button" class="copy" data-copy="installer"><svg aria-hidden="true"><use href="#copy"/></svg></button>
         </div>
-        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.34.0 · ZIP</span></a>
+        <a class="button secondary" id="archive" href="https://github.com/kirchik95/fleet/releases/download/v0.35.0/fleet-0.35.0-macos-arm64.zip"><svg aria-hidden="true"><use href="#download"/></svg><span>Fleet 0.35.0 · ZIP</span></a>
         <div id="notice"></div>
       </div>
     </section>
   </main>
   <footer class="wrap">
     <a href="#top" class="brand"><img src="fleet.svg" alt="" width="24" height="24">Fleet</a>
-    <a href="https://github.com/kirchik95/fleet/blob/v0.34.0/LICENSE">MIT</a>
+    <a href="https://github.com/kirchik95/fleet/blob/v0.35.0/LICENSE">MIT</a>
     <a href="changelog/" data-changes data-ru="Изменения">Changelog</a>
     <a href="https://github.com/kirchik95/fleet/releases" data-ru="Выпуски">Releases</a>
     <a href="https://github.com/kirchik95/fleet">GitHub</a>

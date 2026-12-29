@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Website](https://kirchik95.github.io/fleet/?lang=en) · [Documentation](https://kirchik95.github.io/fleet/docs/) · [Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.34.0](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Website](https://kirchik95.github.io/fleet/?lang=en) · [Documentation](https://kirchik95.github.io/fleet/docs/) · [Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.35.0](https://github.com/kirchik95/fleet/releases/tag/v0.35.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -65,12 +65,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.34.0 |
+| Platform | Stable 0.35.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.35.0/fleet-0.35.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.35.0/fleet-0.35.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.35.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -317,6 +317,10 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 </details>
 
 ## New features
+
+**Fleet 0.35.0** shows how much confidence to place in each estimate. Check the number and spread of past timings in **New Task** or `fleet predict`. Fleet can account for changes in transfer speed and the presence of Cargo caches or container images.
+
+Open [**Statistics → Analytics**](docs/fleet-settings.md#forecast-accuracy) or run `fleet stats` to see how close forecasts came to actual times. For comparable jobs, check how often an accepted recommendation was faster than **Auto**.
 
 Fleet 0.34.0 estimates how long a repeated job could take on each available worker. [Compare the stages](docs/fleet-settings.md#worker-forecast) and [see the recommendation on the map](docs/fleet-settings.md#map-forecast). After a successful run, [check the estimate against the measured time](docs/fleet-settings.md#forecast-and-result).
 

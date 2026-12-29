@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.35.0](https://github.com/kirchik95/fleet/releases/tag/v0.35.0) · 2026-12-29
+
+### Forecast confidence and accuracy
+
+- New Task and `fleet predict` show confidence for each estimate. More comparable runs and a narrower range of times increase confidence. Auto still chooses the worker as before.
+- Fleet can adjust the estimated sync time after a sustained change in transfer speed. For jobs that use the Cargo cache or container images, Fleet compares runs with matching cache signals.
+- Open Statistics → Analytics or run `fleet stats` to see the median absolute error and how often the result fell within the forecast range.
+- Compare Auto with recommendations you accepted. Fleet pairs comparable runs on different workers up to 24 hours apart. The results describe past runs and cannot guarantee a saving.
+- If another process locks the statistics database during a background launch, Fleet returns the job ID and retries the local write once. Fleet does not resubmit the command.
+
+[Compare with v0.34.0](https://github.com/kirchik95/fleet/compare/v0.34.0...v0.35.0)
+
 ## [v0.34.0](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) · 2026-12-29
 
 ### Compare the estimated time on available workers

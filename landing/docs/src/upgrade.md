@@ -4,6 +4,14 @@ On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [t
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 
+## From 0.34.0 to 0.35.0
+
+Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers. Use `fleet wait HOST JOB_ID` to check a job after the update.
+
+Check **Confidence** in **New Task** or run [`fleet predict`](../../../docs/commands.md#fleet-predict). Confidence depends on the number and spread of comparable timings. Fleet can adjust sync estimates when transfer speeds change consistently. Jobs that use the Cargo cache or container images may need fresh runs with matching cache signals.
+
+Open [**Statistics → Analytics**](../../../docs/fleet-settings.md#forecast-accuracy) or run `fleet stats` to check forecast errors. Fleet also compares **Auto** with accepted recommendations for comparable jobs on different workers up to 24 hours apart. The rules for automatic selection stay the same.
+
 ## Keep your agent instructions
 
 Run `fleet skill status --json` to check the installed guide. If the state is `outdated`, run `fleet skill sync`. Fleet keeps your `LOCAL.md` file.
