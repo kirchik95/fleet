@@ -257,6 +257,12 @@ pub fn extend(base: Command) -> Command {
                 "quiet",
             ],
         )
+        .arg(
+            opt("forecast-choice")
+                .action(ArgAction::SetTrue)
+                .hide(true)
+                .conflicts_with_all(["join", "force"]),
+        )
         .arg(resource_lock().conflicts_with("force"))
         .arg(opt("label").alias("tag"))
         .arg(optional("sync", "."))

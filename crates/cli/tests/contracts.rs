@@ -274,6 +274,7 @@ fn task(host: &str, cmd: &str) -> RunTaskRequest {
         capture_changes: false,
         queue_priority: None,
         prefer_measured: false,
+        forecast_choice: false,
     }
 }
 

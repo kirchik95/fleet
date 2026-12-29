@@ -311,8 +311,10 @@ impl MainWindowView {
                     this.run_form.capture_changes = false;
                     this.run_form.queue_priority = None;
                     this.run_form.restore = None;
-                    this.run_form.target_host =
-                        this.controller.read(cx).run_task_default_host.clone();
+                    this.run_form.set_target(
+                        this.controller.read(cx).run_task_default_host.clone(),
+                        false,
+                    );
                     this.check_project(true, cx);
                     cx.notify();
                 }
@@ -600,6 +602,10 @@ impl Render for MainWindowView {
         let stale = ctrl.last_error.is_some() && !ctrl.hosts.is_empty();
         let first_worker = ctrl.needs_first_worker();
         let modal = &ctrl.active_modal;
+        // A failed launch from the map can reopen the same draft after the palette closes.
+        if *modal != ActiveModal::RunTask && !self.map_run_pending && !self.resume_after_palette {
+            self.run_form.clear_forecast_choice();
+        }
         self.run_form.discard_stale_reasons(ctrl, cx);
         let toast = self.controller.read(cx).toast.clone();
 

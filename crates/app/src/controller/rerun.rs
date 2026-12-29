@@ -269,6 +269,7 @@ impl FleetController {
             capture_changes: false,
             queue_priority: None,
             prefer_measured: false,
+            forecast_choice: false,
         };
         self.finish_launch(None, &Ok(response), request);
         if confirming && let Some(source) = self.reruns.launches.front_mut() {
@@ -462,6 +463,7 @@ mod tests {
             capture_changes: true,
             queue_priority: Some("high".into()),
             prefer_measured: true,
+            forecast_choice: false,
         }
     }
 

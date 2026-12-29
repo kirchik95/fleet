@@ -21,7 +21,8 @@ use gpui_kit::*;
 
 pub struct RunTaskFormState {
     templates: templates::Panel,
-    pub target_host: String,
+    target_host: String,
+    forecast_choice: bool,
     pub groups: Vec<String>,
     pub label_input: Entity<InputState>,
     pub cwd_input: Entity<InputState>,
@@ -102,6 +103,7 @@ impl RunTaskFormState {
         Self {
             templates: templates::Panel::new(window, cx),
             target_host: "auto".to_string(),
+            forecast_choice: false,
             groups: Vec::new(),
             label_input,
             cwd_input,
@@ -120,10 +122,19 @@ impl RunTaskFormState {
         }
     }
 
+    pub(super) fn set_target(&mut self, host: String, forecast_choice: bool) {
+        self.forecast_choice = forecast_choice && host != "auto";
+        self.target_host = host;
+    }
+
+    pub(super) fn clear_forecast_choice(&mut self) {
+        self.forecast_choice = false;
+    }
+
     pub(super) fn review(&mut self, draft: QueueDraft, window: &mut Window, cx: &mut App) {
         self.close_templates();
         self.clear_reasons();
-        self.target_host = draft.host.clone();
+        self.set_target(draft.host.clone(), draft.forecast_choice);
         self.groups = draft.groups.clone();
         self.exclusive = draft.exclusive;
         self.bg_in_rex = draft.bg;
@@ -168,9 +179,8 @@ impl RunTaskFormState {
         }
     }
 
-    fn measured_conflict(&self, cx: &App) -> bool {
-        self.target_host == "auto"
-            && self.prefer_measured
+    fn sync_destination_conflict(&self, cx: &App) -> bool {
+        (self.forecast_choice || (self.target_host == "auto" && self.prefer_measured))
             && self.sync_before_run
             && !self.cwd_input.read(cx).value().trim().is_empty()
     }
@@ -225,12 +235,20 @@ impl RunTaskFormState {
         if let Some(reason) = self.project.error(lang) {
             return Some(reason);
         }
-        if self.measured_conflict(cx) {
-            return Some(L10n::pick(
-                lang,
-                "Чтобы учесть время прошлых запусков, оставьте поле «Папка на машине» пустым.",
-                "Leave Folder on worker empty to use past run times when copying a project.",
-            ));
+        if self.sync_destination_conflict(cx) {
+            return Some(if self.forecast_choice {
+                L10n::pick(
+                    lang,
+                    "При выборе по прогнозу оставьте поле «Папка на машине» пустым.",
+                    "Leave Folder on worker empty to copy a project to the recommended worker.",
+                )
+            } else {
+                L10n::pick(
+                    lang,
+                    "Чтобы учесть время прошлых запусков, оставьте поле «Папка на машине» пустым.",
+                    "Leave Folder on worker empty to use past run times when copying a project.",
+                )
+            });
         }
         let queued = self.queue_priority.is_some();
         if queued && self.sync_before_run && !self.cwd_input.read(cx).value().trim().is_empty() {
@@ -250,6 +268,13 @@ impl RunTaskFormState {
             };
             if let Some(reason) = worker_block(host, lang, requirements, &self.project, queued) {
                 return Some(reason);
+            }
+            if !queued && self.forecast_choice && !free_for_forecast(host) {
+                return Some(L10n::pick(
+                    lang,
+                    "Машина занята. Дождитесь её освобождения или выберите «Авто».",
+                    "Worker busy. Wait for it to be free or choose Auto.",
+                ));
             }
             if !queued && self.exclusive && host.occupied_slots() > 0 {
                 return Some(L10n::pick(
@@ -316,6 +341,7 @@ impl RunTaskFormState {
         };
         RunTaskRequest {
             host: self.target_host.clone(),
+            forecast_choice: self.forecast_choice,
             groups: self.groups.clone(),
             label: self.label_input.read(cx).value().to_string(),
             cwd: self.cwd_input.read(cx).value().to_string(),
@@ -529,7 +555,7 @@ pub fn render_run_task_sheet(
                                     theme,
                                 )),
                         )
-                        .when(!form.measured_conflict(cx), |el| {
+                        .when(!form.sync_destination_conflict(cx), |el| {
                             el.child(command_preview(preview, lang, theme, controller))
                         }),
                 )
@@ -682,6 +708,10 @@ fn priority_selector(
         )
 }
 
+fn free_for_forecast(host: &HostStatus) -> bool {
+    host.occupied_slots() == 0 && matches!(host.state, HostState::Idle | HostState::Light)
+}
+
 fn unavailable(
     host: &HostStatus,
     lang: Language,
@@ -824,6 +854,7 @@ fn host_selector(
         && hosts.iter().any(|h| {
             h.name == form.target_host
                 && (unavailable(h, lang, requirements, project).is_some()
+                    || (form.forecast_choice && !free_for_forecast(h))
                     || (requirements.exclusive && h.occupied_slots() > 0))
         });
     let expanded = available && !hosts.is_empty() && (form.reasons.is_some() || winner.is_none());
@@ -845,6 +876,15 @@ fn host_selector(
                 )
                 .when(auto, |el| {
                     el.child(design::hint(auto_hint, theme).min_w_0().truncate())
+                })
+                .when(form.forecast_choice, |el| {
+                    el.child(
+                        design::hint(
+                            L10n::pick(lang, "Выбор по прогнозу", "Forecast choice"),
+                            theme,
+                        )
+                        .debug_selector(|| "forecast-selected".into()),
+                    )
                 })
                 .when(pinned_busy, |el| {
                     let name = form.target_host.clone();
@@ -912,7 +952,7 @@ fn host_selector(
                         )
                         .child(L10n::pick(lang, "Авто", "Auto"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.run_form.target_host = "auto".into();
+                            this.run_form.set_target("auto".into(), false);
                             cx.notify();
                         })),
                 )
@@ -1024,7 +1064,7 @@ fn host_selector(
                             el.cursor_pointer()
                                 .hover(|s| s.bg(theme.surface_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.run_form.target_host = name.clone();
+                                    this.run_form.set_target(name.clone(), false);
                                     this.run_form.prefer_measured = false;
                                     cx.notify();
                                 }))
@@ -1033,7 +1073,7 @@ fn host_selector(
         )
         .when(expanded, |el| {
             if let Some(panel) = &form.reasons
-                && let Some(view) = panel.render(ctrl, theme, cx)
+                && let Some(view) = panel.render(form, ctrl, theme, cx)
             {
                 return el.child(view);
             }

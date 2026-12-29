@@ -25,6 +25,8 @@ pub struct QueueDraft {
     pub bg: bool,
     pub capture_changes: bool,
     pub prefer_measured: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forecast_choice: bool,
 }
 
 impl QueueDraft {
@@ -46,6 +48,7 @@ impl QueueDraft {
             bg: req.bg,
             capture_changes: req.capture_changes,
             prefer_measured: req.prefer_measured,
+            forecast_choice: req.uses_forecast_choice(),
         })
     }
 
@@ -61,6 +64,7 @@ impl QueueDraft {
             && self.expires_at <= i64::MAX as u64
             && matches!(self.priority.as_str(), "low" | "normal" | "high")
             && !self.host.trim().is_empty()
+            && (!self.forecast_choice || self.host.trim() != "auto")
             && valid_groups(&self.groups)
             && valid_locks(&self.locks)
             && (!self.exclusive || self.locks.is_empty())
@@ -180,6 +184,7 @@ mod tests {
             capture_changes: true,
             queue_priority: Some("high".into()),
             prefer_measured: true,
+            forecast_choice: false,
         }
     }
 
@@ -195,6 +200,7 @@ mod tests {
         insert(&catalog, draft.clone()).unwrap();
         assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
         let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("forecast_choice"));
         assert!(
             !text.contains("must-not-persist")
                 && !text.contains("cmd")
@@ -203,6 +209,7 @@ mod tests {
         let saved = load(&catalog).unwrap();
         assert!(saved == [draft.clone()]);
         assert!(saved[0].prefer_measured && saved[0].capture_changes);
+        assert!(!saved[0].forecast_choice);
         assert!(insert(&catalog, draft.clone()).is_err());
         let mut stale = draft.clone();
         stale.label.push('!');
@@ -211,6 +218,23 @@ mod tests {
         assert!(remove(&catalog, &draft).is_err());
         assert!(load(&catalog).unwrap().is_empty());
         assert!(!tmp.path().join("settings.json").exists());
+    }
+
+    #[test]
+    fn draft_restores_the_forecast_choice_only_for_a_named_worker() {
+        let mut req = request();
+        req.prefer_measured = false;
+        req.forecast_choice = true;
+        assert!(!QueueDraft::pending(&req).unwrap().forecast_choice);
+        req.host = "studio".into();
+        let mut draft = QueueDraft::pending(&req).unwrap();
+        draft.expires_at = timestamp() as u64 + 240;
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        insert(&catalog, draft.clone()).unwrap();
+        let saved = load(&catalog).unwrap();
+        assert!(saved[0].forecast_choice);
+        assert!(saved == [draft]);
     }
 
     #[test]

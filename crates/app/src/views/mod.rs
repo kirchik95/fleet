@@ -34,6 +34,15 @@ pub(crate) fn decimal(lang: Language, value: f64) -> String {
     number(lang, format_args!("{value:.1}"))
 }
 
+pub(crate) fn duration(ms: u64, l: Language) -> String {
+    if (1..1000).contains(&ms) {
+        return format!("{ms} {}", L10n::pick(l, "мс", "ms"));
+    }
+    let value = format!("{}.{:03}", ms / 1000, ms % 1000);
+    let value = value.trim_end_matches('0').trim_end_matches('.');
+    format!("{} {}", number(l, value), L10n::pick(l, "с", "s"))
+}
+
 pub(crate) fn gib(lang: Language) -> &'static str {
     L10n::pick(lang, "ГиБ", "GiB")
 }

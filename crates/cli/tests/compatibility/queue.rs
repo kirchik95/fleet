@@ -57,6 +57,123 @@ fn pinned_queue_ignores_auto_selection_hints_from_the_profile() {
     );
 }
 
+#[test]
+fn forecast_choice_rechecks_profile_and_limits_before_any_sync_or_submission() {
+    let p = pool();
+    p.fixed_worker_metrics();
+    let help = p.raw(&["run", "--help"], 0);
+    assert!(!String::from_utf8_lossy(&help.stdout).contains("forecast-choice"));
+    let invalid = p.get(
+        &["run", "--host", "auto", "--forecast-choice", "--", "true"],
+        2,
+    );
+    assert!(invalid["error"].as_str().unwrap().contains("--host NAME"));
+
+    // Let the real status probe through and record any other SSH or rsync request.
+    let ssh = p.root().join("ssh");
+    let probe = fs::read_to_string(&ssh).unwrap().replace(
+        "exec /bin/sh -c \"$*\"",
+        "touch \"$HOME/unexpected-ssh\"; exit 99",
+    );
+    executable(&ssh, &probe);
+    let rsync = p.root().join("rsync");
+    executable(
+        &rsync,
+        "#!/bin/sh\ntouch \"$HOME/unexpected-sync\"\nexit 99\n",
+    );
+    let src = p.root().join("src");
+    fs::create_dir(&src).unwrap();
+    let profile = src.join(".fleet.json");
+    let args = [
+        "--rsync-bin",
+        rsync.to_str().unwrap(),
+        "run",
+        "--host",
+        "w1",
+        "--forecast-choice",
+        "--sync",
+        src.to_str().unwrap(),
+    ];
+    let command = ["--", "touch submitted"];
+    let run = |settings: Value, reason: &str| {
+        fs::write(&profile, settings.to_string()).unwrap();
+        let reply = p.get(&[&args[..], &command].concat(), 1);
+        assert_eq!(reply["stage"], "select", "{reply}");
+        assert!(reply["error"].as_str().unwrap().contains(reason), "{reply}");
+    };
+    run(json!({"need":["docker"]}), "missing docker");
+    run(json!({"min_ram_gb":16}), "avail RAM");
+    let timeout = p.get(
+        &[&args[..], &["--queue", "--wait-lock", "2"], &command].concat(),
+        75,
+    );
+    assert_eq!(timeout["queue_status"], "timeout");
+    assert!(
+        timeout["last_refusal"]
+            .as_str()
+            .unwrap()
+            .contains("avail RAM")
+    );
+    p.ok(&["policy", "w1", "--disk", "64", "--limits", "normal"]);
+    run(json!({}), "low disk");
+    // Busy with no active jobs is still eligible for an ordinary named launch.
+    p.catalog(json!([{"name":"w1", "ssh":"w1", "min_free_ram_gb":16}]));
+    run(json!({}), "too busy");
+    assert!(!p.worker().join("unexpected-ssh").exists());
+    assert!(!p.root().join("unexpected-sync").exists());
+}
+
+#[test]
+fn forecast_choice_rechecks_a_partly_occupied_worker_on_each_queue_turn() {
+    let p = Pool::new();
+    p.fixed_worker_metrics();
+    let hold = p.launch("sleep 40");
+    p.started(&hold);
+    let run = ["--host", "w1", "--forecast-choice"];
+    let refusal = p.get(
+        &[&["run"][..], &run, &["--", "touch submitted"]].concat(),
+        75,
+    );
+    assert_eq!(refusal["status"], "busy");
+    assert!(!p.worker().join("submitted").exists());
+    let waiting = spawn(&p, &run, "touch submitted");
+    queued(&p, 1);
+    p.ok(&["kill", "w1", &hold]);
+    let launched = answer(waiting, 0);
+    assert_eq!(launched["host"], "w1");
+    p.ok(&["wait", "w1", launched["job_id"].as_str().unwrap()]);
+    assert!(p.worker().join("submitted").exists());
+}
+
+#[test]
+fn forecast_choice_rejects_a_job_starting_after_the_probe() {
+    let p = Pool::new();
+    p.fixed_worker_metrics();
+    let ssh = p.root().join("ssh");
+    let race = fs::read_to_string(&ssh).unwrap().replace(
+        "exec /bin/sh",
+        r#"jobs="$HOME/.local/state/fleet/jobs"
+mkdir -p "$jobs"
+date +%s > "$jobs/racing.starting"
+exec /bin/sh"#,
+    );
+    executable(&ssh, &race);
+    let reply = p.get(
+        &[
+            "run",
+            "--host",
+            "w1",
+            "--forecast-choice",
+            "--",
+            "touch submitted",
+        ],
+        75,
+    );
+    assert_eq!(reply["status"], "busy");
+    assert!(p.state().join("jobs/racing.starting").exists());
+    assert!(!p.worker().join("submitted").exists());
+}
+
 fn pool() -> Pool {
     let p = Pool::new();
     p.catalog(json!([
@@ -646,6 +763,7 @@ fn draft(id: &str) -> QueueDraft {
         bg: false,
         capture_changes: false,
         prefer_measured: false,
+        forecast_choice: false,
     }
 }
 

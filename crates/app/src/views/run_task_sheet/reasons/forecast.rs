@@ -1,0 +1,280 @@
+use super::*;
+use crate::views::duration;
+use fleet_core::cli::Forecast;
+
+impl Panel {
+    // Recheck the live form and admission constraints on click as well as on
+    // render. A poll can fill a slot between the dry run and the user's choice.
+    fn current(&self, form: &RunTaskFormState, ctrl: &FleetController, cx: &App) -> bool {
+        let State::Checked(preview, _) = &self.state else {
+            return false;
+        };
+        let (Some(forecast), Some(details)) = (&preview.forecast, &preview.details) else {
+            return false;
+        };
+        if self.expired() || form.target_host != "auto" || !form.can_submit(ctrl, cx) {
+            return false;
+        }
+        let req = form.requirements(cx);
+        forecast.workers.iter().all(|row| {
+            let Some(host) = ctrl.hosts.iter().find(|h| h.name == row.host) else {
+                return false;
+            };
+            let compared = forecast.recommended.as_ref().is_some_and(|recommended| {
+                recommended == &row.host || preview.host.as_ref() == Some(&row.host)
+            });
+            (!compared || free_for_forecast(host))
+                && unavailable(host, ctrl.language, &req, &form.project).is_none()
+                && req.evaluate(host).is_ok()
+                && details.candidates.iter().any(|candidate| {
+                    candidate.host == row.host
+                        && matches!(candidate.outcome, PickOutcome::Eligible { group, .. }
+                            if req.group_priority(&host.capabilities) == Some(group))
+                })
+        })
+    }
+
+    pub(super) fn forecast_panel(
+        &self,
+        form: &RunTaskFormState,
+        ctrl: &FleetController,
+        t: &FleetTheme,
+        cx: &Context<MainWindowView>,
+    ) -> Option<Div> {
+        let State::Checked(preview, _) = &self.state else {
+            return None;
+        };
+        let forecast = preview.forecast.as_ref()?;
+        let l = ctrl.language;
+        let text = |ru, en| L10n::pick(l, ru, en);
+        if forecast.workers.iter().all(|row| row.estimate.is_none()) {
+            return Some(
+                design::hint(
+                    text(
+                        "Для прогноза нужны хотя бы три похожих успешных запуска на машине.",
+                        "A forecast needs at least three similar successful runs on a worker.",
+                    ),
+                    t,
+                )
+                .debug_selector(|| "forecast-empty".into()),
+            );
+        }
+        if !self.current(form, ctrl, cx) {
+            return Some(
+                design::hint(
+                    text(
+                        "Условия изменились. Проверьте выбор машины ещё раз.",
+                        "Conditions changed. Check the worker selection again.",
+                    ),
+                    t,
+                )
+                .text_color(t.amber.fg)
+                .debug_selector(|| "forecast-stale".into()),
+            );
+        }
+
+        let advice = forecast.recommended.as_ref().zip(forecast.savings_ms);
+        let heading = if let Some((name, savings)) = advice {
+            let host = ctrl.title(name);
+            let delta = duration(savings, l);
+            match l {
+                Language::Ru => format!("Рекомендуем {host} · на {delta} быстрее"),
+                Language::En => format!("Recommended · {host} · {delta} faster"),
+            }
+        } else {
+            text("Прогноз до завершения", "Estimated time to completion").into()
+        };
+        let mut header = row().child(
+            design::label(heading, t)
+                .flex_1()
+                .min_w_0()
+                .when(advice.is_some(), |title| title.text_color(t.green.fg)),
+        );
+        if let Some((name, _)) = advice
+            && !self.request.prefer_measured
+        {
+            let label = format!("{} {}", text("Выбрать", "Choose"), ctrl.title(name));
+            let key = self.request.clone();
+            header = header.child(
+                design::button("forecast-choose", Action::Secondary, t)
+                    .debug_selector(|| "forecast-choose".into())
+                    .h(px(28.))
+                    .px(px(10.))
+                    .text_size(px(12.))
+                    .child(div().max_w(px(210.)).truncate().child(label))
+                    .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if event.click_count() == 1 {
+                            view.choose_forecast(&key, l, cx);
+                        }
+                    })),
+            );
+        }
+        let selected = preview.host.as_deref()?;
+        let key = self.request.clone();
+        let panel = div()
+            .flex().flex_col().gap(px(5.))
+            .bg(t.surface_subtle).rounded(px(8.)).p(px(10.))
+            .child(header)
+            .when(advice.is_some() && self.request.prefer_measured, |panel| {
+                panel.child(design::hint(text(
+                    "Настройка «Учитывать время прошлых запусков» работает только в режиме «Авто». Fleet создаст отдельную копию проекта.",
+                    "Use past run times requires Auto mode. Fleet will use an isolated copy of the project.",
+                ), t).debug_selector(|| "forecast-auto-only".into()))
+            })
+            .child(row().text_color(t.text_secondary)
+                .child(name_cell(text("Машина", "Worker")))
+                .child(cell(108., text("Прогноз", "Estimate")))
+                .child(cell(182., text("Диапазон", "Range")))
+                .child(cell(70., text("Запуски", "Runs"))))
+            .children(forecast.workers.iter().map(|worker| {
+                let name = ctrl.title(&worker.host);
+                let label = if worker.host == selected {
+                    format!("{name} · {}", text("Авто", "Auto"))
+                } else {
+                    name.to_owned()
+                };
+                let line = row()
+                    .when(Some(&worker.host) == forecast.recommended.as_ref(), |r| r.text_color(t.green.fg))
+                    .child(name_cell(label));
+                let Some(e) = &worker.estimate else {
+                    return line.child(design::hint(text("Мало данных", "Too few runs"), t).w(px(372.)));
+                };
+                line.child(cell(108., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
+                    .child(cell(182., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
+                    .child(cell(70., e.samples.to_string()))
+            }))
+            .child(
+                design::hint(if self.show_stages {
+                    text("Скрыть этапы", "Hide stages")
+                } else {
+                    text("Сравнить этапы", "Compare stages")
+                }, t)
+                .id("forecast-toggle")
+                .debug_selector(|| "forecast-toggle".into())
+                .cursor_pointer().text_color(t.blue.fg)
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    if let Some(panel) = &mut view.run_form.reasons
+                        && Rc::ptr_eq(&panel.request, &key) {
+                        panel.show_stages = !panel.show_stages;
+                        cx.notify();
+                    }
+                })),
+            )
+            .when(self.show_stages, |panel| panel.child(stages(forecast, ctrl, t)));
+        Some(panel)
+    }
+}
+
+impl MainWindowView {
+    fn choose_forecast(
+        &mut self,
+        key: &Rc<RunTaskRequest>,
+        language: Language,
+        cx: &mut Context<Self>,
+    ) {
+        let ctrl = self.controller.read(cx);
+        let form = &mut self.run_form;
+        form.discard_stale_reasons(ctrl, cx);
+        if let Some(panel) = &form.reasons
+            && Rc::ptr_eq(&panel.request, key)
+            && ctrl.language == language
+            && !key.prefer_measured
+            && panel.current(form, ctrl, cx)
+            && let State::Checked(preview, _) = &panel.state
+            && let Some(host) = preview
+                .forecast
+                .as_ref()
+                .and_then(|f| f.recommended.clone())
+        {
+            form.set_target(host, true);
+            form.prefer_measured = false;
+            form.clear_reasons();
+        }
+        cx.notify();
+    }
+}
+
+fn row() -> Div {
+    div()
+        .flex()
+        .gap(px(6.))
+        .items_center()
+        .text_size(px(12.))
+        .line_height(px(16.))
+}
+
+fn name_cell(label: impl Into<SharedString>) -> Div {
+    div().flex_1().min_w_0().truncate().child(label.into())
+}
+
+fn cell(width: f32, label: impl Into<SharedString>) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .truncate()
+        .child(label.into())
+}
+
+fn stages(forecast: &Forecast, ctrl: &FleetController, t: &FleetTheme) -> Div {
+    let l = ctrl.language;
+    let text = |ru, en| L10n::pick(l, ru, en);
+    let value = |ms: Option<u64>| ms.map_or_else(|| "—".into(), |ms| duration(ms, l));
+    let has_setup = forecast
+        .workers
+        .iter()
+        .any(|w| w.estimate.as_ref().is_some_and(|e| e.setup_ms.is_some()));
+    div().flex().flex_col().gap(px(4.)).border_t_1().border_color(t.border).pt(px(6.))
+        .debug_selector(|| "forecast-stages".into())
+        .child(row().text_color(t.text_secondary)
+            .child(name_cell(text("Машина", "Worker")))
+            .child(cell(66., text("Выбор", "Selection")))
+            .child(cell(72., text("Ожидание", "Wait")))
+            .child(cell(88., text("Копирование", "Sync")))
+            .child(cell(68., text("Отправка", "Submit")))
+            .child(cell(82., text("На машине", "Execution")))
+            .when(has_setup, |r| r.child(cell(80., text("Подготовка", "Setup")))))
+        .children(forecast.workers.iter().filter_map(|worker| {
+            let e = worker.estimate.as_ref()?;
+            Some(row()
+                .child(name_cell(ctrl.title(&worker.host).to_owned()))
+                .child(cell(66., duration(e.select_ms, l)))
+                .child(cell(72., duration(e.wait_ms, l)))
+                .child(cell(88., value(e.sync_ms)))
+                .child(cell(68., duration(e.submit_ms, l)))
+                .child(cell(82., duration(e.worker_ms, l)))
+                .when(has_setup, |r| r.child(cell(80., value(e.setup_ms)))))
+        }))
+        .child(design::hint(text(
+            "Подготовка входит во время на машине. Сумма медиан этапов может отличаться от прогноза.",
+            "Execution includes setup. Stage medians may not add up to the forecast.",
+        ), t).text_size(px(11.)))
+}
+
+#[cfg(feature = "screenshots")]
+pub(super) fn example() -> Forecast {
+    use fleet_core::{cli::WorkerForecast, monitor::daemon::statistics::TimeEstimate};
+    let worker = |host: &str, samples, seconds: u64, low, high| WorkerForecast {
+        host: host.into(),
+        estimate: Some(TimeEstimate {
+            samples,
+            total_ms: seconds * 1000,
+            low_ms: low,
+            high_ms: high,
+            select_ms: 400,
+            wait_ms: 0,
+            sync_ms: Some(1600),
+            submit_ms: 1000,
+            worker_ms: (seconds - 3) * 1000,
+            setup_ms: None,
+        }),
+    };
+    Forecast {
+        workers: vec![
+            worker("mini", 6, 75, 71_000, 80_000),
+            worker("forge", 8, 50, 46_000, 54_000),
+        ],
+        recommended: Some("forge".into()),
+        savings_ms: Some(25_000),
+    }
+}
