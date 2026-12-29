@@ -25,6 +25,8 @@ mod mcp;
 mod queue;
 #[path = "compatibility/skill_distributed.rs"]
 mod skill_distributed;
+#[path = "compatibility/stage.rs"]
+mod stage;
 #[path = "compatibility/templates.rs"]
 mod templates;
 

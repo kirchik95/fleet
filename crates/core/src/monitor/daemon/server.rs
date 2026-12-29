@@ -183,13 +183,19 @@ async fn respond(
                 .and_then(Feed::snapshot);
             send(&mut socket, &raw).await
         }
-        Request::StageSupported { name, ssh } => {
+        Request::StageSupported {
+            name,
+            ssh,
+            agent_version,
+        } => {
             let supported = registry
                 .lock()
                 .unwrap()
                 .workers
                 .get(&name)
-                .is_some_and(|feed| feed.config.ssh == ssh && feed.supports_stage());
+                .is_some_and(|feed| {
+                    feed.config.ssh == ssh && feed.supports_stage(agent_version.as_deref())
+                });
             send(&mut socket, &supported).await
         }
         Request::Read { name, ssh, query } => {

@@ -9,6 +9,28 @@ use std::io::Read;
 
 pub(crate) const MAX_BYTES: usize = 1024 * 1024;
 
+/// Two builds with the same version can still ship different launch templates.
+pub(crate) fn exclusive_capability() -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for template in [
+        include_str!("worker/stage.sh"),
+        include_str!("worker/runner.sh"),
+        include_str!("worker/supervise.sh"),
+        include_str!("worker/artifacts.sh"),
+        include_str!("worker/cargo.sh"),
+        include_str!("worker/yarn.sh"),
+    ] {
+        digest.update(template.as_bytes());
+        digest.update([0]);
+    }
+    format!(
+        "fleet-agent {} stage 1 exclusive {}",
+        env!("CARGO_PKG_VERSION"),
+        hex(digest.finalize())
+    )
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stage {
@@ -27,6 +49,16 @@ pub(crate) struct Stage {
 }
 
 impl Stage {
+    /// Only the version-checked helper may take the entire worker on the compact path.
+    /// Force, named reservations and capture keep the bundled admission script.
+    pub fn compact_exclusive(&self) -> bool {
+        self.meta["exclusive"] == true
+            && !self.force
+            && self.meta.get("locks").is_none()
+            && self.capture_excludes.is_none()
+            && self.meta["capture_changes"] != true
+    }
+
     fn environment(&self) -> Result<String> {
         let mut lines = String::new();
         if self.cache {
