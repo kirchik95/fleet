@@ -7,7 +7,7 @@ This reference covers Fleet 0.33.0. Run `fleet COMMAND --help` for every option 
 | Task | Command |
 | --- | --- |
 | Run tests on a free machine | `fleet run --sync -- cargo test` |
-| Estimate time by worker without starting tests (preview builds after 0.33.0) | `fleet predict --sync --isolated -- cargo test` |
+| Estimate time by worker without starting tests (experimental builds after 0.33.0) | `fleet predict --sync --isolated -- cargo test` |
 | List local [task template](#use-a-task-template) names | `fleet templates [--json]` |
 | Start a job and return at once | `fleet run --sync --bg --json -- cargo test` |
 | Wait for the result | `fleet wait HOST JOB_ID` |
@@ -68,8 +68,8 @@ On older clients, pass the verified settings as explicit flags only if the clien
 | `--host NAME` | Use this machine. The default `auto` lets Fleet pick one. |
 | `--group NAME` | Limit this task to machines with the `group:NAME` label. If neither the command nor the template sets a group, Fleet ignores groups. |
 | `--fallback-group NAME` | Allow one other group if no machine in the primary group qualifies. Supply a distinct primary group via `--group` or the template. |
-| `--need LABEL` | Accept only machines with this label, for example `linux`, `macos` or `docker`. Repeat it for each requirement. |
-| `--min-ram-gb N` | Require this much free memory. |
+| `--need LABEL` | With `--host auto`, accept only machines with this label, for example `linux`, `macos` or `docker`. Repeat it for each requirement. |
+| `--min-ram-gb N` | With `--host auto`, require this much free memory. See [checks for named workers](operations.md#estimate-time-by-worker). |
 | `--fast-single` | Prefer a machine with the label `fast-single-core`, for example for linters. |
 | `--prefer-measured` | Fleet CLI 0.29.0+. With `--host auto`, prefer a comparable worker with [consistently shorter runs](operations.md#use-recent-job-durations). Off by default. |
 | `--exclusive` | [Reserve the whole machine](operations.md#reserve-resources-on-one-worker). The reservation works with or without a worker agent. |
@@ -101,6 +101,31 @@ Each entry in `pick_details.candidates` has a `host` and an `outcome`.
 | `"missing_requirements"`, `"resource_busy"`, `"ambiguous"` | The worker lacks a requirement, a requested resource is busy or the worker name is ambiguous. |
 
 With `--prefer-measured`, check [`pick_details.measured`](operations.md#use-recent-job-durations) to see whether past runs changed the choice. Older clients may omit `pick_details`. Use the returned `host` and `pick_reason` when available. A pinned worker has no automatic comparison.
+
+### fleet predict
+
+`fleet predict` requires an **experimental build after Fleet 0.33.0**. Check that `fleet --help` lists `predict`.
+
+Use `fleet predict [OPTIONS] -- COMMAND` to check the usual automatic choice and get a time estimate. Fleet probes the workers. It copies no files, reserves no slot and never starts the command.
+
+```sh
+fleet predict --need linux --sync --isolated --json -- cargo test
+fleet predict --template Build --host auto -- cargo build
+```
+
+Use the same project and worker requirements as for `fleet run`, including groups, locks and resource limits. Only `--host auto` is supported. It is the default unless a template names a worker. Override that name explicitly as in the second example. Fleet rejects `--prefer-measured`, `--join`, `--force`, `--queue`, `--priority`, `--wait-lock`, `--pull` and `--tail`.
+
+Exit code 0 means a worker qualified, even if `forecast` is `null`. Code 1 means selection failed. Invalid options return 2. In JSON, `host` gives the ordinary choice and [`pick_details`](#explain-automatic-selection) explains it. A recommendation never changes `host`.
+
+| Field in `forecast` | Meaning |
+| --- | --- |
+| `workers` | Currently eligible workers, including those in the fallback group. Each entry has a `host` and an `estimate`. A `null` estimate means insufficient comparable timings. |
+| `workers[].estimate.samples` | Number of past runs used for this worker. |
+| `total_ms`, `low_ms`, `high_ms` in each estimate | Median, minimum and maximum of all qualifying run totals, in milliseconds. |
+| `select_ms`, `wait_ms`, `sync_ms`, `submit_ms`, `worker_ms` in each estimate | Median per phase. `wait_ms` describes past waits. It cannot predict a future queue. Without sync, `sync_ms` is `null`. Worker time includes setup. The separate `setup_ms` is `null` if any setup timing is missing. |
+| `recommended`, `savings_ms` | Suggested alternative and the smaller of two estimated gains against `host`, with and without selection and waiting. Both are `null` when there is no recommendation. |
+
+An automatic `fleet run --dry-run --json` preview can also include `forecast`. [How Fleet uses history and when estimates are unavailable](operations.md#estimate-time-by-worker)
 
 ### Choose the files
 
@@ -259,6 +284,19 @@ Run `fleet stats HOST --job JOB_ID --days 7 --json` on the computer that submitt
 
 The counters include earlier attempts that a worker explicitly refused, even on a different worker. For example, `prepare_ms=10` and `ssh_ms=80` give `submit_ms=90`. Count those 90 ms once. [Compare submission time with job duration](operations.md#read-job-timings).
 
+### Check a forecast
+
+Run `fleet stats HOST --job JOB_ID --days 30 --json` on the computer that submitted the job. The optional `forecast_result` compares the estimate saved at launch with the same phases of a successful run. It excludes the download. [When Fleet can make the comparison](fleet-settings.md#forecast-and-result)
+
+| Field in `forecast_result` | Meaning |
+| --- | --- |
+| `estimate`, `actual_ms` | The saved estimate and the sum of the measured phases. |
+| `delta_ms`, `delta_pct` | Actual time minus `estimate.total_ms`, in milliseconds and as a percentage of the estimate. A positive value means the run took longer. |
+| `phases` | An array of `phase`, `estimated_ms`, `actual_ms` and `delta_ms` for `select`, `wait`, `sync` if used, `submit` and `worker`. |
+| `largest_overrun` | The phase record with the largest positive difference. For `worker`, Fleet counts only overruns greater than one second. If no overrun qualifies, the field is `null`. |
+
+Worker time is recorded in whole seconds. JSON retains `delta_ms` and `delta_pct` even when the [app](fleet-settings.md#forecast-and-result) hides the percentage for a small difference.
+
 ## Local MCP server
 
 **MCP is off by default.**
@@ -334,7 +372,9 @@ Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wai
 | --- | --- |
 | `host`, `job_id` | The machine and the identifier. Save both to find the job again. |
 | `pick_reason` | Explains worker selection in a preview. With `--host auto --prefer-measured`, the launch also reports whether recent timings changed the choice. |
-| `pick_details` | Optional [automatic selection report](#explain-automatic-selection) in a `fleet run --dry-run --json` preview. |
+| `pick_details` | [Automatic selection report](#explain-automatic-selection) in `fleet predict` and in supported `fleet run --dry-run --json` previews. |
+| `forecast` | [Time estimates by worker](#fleet-predict) when available. |
+| `forecast_result` | Optional [comparison with the actual run](#check-a-forecast) in `fleet stats HOST --job JOB_ID --json`. |
 | `measured` | Optional [effect of past runs](operations.md#use-recent-job-durations) in the launch reply with `--host auto --prefer-measured`. |
 | `exit_code`, `duration_s` | The code of the command and the time in seconds. |
 | `tail` | The last lines of the log. |

@@ -120,6 +120,7 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 | Preview a Linux worker without reserving it | `fleet pick --need linux` |
 | List local [task templates](docs/commands.md#use-a-task-template) by name | `fleet templates --json` |
 | Preview a command with the settings from template `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
+| [Estimate the time by worker](docs/commands.md#fleet-predict) without starting a job (experimental build) | `fleet predict --sync --isolated --json -- cargo test` |
 | Preview [automatic selection with recent timings](docs/operations.md#use-recent-job-durations) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Check slots and memory | `fleet status --compact --json` |
 | Test a commit without local edits | `fleet run --sync --ref HEAD -- cargo test` |
@@ -135,6 +136,10 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 Templates and `--prefer-measured` require Fleet CLI 0.29.0 or later. Always supply your own command after `--`. The CLI never runs a command saved in a template.
 
 In Fleet CLI 0.30.0+, preview a run with `--host auto --dry-run --json`. Check [`pick_details.candidates`](docs/commands.md#explain-automatic-selection) for each worker’s score or reason for rejection. With `--prefer-measured`, check `pick_reason` in the launch reply to see whether recent runs changed the choice.
+
+The [worker forecast](docs/operations.md#estimate-time-by-worker) requires an experimental build after Fleet 0.33.0. Check that `fleet --help` lists `predict`. Fleet estimates the time from similar runs. A recommendation leaves automatic selection unchanged.
+
+In Fleet Next Live, [compare estimates](docs/fleet-settings.md#worker-forecast) before you run the job and [check the result](docs/fleet-settings.md#forecast-and-result) afterwards. Fleet can show the usual choice even when it lacks enough data for a forecast.
 
 For `logs --until`, exit code 0 means Fleet found the line, 1 means the job ended first and 124 means the wait expired.
 

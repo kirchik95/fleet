@@ -120,6 +120,7 @@ fleet run --sync --isolated --bg --json -- \
 | Узнать, какую машину с Linux выберет Fleet, без резервирования | `fleet pick --need linux` |
 | Узнать имена локальных [шаблонов задач](docs/commands.ru.md#запуск-по-шаблону) | `fleet templates --json` |
 | Проверить план запуска с параметрами шаблона `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
+| [Оценить время по машинам](docs/commands.ru.md#fleet-predict) без запуска задачи (экспериментальная сборка) | `fleet predict --sync --isolated --json -- cargo test` |
 | Проверить [выбор машины по времени прошлых запусков](docs/operations.ru.md#выбор-по-времени-прошлых-запусков) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Проверить свободные слоты и память | `fleet status --compact --json` |
 | Проверить коммит без локальных правок | `fleet run --sync --ref HEAD -- cargo test` |
@@ -135,6 +136,10 @@ fleet run --sync --isolated --bg --json -- \
 Для шаблонов и `--prefer-measured` нужен Fleet CLI 0.29.0 или новее. Всегда укажите свою команду после `--`. CLI никогда не запускает команду из шаблона.
 
 В Fleet CLI 0.30.0 или новее проверьте план с `--host auto --dry-run --json`. Поле [`pick_details.candidates`](docs/commands.ru.md#почему-fleet-выбрал-эту-машину) показывает оценки машин и причины отказа. Если вы указали `--prefer-measured`, проверьте `pick_reason` в ответе на запуск. Это поле показывает, изменили ли прошлые запуски выбор машины.
+
+Для [прогноза времени по машинам](docs/operations.ru.md#прогноз-времени-по-машинам) нужна экспериментальная сборка после Fleet 0.33.0. Проверьте, есть ли `predict` в выводе `fleet --help`. Fleet строит прогноз по замерам похожих запусков. Рекомендация не меняет автовыбор.
+
+В Fleet Next Live [сравните прогнозы](docs/fleet-settings.ru.md#прогноз-по-машинам) перед запуском. После завершения задачи [проверьте результат](docs/fleet-settings.ru.md#прогноз-и-результат). Если данных для прогноза мало, Fleet всё равно может показать обычный выбор.
 
 Команда `logs --until` вернёт код 0, если найдёт строку. Код 1 означает, что задача завершилась раньше. Код 124 означает, что время ожидания истекло.
 

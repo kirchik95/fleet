@@ -121,6 +121,20 @@ fleet run --template Build --prefer-measured --need linux --sync --isolated --bg
 
 On older clients, use explicit flags only when all required settings are known and supported. Report any omitted optional preference, such as measured selection. If a requirement cannot be preserved or the requested template is missing, stop and explain the issue. Never retry by silently dropping a flag.
 
+### Optional time forecast
+
+Experimental builds after Fleet 0.33.0 support `fleet predict`. If `fleet --help` lists `predict`, you can estimate the time for a repeated job on eligible workers. Keep the same command, project and worker requirements. It supports only automatic selection and never copies files, reserves a slot or runs the job.
+
+```bash
+fleet predict --need linux --sync --isolated --json -- cargo test
+```
+
+`host` gives the ordinary choice. `forecast.recommended` is optional advice. It never changes selection or enables `--prefer-measured`. A `fleet run --host auto --dry-run --json` preview can also include `forecast`. A missing forecast or a null worker estimate means the time is unknown. A successful prediction says nothing about the outcome of the job.
+
+Each worker’s `estimate.total_ms` is the median total of at least three comparable successful runs. It includes selection, past waiting time, sync when used, submission and worker time. Downloads are excluded. Report the sample count and full range from minimum to maximum. The forecast applies to available workers and cannot predict future queue delays. Treat `savings_ms` as a possible gain because cache contents and load can change.
+
+To check a completed run, use the actual launch pair in `fleet stats HOST --job JOB_ID --days 30 --json` on the submitting computer. When available, `forecast_result.delta_ms` is actual time minus the forecast saved at launch.
+
 ### Local queue
 
 Fleet CLI 0.26.0+ supports `fleet run --queue` and `fleet queue`. Check `fleet --help` for `queue` before using it.
@@ -240,6 +254,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet daemon events --json` | Stream changes until interrupted. Read `fleet status --json` after `ready` or `resync`. Use `wait` for the final outcome of a specific job. |
 | `fleet daemon start` / `fleet daemon stop` | Enable or disable background monitoring when requested. Jobs continue independently. Unavailable or stale readings fall back to SSH per worker. |
 | `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--lock NAME ... \| --exclusive] [--json]` | Show which worker `auto` would choose. Supply lock names explicitly. This only previews availability. |
+| `fleet predict [OPTIONS] -- <cmd>` | [Estimate job time by worker](#optional-time-forecast) without starting the job. |
 | `fleet exec [--host H] [--cwd DIR] [--timeout 60] [--stdin] -- <cmd>` | Short diagnostic command: no slot, no log, no history entry |
 | `fleet hosts add <ssh> [--name N] [--max-jobs N]` | Fleet 0.33.0+. Check a new worker over SSH and add it to the catalog, only when the user asks. Never confirm an SSH key for the user |
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |

@@ -50,6 +50,70 @@ The original choice, `builder`, had a median of 50 seconds. The selected `host` 
 
 These durations exclude waiting and transfers. To account for them, [compare two workers](fleet-settings.md#compare-two-workers) or [compare a job with a local run](fleet-settings.md#compare-one-job). In the Mac app, turn on [**Use past run times**](fleet-settings.md#check-automatic-selection) for a single launch.
 
+### Estimate time by worker
+
+In experimental builds after Fleet 0.33.0, [`fleet predict`](commands.md#fleet-predict) estimates how long a repeated job could take on each eligible worker. It uses measured times from previous jobs. It never starts the command or reserves a slot. The forecast never changes selection or enables `--prefer-measured`.
+
+1. Preview the same command, project and requirements you plan to use.
+
+   ```sh
+   fleet predict --need linux --sync --isolated --json -- cargo test
+   ```
+
+2. Read `host` for the usual choice and `forecast.recommended` for an optional alternative. Repeat `fleet predict` just before launch if you plan to use the recommendation. Available memory and other conditions can change. To accept the recommendation with a fresh check of the project profile and worker availability, use [**Choose** in Fleet Next Live](fleet-settings.md#worker-forecast).
+
+   **Named workers.** Without `--queue`, `fleet run --host NAME` skips the label and memory requirements from `--need`, `--min-ram-gb` and the project profile (`need`, `min_ram_gb`). Fleet checks the worker’s minimum free disk space only if its policy has `enforce_limits` enabled. A prediction reserves no resources.
+
+   To run the tests with automatic selection, keep `--host auto`. Fleet checks current conditions and selects again at launch.
+
+   ```sh
+   fleet run --host auto --need linux --sync --isolated --bg --json -- cargo test
+   ```
+
+3. Use the actual `host` and `job_id` from the launch reply for both commands below. Once the job finishes, check [`forecast_result`](commands.md#check-a-forecast) on the submitting computer.
+
+   ```sh
+   fleet wait HOST JOB_ID --json
+   fleet stats HOST --job JOB_ID --days 30 --json
+   ```
+
+**What the time covers.** Fleet adds the measured phases for each run, then takes the median of those sums. The individual phase medians can add up to a different total. The range spans the shortest and longest qualifying totals, including unusually fast or slow runs.
+
+```text
+selection + waiting + [sync] + submission + worker time (including setup)
+```
+
+The estimate applies to workers available now. The waiting time comes from previous runs. Fleet cannot predict how long a new job will wait in the queue.
+
+The sum excludes any pause after sync and all downloads. Submission and execution can overlap. A cold build cache, a slower connection or new work on the machine can change the result. The estimate and range give no guarantee of a finish time.
+
+**Why an estimate can be missing.** Fleet matches the project, branch, worktree, command, directory and job settings, including reservations, limits and cache settings. With sync, Fleet needs the same clean Git revision and a working directory inside the project. Without sync, Fleet cannot check whether the files on the worker have changed. Matching cache settings cannot confirm that cached files are still present.
+
+Fleet skips jobs without a project name. It also skips commands of 300 characters or more and jobs with detected sensitive text. Custom environment variables, included environment files and extra sync exclusions also prevent an estimate.
+
+Fleet uses the local index on the submitting computer. It checks up to 30 recent results per worker from the last 30 days. Once the index provides three qualifying runs, Fleet calculates the estimate from indexed runs alone.
+
+With fewer than three indexed runs, a preview of a [simple job](#use-recent-job-durations) can also use timings from older clients. Fleet matches local timing records by job ID against the last 50 entries on the worker. Worker history alone lacks the client timings. A shared Git copy, project setup or project images require locally indexed runs.
+
+For simple jobs, Fleet also checks the three latest comparable attempts in worker history. A failure or overlap with another job in those attempts can rule out a preview estimate even with local timings.
+
+Fleet needs at least three successful runs after the last failure with complete phase timings and the same sync mode. It skips ambiguous IDs and runs that local records show overlapped another job on the same worker.
+
+If a job had to wait for a slot or faced another recorded constraint (`pressure`), Fleet keeps its workload key in the local index. The same applies to a mixed submission (`mixed`). Fleet saves no forecast for those jobs and excludes their timings. A failure still rules out earlier successes.
+
+**When Fleet suggests another worker.** The two workers must be free and [comparable](#use-recent-job-durations), with the same group priority. Both ranges must stay within 20% of their respective medians. The alternative’s longest qualifying run must be shorter than the selected worker’s shortest.
+
+Fleet compares the workers twice. In each comparison the alternative must reduce the time on the selected worker by at least **20% and 5 seconds**. A difference in selection or waiting alone cannot trigger a recommendation.
+
+| Example | Selected worker | Alternative | Estimated gain |
+| --- | ---: | ---: | ---: |
+| Median of run totals | 80 s | 60 s | 20 s |
+| Sum of medians for sync (if used), submission and worker time | 77 s | 59 s | 18 s |
+
+Fleet reports the smaller gain in `savings_ms`. In this example it reports 18,000 ms.
+
+**Why a preview can show a time without a later comparison.** Before submission, Fleet estimates the time for the actual worker using only the local index. It saves that estimate once the worker accepts a qualifying job. If the index still lacks three suitable runs, [the comparison](fleet-settings.md#forecast-and-result) is unavailable even when older records supplied a preview estimate.
+
 ### Optional SSH connection reuse
 
 OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first.
