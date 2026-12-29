@@ -180,9 +180,40 @@ for path in @@remote_runner@@ @@remote_starting@@ @@remote_out@@ "$RES_DIR/"@@q_
   if [ -e "$path" ] || [ -L "$path" ]; then echo "Job ID already exists" >&2; exit 2; fi
 done
 if [ "@@excl_flag@@" = "1" ]; then
-  mkdir -p "$EXCL"
+  if [ "@@force_flag@@" = "1" ]; then
+    mkdir -p "$EXCL"
+    printf '%s' "$NOW_S" > "$EXCL/pending_ts"
+  else
+    # Until .starting is published, only this admission owns the reservation.
+    # A timeout must not remove a lock reclaimed by another client.
+    abort_exclusive() {
+      if [ "$TICKET" -ef "$ADMIT/ts" ] && [ "$TICKET" -ef "$EXCL/pending_ts" ] &&
+         [ ! -e @@remote_starting@@ ] && [ ! -e "$EXCL/pid" ] &&
+         { [ ! -e "$EXCL/job_id" ] || [ "$(cat "$EXCL/job_id" 2>/dev/null)" = @@q_job_id@@ ]; }; then
+        rm -f "$EXCL/meta" "$EXCL/job_id" "$EXCL/pending_ts" 2>/dev/null || true
+        rmdir "$EXCL" 2>/dev/null || true
+      fi
+      release_admit
+    }
+    trap abort_exclusive EXIT
+    # A late runner may take this directory after the check above. Only a
+    # competing owner is retryable. Keep filesystem failures as errors.
+    exclusive_busy() {
+      echo "FLEET_LOCKED: another job took the exclusive lock" >&2
+      exit 75
+    }
+    if ! mkdir "$EXCL"; then
+      [ -d "$EXCL" ] || exit 2
+      exclusive_busy
+    elif ! ln "$TICKET" "$EXCL/pending_ts"; then
+      [ -e "$EXCL/pending_ts" ] || exit 2
+      exclusive_busy
+    elif [ ! "$TICKET" -ef "$EXCL/pending_ts" ] || [ -e "$EXCL/claim" ] ||
+         [ -e "$EXCL/job_id" ] || [ -e "$EXCL/pid" ]; then
+      exclusive_busy
+    fi
+  fi
   printf '%s' @@q_job_id@@ > "$EXCL/job_id"
-  printf '%s' "$NOW_S" > "$EXCL/pending_ts"
   printf '%s' @@q_reserve_meta@@ > "$EXCL/meta"
 fi
 mkdir -p "$STATE/out"

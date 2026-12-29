@@ -397,6 +397,42 @@ impl Plan {
     }
 }
 
+enum Submission {
+    Reply(std::process::Output),
+    Interrupted(u8),
+}
+
+/// Check the file on disk without letting the probe read the launch envelope.
+/// A running monitor can outlive an upgrade or downgrade of that file.
+fn exclusive_command(refusal: &str) -> String {
+    format!(
+        r#"agent="$HOME/.local/share/fleet/agent/fleet-agent"
+if capability=$("$agent" --version stage 1 exclusive </dev/null 2>/dev/null) &&
+   [ "$capability" = "{}" ]; then
+    exec "$agent" stage 1 exclusive {}
+else
+    cat >/dev/null || exit 1
+    echo "{refusal}" >&2
+    exit 78
+fi"#,
+        stage::exclusive_capability(),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn refused_before_launch(reply: &std::process::Output, marker: &str) -> bool {
+    if reply.status.code() != Some(78) || !reply.stdout.is_empty() {
+        return false;
+    }
+    // SSH can add warnings around the refusal. Do not trim or accept even a
+    // partial match, and never retry in the presence of a staged receipt.
+    let stderr = String::from_utf8_lossy(&reply.stderr);
+    stderr.lines().any(|line| line == marker)
+        && !stderr
+            .lines()
+            .any(|line| line.starts_with("__FLEET__ STAGED "))
+}
+
 async fn submit(
     c: &Client<'_>,
     h: &HostConfig,
@@ -404,29 +440,45 @@ async fn submit(
     has_setup: bool,
     target: Option<&distributed::Target>,
     obs: &mut metrics::Observation,
-) -> Result<std::process::Output> {
+) -> Result<Submission> {
     // Select the wire format before sending anything. Never retry a submission on transport failure.
-    // Older helpers ignore named locks and can miss the starting-to-running
-    // handoff. Ship the matching admission script for either reservation type.
-    if stage.capture_excludes.is_none()
+    // Older helpers can miss the starting-to-running handoff. Check the monitor
+    // and require the executable itself to accept the versioned exclusive mode.
+    let exclusive = stage.compact_exclusive();
+    let plain = stage.capture_excludes.is_none()
         && stage.meta.get("locks").is_none()
-        && stage.meta["exclusive"] == false
+        && stage.meta["exclusive"] == false;
+    let version = (exclusive || has_setup || stage.cache || !stage.env.is_empty())
+        .then_some(env!("CARGO_PKG_VERSION"));
+    if (plain || exclusive)
         && let Some(endpoint) = c.endpoint()
-        && endpoint.supports_stage(h).await
-        // Older agents lack the setup timer and mix the job's variables with their own.
-        // Send the bundled runner for those jobs.
-        && (!(has_setup || stage.cache || !stage.env.is_empty()) || endpoint.status().await.ok().flatten().is_some_and(|s|
-            s.workers.iter().any(|w| w.name == h.name && w.agent_version.as_deref() == Some(env!("CARGO_PKG_VERSION")))))
+        && endpoint.supports_stage_version(h, version).await
     {
         let envelope = serde_json::to_vec(&stage)?;
         if envelope.len() <= stage::MAX_BYTES {
-            let command = r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stage 1"#;
+            let refusal = exclusive
+                .then(|| nonce(16))
+                .transpose()?
+                .map(|token| format!("__FLEET__ NO_EXCLUSIVE_STAGE {token}"));
+            let command = refusal.as_deref().map(exclusive_command);
             if let Some(target) = target {
                 target.begin_submission();
             }
-            return obs
-                .send_request(SubmitMode::Agent, c.ssh(h, command)?, &envelope)
-                .await;
+            let ssh = c.ssh(
+                h,
+                command
+                    .as_deref()
+                    .unwrap_or(r#"exec "$HOME/.local/share/fleet/agent/fleet-agent" stage 1"#),
+            )?;
+            let reply = obs.send_request(SubmitMode::Agent, ssh, &envelope).await?;
+            // Only our pre-exec branch can return this one-use refusal. Never
+            // resend on a lost acknowledgment, an agent error or an SSH error.
+            if !refusal.is_some_and(|marker| refused_before_launch(&reply, &marker)) {
+                return Ok(Submission::Reply(reply));
+            }
+            if let Some(code) = target.and_then(distributed::Target::before_retry) {
+                return Ok(Submission::Interrupted(code));
+            }
         }
     }
     let script = stage.render()?;
@@ -439,6 +491,7 @@ async fn submit(
         script.as_bytes(),
     )
     .await
+    .map(Submission::Reply)
 }
 
 /// The catalog itself rules the request out, so `--wait-lock` cannot help: no worker has the
@@ -989,7 +1042,16 @@ async fn run_tracked(
             unconfirmed["queue_id"] = queue_id.clone();
         }
         let result = match submission {
-            Ok(result) => result,
+            Ok(Submission::Reply(result)) => result,
+            Ok(Submission::Interrupted(code)) => {
+                if !a.get_flag("keep")
+                    && copy["isolated"] == true
+                    && let Some(remote) = copy["remote"].as_str()
+                {
+                    let _ = transfer::cleanup_isolated(c, &h, remote).await;
+                }
+                return Ok(code);
+            }
             Err(e) => {
                 c.extra = unconfirmed;
                 return Err(e.context(format!("Uncertain launch of {id} on {}", h.name)));
@@ -999,7 +1061,15 @@ async fn run_tracked(
         let home = stderr
             .lines()
             .find_map(|s| s.strip_prefix("__FLEET__ STAGED "));
-        if result.status.code() == Some(75) && home.is_none() {
+        // An SSH wrapper can also exit 75 after losing the acknowledgment. Only
+        // an explicit admission refusal permits retrying an exclusive launch.
+        if result.status.code() == Some(75)
+            && home.is_none()
+            && (!plan.req.exclusive
+                || stderr.lines().any(|line| {
+                    line.starts_with("FLEET_BUSY:") || line.starts_with("FLEET_LOCKED:")
+                }))
+        {
             let interrupted = target
                 .filter(|_| auto || !limit.is_zero())
                 .and_then(distributed::Target::before_retry);
@@ -1041,7 +1111,11 @@ async fn run_tracked(
             obs.suggest(c, &plan.req).await;
             bail!("{stderr}")
         }
-        let Some(home) = home else {
+        // The helper can time out or receive a signal between publishing
+        // STAGED and detaching the runner. Keep the pair for recovery.
+        let interrupted =
+            plan.req.exclusive && matches!(result.status.code(), Some(124 | 129 | 130 | 143));
+        let Some(home) = home.filter(|_| !interrupted) else {
             c.extra = unconfirmed;
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };

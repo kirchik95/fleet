@@ -37,6 +37,10 @@ enum Request {
     StageSupported {
         name: String,
         ssh: String,
+        // Optional on the private local socket. An older daemon rejects unknown fields,
+        // so it can never confirm a version it did not check.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_version: Option<String>,
     },
     Read {
         name: String,
@@ -158,9 +162,19 @@ impl Endpoint {
 
     /// Capability only. Job submissions must travel over a separate SSH invocation.
     pub async fn supports_stage(&self, host: &crate::HostConfig) -> bool {
+        self.supports_stage_version(host, None).await
+    }
+
+    /// Ask about a single fresh observation, including its SSH target and agent version.
+    pub async fn supports_stage_version(
+        &self,
+        host: &crate::HostConfig,
+        version: Option<&str>,
+    ) -> bool {
         self.ask(Request::StageSupported {
             name: host.name.clone(),
             ssh: host.ssh.clone(),
+            agent_version: version.map(str::to_owned),
         })
         .await
         .unwrap_or(false)
@@ -294,6 +308,14 @@ async fn send(stream: &mut UnixStream, item: &impl Serialize) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn unversioned_stage_checks_keep_the_original_local_request() {
+        let original =
+            serde_json::json!({"op":"stage_supported","name":"worker","ssh":"build@worker"});
+        let request: Request = serde_json::from_value(original.clone()).unwrap();
+        assert_eq!(serde_json::to_value(request).unwrap(), original);
+    }
 
     #[tokio::test]
     async fn framed_reads_require_a_terminator_and_enforce_the_limit() {

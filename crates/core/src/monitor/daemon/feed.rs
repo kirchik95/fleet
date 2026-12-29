@@ -68,6 +68,15 @@ impl Frame {
     }
 }
 
+impl Sample {
+    fn supports_stage(&self, version: Option<&str>) -> bool {
+        self.stage
+            && self.frame.as_ref().is_some_and(|frame| {
+                frame.fresh() && version.is_none_or(|required| frame.version == required)
+            })
+    }
+}
+
 impl Feed {
     pub fn spawn(
         machine: Machine,
@@ -113,9 +122,8 @@ impl Feed {
         Some(frame.raw.clone())
     }
 
-    pub fn supports_stage(&self) -> bool {
-        let sample = self.latest.borrow();
-        sample.stage && sample.frame.as_ref().is_some_and(Frame::fresh)
+    pub fn supports_stage(&self, version: Option<&str>) -> bool {
+        self.latest.borrow().supports_stage(version)
     }
 
     pub fn request(&self, query: ReadQuery) -> Option<oneshot::Receiver<ReadReply>> {
@@ -347,6 +355,30 @@ async fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_capability_and_version_must_match_the_same_fresh_observation() {
+        let current = Some(env!("CARGO_PKG_VERSION"));
+        let mut sample = Sample {
+            frame: Some(Frame {
+                version: env!("CARGO_PKG_VERSION").into(),
+                raw: String::new(),
+                arrived: Instant::now(),
+                wall: SystemTime::now(),
+                active: false,
+            }),
+            ..Default::default()
+        };
+        assert!(!sample.supports_stage(current));
+        sample.stage = true;
+        assert!(sample.supports_stage(current));
+        assert!(sample.supports_stage(None));
+        assert!(!sample.supports_stage(Some("0.0.0")));
+        sample.frame.as_mut().unwrap().wall = SystemTime::now() - Duration::from_secs(30);
+        assert!(!sample.supports_stage(current));
+        sample.frame = None;
+        assert!(!sample.supports_stage(current));
+    }
 
     #[test]
     fn active_frames_expire_sooner_and_sleep_invalidates_both() {
