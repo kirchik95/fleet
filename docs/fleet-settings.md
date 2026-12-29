@@ -4,13 +4,15 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.33.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.34.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
 | [![CPU, memory, processes and job log](screenshots/main-light.png)](screenshots/main-light.png) | [![Workers, running jobs and free slots](screenshots/map-light.png)](screenshots/map-light.png) |
 
 **Machines** shows processes, containers and the log for the selected worker. **Map** shows which workers are available and where jobs are running. Click a worker on the map to select it. Click the selected worker to return to **Machines**.
+
+In **New task**, you can [compare a recommendation with Auto on the map](#map-forecast).
 
 Press ⌘F to [find a machine](screenshots/main-filtered.png) by name, short code or SSH address. Combine the search with **Available** for free slots, **Running** for active jobs or **Offline** for unreachable machines. Filtering keeps the current selection.
 
@@ -154,6 +156,8 @@ The new request gets only the time left before the original deadline. For exampl
 
 Fleet stores task names, paths and options in plain text without the command in `hosts.queue-drafts.json` next to `hosts.json`. Only the owner can read or write the file. Keep secrets out of task names and paths. If Fleet cannot save every request, it keeps the app open. Check **Queue** and **Drafts** before trying again.
 
+Fleet 0.34.0 keeps the [forecast choice](#worker-forecast) in a draft. It rechecks the worker before launch. If you return to 0.33.0, ordinary drafts still work. For a forecast choice, the older app shows an unavailable worker. Choose a worker or **Auto** again before submitting.
+
 ### Filter job history
 
 Open **Machines → History**. Fleet searches the completed jobs currently loaded from all workers. Combine **Project**, **Machine**, **Agent** and **Result** to narrow the list. For example, choose the project and **Result → Failed** to see its failures across workers. A row must match every active filter.
@@ -188,7 +192,7 @@ The switch is off in a new form. Choosing a specific worker or applying a templa
 
 #### Worker forecast
 
-The forecast requires experimental builds of Fleet Next Live and Fleet CLI after 0.33.0.
+The forecast requires Fleet Next Live and Fleet CLI 0.34.0 or later. A recommendation leaves **Auto** unchanged.
 
 1. In **New task**, select **Auto** and enter your command. Click **Why this worker?**
 2. Under **Provisional choice**, find the worker marked **Auto**. Compare each worker’s **Estimate**, **Range** and **Runs**. Click **Compare stages** to see where the time goes. **Execution** includes setup.
@@ -200,9 +204,21 @@ The forecast requires experimental builds of Fleet Next Live and Fleet CLI after
 
 **Range** spans the shortest and longest qualifying runs. Fleet estimates times for workers available now. It cannot predict future queue delays.
 
-In this example, Fleet estimates 75 seconds on `mini` and 50 seconds on `forge`. The suggested 25 seconds are a possible gain. Actual times depend on the workload and cache state. If conditions change or the minute expires, click **Check again**.
+In this example, Fleet estimates 75 seconds on `mini` and 50 seconds on `forge`. The suggested 25 seconds are a possible gain. Actual times depend on the workload and cache state. While the panel is open, click **Check again** to refresh the forecast.
+
+After a minute, Fleet closes the panel. For a new forecast, click **Why this worker?** If no worker qualifies, click **Check selection**.
 
 Fleet needs at least three [comparable successful runs](operations.md#estimate-time-by-worker) per worker. **Too few runs** means there is no estimate for that worker. An older CLI may show only the selection. After a successful run, [check the forecast against the result](#forecast-and-result).
+
+#### Map forecast
+
+When Fleet recommends another worker, click **Show on map** in **Provisional choice** or press ⌘⇧M. **Forecast on map** highlights **Recommended** in green and **Auto** in blue. Compare the estimated times and the possible saving.
+
+[![The recommended worker and the Auto choice on the map](screenshots/map-forecast.png)](screenshots/map-forecast-dark.png)
+
+The map uses the same check, even with **Use past run times** on. Opening it leaves the form unchanged and starts no job. Click **Back to task** or press Esc to return.
+
+If the forecast expired on the map, click **Why this worker?** when you return to the form. If no worker qualifies, click **Check selection**.
 
 ### Resource reservations
 
@@ -252,7 +268,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.32.0, use [Updates](#update-fleet) to install 0.33.0. From 0.7.0 or earlier, install the [0.33.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.33.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.33.0, use [Updates](#update-fleet) to install 0.34.0. From 0.7.0 or earlier, install the [0.34.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -337,6 +353,8 @@ fleet stats --days 30 --json
 ```
 
 The app and CLI read local SQLite data without contacting workers. The daemon samples its existing streams about every 30 seconds and on job changes. Direct mode uses SSH responses already received by the app. With the app closed, only a running daemon with active agent streams can collect new resource samples.
+
+If a worker reports a finish time up to five seconds ahead of the client clock, Fleet counts the result when the client first receives it. A later `fleet wait` or `fleet pull` leaves that time unchanged. Fleet preserves the worker’s timestamps and job duration. A finish time further ahead stays out of the report until the client clock catches up.
 
 | Metric | Interpretation |
 | --- | --- |
