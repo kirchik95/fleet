@@ -129,6 +129,60 @@ fn only_three_recent_distinct_complete_successes_count() {
 }
 
 #[test]
+fn history_ids_match_the_workload_and_veto_recent_failures_before_local_lookup() {
+    let meta = json!({"project":"lib","cmd":"test","comparison_settings":{"cache":false,"source":"worker","keep":false}});
+    let task = Workload {
+        meta: &meta,
+        directory: Directory::Exact("src"),
+        commit: None,
+    };
+    let now = 5_000_000;
+    let job = |id: &str, age: i64| {
+        let mut row = meta.clone();
+        row["id"] = id.into();
+        row["host"] = "a".into();
+        row["cwd"] = "src".into();
+        row["started_at"] = json!(now - age - 15);
+        row["finished_at"] = json!(now - age);
+        row["duration_s"] = json!(15);
+        row["exit_code"] = json!(0);
+        row
+    };
+    let ids = |rows: &[Value]| task.history_ids("a", rows, now);
+    let mut valid = vec![
+        job("one", 800_000),
+        job("three", 10),
+        job("two", 100),
+        job("old", 3_000_000),
+    ];
+    assert_eq!(ids(&valid).unwrap(), ["three", "two", "one"]);
+    for (field, value) in [
+        ("exit_code", json!(1)),
+        ("stopped", json!(true)),
+        ("duration_s", json!(0)),
+        ("host", json!("different")),
+        ("id", json!("../other")),
+        ("id", json!("three")),
+    ] {
+        let mut bad = valid.clone();
+        bad[2][field] = value;
+        assert!(ids(&bad).is_none(), "{field}");
+    }
+    let mut different = job("other", 300);
+    different["cmd"] = json!("different");
+    valid.push(different);
+    assert_eq!(ids(&valid).unwrap(), ["three", "two", "one"]);
+    valid[4]["started_at"] = json!(now - 800_010);
+    assert!(ids(&valid).is_none());
+    let mut capped: Vec<_> = (0..55)
+        .map(|i| job(&format!("j{i}"), (55 - i) * 100))
+        .collect();
+    assert_eq!(ids(&capped).unwrap().len(), HISTORY);
+    capped[51]["exit_code"] = json!(1);
+    assert_eq!(ids(&capped).unwrap(), ["j54", "j53", "j52"]);
+}
+
+#[test]
 fn copies_require_the_same_folder_and_clean_revision() {
     let meta = json!({"project":"repo", "cmd":"true"});
     let task = Workload {

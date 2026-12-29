@@ -2,6 +2,11 @@
 pub mod drafts;
 pub mod templates;
 
+/// Best-effort detection of credentials in command lines and paths.
+pub fn contains_private_text(value: &str) -> bool {
+    templates::private_text(value)
+}
+
 use crate::hosts_config::replace_file;
 use anyhow::{Context, Result};
 use serde_json::{Map, Value};

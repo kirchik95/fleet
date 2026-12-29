@@ -40,7 +40,9 @@ pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
 pub use launch::{LaunchStep, MeasuredUnavailable};
 mod pick_preview;
-pub use pick_preview::{MeasuredPick, PickCandidate, PickDetails, PickOutcome, PickPreview};
+pub use pick_preview::{
+    Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome, PickPreview, WorkerForecast,
+};
 mod parallel;
 pub use parallel::{ParallelNotStarted, ParallelRequest, ParallelState, ParallelTarget};
 mod queue;
