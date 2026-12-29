@@ -108,6 +108,32 @@ impl Computer {
 }
 
 #[test]
+fn manual_downloads_point_to_the_same_release_as_the_installer() {
+    let base = format!("https://github.com/kirchik95/fleet/releases/download/v{VERSION}");
+    for (name, guide) in [
+        ("README.md", include_str!("../../../README.md")),
+        ("README.ru.md", include_str!("../../../README.ru.md")),
+        (
+            "quick-start.md",
+            include_str!("../../../docs/quick-start.md"),
+        ),
+        (
+            "quick-start.ru.md",
+            include_str!("../../../docs/quick-start.ru.md"),
+        ),
+    ] {
+        for asset in [
+            format!("fleet-{VERSION}-macos-arm64.zip"),
+            format!("fleet-{VERSION}-linux-x86_64.tar.gz"),
+            "SHA256SUMS".to_owned(),
+        ] {
+            let url = format!("{base}/{asset}");
+            assert!(guide.contains(&url), "{name} is missing {url}");
+        }
+    }
+}
+
+#[test]
 fn each_system_gets_its_archive_and_the_chosen_parts() {
     for (system, options, expected) in [
         (MAC, &[][..], "--from-dist --app --skill\n"),
