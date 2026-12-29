@@ -50,6 +50,8 @@ pub(super) fn read(
     // Materialize only candidate keys once, not the saved JSON for every join.
     // Check uniqueness over retention before filtering failures or applying
     // the narrower report period to both sides.
+    // A worker can report zero whole seconds. As in stats --job, the saved
+    // forecast still applies to that result and its measured client phases.
     let mut stmt = db.prepare(&format!(
         "WITH saved AS MATERIALIZED (
             SELECT worker,id FROM job_forecasts
@@ -64,7 +66,7 @@ pub(super) fn read(
             SELECT worker,id,duration,code,kind,setup_s FROM {completed}
             LEFT JOIN job_facts USING(worker,id,finished)
             WHERE (worker,id) IN (SELECT worker,id FROM saved)
-            GROUP BY worker,id HAVING count(*)=1 AND local_end>?1 AND duration BETWEEN 1 AND finished
+            GROUP BY worker,id HAVING count(*)=1 AND local_end>?1 AND duration BETWEEN 0 AND finished
          )
          SELECT estimate,select_ms,wait_ms,sync_ms,submit_ms,duration,code,kind,setup_s
          FROM starts s JOIN job_forecasts USING(worker,id,at) JOIN results USING(worker,id)
