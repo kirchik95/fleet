@@ -93,21 +93,21 @@
 <thead>
 <tr>
 <th>Система</th>
-<th>Стабильная версия 0.34.0</th>
+<th>Стабильная версия 0.35.0</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>macOS 14 или новее на Apple Silicon</td>
-<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip">Команда fleet и приложение · ZIP</a></td>
+<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.35.0/fleet-0.35.0-macos-arm64.zip">Команда fleet и приложение · ZIP</a></td>
 </tr>
 <tr>
 <td>Linux x86-64 с glibc 2.39 или новее</td>
-<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-linux-x86_64.tar.gz">Команда fleet · TAR.GZ</a></td>
+<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.35.0/fleet-0.35.0-linux-x86_64.tar.gz">Команда fleet · TAR.GZ</a></td>
 </tr>
 </tbody>
 </table>
-<p><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS">SHA256SUMS</a> · <a href="/fleet/changelog/?lang=ru">История версий</a> · <a href="https://kirchik95.github.io/fleet/changelog/?lang=ru">Сравнить версии</a></p>
+<p><a href="https://github.com/kirchik95/fleet/releases/download/v0.35.0/SHA256SUMS">SHA256SUMS</a> · <a href="/fleet/changelog/?lang=ru">История версий</a> · <a href="https://kirchik95.github.io/fleet/changelog/?lang=ru">Сравнить версии</a></p>
 <p>Приложение не проходило нотариализацию Apple. Чтобы установить только команду <code dir="auto">fleet</code>, выполните <code dir="auto">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill</code>. Если оболочка не находит <code dir="auto">fleet</code>, добавьте <code dir="auto">~/.local/bin</code> в <code dir="auto">PATH</code>.</p>
 <p>В версиях с 0.8.0 по 0.26.0 откройте «Настройки → Обновления». Для версии 0.7.0 или более ранней установите обновление из архива. <a href="../upgrade/">Инструкция по переходу</a></p>
 </details>
@@ -372,6 +372,8 @@ CLI запускает задачу по отдельному соединени
 <a href="../monitoring/">Как работает мониторинг</a></p>
 </details>
 <div class="sl-heading-wrapper level-h2"><h2 id="что-нового">Что нового</h2><a class="sl-anchor-link" href="#что-нового"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Заголовок раздела «Что нового»</span></a></div>
+<p><strong>Fleet 0.35.0</strong> показывает надёжность каждого прогноза. В окне «Новая задача» или в выводе <code dir="auto">fleet predict</code> проверьте число замеров и разброс времени. Fleet может учесть изменение скорости передачи, наличие кеша Cargo и образов контейнеров.</p>
+<p>Откройте <a href="../fleet-settings/#%D1%82%D0%BE%D1%87%D0%BD%D0%BE%D1%81%D1%82%D1%8C-%D0%BF%D1%80%D0%BE%D0%B3%D0%BD%D0%BE%D0%B7%D0%B0">«Статистика → Аналитика»</a> или выполните <code dir="auto">fleet stats</code>. Проверьте, насколько прогнозы совпали с результатами. На похожих задачах сравните время при автовыборе и при выборе по рекомендации.</p>
 <p>Fleet 0.34.0 оценивает время повторной задачи на каждой доступной машине. <a href="../fleet-settings/#%D0%BF%D1%80%D0%BE%D0%B3%D0%BD%D0%BE%D0%B7-%D0%BF%D0%BE-%D0%BC%D0%B0%D1%88%D0%B8%D0%BD%D0%B0%D0%BC">Сравните этапы</a> и <a href="../fleet-settings/#%D0%BF%D1%80%D0%BE%D0%B3%D0%BD%D0%BE%D0%B7-%D0%BD%D0%B0-%D1%81%D1%85%D0%B5%D0%BC%D0%B5">посмотрите рекомендацию на схеме</a>. После успешного запуска <a href="../fleet-settings/#%D0%BF%D1%80%D0%BE%D0%B3%D0%BD%D0%BE%D0%B7-%D0%B8-%D1%80%D0%B5%D0%B7%D1%83%D0%BB%D1%8C%D1%82%D0%B0%D1%82">сравните прогноз с замерами</a>.</p>
 <table>
 <thead>

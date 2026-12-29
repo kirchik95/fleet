@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.34.0">
-  <link rel="stylesheet" href="changelog.css?v=0.34.0">
-  <script defer src="changelog.js?v=0.34.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.35.0">
+  <link rel="stylesheet" href="changelog.css?v=0.35.0">
+  <script defer src="changelog.js?v=0.35.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.34.0">v0.34.0</option>
 <option value="v0.33.0">v0.33.0</option>
 <option value="v0.32.0">v0.32.0</option>
 <option value="v0.31.1">v0.31.1</option>
@@ -116,10 +117,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.34.0">
+    <div id="entries" data-latest="0.35.0">
+<article id="v0.35.0" class="release" aria-labelledby="title-v0.35.0">
+<div class="stamp"><a href="#v0.35.0">v0.35.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-29">2026-12-29</time></div>
+<div class="notes"><h2 id="title-v0.35.0"><span lang="ru">Как оценить надёжность прогноза</span><span lang="en">Forecast confidence and accuracy</span></h2><ul>
+<li><span lang="ru">В окне «Новая задача» и в выводе <code>fleet predict</code> видна надёжность каждого прогноза. Чем больше сопоставимых запусков и меньше разброс времени, тем выше надёжность. Правила автовыбора остались прежними.</span><span lang="en">New Task and <code>fleet predict</code> show confidence for each estimate. More comparable runs and a narrower range of times increase confidence. Auto still chooses the worker as before.</span></li>
+<li><span lang="ru">При устойчивом изменении скорости передачи Fleet может скорректировать прогноз времени синхронизации. Для задач с кешем Cargo или образами контейнеров Fleet сравнивает запуски с одинаковыми признаками кеша.</span><span lang="en">Fleet can adjust the estimated sync time after a sustained change in transfer speed. For jobs that use the Cargo cache or container images, Fleet compares runs with matching cache signals.</span></li>
+<li><span lang="ru">Откройте «Статистика → Аналитика» или выполните <code>fleet stats</code>. Проверьте медиану абсолютных ошибок и число результатов в прогнозируемом диапазоне.</span><span lang="en">Open Statistics → Analytics or run <code>fleet stats</code> to see the median absolute error and how often the result fell within the forecast range.</span></li>
+<li><span lang="ru">Сравните «Авто» с принятыми рекомендациями. Fleet подбирает пары сопоставимых запусков на разных машинах с интервалом до 24 часов. Разница во времени прошлых запусков не гарантирует экономию в будущем.</span><span lang="en">Compare Auto with recommendations you accepted. Fleet pairs comparable runs on different workers up to 24 hours apart. The results describe past runs and cannot guarantee a saving.</span></li>
+<li><span lang="ru">Если при фоновом запуске база статистики занята, Fleet вернёт номер задачи и один раз повторит запись замеров. Fleet не отправит команду повторно.</span><span lang="en">If another process locks the statistics database during a background launch, Fleet returns the job ID and retries the local write once. Fleet does not resubmit the command.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.35.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" data-home href="../#forecast"><span lang="ru">Прогноз в галерее</span><span lang="en">See forecast screenshots</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.34.0...v0.35.0"><span lang="ru">Сравнить с v0.34.0</span><span lang="en">Compare with v0.34.0</span></a>
+</div></div>
+</article>
 <article id="v0.34.0" class="release" aria-labelledby="title-v0.34.0">
 <div class="stamp"><a href="#v0.34.0">v0.34.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-29">2026-12-29</time></div>
 <div class="notes"><h2 id="title-v0.34.0"><span lang="ru">Сравнение времени работы на доступных машинах</span><span lang="en">Compare the estimated time on available workers</span></h2><ul>
 <li><span lang="ru">В окне «Новая задача» выберите «Авто» и проверьте выбор машины. Fleet покажет медиану времени, диапазон и число сопоставимых запусков.</span><span lang="en">Open New Task, choose Auto and check the worker selection. Fleet shows the median time, observed range and number of comparable runs on each worker.</span></li>
@@ -527,7 +542,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.34.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.35.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
