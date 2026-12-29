@@ -5,7 +5,7 @@ const $$ = selector => [...document.querySelectorAll(selector)];
 const defaults = new Map($$('[data-ru]').map(el => [el, el.textContent]));
 const url = new URL(location.href);
 const root = 'https://github.com/kirchik95/fleet';
-const version = '0.33.0';
+const version = '0.34.0';
 let english = url.searchParams.get('lang') !== 'ru';
 let task = 'test';
 let platform = 'mac';
@@ -21,6 +21,7 @@ function pressed(group, value) {
 }
 
 const updateGallery = createGallery({ $, $$, t, pressed, version });
+const guides = new Map($$('[data-doc]').map(el => [el, el.getAttribute('href')]));
 const updateMotion = createMotion({ $, $$, t });
 
 // These workers match the app screenshots. All stages run locally in the page.
@@ -321,8 +322,10 @@ function updateLanguage() {
     'Fleet запускает сборки и тесты, ваши и ваших ИИ-агентов, на ваших компьютерах с Linux и macOS по SSH. Управляйте задачами из приложения для Mac или терминала.',
     "Run builds and tests, yours and those of your AI agents, on your own Linux and macOS computers over SSH. Manage jobs in the Mac app or from the terminal.");
   for (const [el, en] of defaults) el.textContent = t(el.dataset.ru, en);
-  for (const el of $$('[data-changes]')) el.href = 'changelog/?lang=' + lang;
-  for (const el of $$('[data-doc]')) el.href = 'docs/' + t('ru/','') + el.dataset.doc;
+  for (const el of $$('[data-changes]')) {
+    el.href = 'changelog/?lang=' + lang + (el.dataset.changes === 'latest' ? '#v' + version : '');
+  }
+  for (const [el, en] of guides) el.href = t('docs/ru/' + el.dataset.doc, en);
   $('agent-prompt').textContent = setupInstructions();
   for (const button of $$('[data-copy]:not([data-copy="agent-prompt"])')) {
     button.setAttribute('aria-label', t('Скопировать команду','Copy command'));

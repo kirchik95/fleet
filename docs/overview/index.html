@@ -93,21 +93,21 @@
 <thead>
 <tr>
 <th>Platform</th>
-<th>Stable 0.33.0</th>
+<th>Stable 0.34.0</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>macOS 14+ on Apple Silicon</td>
-<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-macos-arm64.zip">CLI and Mac app · ZIP</a></td>
+<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip">CLI and Mac app · ZIP</a></td>
 </tr>
 <tr>
 <td>Linux x86-64 with glibc 2.39+</td>
-<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-linux-x86_64.tar.gz">CLI · TAR.GZ</a></td>
+<td><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-linux-x86_64.tar.gz">CLI · TAR.GZ</a></td>
 </tr>
 </tbody>
 </table>
-<p><a href="https://github.com/kirchik95/fleet/releases/download/v0.33.0/SHA256SUMS">SHA256SUMS</a> · <a href="/fleet/changelog/?lang=en">Changelog</a> · <a href="https://kirchik95.github.io/fleet/changelog/?lang=en">Compare versions</a></p>
+<p><a href="https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS">SHA256SUMS</a> · <a href="/fleet/changelog/?lang=en">Changelog</a> · <a href="https://kirchik95.github.io/fleet/changelog/?lang=en">Compare versions</a></p>
 <p>Apple has not notarized the app. For the CLI alone, use <code dir="auto">curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill</code>. If the shell cannot find <code dir="auto">fleet</code>, add <code dir="auto">~/.local/bin</code> to <code dir="auto">PATH</code>.</p>
 <p>In Fleet 0.8.0 through 0.26.0, open <strong>Settings → Updates</strong>. For 0.7.0 or earlier, upgrade from the archive. <a href="../upgrade/">Upgrade notes</a></p>
 </details>
@@ -144,6 +144,10 @@
 <tr>
 <td>Preview a command with the settings from template <code dir="auto">NAME</code></td>
 <td><code dir="auto">fleet run --template NAME --dry-run -- cargo test</code></td>
+</tr>
+<tr>
+<td><a href="../commands/#fleet-predict">Estimate the time by worker</a> without starting a job</td>
+<td><code dir="auto">fleet predict --sync --isolated --json -- cargo test</code></td>
 </tr>
 <tr>
 <td>Preview <a href="../operations/#use-recent-job-durations">automatic selection with recent timings</a></td>
@@ -193,6 +197,8 @@
 </table>
 <p>Templates and <code dir="auto">--prefer-measured</code> require Fleet CLI 0.29.0 or later. Always supply your own command after <code dir="auto">--</code>. The CLI never runs a command saved in a template.</p>
 <p>In Fleet CLI 0.30.0+, preview a run with <code dir="auto">--host auto --dry-run --json</code>. Check <a href="../commands/#explain-automatic-selection"><code dir="auto">pick_details.candidates</code></a> for each worker’s score or reason for rejection. With <code dir="auto">--prefer-measured</code>, check <code dir="auto">pick_reason</code> in the launch reply to see whether recent runs changed the choice.</p>
+<p>In Fleet CLI 0.34.0+, <code dir="auto">fleet predict</code> uses <a href="../operations/#estimate-time-by-worker">timings from similar runs</a>. The <code dir="auto">host</code> field shows the usual choice. A faster alternative in <code dir="auto">forecast.recommended</code> is optional. It never changes automatic selection.</p>
+<p>In Fleet Next Live, <a href="../fleet-settings/#worker-forecast">compare estimates</a> before you run the job and <a href="../fleet-settings/#forecast-and-result">check the result</a> afterwards. Fleet can show the usual choice even when it lacks enough data for a forecast.</p>
 <p>For <code dir="auto">logs --until</code>, exit code 0 means Fleet found the line, 1 means the job ended first and 124 means the wait expired.</p>
 <p><a href="../operations/">Job profiles, sync rules and recovery</a> · <a href="../commands/">Commands and exit codes</a></p>
 <div class="sl-heading-wrapper level-h2"><h2 id="parallel-jobs">Parallel jobs</h2><a class="sl-anchor-link" href="#parallel-jobs"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Parallel jobs”</span></a></div>
@@ -344,6 +350,23 @@ Run <code dir="auto">fleet stats --days 7 --compare</code> to compare wait times
 <p>If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling and cleanup checks always use fresh probes. After a client reboot, restart the local daemon. After a worker reboot, the next stream starts an enabled agent. Use <code dir="auto">fleet agent stop builder</code> to disable it. <a href="../monitoring/">How monitoring works</a></p>
 </details>
 <div class="sl-heading-wrapper level-h2"><h2 id="new-features">New features</h2><a class="sl-anchor-link" href="#new-features"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “New features”</span></a></div>
+<p>Fleet 0.34.0 estimates how long a repeated job could take on each available worker. <a href="../fleet-settings/#worker-forecast">Compare the stages</a> and <a href="../fleet-settings/#map-forecast">see the recommendation on the map</a>. After a successful run, <a href="../fleet-settings/#forecast-and-result">check the estimate against the measured time</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Worker forecast</th>
+<th>Map</th>
+<th>Forecast and result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="/fleet/docs/screenshots/worker-forecast.webp">Light</a> · <a href="/fleet/docs/screenshots/worker-forecast-dark.webp">Dark</a></td>
+<td><a href="/fleet/docs/screenshots/map-forecast.webp">Light</a> · <a href="/fleet/docs/screenshots/map-forecast-dark.webp">Dark</a></td>
+<td><a href="/fleet/docs/screenshots/forecast-result.webp">Light</a> · <a href="/fleet/docs/screenshots/forecast-result-dark.webp">Dark</a></td>
+</tr>
+</tbody>
+</table>
 <p>In Fleet 0.33.0, <code dir="auto">fleet hosts add</code> <a href="../#3-add-the-worker">checks a new worker over SSH</a> and adds it to the list. A failed launch names the SSH problem and the next step.</p>
 <p>In Fleet 0.32.0, <a href="../fleet-settings/#inspect-one-run">inspect one run</a> to see time spent preparing the request and waiting for SSH. <a href="../fleet-settings/#submission-time-by-worker">Compare submission times</a> across workers. Fleet can flag <a href="../fleet-settings/#slower-than-usual">a slow phase</a> when it has enough similar runs. <a href="../operations/#isolated-git-copies">Isolated Git copies</a> can reuse files restored to their committed contents.</p>
 <table>
