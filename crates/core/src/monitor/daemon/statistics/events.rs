@@ -191,6 +191,7 @@ impl SubmitMode {
 /// Never retain a payload, a command line or the worker's response.
 #[derive(Default)]
 pub struct Submission {
+    pick_method: Option<PickMethod>,
     forecast: Option<([u8; 32], Option<TimeEstimate>)>,
     sync_bytes: Option<i64>,
     forecast_cache: CacheState,
@@ -201,6 +202,11 @@ pub struct Submission {
 }
 
 impl Submission {
+    /// Only a standard automatic selection or an explicit --forecast-choice.
+    pub fn set_pick_method(&mut self, method: PickMethod) {
+        self.pick_method = Some(method);
+    }
+
     /// Attach only after the worker confirms the launch. The key contains
     /// no raw command, and a missing estimate still indexes a warmup run.
     pub fn set_forecast(&mut self, workload: [u8; 32], estimate: Option<TimeEstimate>) {
@@ -338,6 +344,12 @@ impl Endpoint {
                         "INSERT OR IGNORE INTO sync_payloads(worker,id,at,bytes) VALUES(?,?,?,?)",
                         params![worker, id, at, bytes],
                     )?;
+                }
+                if event.pressure.is_none()
+                    && submission.mode != Some(SubmitMode::Mixed)
+                    && let Some(method) = submission.pick_method
+                {
+                    method.record(db, &worker, id, at)?;
                 }
             }
             if let (Outcome::Accepted, Some(id), Some(mode)) = (outcome, id, submission.mode) {

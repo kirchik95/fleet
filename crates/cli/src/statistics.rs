@@ -170,6 +170,17 @@ fn describe(text: &mut String, a: &Analytics, exits: &exits::Exits) -> Result<()
             f.within_range, f.samples, f.median_abs_error_ms, f.large_errors
         )?;
     }
+    if let Some(p) = a.pick_comparison {
+        write!(
+            text,
+            "\nObserved pairs {} · Auto faster {} · recommended faster {} · ties {} (within 1 s)\nMedian Auto minus recommended {:+} ms · excludes downloads · observed differences do not establish savings",
+            p.samples,
+            p.auto_faster,
+            p.recommended_faster,
+            p.samples - p.auto_faster - p.recommended_faster,
+            p.median_delta_ms
+        )?;
+    }
     if a.completed > 0 {
         text.push_str("\nSavings require a comparable local measurement for one job (--job ID --local-seconds N).");
     }

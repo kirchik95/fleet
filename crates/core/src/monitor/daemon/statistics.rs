@@ -6,6 +6,7 @@ mod forecast;
 mod forecast_accuracy;
 mod forecast_result;
 mod offload;
+mod pick_comparison;
 #[cfg(test)]
 mod tests_analytics;
 
@@ -23,6 +24,7 @@ pub use forecast::{CacheSignal, CacheState, ForecastConfidence, TimeEstimate};
 pub use forecast_accuracy::ForecastAccuracy;
 pub use forecast_result::{ForecastPhase, ForecastResult, PhaseComparison};
 pub use offload::{LocalComparison, Offload};
+pub use pick_comparison::{PickComparison, PickMethod};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -262,8 +264,11 @@ impl Endpoint {
         // CLI and monitor writers share the DB. Acquire the write lock before reading its schema.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("statistics/schema.sql"))?;
-        save(&tx)?;
         let oldest = now - RETENTION_SECONDS;
+        // An older writer can own the shared hourly cleanup. Release expired
+        // IDs before the next launch can reuse the same (worker,id) key.
+        tx.execute("DELETE FROM pick_markers WHERE at<?", [oldest])?;
+        save(&tx)?;
         let hour = now / 3600 * 3600;
         // Run once per hour on the first receipt-aware write, even without clock skew.
         if tx.execute("INSERT OR IGNORE INTO receipt_retention VALUES(?)", [hour])? != 0 {
@@ -410,6 +415,8 @@ impl Endpoint {
         report.analytics.forecast_accuracy = forecast_accuracy::read(db, &worker_keys, from, now)
             .ok()
             .flatten();
+        report.analytics.pick_comparison =
+            pick_comparison::read(db, hosts, from, now).ok().flatten();
         report.projects = projects
             .into_values()
             .map(|mut p| {

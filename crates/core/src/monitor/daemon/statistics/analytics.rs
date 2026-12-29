@@ -135,6 +135,7 @@ pub struct Analytics {
     pub offload: Option<Offload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast_accuracy: Option<ForecastAccuracy>,
+    pub pick_comparison: Option<PickComparison>,
     pub outcomes: BTreeMap<String, u64>,
     /// Only launches from clients that record the choice. Compare with `accepted`.
     pub host_choices: Vec<HostChoice>,
