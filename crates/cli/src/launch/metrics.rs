@@ -2,7 +2,7 @@ use super::*;
 use fleet_core::{
     monitor::daemon::{
         Event, Events,
-        statistics::{Launch, Outcome, Pressure},
+        statistics::{Launch, Outcome, Pressure, statistics_busy},
     },
     ssh_failure::NotConnected,
 };
@@ -275,21 +275,38 @@ impl Observation {
             }
             _ => Outcome::Invalid,
         };
-        self.record(c, None, outcome);
-    }
-
-    pub fn started(&mut self, c: &Client<'_>, id: &str) {
-        self.accepted = true;
-        self.record(c, Some(id), Outcome::Accepted);
-    }
-
-    fn record(&self, c: &Client<'_>, id: Option<&str>, outcome: Outcome) {
         if let Some(ep) = c.endpoint()
             && let Err(err) =
-                ep.record_launch(self.host.as_ref(), id, c.caller(), outcome, &self.timing)
+                ep.record_launch(self.host.as_ref(), None, c.caller(), outcome, &self.timing)
         {
             eprintln!("Fleet statistics: {err}");
         }
+    }
+
+    pub fn started(&mut self, c: &Client<'_>, id: &str) -> Option<i64> {
+        self.accepted = true;
+        let at = fleet_core::monitor::timestamp();
+        if let Err(err) = self.record_accepted(c, id, at) {
+            if !c.a.get_flag("bg") && statistics_busy(&err) {
+                return Some(at);
+            }
+            eprintln!("Fleet statistics: {err}");
+        }
+        None
+    }
+
+    pub fn record_accepted(&self, c: &Client<'_>, id: &str, at: i64) -> Result<()> {
+        if let Some(ep) = c.endpoint() {
+            ep.record_launch_at(
+                self.host.as_ref(),
+                Some(id),
+                c.caller(),
+                Outcome::Accepted,
+                &self.timing,
+                at,
+            )?;
+        }
+        Ok(())
     }
 }
 

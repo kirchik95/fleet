@@ -1220,7 +1220,7 @@ async fn run_tracked(
         if let Some((key, estimate)) = prediction {
             obs.timing.submission.set_forecast(key, estimate);
         }
-        obs.started(c, &id);
+        let pending_stats = obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
         if let Err(e) = jobs::record(c, &h, &meta, sync_dir) {
             eprintln!("fleet: failed to index {id} on {}: {e}", h.name);
@@ -1258,7 +1258,7 @@ async fn run_tracked(
             )?;
             return Ok(0);
         }
-        return follow(
+        let result = follow(
             c,
             &h,
             &id,
@@ -1268,6 +1268,13 @@ async fn run_tracked(
             out,
         )
         .await;
+        // The worker has already accepted the command. Retry only the local transaction.
+        if let Some(at) = pending_stats
+            && let Err(err) = obs.record_accepted(c, &id, at)
+        {
+            eprintln!("Fleet statistics: {err}");
+        }
+        return result;
     }
 }
 

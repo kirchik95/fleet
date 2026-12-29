@@ -17,7 +17,7 @@ pub use analytics::{
 };
 use anyhow::{Context, Result, ensure};
 pub use delay::{LaunchDelay, LaunchStage, RecentLaunches};
-pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
+pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode, statistics_busy};
 pub use forecast::TimeEstimate;
 pub use forecast_result::{ForecastPhase, ForecastResult, PhaseComparison};
 pub use offload::{LocalComparison, Offload};
@@ -163,7 +163,7 @@ pub struct Project {
     pub avg_seconds: f64,
 }
 
-/// A launch must not wait long for its statistics, so it drops the record after this time.
+/// Bound each write. Foreground clients can retry once after waiting for the job.
 /// The tests start many writers at once and need more time on a slow disk. A deadlock of two
 /// writers still fails at once, because SQLite does not wait in that case.
 const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 650 });

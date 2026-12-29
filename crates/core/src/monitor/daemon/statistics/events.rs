@@ -231,6 +231,14 @@ fn ms(elapsed: Duration) -> i64 {
     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
+/// A busy writer failed to commit. Do not retry other failures or match their text.
+pub fn statistics_busy(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        == Some(rusqlite::ErrorCode::DatabaseBusy)
+}
+
 impl Endpoint {
     pub fn record_launch(
         &self,
@@ -240,14 +248,30 @@ impl Endpoint {
         outcome: Outcome,
         event: &Launch,
     ) -> Result<()> {
+        self.record_launch_at(host, id, agent, outcome, event, timestamp())
+    }
+
+    /// Keep the original launch time even if a foreground job has already finished.
+    pub fn record_launch_at(
+        &self,
+        host: Option<&HostConfig>,
+        id: Option<&str>,
+        agent: &str,
+        outcome: Outcome,
+        event: &Launch,
+        at: i64,
+    ) -> Result<()> {
         let now = timestamp();
+        if at < now - RETENTION_SECONDS {
+            return Ok(());
+        }
         let worker = host.map(|h| key(&h.name, &h.ssh)).unwrap_or_default();
         self.write_statistics(now, |db| {
             db.execute(
                 "INSERT INTO launches VALUES(?,?,?,?,?,?,?,?,?,?)",
                 params![
                     worker,
-                    now,
+                    at,
                     id,
                     caller(agent),
                     outcome.key(),
@@ -263,7 +287,7 @@ impl Endpoint {
                     "INSERT INTO launch_choices VALUES(?,?,?,?)",
                     params![
                         worker,
-                        now,
+                        at,
                         choice.key(),
                         matches!(outcome, Outcome::Accepted)
                     ],
@@ -283,7 +307,7 @@ impl Endpoint {
                         && e.is_valid()
                         && e.sync_ms.is_some() == event.sync.is_some()
                 });
-                forecast::record(db, &worker, id, now, workload, snapshot)?;
+                forecast::record(db, &worker, id, at, workload, snapshot)?;
             }
             if let (Outcome::Accepted, Some(id), Some(mode)) = (outcome, id, submission.mode) {
                 // An older daemon may have claimed this hour's cleanup without pruning this table.
@@ -293,7 +317,7 @@ impl Endpoint {
                     params![
                         worker,
                         id,
-                        now,
+                        at,
                         mode.key(),
                         ms(submission.ssh),
                         submission.request_bytes,
