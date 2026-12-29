@@ -186,6 +186,24 @@ Fleet changes the choice only when [three comparable runs on each worker](operat
 
 The switch is off in a new form. Choosing a specific worker or applying a template also turns it off. **Run again** retains the original setting.
 
+#### Worker forecast
+
+The forecast requires experimental builds of Fleet Next Live and Fleet CLI after 0.33.0.
+
+1. In **New task**, select **Auto** and enter your command. Click **Why this worker?**
+2. Under **Provisional choice**, find the worker marked **Auto**. Compare each worker’s **Estimate**, **Range** and **Runs**. Click **Compare stages** to see where the time goes. **Execution** includes setup.
+3. Keep **Auto** or click **Choose** next to a recommendation to set that worker in the form. With **Use past run times** on, the forecast only lets you compare workers. Fleet keeps automatic selection and the isolated project copy.
+
+**Choose** sets the worker and shows **Forecast choice** in the form without starting the job. When copying the project, leave **Folder on worker** empty. Review the settings and confirm the launch. Immediately before launch, Fleet rechecks the project requirements and the chosen worker’s availability. If the worker no longer qualifies, Fleet will not switch to another worker on its own.
+
+[![Time estimates and stages for two workers](screenshots/worker-forecast.png)](screenshots/worker-forecast-dark.png)
+
+**Range** spans the shortest and longest qualifying runs. Fleet estimates times for workers available now. It cannot predict future queue delays.
+
+In this example, Fleet estimates 75 seconds on `mini` and 50 seconds on `forge`. The suggested 25 seconds are a possible gain. Actual times depend on the workload and cache state. If conditions change or the minute expires, click **Check again**.
+
+Fleet needs at least three [comparable successful runs](operations.md#estimate-time-by-worker) per worker. **Too few runs** means there is no estimate for that worker. An older CLI may show only the selection. After a successful run, [check the forecast against the result](#forecast-and-result).
+
 ### Resource reservations
 
 In **New task**, enter resource names separated by commas, such as `test-db, port-8080`. All jobs using the same service on that worker must request the same name. Other jobs can use the remaining slots. Use **Reserve entire worker** when a job needs the machine to itself.
@@ -407,9 +425,21 @@ Submission includes request preparation and the SSH exchange. It excludes queue 
 
 No local timing is needed. You can inspect a failed job. Fleet uses the recorded reason to distinguish a setup failure from a job timeout. If Fleet has yet to record a result, enter the worker and job ID manually.
 
-**Job timings** lists all six phases. **On worker** includes setup. A dash means no data, so check the period and the computer used to submit the job.
+When no forecast comparison is available, **Job timings** lists all six phases. **On worker** includes setup. A dash means no data, so check the period and the computer used to submit the job.
 
 All three comparison modes show **Submission** when [`submit_details`](commands.md#job-submission-timings) is available. Check the submission method and request size in bytes. **Request preparation** and **SSH exchange** add up to the submission time. These measurements can include earlier attempts, including those on other workers. **After sync** shows a pause outside that sum. When only one of two jobs has submission details, the other row shows dashes.
+
+#### Forecast and result
+
+When a comparison is available in **One run**, **Forecast and result** replaces **Job timings**. It compares the estimate saved at launch with the measured phases. A bar to the right of zero means the phase took longer than expected. A bar to the left means it finished sooner.
+
+[![Forecast and measured times for one successful job](screenshots/forecast-result.png)](screenshots/forecast-result-dark.png)
+
+Here the phases took 104.32 seconds against a forecast of 98 seconds. The difference is +6.32 seconds (+6.4%). Submission accounted for the largest overrun at +4.22 seconds. The total excludes downloads and the pause after sync. Stage medians can add up to a different value from the [median of the totals](operations.md#estimate-time-by-worker).
+
+Fleet records worker time in whole seconds. For **On worker** and **Phase sum**, a difference of up to one second in either direction appears in a neutral color. For totals in that range Fleet also hides the percentage. **Largest overrun** ignores worker overruns of a second or less. Other phases still count even if they ran just a few milliseconds over. The CLI retains the differences and percentage in [`forecast_result`](commands.md#check-a-forecast).
+
+On the submitting computer, choose a period covering both launch and completion. Fleet needs matching timings and exactly one launch and one successful result for that worker and ID in the last 30 days. A recorded constraint or mixed submission method prevents a comparison. If a preview used [older records](operations.md#estimate-time-by-worker), Fleet may still lack the three indexed runs needed to save a forecast at launch.
 
 ### Slower than usual
 
