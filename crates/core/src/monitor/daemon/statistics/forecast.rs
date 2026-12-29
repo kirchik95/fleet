@@ -1,0 +1,712 @@
+//! Only a worker hash, an opaque workload digest, launch IDs and measurements
+//! enter the local index. The caller checks any IDs from the worker's history.
+use super::*;
+use serde::Deserialize;
+
+const MIN_SAMPLES: usize = 3;
+const MAX_SAMPLES: usize = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeEstimate {
+    pub samples: u32,
+    /// Median of whole-run phase sums; individual medians need not add up.
+    pub total_ms: u64,
+    pub select_ms: u64,
+    pub wait_ms: u64,
+    pub sync_ms: Option<u64>,
+    pub submit_ms: u64,
+    /// Includes setup. No download or unmeasured gap is added.
+    pub worker_ms: u64,
+    pub setup_ms: Option<u64>,
+    /// Minimum and maximum observed totals, including unusually slow runs.
+    pub low_ms: u64,
+    pub high_ms: u64,
+}
+
+impl TimeEstimate {
+    /// Invariants shared by statistics readers and consumers of CLI JSON.
+    pub fn is_valid(&self) -> bool {
+        (MIN_SAMPLES..=MAX_SAMPLES).contains(&(self.samples as usize))
+            && self.low_ms <= self.total_ms
+            && self.total_ms <= self.high_ms
+            && self.select_ms <= self.total_ms
+            && self.wait_ms <= self.total_ms
+            && self.sync_ms.is_none_or(|ms| ms <= self.total_ms)
+            && self.submit_ms <= self.total_ms
+            && self.worker_ms <= self.total_ms
+            && self.setup_ms.is_none_or(|ms| ms <= self.worker_ms)
+    }
+}
+
+pub(super) fn prune(db: &Connection, oldest: i64) -> Result<()> {
+    db.execute("DELETE FROM job_forecasts WHERE at<?", [oldest])?;
+    Ok(())
+}
+
+/// Persist the original estimate in the transaction recording the launch.
+/// Even without an estimate, the digest lets future runs find this sample.
+pub(super) fn record(
+    db: &Connection,
+    worker: &[u8],
+    id: &str,
+    at: i64,
+    workload: &[u8; 32],
+    estimate: Option<&TimeEstimate>,
+) -> Result<()> {
+    // An older writer can own the hourly retention pass.
+    prune(db, at - RETENTION_SECONDS)?;
+    let snapshot = estimate.map(serde_json::to_string).transpose()?;
+    db.execute(
+        "INSERT OR IGNORE INTO job_forecasts(worker,id,at,workload,estimate)
+         VALUES(?,?,?,?,?)",
+        params![worker, id, at, workload.as_slice(), snapshot],
+    )?;
+    Ok(())
+}
+
+impl Endpoint {
+    /// One local, read-only snapshot. An indexed workload takes precedence over
+    /// history supplied by the caller, even when the indexed key differs.
+    pub fn forecast(
+        &self,
+        host: &HostConfig,
+        workload: &[u8; 32],
+        history: &[String],
+        sync: bool,
+    ) -> Result<Option<TimeEstimate>> {
+        let Some(mut conn) = self.stats_db(false)? else {
+            return Ok(None);
+        };
+        // Predictions are optional on the launch path. Do not incur the
+        // normal writer timeout once per candidate worker.
+        conn.busy_timeout(Duration::from_millis(15))?;
+        let db = conn.transaction()?;
+        let (timings, indexed, details): (bool, bool, bool) = db.query_row(
+            "SELECT count(*) FILTER(WHERE name IN ('launches','completed','job_facts'))=3,
+                    count(*) FILTER(WHERE name='job_forecasts')>0,
+                    count(*) FILTER(WHERE name='submit_details')>0
+             FROM sqlite_master WHERE type='table'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        if !timings || (!indexed && history.is_empty()) {
+            return Ok(None);
+        }
+        let candidates = if indexed {
+            "SELECT id,at FROM job_forecasts
+             WHERE worker=?1 AND workload=?2 AND at>?3 AND at<=?4
+             UNION SELECT value,NULL FROM json_each(?5)
+             WHERE value!='' AND NOT EXISTS (
+                 SELECT 1 FROM job_forecasts WHERE worker=?1 AND id=value
+             )"
+        } else {
+            "SELECT DISTINCT value,NULL FROM json_each(?5) WHERE value!=''"
+        };
+        let single_method = if details {
+            "NOT EXISTS (SELECT 1 FROM submit_details d
+             WHERE d.worker=?1 AND d.id=s.id AND d.at=s.at AND d.mode='mixed')"
+        } else {
+            "1"
+        };
+        // Group before filtering outcomes. Repeated IDs cannot match a launch
+        // to a result, even if only one of the results succeeded. Check
+        // overlap on the worker clock for the most recent pairs only. Keep
+        // failures visible even when the run was concurrent or retried.
+        let mut stmt = db.prepare(&format!(
+            "WITH candidates(id,indexed_at) AS ({candidates}),
+             starts AS (
+                SELECT id, at, select_ms, wait_ms, sync_ms, submit_ms, pressure
+                FROM launches WHERE worker=?1 AND at>?3 AND at<=?4
+                  AND id IN (SELECT id FROM candidates)
+                GROUP BY id HAVING count(*)=1 AND outcome='accepted'
+             ), results AS (
+                SELECT id, finished, duration, code, kind, setup_s
+                FROM completed LEFT JOIN job_facts USING(worker,finished,id)
+                WHERE worker=?1 AND finished>?3 AND finished<=?4
+                  AND id IN (SELECT id FROM candidates)
+                GROUP BY id HAVING count(*)=1
+             ), recent AS (
+                SELECT s.id, s.at, finished, select_ms, wait_ms, sync_ms, submit_ms,
+                       duration, setup_s, pressure IS NULL AND {single_method} AS clean,
+                       code=0 AND kind='success' AS success
+                FROM starts s JOIN results USING(id) JOIN candidates USING(id)
+                WHERE (indexed_at IS NULL OR indexed_at=s.at)
+                  AND (sync_ms IS NOT NULL)=?6
+                ORDER BY finished DESC, success ASC, s.at DESC, s.id DESC LIMIT ?7
+             )
+             SELECT select_ms, wait_ms, sync_ms, submit_ms, duration, setup_s,
+                    clean AND NOT EXISTS (
+                       SELECT 1 FROM completed o
+                       WHERE o.worker=?1 AND o.id<>r.id
+                         AND r.duration>0 AND o.duration BETWEEN 1 AND o.finished
+                         AND o.finished>r.finished-r.duration
+                         AND o.finished-o.duration<r.finished
+                    ), success
+             FROM recent r ORDER BY finished DESC, success ASC, at DESC, id DESC"
+        ))?;
+        let now = timestamp();
+        let worker = key(&host.name, &host.ssh);
+        let mut read = |ids: &[String]| -> Result<Option<TimeEstimate>> {
+            let mut rows = stmt.query(params![
+                worker,
+                workload.as_slice(),
+                now - RETENTION_SECONDS,
+                now,
+                serde_json::to_string(ids)?,
+                sync,
+                MAX_SAMPLES,
+            ])?;
+            let mut runs = Vec::new();
+            while let Some(row) = rows.next()? {
+                // Do not recover a reassuring estimate from successes before a
+                // recent failure. Missing result metadata is not confirmed success.
+                match row.get::<_, Option<bool>>(7)? {
+                    Some(false) => break,
+                    None => continue,
+                    Some(true) => {}
+                }
+                if row.get::<_, bool>(6)?
+                    && let Some(run) = Run::read(row)
+                {
+                    runs.push(run);
+                }
+            }
+            Ok(estimate(&runs))
+        };
+        // A preview should match the estimate saved at launch. Only fall
+        // back to verified legacy IDs if the index cannot provide one.
+        if indexed
+            && !history.is_empty()
+            && let Some(local) = read(&[])?
+        {
+            return Ok(Some(local));
+        }
+        read(history)
+    }
+}
+
+struct Run {
+    total: u64,
+    select: u64,
+    wait: u64,
+    sync: Option<u64>,
+    submit: u64,
+    worker: u64,
+    setup: Option<u64>,
+}
+
+impl Run {
+    fn read(row: &rusqlite::Row<'_>) -> Option<Self> {
+        // Invalid, negative, missing or overflowing measurements cannot be
+        // used as zero-length phases.
+        let select: u64 = row.get(0).ok()?;
+        let wait: u64 = row.get(1).ok()?;
+        let sync: Option<u64> = row.get(2).ok()?;
+        let submit: u64 = row.get(3).ok()?;
+        let worker = row.get::<_, u64>(4).ok()?.checked_mul(1000)?;
+        let setup = match row.get::<_, Option<u64>>(5).ok()? {
+            Some(s) => Some(s.checked_mul(1000)?),
+            None => None,
+        };
+        if setup.is_some_and(|ms| ms > worker) {
+            return None;
+        }
+        let total = select
+            .checked_add(wait)?
+            .checked_add(submit)?
+            .checked_add(worker)?;
+        let total = match sync {
+            Some(ms) => total.checked_add(ms)?,
+            None => total,
+        };
+        Some(Self {
+            total,
+            select,
+            wait,
+            sync,
+            submit,
+            worker,
+            setup,
+        })
+    }
+}
+
+fn median(mut times: Vec<u64>) -> u64 {
+    times.sort_unstable();
+    u64::midpoint(times[(times.len() - 1) / 2], times[times.len() / 2])
+}
+
+fn estimate(runs: &[Run]) -> Option<TimeEstimate> {
+    let n = runs.len();
+    if n < MIN_SAMPLES {
+        return None;
+    }
+    let phase = |value: fn(&Run) -> u64| median(runs.iter().map(value).collect());
+    let optional = |value: fn(&Run) -> Option<u64>| {
+        runs.iter()
+            .map(value)
+            .collect::<Option<Vec<_>>>()
+            .map(median)
+    };
+    Some(TimeEstimate {
+        samples: n as u32,
+        total_ms: phase(|r| r.total),
+        select_ms: phase(|r| r.select),
+        wait_ms: phase(|r| r.wait),
+        sync_ms: optional(|r| r.sync),
+        submit_ms: phase(|r| r.submit),
+        worker_ms: phase(|r| r.worker),
+        setup_ms: optional(|r| r.setup),
+        low_ms: runs.iter().map(|r| r.total).min()?,
+        high_ms: runs.iter().map(|r| r.total).max()?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: [u8; 32] = [7; 32];
+
+    fn fixture() -> (tempfile::TempDir, Endpoint, HostConfig) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Endpoint::new(dir.path(), "hosts".as_ref(), "ssh".as_ref());
+        let host = HostConfig {
+            name: "one".into(),
+            ssh: "private@target".into(),
+            ..Default::default()
+        };
+        (dir, db, host)
+    }
+
+    fn launch() -> Launch {
+        Launch {
+            select: Duration::from_millis(100),
+            wait: Duration::from_millis(200),
+            submit: Some(Duration::from_millis(300)),
+            ..Default::default()
+        }
+    }
+
+    fn job(id: &str, finished_at: i64, duration_s: u64) -> HistoryJob {
+        HistoryJob {
+            id: id.into(),
+            finished_at,
+            duration_s,
+            cmd: "private-command".into(),
+            ..Default::default()
+        }
+    }
+
+    fn save(ep: &Endpoint, host: &HostConfig, launch: &Launch, job: &HistoryJob) {
+        ep.record_launch(Some(host), Some(&job.id), "user", Outcome::Accepted, launch)
+            .unwrap();
+        ep.record_result(host, job, None).unwrap();
+    }
+
+    #[test]
+    fn forecast_combines_matching_ids_without_leaking_other_keys_or_commands() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        let now = timestamp() - 10;
+        save(&ep, &h, &launch, &job("legacy", now - 60, 10));
+        launch.submission.set_forecast(KEY, None);
+        save(&ep, &h, &launch, &job("indexed", now - 40, 9));
+        save(&ep, &h, &launch, &job("both", now - 20, 11));
+        launch.submission.set_forecast([8; 32], None);
+        save(&ep, &h, &launch, &job("different", now, 8));
+
+        let history = ["legacy", "legacy", "both", "different"].map(String::from);
+        assert!(ep.forecast(&h, &KEY, &[], false).unwrap().is_none());
+        assert!(ep.forecast(&h, &KEY, &history, true).unwrap().is_none());
+        let replacement = HostConfig {
+            ssh: "new".into(),
+            ..h.clone()
+        };
+        assert!(
+            ep.forecast(&replacement, &KEY, &history, false)
+                .unwrap()
+                .is_none()
+        );
+        let estimate = ep.forecast(&h, &KEY, &history, false).unwrap().unwrap();
+        assert_eq!(
+            estimate,
+            TimeEstimate {
+                samples: 3,
+                total_ms: 10_600,
+                select_ms: 100,
+                wait_ms: 200,
+                submit_ms: 300,
+                sync_ms: None,
+                worker_ms: 10_000,
+                setup_ms: None,
+                low_ms: 9_600,
+                high_ms: 11_600,
+            }
+        );
+        launch.submission.set_forecast(KEY, Some(estimate.clone()));
+        ep.record_launch(Some(&h), Some("next"), "user", Outcome::Accepted, &launch)
+            .unwrap();
+        launch.submission.set_forecast([8; 32], None);
+        ep.record_launch(Some(&h), Some("next"), "user", Outcome::Accepted, &launch)
+            .unwrap();
+        let db = ep.stats_db(false).unwrap().unwrap();
+        let stored: String = db
+            .query_row(
+                "SELECT estimate FROM job_forecasts JOIN launches USING(worker,id,at)
+             WHERE id='next' AND workload=?1 LIMIT 1",
+                [KEY.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<TimeEstimate>(&stored).unwrap(),
+            estimate
+        );
+        let raw = fs::read(ep.socket.with_extension("sqlite3")).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(!text.contains("private-command") && !text.contains("private@target"));
+    }
+
+    #[test]
+    fn forecast_preview_uses_legacy_ids_only_until_the_index_is_ready() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = Launch {
+            submit: Some(Duration::ZERO),
+            ..Default::default()
+        };
+        let now = timestamp() - 1000;
+        let mut history = Vec::new();
+        for i in 1..=10 {
+            let id = format!("legacy-{i}");
+            save(&ep, &h, &launch, &job(&id, now + i * 60, 60));
+            history.push(id);
+        }
+        launch.submission.set_forecast(KEY, None);
+        let read = |ids: &[String]| ep.forecast(&h, &KEY, ids, false).unwrap();
+        save(&ep, &h, &launch, &job("one", now + 640, 40));
+        save(&ep, &h, &launch, &job("two", now + 680, 40));
+        assert!(read(&[]).is_none());
+        let preview = read(&history).unwrap();
+        assert_eq!((preview.samples, preview.total_ms), (12, 60_000));
+
+        save(&ep, &h, &launch, &job("three", now + 720, 40));
+        let at_launch = read(&[]).unwrap();
+        assert_eq!((at_launch.samples, at_launch.total_ms), (3, 40_000));
+        assert_eq!(read(&history).unwrap(), at_launch);
+
+        // Falling back after a failure must not resurrect old successes.
+        let mut failed = job("failed", now + 760, 40);
+        failed.exit_code = 1;
+        save(&ep, &h, &launch, &failed);
+        assert!(read(&[]).is_none());
+        assert!(read(&history).is_none());
+    }
+
+    #[test]
+    fn forecast_indexes_only_confirmed_launches_with_a_host_and_an_id() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        for (host, id, outcome) in [
+            (Some(&h), Some("refused"), Outcome::Rejected),
+            (Some(&h), Some("unknown"), Outcome::Unconfirmed),
+            (None, Some("no-host"), Outcome::Accepted),
+            (Some(&h), None, Outcome::Accepted),
+            (Some(&h), Some(""), Outcome::Accepted),
+        ] {
+            ep.record_launch(host, id, "user", outcome, &launch)
+                .unwrap();
+        }
+        let db = ep.stats_db(false).unwrap().unwrap();
+        let count: usize = db
+            .query_row("SELECT count(*) FROM job_forecasts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn forecast_uses_median_of_totals_and_does_not_count_setup_twice() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp() - 5;
+        for (id, end, seconds, sync, wait) in [
+            ("a", now - 60, 9, 1, 3),
+            ("b", now - 40, 9, 3, 1),
+            ("c", now - 20, 10, 1, 1),
+        ] {
+            launch.sync = Some(Duration::from_secs(sync));
+            launch.wait = Duration::from_secs(wait);
+            let mut j = job(id, end, seconds);
+            j.setup_s = Some(2);
+            save(&ep, &h, &launch, &j);
+        }
+        let estimate = ep.forecast(&h, &KEY, &[], true).unwrap().unwrap();
+        assert!(estimate.is_valid());
+        assert_eq!(estimate.samples, 3);
+        assert_eq!(estimate.total_ms, 13_400);
+        assert_eq!((estimate.low_ms, estimate.high_ms), (12_400, 13_400));
+        assert_eq!((estimate.wait_ms, estimate.sync_ms), (1000, Some(1000)));
+        assert_eq!((estimate.worker_ms, estimate.setup_ms), (9000, Some(2000)));
+        assert!(ep.forecast(&h, &KEY, &[], false).unwrap().is_none());
+        save(&ep, &h, &launch, &job("legacy-setup", now, 10));
+        assert_eq!(
+            ep.forecast(&h, &KEY, &[], true).unwrap().unwrap().setup_ms,
+            None
+        );
+    }
+
+    #[test]
+    fn forecast_keeps_the_full_range_when_the_latest_runs_slow_down() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp() - 3000;
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap().unwrap();
+        save(&ep, &h, &launch, &job("one", now, 60));
+        save(&ep, &h, &launch, &job("two", now + 60, 60));
+        save(&ep, &h, &launch, &job("slow", now + 660, 600));
+        let short = read();
+        assert_eq!(
+            (short.samples, short.total_ms, short.high_ms),
+            (3, 60_600, 600_600)
+        );
+        for i in 1..=5 {
+            save(
+                &ep,
+                &h,
+                &launch,
+                &job(&format!("old-{i}"), now - i * 60, 60),
+            );
+        }
+        save(&ep, &h, &launch, &job("slower", now + 1260, 600));
+        save(&ep, &h, &launch, &job("latest", now + 1860, 600));
+        let full = read();
+        assert_eq!((full.samples, full.total_ms), (10, 60_600));
+        assert_eq!((full.low_ms, full.high_ms), (60_600, 600_600));
+    }
+
+    #[test]
+    fn forecast_excludes_concurrent_jobs_after_checking_unique_ids() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp() - 200;
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+        for (id, offset) in [("a", 10), ("b", 20), ("c", 30)] {
+            save(&ep, &h, &launch, &job(id, now + offset, 10));
+        }
+        save(&ep, &h, &launch, &job("contended", now + 120, 90));
+        let other = HostConfig {
+            ssh: "other".into(),
+            ..h.clone()
+        };
+        ep.record_result(&other, &job("parallel", now + 100, 100), None)
+            .unwrap();
+        ep.record_result(&h, &job("instant", now + 15, 0), None)
+            .unwrap();
+        ep.record_result(&h, &job("adjacent", now + 125, 5), None)
+            .unwrap();
+        assert_eq!(read().unwrap().samples, 4);
+
+        // A different workload with no local launch still competes for the worker.
+        ep.record_result(&h, &job("parallel", now + 70, 10), None)
+            .unwrap();
+        let alone = read().unwrap();
+        assert_eq!((alone.samples, alone.high_ms), (3, 10_600));
+
+        // One of the two results for 'a' overlaps. Both must be ineligible.
+        ep.record_result(&h, &job("a", now + 65, 5), None).unwrap();
+        assert!(read().is_none());
+    }
+
+    #[test]
+    fn forecast_keeps_retry_failures_but_never_uses_retry_timings() {
+        for pressure in [Some(Pressure::Slots), None] {
+            let (_dir, ep, h) = fixture();
+            let mut launch = launch();
+            launch.submission.set_forecast(KEY, None);
+            let now = timestamp() - 200;
+            for (id, offset) in [("a", 10), ("b", 20), ("c", 30)] {
+                save(&ep, &h, &launch, &job(id, now + offset, 10));
+            }
+            let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+            let original = read().unwrap();
+            launch.submission.set_forecast(KEY, Some(original.clone()));
+            launch.pressure = pressure;
+            if pressure.is_none() {
+                for mode in [SubmitMode::Agent, SubmitMode::Script] {
+                    launch
+                        .submission
+                        .record(mode, 20, Duration::from_millis(10));
+                }
+            }
+            save(&ep, &h, &launch, &job("retry", now + 80, 50));
+            assert_eq!(read().unwrap(), original);
+            let mut failed = job("failed", now + 100, 20);
+            failed.exit_code = 1;
+            save(&ep, &h, &launch, &failed);
+            assert!(read().is_none());
+            let db = ep.stats_db(false).unwrap().unwrap();
+            let count: usize = db
+                .query_row(
+                    "SELECT count(*) FROM job_forecasts WHERE id IN ('retry','failed')
+                 AND estimate IS NULL AND workload=?",
+                    [KEY.as_slice()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 2);
+        }
+    }
+
+    #[test]
+    fn forecast_needs_three_new_complete_successes_after_a_failure() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp() - 300;
+        for i in 0..3 {
+            save(
+                &ep,
+                &h,
+                &launch,
+                &job(&format!("old-{i}"), now - 60 + i * 20, 20),
+            );
+        }
+        let mut failed = job("stopped", now, 2);
+        failed.stopped = Some(true);
+        save(&ep, &h, &launch, &failed);
+        // A concurrent run's failure still rules out earlier successes.
+        ep.record_result(&h, &job("overlap", now, 1), None).unwrap();
+        for (id, offset) in [
+            ("first", 20),
+            ("second", 40),
+            ("duplicate-start", 60),
+            ("duplicate-result", 80),
+            ("incomplete", 100),
+        ] {
+            save(&ep, &h, &launch, &job(id, now + offset, 20));
+        }
+        ep.record_launch(
+            Some(&h),
+            Some("duplicate-start"),
+            "user",
+            Outcome::Accepted,
+            &launch,
+        )
+        .unwrap();
+        ep.record_result(&h, &job("duplicate-result", now + 120, 20), None)
+            .unwrap();
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute(
+            "UPDATE launches SET submit_ms=NULL WHERE id='incomplete'",
+            [],
+        )
+        .unwrap();
+        launch.pressure = Some(Pressure::Slots);
+        save(&ep, &h, &launch, &job("retry", now + 140, 20));
+        launch.pressure = None;
+        save(&ep, &h, &launch, &job("overflow", now + 160, u64::MAX));
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+        assert!(read().is_none());
+        save(&ep, &h, &launch, &job("third", now + 180, 20));
+        assert_eq!(read().unwrap().samples, 3);
+    }
+
+    #[test]
+    fn forecast_rejects_ids_reused_across_workloads_within_thirty_days() {
+        let (_dir, ep, h) = fixture();
+        let now = timestamp() - 10;
+        let mut launch = launch();
+        let history = ["a", "b", "reused"].map(String::from);
+        save(&ep, &h, &launch, &job("a", now - 40, 10));
+        save(&ep, &h, &launch, &job("b", now - 20, 10));
+        let other = [8; 32];
+        let read = |key| ep.forecast(&h, key, &history, false).unwrap();
+        launch.submission.set_forecast(KEY, None);
+        save(&ep, &h, &launch, &job("reused", now - 29 * DAY, 10));
+        let db = ep.stats_db(true).unwrap().unwrap();
+        let earlier = now - 29 * DAY - 10;
+        db.execute("UPDATE launches SET at=? WHERE id='reused'", [earlier])
+            .unwrap();
+        db.execute("UPDATE job_forecasts SET at=? WHERE id='reused'", [earlier])
+            .unwrap();
+        assert_eq!(read(&KEY).unwrap().samples, 3);
+        assert!(read(&other).is_none());
+
+        // The second launch is still in progress. Do not attribute the old
+        // result to the new workload or count the ID for the first one.
+        launch.submission.set_forecast(other, None);
+        ep.record_launch(Some(&h), Some("reused"), "user", Outcome::Accepted, &launch)
+            .unwrap();
+        assert!(read(&KEY).is_none() && read(&other).is_none());
+        ep.record_result(&h, &job("reused", now, 12), None).unwrap();
+        assert!(read(&KEY).is_none() && read(&other).is_none());
+    }
+
+    #[test]
+    fn forecast_read_never_creates_or_upgrades_a_database() {
+        let (_dir, ep, h) = fixture();
+        let history = ["a", "b", "c"].map(String::from);
+        let read = || ep.forecast(&h, &KEY, &history, false).unwrap();
+        assert!(read().is_none());
+        assert!(!ep.socket.with_extension("sqlite3").exists());
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute_batch(
+            include_str!("schema.sql")
+                .split("-- Side tables")
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(read().is_none());
+        assert!(db.prepare("SELECT * FROM launches").is_err());
+        let now = timestamp() - 10;
+        for (id, end) in history.iter().zip([now - 24, now - 12, now]) {
+            save(&ep, &h, &launch(), &job(id, end, 12));
+        }
+        db.execute_batch("DROP TABLE job_forecasts; DROP TABLE submit_details")
+            .unwrap();
+        assert_eq!(read().unwrap().samples, 3);
+        assert!(ep.forecast(&h, &KEY, &[], false).unwrap().is_none());
+        assert!(db.prepare("SELECT * FROM job_forecasts").is_err());
+        assert!(db.prepare("SELECT * FROM submit_details").is_err());
+    }
+
+    #[test]
+    fn forecast_caps_recent_runs_and_prunes_even_after_a_legacy_cleanup() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp() - 5000;
+        for i in 0..32 {
+            save(
+                &ep,
+                &h,
+                &launch,
+                &job(&format!("job-{i}"), now + i * 150, 100 + i as u64),
+            );
+        }
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+        let estimate = read().unwrap();
+        assert_eq!((estimate.samples, estimate.total_ms), (30, 117_100));
+        assert_eq!((estimate.low_ms, estimate.high_ms), (102_600, 131_600));
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute("UPDATE job_forecasts SET at=?1", [now - RETENTION_SECONDS])
+            .unwrap();
+        assert!(read().is_none());
+        ep.record_launch(Some(&h), Some("fresh"), "user", Outcome::Accepted, &launch)
+            .unwrap();
+        let count = || {
+            db.query_row("SELECT count(*) FROM job_forecasts", [], |r| {
+                r.get::<_, usize>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count(), 1);
+        ep.record_at(vec![], timestamp() + 31 * DAY).unwrap();
+        assert_eq!(count(), 0);
+    }
+}

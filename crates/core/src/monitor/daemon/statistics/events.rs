@@ -181,6 +181,7 @@ impl SubmitMode {
 /// Never retain a payload, a command line or the worker's response.
 #[derive(Default)]
 pub struct Submission {
+    forecast: Option<([u8; 32], Option<TimeEstimate>)>,
     mode: Option<SubmitMode>,
     ssh: Duration,
     request_bytes: u64,
@@ -188,6 +189,12 @@ pub struct Submission {
 }
 
 impl Submission {
+    /// Attach only after the worker confirms the launch. The key contains
+    /// no raw command, and a missing estimate still indexes a warmup run.
+    pub fn set_forecast(&mut self, workload: [u8; 32], estimate: Option<TimeEstimate>) {
+        self.forecast = Some((workload, estimate));
+    }
+
     pub fn record(&mut self, mode: SubmitMode, bytes: usize, ssh: Duration) {
         self.mode = Some(match self.mode {
             Some(previous) if previous != mode => SubmitMode::Mixed,
@@ -253,6 +260,21 @@ impl Endpoint {
                 )?;
             }
             let submission = &event.submission;
+            if matches!(outcome, Outcome::Accepted)
+                && host.is_some()
+                && let Some(id) = id.filter(|id| !id.is_empty())
+                && let Some((workload, estimate)) = &submission.forecast
+            {
+                // Keep the key of a retry so a later failure can invalidate
+                // old successes. Its timings may span more than one worker.
+                let snapshot = estimate.as_ref().filter(|e| {
+                    event.pressure.is_none()
+                        && submission.mode != Some(SubmitMode::Mixed)
+                        && e.is_valid()
+                        && e.sync_ms.is_some() == event.sync.is_some()
+                });
+                forecast::record(db, &worker, id, now, workload, snapshot)?;
+            }
             if let (Outcome::Accepted, Some(id), Some(mode)) = (outcome, id, submission.mode) {
                 // An older daemon may have claimed this hour's cleanup without pruning this table.
                 prune_submit_details(db, now - RETENTION_SECONDS)?;
