@@ -23,6 +23,9 @@ pub struct RunTaskFormState {
     templates: templates::Panel,
     target_host: String,
     forecast_choice: bool,
+    // Keep the form and its scroll position while viewing the read-only map.
+    scroll: ScrollHandle,
+    pub(super) forecast_map: Option<ForecastMapState>,
     pub groups: Vec<String>,
     pub label_input: Entity<InputState>,
     pub cwd_input: Entity<InputState>,
@@ -38,6 +41,20 @@ pub struct RunTaskFormState {
     pub capture_changes: bool,
     pub(super) queue_priority: Option<&'static str>,
     pub(super) restore: Option<QueueDraft>,
+}
+
+// Dropping the map on dismissal or a fresh task also drops the old focus target.
+pub(super) struct ForecastMapState {
+    pub scroll: ScrollHandle,
+    pub previous_focus: Option<FocusHandle>,
+}
+
+pub(super) struct MapForecast<'a> {
+    pub auto: &'a str,
+    pub auto_ms: u64,
+    pub recommended: &'a str,
+    pub recommended_ms: u64,
+    pub savings_ms: u64,
 }
 
 fn lock_names(text: &str) -> Vec<String> {
@@ -104,6 +121,8 @@ impl RunTaskFormState {
             templates: templates::Panel::new(window, cx),
             target_host: "auto".to_string(),
             forecast_choice: false,
+            scroll: ScrollHandle::new(),
+            forecast_map: None,
             groups: Vec::new(),
             label_input,
             cwd_input,
@@ -123,6 +142,7 @@ impl RunTaskFormState {
     }
 
     pub(super) fn set_target(&mut self, host: String, forecast_choice: bool) {
+        self.forecast_map = None;
         self.forecast_choice = forecast_choice && host != "auto";
         self.target_host = host;
     }
@@ -162,6 +182,10 @@ impl RunTaskFormState {
     }
 
     pub fn can_submit(&self, ctrl: &FleetController, cx: &App) -> bool {
+        self.forecast_map.is_none() && self.ready(ctrl, cx)
+    }
+
+    fn ready(&self, ctrl: &FleetController, cx: &App) -> bool {
         ctrl.active_modal == ActiveModal::RunTask
             && !self.templates.open
             && self
@@ -458,6 +482,7 @@ pub fn render_run_task_sheet(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(&form.scroll)
                         .px(px(design::GUTTER))
                         .py(px(16.))
                         .flex()

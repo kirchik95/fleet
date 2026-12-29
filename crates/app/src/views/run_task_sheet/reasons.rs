@@ -45,6 +45,10 @@ impl RunTaskFormState {
     }
 
     pub(in crate::views) fn discard_stale_reasons(&mut self, ctrl: &FleetController, cx: &App) {
+        if ctrl.active_modal != ActiveModal::RunTask {
+            self.forecast_map = None;
+            self.scroll.set_offset(Point::default());
+        }
         if let Some(panel) = &self.reasons
             && (ctrl.active_modal != ActiveModal::RunTask
                 || self.templates.open
@@ -60,7 +64,8 @@ impl RunTaskFormState {
                         .hosts
                         .iter()
                         .map(|h| (&h.name, &h.ssh, self.project.denied(h))))
-                || panel.expired())
+                || panel.expired()
+                || (self.forecast_map.is_some() && self.forecast_for_map(ctrl, cx).is_none()))
         {
             self.clear_reasons();
         }
@@ -76,6 +81,15 @@ impl RunTaskFormState {
         }
         None
     }
+
+    #[cfg(all(test, feature = "screenshots"))]
+    pub(in crate::views) fn expire_forecast(&mut self) {
+        if let Some(panel) = &mut self.reasons
+            && let State::Checked(_, at) = &mut panel.state
+        {
+            *at = Instant::now() - CHECK_TTL;
+        }
+    }
 }
 
 impl MainWindowView {
@@ -83,6 +97,7 @@ impl MainWindowView {
         let ctrl = self.controller.read(cx);
         let form = &self.run_form;
         if ctrl.active_modal != ActiveModal::RunTask
+            || form.forecast_map.is_some()
             || form.templates.open
             || form.target_host != "auto"
             || ctrl.busy_action

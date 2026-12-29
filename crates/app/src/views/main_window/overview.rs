@@ -1,4 +1,5 @@
 mod flow;
+mod forecast;
 mod queue;
 
 use super::sidebar::{capacity, free_slots, summary};
@@ -10,7 +11,7 @@ use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
 use crate::views::design::{self, Action};
 use crate::views::reservation::{self, exclusive};
-use crate::views::run_task_sheet::{preview_available, selection_hint};
+use crate::views::run_task_sheet::{MapForecast, preview_available, selection_hint};
 use chrono::TimeZone;
 use fleet_core::{HistoryJob, HostState, HostStatus, L10n, Language, compact_cmd};
 use gpui_kit::component::tooltip::Tooltip;
@@ -47,6 +48,11 @@ fn history_time(job: &HistoryJob, lang: Language, now: i64, zone: &impl TimeZone
 
 fn busy(h: &HostStatus) -> bool {
     exclusive(h) || h.occupied_slots() > 0 || h.state == HostState::Busy
+}
+
+enum Scene<'a> {
+    Activity(&'a queue::Load<'a>),
+    Forecast(&'a MapForecast<'a>),
 }
 
 impl MainWindowView {
@@ -193,7 +199,7 @@ impl MainWindowView {
                         this.zoom_map(factor, Some(event.position), window, cx);
                     }
                 }))
-                .child(self.network(ctrl, queue, theme, scale, window, cx)),
+                .child(self.network(ctrl, Scene::Activity(queue), theme, scale, window, cx)),
         )
     }
 
@@ -282,14 +288,19 @@ impl MainWindowView {
     fn network(
         &self,
         ctrl: &FleetController,
-        queue: &queue::Load<'_>,
+        scene: Scene<'_>,
         theme: &FleetTheme,
         scale: f32,
         window: &Window,
         cx: &Context<Self>,
     ) -> Div {
+        let (queue, comparison) = match scene {
+            Scene::Activity(queue) => (Some(queue), None),
+            Scene::Forecast(comparison) => (None, Some(comparison)),
+        };
         let count = ctrl.hosts.len();
-        let auto = queue.badge(None, &self.controller, ctrl.language, theme, scale.sqrt());
+        let auto =
+            queue.and_then(|q| q.badge(None, &self.controller, ctrl.language, theme, scale.sqrt()));
         if count == 0 {
             return div()
                 .flex()
@@ -309,10 +320,14 @@ impl MainWindowView {
                 .children(auto);
         }
         let layout = Layout::new(count);
-        let selected = ctrl.selected_host_data();
+        let selected = queue.and_then(|_| ctrl.selected_host_data());
         let now = Instant::now();
-        let local = ctrl.map.local();
-        let steps: Vec<_> = ctrl.hosts.iter().map(|h| ctrl.map.worker(h, now)).collect();
+        let local = queue.and_then(|_| ctrl.map.local());
+        let steps: Vec<_> = ctrl
+            .hosts
+            .iter()
+            .map(|h| queue.and_then(|_| ctrl.map.worker(h, now)))
+            .collect();
         let mut links = ctrl
             .hosts
             .iter()
@@ -320,11 +335,14 @@ impl MainWindowView {
             .map(|(i, h)| {
                 let gap = if steps[i].is_some() { ARROW_GAP } else { 0. };
                 let route = layout.route(i, gap, |to| self.art.reach(ctrl, h, to));
-                (route, h.reachable, steps[i])
+                let suggested = comparison.is_some_and(|f| f.recommended == h.name);
+                (route, h.reachable, steps[i], suggested)
             })
             .collect::<Vec<_>>();
         // Shared segments show the most important state.
-        links.sort_by_key(|&(_, online, step)| (online, step.map(Flow::priority)));
+        links.sort_by_key(|&(_, online, step, suggested)| {
+            (online, step.map(Flow::priority), suggested)
+        });
         let hub = layout.hub;
         let laptop = layout.laptop;
         let cable = layout.cable(scale);
@@ -344,7 +362,7 @@ impl MainWindowView {
             let trunk = FlowPath::new(&cable);
             let mut signals = links
                 .iter()
-                .filter_map(|(points, _, step)| {
+                .filter_map(|(points, _, step, _)| {
                     Some(flow::Signal::new((*step)?, Some(points), theme))
                 })
                 .collect::<Vec<_>>();
@@ -394,13 +412,19 @@ impl MainWindowView {
                     2.4,
                     false,
                 );
-                for (points, online, step) in &links {
+                for (points, online, step, suggested) in &links {
                     let color = if !online {
                         muted
+                    } else if *suggested {
+                        colors.green.bar
                     } else {
                         step.map_or(neutral, |s| s.palette(&colors).bar)
                     };
-                    let weight = if step.is_some() { 2.4 } else { 1.5 };
+                    let weight = if step.is_some() || *suggested {
+                        2.4
+                    } else {
+                        1.5
+                    };
                     line(window, points, color, weight, !online);
                     // Draw both directions near the worker, away from shared lanes.
                     if let [.., from, tip] = points[..]
@@ -471,7 +495,13 @@ impl MainWindowView {
                                     local.map_or(theme.text_secondary, |s| s.palette(theme).fg),
                                 )
                                 .child(local.map_or_else(
-                                    || L10n::pick(lang, "Запуск задач", "Task launcher"),
+                                    || {
+                                        if comparison.is_some() {
+                                            L10n::pick(lang, "Новая задача", "New task")
+                                        } else {
+                                            L10n::pick(lang, "Запуск задач", "Task launcher")
+                                        }
+                                    },
                                     |s| s.label(lang),
                                 )),
                         )
@@ -484,7 +514,8 @@ impl MainWindowView {
             );
         let req = self.run_form.requirements(cx);
         let project = &self.run_form.project;
-        let forecast = preview_available(ctrl, &req, project).then_some(&req);
+        let forecast =
+            (comparison.is_none() && preview_available(ctrl, &req, project)).then_some(&req);
         let winner = forecast.and_then(|req| project.pick(req, &ctrl.hosts));
         for (i, (h, &at)) in ctrl.hosts.iter().zip(&layout.nodes).enumerate() {
             let active = selected.is_some_and(|s| s.name == h.name);
@@ -511,7 +542,7 @@ impl MainWindowView {
             };
             let narrow = scale < 0.93;
             let cap_height = (56. * scale).max(36.);
-            let pending = queue.badge(Some(h), &self.controller, lang, theme, text);
+            let pending = queue.and_then(|q| q.badge(Some(h), &self.controller, lang, theme, text));
             let queued = pending.is_some();
             let caption = div()
                 .h(px(cap_height))
@@ -569,6 +600,9 @@ impl MainWindowView {
                             },
                         ),
                 );
+            let caption = comparison
+                .and_then(|f| forecast::caption(f, h, lang, theme, scale))
+                .unwrap_or(caption);
             let lift = if top { -3. } else { 3. };
             let caption = caption.relative().with_spring(
                 "selection-lift",
@@ -584,20 +618,22 @@ impl MainWindowView {
                 .when(!h.reachable && queued, |img| img.opacity(0.6));
             let node = place(at, 206., side)
                 .id(format!("map-node-{name}"))
-                .map(|el| selection_hint(el, h, lang, forecast, project, winner))
-                .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))
                 .rounded(px(12.))
                 .when(!h.reachable && !queued, |el| el.opacity(0.6))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if active {
-                        this.set_dashboard(Dashboard::Machines, cx);
-                    }
-                    this.controller
-                        .update(cx, |c, cx| c.select_host(name.clone(), cx));
-                    cx.notify();
-                }));
+                .when(comparison.is_none(), |el| {
+                    selection_hint(el, h, lang, forecast, project, winner)
+                        .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.surface_hover.opacity(0.65)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if active {
+                                this.set_dashboard(Dashboard::Machines, cx);
+                            }
+                            this.controller
+                                .update(cx, |c, cx| c.select_host(name.clone(), cx));
+                            cx.notify();
+                        }))
+                });
             stage = stage.child(if top {
                 node.mt(-px(cap_height)).child(caption).child(image)
             } else {

@@ -253,6 +253,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("why-worker-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     ("worker-forecast", ThemePreference::Light, ActiveModal::RunTask),
                     ("worker-forecast-dark", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("map-forecast", ThemePreference::Light, ActiveModal::RunTask),
+                    ("map-forecast-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     (
                         "add-worker",
                         ThemePreference::Light,
@@ -355,7 +357,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
-                        if file.starts_with("worker-forecast") {
+                        if file.starts_with("worker-forecast") || file.starts_with("map-forecast") {
                             forecast_workers(&mut ctrl);
                         }
                         if file.starts_with("test-results") {
@@ -686,18 +688,27 @@ fn capture(
         let (handle, view, canvas) = open_canvas(options, cx, move |w, cx| {
             cx.new(|cx| MainWindowView::new(ctrl, w, cx))
         })?;
-        if file.starts_with("map-") {
+        let forecast_map = file.starts_with("map-forecast");
+        let dashboard_map = file.starts_with("map-") && !forecast_map;
+        if dashboard_map {
             view.update(cx, |v, _| v.show_map());
         }
-        if file.starts_with("run-task") || file.starts_with("map-") {
+        if file.starts_with("run-task") || dashboard_map {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_example(window, cx))
             })?;
         }
-        if file.starts_with("why-worker") || file.starts_with("worker-forecast") {
+        if file.starts_with("why-worker") || file.starts_with("worker-forecast") || forecast_map {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| {
-                    v.fill_choice_example(file.starts_with("worker-forecast"), window, cx)
+                    v.fill_choice_example(
+                        file.starts_with("worker-forecast") || forecast_map,
+                        window,
+                        cx,
+                    );
+                    if forecast_map {
+                        v.open_forecast_map(window, cx);
+                    }
                 })
             })?;
         }

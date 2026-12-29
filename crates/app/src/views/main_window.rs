@@ -20,7 +20,7 @@ mod titlebar;
 use super::controls::{stale_banner, subscribe_inputs};
 use crate::actions::{
     CloseModal, CycleTheme, FindMachine, OpenCleanSheet, OpenCommandPalette, OpenHostsSheet,
-    OpenRunTaskSheet, RefreshNow, ToggleAutoRefresh, ToggleLanguage,
+    OpenRunTaskSheet, OpenSettings, RefreshNow, ShowForecastMap, ToggleAutoRefresh, ToggleLanguage,
 };
 use crate::controller::{ActiveModal, AppEvent, FleetController, HostsTab};
 use crate::selection::ProjectAccess;
@@ -607,6 +607,7 @@ impl Render for MainWindowView {
             self.run_form.clear_forecast_choice();
         }
         self.run_form.discard_stale_reasons(ctrl, cx);
+        let forecast_map = self.run_form.forecast_map.as_ref();
         let toast = self.controller.read(cx).toast.clone();
 
         let modal_el = match modal {
@@ -624,12 +625,11 @@ impl Render for MainWindowView {
                 &theme,
                 cx,
             )),
-            ActiveModal::RunTask => Some(render_run_task_sheet(
-                &self.controller,
-                &self.run_form,
-                &theme,
-                cx,
-            )),
+            ActiveModal::RunTask => Some(if let Some(map) = forecast_map {
+                self.render_forecast_map(&map.scroll, &theme, window, cx)
+            } else {
+                render_run_task_sheet(&self.controller, &self.run_form, &theme, cx)
+            }),
             ActiveModal::ManageHosts => Some(render_hosts_sheet(
                 &self.controller,
                 &self.add_host_form,
@@ -715,19 +715,38 @@ impl Render for MainWindowView {
                     c.refresh_clean_audit(cx);
                 });
             }))
-            .on_action(cx.listener(|this, _: &OpenCleanSheet, _, cx| {
-                this.controller.update(cx, |c, cx| c.open_clean_modal(cx));
+            .on_action(cx.listener(|this, _: &ShowForecastMap, window, cx| {
+                this.open_forecast_map(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &OpenRunTaskSheet, _, cx| {
-                this.controller
-                    .update(cx, |c, cx| c.open_run_task_modal(None, cx));
-            }))
-            .on_action(cx.listener(|this, _: &OpenHostsSheet, _, cx| {
-                this.controller
-                    .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
-            }))
-            .on_action(cx.listener(|this, _: &CloseModal, _, cx| {
-                this.controller.update(cx, |c, cx| c.close_modal(cx));
+            .map(|el| {
+                if forecast_map.is_some() {
+                    // Other sheets would replace the task that owns this forecast.
+                    el.on_action(|_: &OpenRunTaskSheet, _, cx| cx.stop_propagation())
+                        .on_action(|_: &OpenCleanSheet, _, cx| cx.stop_propagation())
+                        .on_action(|_: &OpenHostsSheet, _, cx| cx.stop_propagation())
+                        .on_action(|_: &OpenSettings, _, cx| cx.stop_propagation())
+                } else {
+                    el.on_action(cx.listener(|this, _: &OpenCleanSheet, _, cx| {
+                        this.controller.update(cx, |c, cx| c.open_clean_modal(cx));
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenRunTaskSheet, _, cx| {
+                        this.controller
+                            .update(cx, |c, cx| c.open_run_task_modal(None, cx));
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &OpenHostsSheet, _, cx| {
+                            this.controller
+                                .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+                        },
+                    ))
+                }
+            })
+            .on_action(cx.listener(|this, _: &CloseModal, window, cx| {
+                if this.run_form.forecast_map.is_some() {
+                    this.close_forecast_map(window, cx);
+                } else {
+                    this.controller.update(cx, |c, cx| c.close_modal(cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &CycleTheme, _, cx| {
                 this.controller.update(cx, |c, cx| c.cycle_theme(cx));
