@@ -9,6 +9,7 @@ gpui_kit::actions!(
         RefreshNow,
         OpenCleanSheet,
         OpenRunTaskSheet,
+        ShowForecastMap,
         OpenHostsSheet,
         CloseModal,
         CycleTheme,

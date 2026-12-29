@@ -157,6 +157,7 @@ fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-r", RefreshNow, None),
         KeyBinding::new("cmd-f", FindMachine, None),
         KeyBinding::new("cmd-n", OpenRunTaskSheet, None),
+        KeyBinding::new("cmd-shift-m", ShowForecastMap, None),
         KeyBinding::new("cmd-k", OpenCleanSheet, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-t", CycleTheme, None),

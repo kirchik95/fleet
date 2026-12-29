@@ -2,6 +2,43 @@ use super::*;
 use crate::views::duration;
 use fleet_core::cli::Forecast;
 
+impl RunTaskFormState {
+    // Both views read the same checked request. The map never caches a second
+    // recommendation or starts another dry run.
+    pub(in crate::views) fn forecast_for_map(
+        &self,
+        ctrl: &FleetController,
+        cx: &App,
+    ) -> Option<MapForecast<'_>> {
+        let panel = self.reasons.as_ref()?;
+        if !panel.current(self, ctrl, cx) {
+            return None;
+        }
+        let State::Checked(preview, _) = &panel.state else {
+            return None;
+        };
+        let forecast = preview.forecast.as_ref()?;
+        let auto = preview.host.as_deref()?;
+        let recommended = forecast.recommended.as_deref()?;
+        let total = |name| {
+            forecast
+                .workers
+                .iter()
+                .find(|row| row.host == name)?
+                .estimate
+                .as_ref()
+                .map(|e| e.total_ms)
+        };
+        Some(MapForecast {
+            auto,
+            auto_ms: total(auto)?,
+            recommended,
+            recommended_ms: total(recommended)?,
+            savings_ms: forecast.savings_ms?,
+        })
+    }
+}
+
 impl Panel {
     // Recheck the live form and admission constraints on click as well as on
     // render. A poll can fill a slot between the dry run and the user's choice.
@@ -12,7 +49,7 @@ impl Panel {
         let (Some(forecast), Some(details)) = (&preview.forecast, &preview.details) else {
             return false;
         };
-        if self.expired() || form.target_host != "auto" || !form.can_submit(ctrl, cx) {
+        if self.expired() || form.target_host != "auto" || !form.ready(ctrl, cx) {
             return false;
         }
         let req = form.requirements(cx);
@@ -144,7 +181,7 @@ impl Panel {
                     .child(cell(182., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
                     .child(cell(70., e.samples.to_string()))
             }))
-            .child(
+            .child(row().justify_between().child(
                 design::hint(if self.show_stages {
                     text("Скрыть этапы", "Hide stages")
                 } else {
@@ -160,7 +197,29 @@ impl Panel {
                         cx.notify();
                     }
                 })),
-            )
+            ).when(advice.is_some(), |row| {
+                let key = self.request.clone();
+                let label = text("На схеме", "Show on map");
+                row.child(div()
+                    .id("forecast-map")
+                    .debug_selector(|| "forecast-map".into())
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_keyshortcuts("Meta+Shift+M")
+                    .flex().items_center().gap(px(6.))
+                    .cursor_pointer()
+                    .child(design::hint(label, t).text_color(t.blue.fg))
+                    .child(design::hint("⌘⇧M", t).text_size(px(11.)))
+                    .on_click(cx.listener(move |view, event: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        if event.click_count() == 1
+                            && view.run_form.reasons.as_ref().is_some_and(|p| Rc::ptr_eq(&p.request, &key))
+                            && view.controller.read(cx).language == l
+                        {
+                            view.open_forecast_map(window, cx);
+                        }
+                    })))
+            }))
             .when(self.show_stages, |panel| panel.child(stages(forecast, ctrl, t)));
         Some(panel)
     }
@@ -177,6 +236,7 @@ impl MainWindowView {
         let form = &mut self.run_form;
         form.discard_stale_reasons(ctrl, cx);
         if let Some(panel) = &form.reasons
+            && form.forecast_map.is_none()
             && Rc::ptr_eq(&panel.request, key)
             && ctrl.language == language
             && !key.prefer_measured

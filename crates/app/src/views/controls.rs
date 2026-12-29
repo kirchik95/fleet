@@ -12,6 +12,12 @@ pub(super) fn modal_backdrop(
     theme: &FleetTheme,
 ) -> Stateful<Div> {
     let controller = controller.clone();
+    backdrop(id, theme).on_click(move |_, _, cx| {
+        controller.update(cx, |c, cx| c.close_modal(cx));
+    })
+}
+
+pub(super) fn backdrop(id: &'static str, theme: &FleetTheme) -> Stateful<Div> {
     div()
         .id(id)
         .absolute()
@@ -23,9 +29,6 @@ pub(super) fn modal_backdrop(
         .flex_col()
         .items_center()
         .justify_center()
-        .on_click(move |_, _, cx| {
-            controller.update(cx, |c, cx| c.close_modal(cx));
-        })
 }
 
 pub(super) const CARD_RADIUS: f32 = 16.;

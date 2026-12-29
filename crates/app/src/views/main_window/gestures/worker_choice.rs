@@ -80,6 +80,7 @@ cat reply
     click(cx, "toggle-worker-reasons");
     wait_for(cx, "forecast-empty");
     assert!(cx.debug_bounds("forecast-choose").is_none());
+    assert!(cx.debug_bounds("forecast-map").is_none());
     let estimate = |host, seconds: u64| {
         json!({"host":host,"estimate":{
             "samples":6,"total_ms":seconds*1000,"select_ms":400,"wait_ms":0,"sync_ms":null,
@@ -95,6 +96,10 @@ cat reply
     assert_eq!(checked(&b, cx).as_deref(), Some("a"));
     assert!(cx.debug_bounds("forecast-stages").is_none());
     click(cx, "forecast-toggle");
+    click(cx, "forecast-map");
+    assert!(cx.debug_bounds("forecast-map-recommended").is_some());
+    click(cx, "forecast-map-back");
+    assert!(cx.debug_bounds("forecast-stages").is_some());
     for language in [Language::En, Language::Ru] {
         for theme in [ThemePreference::Dark, ThemePreference::Light] {
             b.ctrl.update(cx, |c, cx| {
@@ -141,6 +146,214 @@ cat reply
         fs::read_to_string(b.dir.join("calls")).unwrap(),
         "run --dry-run\nrun --dry-run\n"
     );
+}
+
+fn map_bench<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
+    let (b, cx) = Bench::new(tag, cx);
+    cx.update(|_, cx| crate::register_keybindings(cx));
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts = serde_json::from_str(include_str!("../../../screenshots/workers.json")).unwrap();
+        crate::screenshots::forecast_workers(c);
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    (b, cx)
+}
+
+#[gpui_kit::test]
+fn forecast_map_keeps_the_form_and_never_selects_or_runs(cx: &mut TestAppContext) {
+    let (b, cx) = map_bench("forecast-map", cx);
+    for (measured, dashboard) in [(false, Dashboard::Map), (true, Dashboard::Machines)] {
+        let request = b.view.update_in(cx, |view, window, cx| {
+            view.dashboard = dashboard;
+            view.map_zoom = Some(1.7);
+            view.run_form.prefer_measured = measured;
+            view.run_form.queue_priority = Some("normal");
+            view.fill_choice_example(true, window, cx);
+            window.focus(&view.run_form.cmd_input.read(cx).focus_handle(cx), cx);
+            cx.notify();
+            view.run_form.build_request(cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(request.prefer_measured, measured);
+        assert_eq!(cx.debug_bounds("forecast-choose").is_none(), measured);
+        cx.simulate_keystrokes("cmd-shift-m");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-map-back").is_some());
+        assert!(cx.debug_bounds("forecast-choose").is_none());
+        for language in [Language::Ru, Language::En] {
+            for theme in [ThemePreference::Light, ThemePreference::Dark] {
+                b.ctrl.update(cx, |c, cx| {
+                    c.language = language;
+                    c.theme_preference = theme;
+                    cx.notify();
+                });
+                cx.run_until_parked();
+                for id in [
+                    "forecast-map-recommended",
+                    "forecast-map-auto",
+                    "forecast-map-savings",
+                ] {
+                    let bounds = cx.debug_bounds(id).unwrap();
+                    assert!(bounds.right() < px(1160.) && bounds.bottom() < px(800.));
+                }
+            }
+        }
+        click(cx, "forecast-map-recommended");
+        cx.simulate_keystrokes("enter cmd-n cmd-k cmd-shift-p");
+        cx.run_until_parked();
+        b.view.update_in(cx, |v, w, cx| {
+            assert!(!v.run_form.can_submit(v.controller.read(cx), cx));
+            v.submit_run_form(w, cx);
+            let c = v.controller.read(cx);
+            let f = v.run_form.forecast_for_map(c, cx).unwrap();
+            assert_eq!((f.auto, f.auto_ms), ("mini", 75_000));
+            assert_eq!((f.recommended, f.recommended_ms), ("forge", 50_000));
+            assert_eq!(f.savings_ms, 25_000);
+            assert_eq!(c.selected_host, "mini");
+            assert_eq!(c.active_modal, ActiveModal::RunTask);
+            assert_eq!(c.queue_state.pending, 0);
+            assert!(!c.busy_action);
+            assert!(v.dashboard == dashboard);
+            assert_eq!(v.map_zoom, Some(1.7));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-map-back").is_none());
+        assert!(cx.debug_bounds("forecast-stages").is_some());
+        assert_eq!(cx.debug_bounds("forecast-choose").is_none(), measured);
+        b.view.update_in(cx, |v, window, cx| {
+            assert!(
+                v.run_form
+                    .cmd_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            assert_eq!(v.run_form.build_request(cx), request);
+            assert!(v.run_form.can_submit(v.controller.read(cx), cx));
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn forecast_map_restores_typing_on_back_or_backdrop_and_forgets_closed_forms(
+    cx: &mut TestAppContext,
+) {
+    let (b, cx) = map_bench("forecast-map-focus", cx);
+    let open = |cx: &mut VisualTestContext| {
+        b.view.update_in(cx, |view, window, cx| {
+            view.fill_choice_example(true, window, cx);
+            window.focus(&view.run_form.label_input.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-shift-m");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-map-back").is_some());
+        b.view.update_in(cx, |v, window, _| {
+            assert!(v.focus_handle.is_focused(window))
+        });
+    };
+    for backdrop in [false, true] {
+        open(cx);
+        if backdrop {
+            cx.simulate_click(point(px(64.), px(400.)), Modifiers::default());
+            cx.run_until_parked();
+        } else {
+            click(cx, "forecast-map-back");
+        }
+        assert!(cx.debug_bounds("forecast-map-back").is_none());
+        b.view.update_in(cx, |v, window, cx| {
+            assert!(
+                v.run_form
+                    .label_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        cx.simulate_input("edited");
+        cx.run_until_parked();
+        b.view.read_with(cx, |v, cx| {
+            assert!(v.run_form.build_request(cx).label.contains("edited"));
+        });
+    }
+
+    open(cx);
+    b.ctrl.update(cx, |c, cx| c.close_modal(cx));
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, window, _| {
+        assert!(v.run_form.forecast_map.is_none());
+        assert!(v.focus_handle.is_focused(window));
+    });
+    b.ctrl.update(cx, |c, cx| c.open_run_task_modal(None, cx));
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, window, cx| {
+        assert!(v.run_form.forecast_map.is_none());
+        assert!(
+            !v.run_form
+                .label_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn forecast_map_retires_stale_advice_without_closing_the_task(cx: &mut TestAppContext) {
+    let (b, cx) = map_bench("forecast-map-stale", cx);
+    for change in ["recommended", "auto", "form", "timeout"] {
+        b.view.update_in(cx, |v, w, cx| {
+            v.fill_choice_example(true, w, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "forecast-map");
+        assert!(cx.debug_bounds("forecast-map-recommended").is_some());
+        match change {
+            "recommended" | "auto" => b.ctrl.update(cx, |c, cx| {
+                let i = if change == "recommended" { 0 } else { 2 };
+                c.hosts[i].starting_jobs = 1;
+                cx.notify();
+            }),
+            "form" => b.view.update_in(cx, |v, w, cx| {
+                v.run_form
+                    .cmd_input
+                    .update(cx, |i, cx| i.set_value("revised", w, cx));
+            }),
+            "timeout" => b.view.update(cx, |v, cx| {
+                v.run_form.expire_forecast();
+                cx.notify();
+            }),
+            _ => unreachable!(),
+        }
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-map-stale").is_some(), "{change}");
+        assert!(cx.debug_bounds("forecast-map-recommended").is_none());
+        assert!(cx.debug_bounds("forecast-map-savings").is_none());
+        b.ctrl.update(cx, |c, cx| {
+            c.hosts[0].starting_jobs = 0;
+            c.hosts[2].starting_jobs = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "forecast-map-back");
+        cx.simulate_keystrokes("cmd-shift-m");
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-map-back").is_none());
+        assert!(cx.debug_bounds("forecast-map").is_none());
+        assert!(cx.debug_bounds("forecast-choose").is_none());
+        b.view.read_with(cx, |v, cx| {
+            assert_eq!(v.controller.read(cx).active_modal, ActiveModal::RunTask);
+            let req = v.run_form.build_request(cx);
+            assert_eq!(req.host, "auto");
+            if change == "form" {
+                assert_eq!(req.cmd, "revised");
+            }
+        });
+    }
 }
 
 #[gpui_kit::test]
