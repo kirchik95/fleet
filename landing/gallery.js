@@ -24,10 +24,16 @@ function createGallery({ $, $$, t, pressed, version }) {
     ['statistics-analytics', 'Статистика · Аналитика', 'Statistics · Analytics'],
     ['worker-performance', 'Статистика · Отправка', 'Statistics · Submission'],
     ['statistics-submission', 'Статистика · Один запуск', 'Statistics · One run'],
+    ['forecast-result', 'Статистика · Прогноз', 'Statistics · Forecast'],
     ['launch-delay', 'Статистика · Задержка', 'Statistics · Delay'],
     ['statistics-savings', 'Статистика · Этот Mac', 'Statistics · This Mac'],
     ['statistics-workers', 'Статистика · Две машины', 'Statistics · Two workers'],
   ];
+  const forecastGuides = {
+    'worker-forecast': ['прогноз-по-машинам', 'worker-forecast'],
+    'map-forecast': ['прогноз-на-схеме', 'map-forecast'],
+    'forecast-result': ['прогноз-и-результат', 'forecast-and-result'],
+  };
   for (const [name, y] of sections) {
     $('setting').add(new Option(name, name));
     if (name === 'statistics') {
@@ -76,6 +82,12 @@ function createGallery({ $, $$, t, pressed, version }) {
                     'Choose a worker or leave Auto selected. Enter the working directory and command.'),
       'why-worker': t('Проверьте, почему Fleet выбрал эту машину и что помешало выбрать другие. Задача ещё не запущена.',
                        'See why Fleet chose this worker and what ruled out the others before starting your job.'),
+      'worker-forecast': t('В «Новой задаче» нажмите «Почему эта машина?». В примере прогноз для mini составляет 75 секунд, для forge — 50. Фактическое время может отличаться.',
+                           'In New task, click Why this worker? The estimates here are 75 seconds on mini and 50 on forge. Actual times may vary.'),
+      'map-forecast': t('Нажмите «На схеме», чтобы сравнить автовыбор с рекомендацией. Просмотр сохраняет выбор машины и не запускает задачу.',
+                        'Click Show on map to compare the automatic choice with the recommendation. This keeps your selection and starts no job.'),
+      'forecast-result': t('В статистике откройте «Один запуск». В этом примере этапы заняли на 6,32 секунды больше прогноза. Из них 4,22 секунды пришлись на отправку.',
+                           'Open One run in Statistics. In this example the stages took 6.32 seconds longer than forecast. Submission accounted for 4.22 seconds of the difference.'),
       'measured-pick': t('В режиме «Авто» можно учесть время похожих запусков. Если данных мало, Fleet сохранит обычный выбор.',
                           'Let Auto consider similar runs. Fleet keeps its usual choice when there is too little history.'),
       'task-template-edit': t('Измените настройки или создайте копию шаблона с другим именем. Сохранение не запускает команду.',
@@ -118,6 +130,10 @@ function createGallery({ $, $$, t, pressed, version }) {
                               'Enter the time in seconds for the same job on your computer. Fleet includes the time spent sending the job.'),
     }[name] ?? t('Выберите раздел, чтобы посмотреть его настройки.', 'Choose a section to preview its settings.');
     pressed('view', view);
+    pressed('forecast', name);
+    const guide = forecastGuides[name];
+    $('forecast-guide').hidden = !guide;
+    if (guide) $('forecast-guide').href = 'docs/' + t('ru/', '') + 'fleet-settings/#' + t(...guide);
     preview.classList.toggle('dark', dark);
     $('dashboard').hidden = view !== 'main';
     $('gallery-shot').hidden = view === 'main';
@@ -125,7 +141,7 @@ function createGallery({ $, $$, t, pressed, version }) {
     $('settings-nav').hidden = $('settings-label').hidden = !settings;
     $('task-label').hidden = !tasks;
     $('setting-picker').hidden = !settings && !tasks;
-    $('native-shot').hidden = view !== 'main';
+    $('native-shot').hidden = view !== 'main' && !guide;
     $('native-shot').href = src;
     $('caption').textContent = text;
     if (view === 'main') refreshDashboard();
@@ -140,7 +156,7 @@ function createGallery({ $, $$, t, pressed, version }) {
       const section = statsTabs.some(([key]) => key === name) ? 'statistics' : name;
       pressed('section', settings ? section : '');
       $('screen').src = src;
-      $('screen').alt = settings ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
+      $('screen').alt = settings && !guide ? t('Настройки', 'Settings') + ' · ' + $('setting').selectedOptions[0].text : text;
     }
     motion();
     $('appearance').setAttribute('aria-label', dark ? t('Светлая тема', 'Light theme') : t('Тёмная тема', 'Dark theme'));
@@ -159,6 +175,13 @@ function createGallery({ $, $$, t, pressed, version }) {
     if (el.dataset.open === 'run-task') $('task-screen').value = 'run-task';
     showView(el.dataset.view || el.dataset.open);
   };
+  function showForecast(name) {
+    const result = name === 'forecast-result';
+    $(result ? 'setting' : 'task-screen').value = name;
+    showView(result ? 'settings' : 'run-task');
+  }
+  for (const el of $$('[data-forecast]')) el.onclick = () => showForecast(el.dataset.forecast);
+  if (location.hash === '#forecast') showForecast('worker-forecast');
   $('task-screen').onchange = update;
   $('setting').onchange = update;
   $('appearance').onclick = () => { dark = !dark; update(); };

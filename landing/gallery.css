@@ -1,5 +1,28 @@
 /* Fleet's app preview uses its own theme, independent of the page. */
 .gallery [hidden] { display: none !important }
+#forecast {
+  display: grid;
+  grid-template-columns: .9fr 1.1fr;
+  gap: 7%;
+  padding-block: .75rem 1.5rem;
+  border-bottom: 1px solid var(--muted);
+  scroll-margin-top: 1rem;
+}
+#forecast .kicker:hover { color: var(--accent) }
+#forecast h2 { margin-top: .45em; font-size: clamp(2rem, 3.35vw, 3.3rem); line-height: 1.07; letter-spacing: -.04em; text-wrap: balance }
+#forecast p { line-height: 1.5; color: var(--quiet); font-size: clamp(1rem, 1.2vw, 1.1rem); text-wrap: pretty }
+#forecast .line, #forecast-guide { margin-top: 0; text-underline-offset: .23em }
+#forecast code { font: 500 .94em var(--mono) }
+.forecast-links { display: flex; flex-wrap: wrap; gap: .1rem 1.35rem; margin-top: .65rem }
+.forecast-links button { min-height: 42px; font-size: .94rem; font-weight: 550; color: var(--ink); text-decoration: underline; text-decoration-color: #9298a2; text-underline-offset: .3em }
+.forecast-links button:hover, .forecast-links [aria-pressed="true"] { color: var(--accent) }
+.forecast-links [aria-pressed="true"] { text-decoration: none; box-shadow: inset 0 -2px #ea9000 }
+#forecast-guide { margin-right: .55rem }
+@media (max-width: 805px) {
+  #forecast { grid-template-columns: 1fr; gap: 1rem; padding-bottom: .8rem }
+  .forecast-links { gap: 0 1rem }
+  .forecast-links button { font-size: .875rem }
+}
 #preview {
   --surface: #fff;
   --panel: #f5f7f9;
