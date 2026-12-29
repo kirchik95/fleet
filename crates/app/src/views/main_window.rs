@@ -311,10 +311,8 @@ impl MainWindowView {
                     this.run_form.capture_changes = false;
                     this.run_form.queue_priority = None;
                     this.run_form.restore = None;
-                    this.run_form.set_target(
-                        this.controller.read(cx).run_task_default_host.clone(),
-                        false,
-                    );
+                    this.run_form
+                        .set_target(this.controller.read(cx).run_task_default_host.clone(), None);
                     this.check_project(true, cx);
                     cx.notify();
                 }
@@ -438,12 +436,12 @@ impl MainWindowView {
     }
 
     pub(super) fn submit_run_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_form
+            .discard_stale_reasons(self.controller.read(cx), cx);
         if !self.run_form.can_submit(self.controller.read(cx), cx) {
             return;
         }
         let req = self.run_form.build_request(cx);
-        self.run_form
-            .discard_stale_reasons(self.controller.read(cx), cx);
         let preview = self
             .run_form
             .checked_host(&req)

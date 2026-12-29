@@ -45,6 +45,9 @@ impl RunTaskFormState {
     }
 
     pub(in crate::views) fn discard_stale_reasons(&mut self, ctrl: &FleetController, cx: &App) {
+        if self.forecast_choice.is_some() && !self.build_request(cx).forecast_choice {
+            self.clear_forecast_choice();
+        }
         if ctrl.active_modal != ActiveModal::RunTask {
             self.forecast_map = None;
             self.scroll.set_offset(Point::default());

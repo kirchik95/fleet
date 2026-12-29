@@ -335,13 +335,83 @@ fn isolated_git_runs_match_the_source_folder_and_commit_even_after_copy_cleanup(
 }
 
 #[test]
+fn forecast_choice_without_an_estimate_runs_but_cannot_create_a_pair() {
+    let p = Pool::new();
+    setup(&p);
+    let command = "sleep 1 # different-command";
+    let auto = run(&p, &["--host", "auto"], command);
+    assert_eq!(auto["host"], "w1");
+    let chosen = run(&p, &["--host", "w2", "--forecast-choice"], command);
+    assert_eq!(chosen["host"], "w2");
+    assert_eq!(chosen["exit_code"], 0);
+    let timing = p.ok(&["stats", "w2", "--job", chosen["job_id"].as_str().unwrap()]);
+    assert_eq!(timing["result"], "success");
+    assert!(timing["forecast_result"].is_null());
+    let stats = p.ok(&["stats"]);
+    assert_eq!(stats["analytics"]["accepted"], 2);
+    assert!(stats["analytics"]["pick_comparison"].is_null());
+}
+
+fn restore_forecast_choice(p: &Pool, command: &str) {
+    use fleet_core::{monitor::timestamp, settings::drafts};
+    let catalog = p.root().join("hosts.json");
+    let mut draft = super::queue::draft("q-0101010101010101");
+    draft.host = "w2".into();
+    draft.forecast_choice = true;
+    draft.expires_at = timestamp() as u64 + 120;
+    drafts::insert(&catalog, draft).unwrap();
+    let raw = fs::read(catalog.with_extension("queue-drafts.json")).unwrap();
+    let saved = serde_json::from_slice::<Vec<Value>>(&raw).unwrap();
+    let output = p
+        .cmd(CLI)
+        .env("FLEET_APP_QUEUE_PARENT", std::process::id().to_string())
+        .env("FLEET_APP_QUEUE_ID", "q-0202020202020202")
+        .env("FLEET_APP_QUEUE_RESTORE", saved[0].to_string())
+        .args([
+            "run",
+            "--caller",
+            "fleet-next",
+            "--queue",
+            "--host",
+            "w2",
+            "--forecast-choice",
+            "--project",
+            "shop",
+            "--branch",
+            "main",
+            "--no-rex",
+            "--json",
+            "--",
+            command,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(drafts::load(&catalog).unwrap().is_empty());
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let timing = p.ok(&["stats", "w2", "--job", reply["job_id"].as_str().unwrap()]);
+    assert_eq!(
+        timing["forecast_result"]["estimate"]["samples"], 3,
+        "{timing}"
+    );
+    assert!(p.ok(&["stats"])["analytics"]["pick_comparison"].is_null());
+}
+
+#[test]
 fn stats_pairs_only_ordinary_auto_and_explicit_recommendations() {
     let p = Pool::new();
     setup(&p);
     let command = "sleep 1 # private-pick-comparison";
+    // An ordinary named launch can teach a forecast without marking a choice.
+    for _ in 0..3 {
+        run(&p, &["--host", "w2"], command);
+    }
     let auto = run(&p, &["--host", "auto"], command);
     assert_eq!(auto["host"], "w1");
     assert!(p.ok(&["stats"])["analytics"]["pick_comparison"].is_null());
+    // The re-entered command has a forecast, but the draft omitted the original.
+    // Only the fresh choice below can form a pair with the ordinary Auto launch.
+    restore_forecast_choice(&p, command);
     let recommended = run(&p, &["--host", "w2", "--forecast-choice"], command);
     assert_eq!(recommended["host"], "w2");
     let total = |job: &Value| {
@@ -366,7 +436,7 @@ fn stats_pairs_only_ordinary_auto_and_explicit_recommendations() {
             "recommended_faster":u64::from(delta > 1000), "median_delta_ms":delta
         })
     );
-    assert_eq!(report["analytics"]["accepted"], 2);
+    assert_eq!(report["analytics"]["accepted"], 6);
     assert!(!report.to_string().contains("private-pick-comparison"));
     assert!(p.ok(&["stats", "w1"])["analytics"]["pick_comparison"].is_null());
     let text = String::from_utf8(p.raw(&["stats"], 0).stdout).unwrap();

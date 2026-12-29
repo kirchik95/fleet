@@ -134,6 +134,8 @@ Fleet reports the smaller gain in `savings_ms`. In this example it reports 18,00
 
 Run `fleet stats --days 7 --json` on the submitting computer. [`analytics.pick_comparison`](commands.md#forecast-statistics) compares ordinary Auto runs with runs where you accepted a recommendation. Both jobs must start and finish within the report period on different workers in the report. Fleet matches the workload, sync mode and cache state.
 
+Fleet counts a recommendation only if it can estimate the submitted task on the chosen worker from the local index. Editing the command or its inputs clears the recommendation and keeps the selected worker. A restored queue draft retains the worker checks but omits the original command, so Fleet excludes its recommendation from this comparison.
+
 Fleet pairs each run with the most recent qualifying run of the other kind. The earlier run must have finished, with at most 24 hours between starts. Each run counts once.
 
 Only successful runs with complete timings and a choice recorded by a 0.35.0+ client qualify. Fleet excludes overlaps, duplicate IDs, zero durations, recorded constraints and mixed submissions. Manually named workers, distributed tests, `--force`, `--join` and `--prefer-measured` do not qualify.

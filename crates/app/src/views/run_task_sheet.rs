@@ -18,11 +18,13 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use std::rc::Rc;
 
 pub struct RunTaskFormState {
     templates: templates::Panel,
     target_host: String,
-    forecast_choice: bool,
+    // Keep the accepted inputs in memory only. Edits leave the named target in place.
+    forecast_choice: Option<Rc<RunTaskRequest>>,
     // Keep the form and its scroll position while viewing the read-only map.
     scroll: ScrollHandle,
     pub(super) forecast_map: Option<ForecastMapState>,
@@ -120,7 +122,7 @@ impl RunTaskFormState {
         Self {
             templates: templates::Panel::new(window, cx),
             target_host: "auto".to_string(),
-            forecast_choice: false,
+            forecast_choice: None,
             scroll: ScrollHandle::new(),
             forecast_map: None,
             groups: Vec::new(),
@@ -141,20 +143,20 @@ impl RunTaskFormState {
         }
     }
 
-    pub(super) fn set_target(&mut self, host: String, forecast_choice: bool) {
+    pub(super) fn set_target(&mut self, host: String, forecast: Option<Rc<RunTaskRequest>>) {
         self.forecast_map = None;
-        self.forecast_choice = forecast_choice && host != "auto";
+        self.forecast_choice = forecast.filter(|_| host != "auto");
         self.target_host = host;
     }
 
     pub(super) fn clear_forecast_choice(&mut self) {
-        self.forecast_choice = false;
+        self.forecast_choice = None;
     }
 
     pub(super) fn review(&mut self, draft: QueueDraft, window: &mut Window, cx: &mut App) {
         self.close_templates();
         self.clear_reasons();
-        self.set_target(draft.host.clone(), draft.forecast_choice);
+        self.set_target(draft.host.clone(), None);
         self.groups = draft.groups.clone();
         self.exclusive = draft.exclusive;
         self.bg_in_rex = draft.bg;
@@ -177,6 +179,11 @@ impl RunTaskFormState {
             (&self.locks_input, draft.locks.join(", ")),
         ] {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
+        }
+        if draft.forecast_choice {
+            // A saved queue draft omits the command. Restore the original admission
+            // checks while the user re-enters it, without persisting command text.
+            self.forecast_choice = Some(Rc::new(self.build_request(cx)));
         }
         self.restore = Some(draft);
     }
@@ -203,8 +210,26 @@ impl RunTaskFormState {
         }
     }
 
-    fn sync_destination_conflict(&self, cx: &App) -> bool {
-        (self.forecast_choice || (self.target_host == "auto" && self.prefer_measured))
+    // Enter may precede the next render. Admission and submission must use
+    // the same inputs, even while the old selection is still on screen.
+    fn current_forecast_choice(&self, cx: &App, locks: &[String]) -> bool {
+        self.forecast_choice.as_ref().is_some_and(|saved| {
+            (saved.cmd.is_empty() || saved.cmd == self.cmd_input.read(cx).value().as_ref())
+                && saved.cwd == self.cwd_input.read(cx).value().as_ref()
+                && saved.groups == self.groups
+                && saved.exclusive == self.exclusive
+                && saved.locks == locks
+                && saved.sync_local_dir.is_some() == self.sync_before_run
+                && saved
+                    .sync_local_dir
+                    .as_deref()
+                    .is_none_or(|dir| dir == self.sync_dir_input.read(cx).value().as_ref())
+                && saved.capture_changes == (self.sync_before_run && self.capture_changes)
+        })
+    }
+
+    fn sync_destination_conflict(&self, cx: &App, forecast_choice: bool) -> bool {
+        (forecast_choice || (self.target_host == "auto" && self.prefer_measured))
             && self.sync_before_run
             && !self.cwd_input.read(cx).value().trim().is_empty()
     }
@@ -259,8 +284,9 @@ impl RunTaskFormState {
         if let Some(reason) = self.project.error(lang) {
             return Some(reason);
         }
-        if self.sync_destination_conflict(cx) {
-            return Some(if self.forecast_choice {
+        let forecast_choice = self.current_forecast_choice(cx, &requirements.locks);
+        if self.sync_destination_conflict(cx, forecast_choice) {
+            return Some(if forecast_choice {
                 L10n::pick(
                     lang,
                     "При выборе по прогнозу оставьте поле «Папка на машине» пустым.",
@@ -293,7 +319,7 @@ impl RunTaskFormState {
             if let Some(reason) = worker_block(host, lang, requirements, &self.project, queued) {
                 return Some(reason);
             }
-            if !queued && self.forecast_choice && !free_for_forecast(host) {
+            if !queued && forecast_choice && !free_for_forecast(host) {
                 return Some(L10n::pick(
                     lang,
                     "Машина занята. Дождитесь её освобождения или выберите «Авто».",
@@ -363,16 +389,17 @@ impl RunTaskFormState {
         } else {
             None
         };
+        let locks = lock_names(&self.locks_input.read(cx).value());
         RunTaskRequest {
             host: self.target_host.clone(),
-            forecast_choice: self.forecast_choice,
+            forecast_choice: self.current_forecast_choice(cx, &locks),
             groups: self.groups.clone(),
             label: self.label_input.read(cx).value().to_string(),
             cwd: self.cwd_input.read(cx).value().to_string(),
             cmd: self.cmd_input.read(cx).value().to_string(),
             bg: self.bg_in_rex,
             exclusive: self.exclusive,
-            locks: self.requirements(cx).locks,
+            locks,
             sync_local_dir: sync_dir,
             capture_changes: self.sync_before_run && self.capture_changes,
             queue_priority: self.queue_priority.map(str::to_owned),
@@ -399,10 +426,10 @@ pub fn render_run_task_sheet(
     let busy = ctrl.busy_action;
     let stale = ctrl.last_error.is_some();
     let demo = ctrl.client.is_demo();
-    let preview = ctrl.client.preview_with_wait(
-        &form.build_request(cx),
-        form.restore.as_ref().map(QueueDraft::remaining),
-    );
+    let request = form.build_request(cx);
+    let preview = ctrl
+        .client
+        .preview_with_wait(&request, form.restore.as_ref().map(QueueDraft::remaining));
     let ctrl_cancel = controller.clone();
     let requirements = form.requirements(cx);
     let blocked = form.block_reason(ctrl, cx, &requirements);
@@ -580,7 +607,7 @@ pub fn render_run_task_sheet(
                                     theme,
                                 )),
                         )
-                        .when(!form.sync_destination_conflict(cx), |el| {
+                        .when(!form.sync_destination_conflict(cx, request.forecast_choice), |el| {
                             el.child(command_preview(preview, lang, theme, controller))
                         }),
                 )
@@ -842,6 +869,7 @@ fn host_selector(
     let lang = ctrl.language;
     let hosts = &ctrl.hosts;
     let auto = form.target_host == "auto";
+    let forecast_choice = form.current_forecast_choice(cx, &requirements.locks);
     let project = &form.project;
     let available = auto && preview_available(ctrl, requirements, project);
     let winner = if available {
@@ -879,7 +907,7 @@ fn host_selector(
         && hosts.iter().any(|h| {
             h.name == form.target_host
                 && (unavailable(h, lang, requirements, project).is_some()
-                    || (form.forecast_choice && !free_for_forecast(h))
+                    || (forecast_choice && !free_for_forecast(h))
                     || (requirements.exclusive && h.occupied_slots() > 0))
         });
     let expanded = available && !hosts.is_empty() && (form.reasons.is_some() || winner.is_none());
@@ -902,7 +930,7 @@ fn host_selector(
                 .when(auto, |el| {
                     el.child(design::hint(auto_hint, theme).min_w_0().truncate())
                 })
-                .when(form.forecast_choice, |el| {
+                .when(forecast_choice, |el| {
                     el.child(
                         design::hint(
                             L10n::pick(lang, "Выбор по прогнозу", "Forecast choice"),
@@ -977,7 +1005,7 @@ fn host_selector(
                         )
                         .child(L10n::pick(lang, "Авто", "Auto"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.run_form.set_target("auto".into(), false);
+                            this.run_form.set_target("auto".into(), None);
                             cx.notify();
                         })),
                 )
@@ -1089,7 +1117,7 @@ fn host_selector(
                             el.cursor_pointer()
                                 .hover(|s| s.bg(theme.surface_hover))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.run_form.set_target(name.clone(), false);
+                                    this.run_form.set_target(name.clone(), None);
                                     this.run_form.prefer_measured = false;
                                     cx.notify();
                                 }))
