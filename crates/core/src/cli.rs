@@ -42,6 +42,7 @@ pub use updates::{UpdateOutcome, UpdatePlan, UpdateResult, WorkerUpdate};
 mod launch;
 pub use launch::{LaunchStep, MeasuredUnavailable};
 mod pick_preview;
+pub(crate) use pick_preview::valid_preview_name;
 pub use pick_preview::{
     Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome, PickPreview, WorkerForecast,
 };

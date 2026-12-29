@@ -529,6 +529,7 @@ esac
                 assert!(req.cmd.is_empty());
                 assert_eq!(req.host, "a");
                 assert!(req.forecast_choice);
+                assert!(!req.cli_preview().contains("--forecast-choice="));
                 assert_eq!(req.queue_priority.as_deref(), Some("high"));
                 assert!(!v.run_form.can_submit(v.controller.read(cx), cx));
                 v.submit_run_form(w, cx);
@@ -554,6 +555,7 @@ esac
     settle(&b, cx, |c| c.queue_state.pending == 0);
     let text = fs::read_to_string(b.dir.join("request")).unwrap();
     assert!(text.lines().any(|arg| arg == "--forecast-choice"));
+    assert!(text.contains("--host\na\n") && !text.contains("--forecast-choice="));
     assert!(text.contains("--queue\n--priority\nhigh\n") && text.ends_with("--\ncargo test\n"));
     let wait = text
         .split_once("--wait-lock\n")

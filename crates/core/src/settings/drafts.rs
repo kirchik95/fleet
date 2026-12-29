@@ -1,13 +1,20 @@
 //! Explicitly saved desktop queue options. This format has no command field.
 //! A draft never enters the scheduler until the user submits a new command.
-use super::templates::{MAX_BYTES, private_text, read_private};
+use super::templates::{MAX_BYTES, private_text, read_private_bytes};
 use crate::RunTaskRequest;
+use crate::cli::valid_preview_name;
 use crate::hosts_config::{edit_lock, replace_file};
 use crate::monitor::{timestamp, valid_groups, valid_locks};
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+// Fleet 0.33 rejects the entire file on any extra field. On disk only, use a
+// reserved host that is neither a worker name nor a valid value after --host.
+// The old app requires a fresh selection. The app/CLI protocol stays unchanged.
+const FORECAST_HOST: &str = "--forecast-choice=";
+const MAX_FIELD_BYTES: usize = 8192;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -64,7 +71,11 @@ impl QueueDraft {
             && self.expires_at <= i64::MAX as u64
             && matches!(self.priority.as_str(), "low" | "normal" | "high")
             && !self.host.trim().is_empty()
-            && (!self.forecast_choice || self.host.trim() != "auto")
+            && !self.host.trim_start().starts_with('-')
+            && (!self.forecast_choice
+                || (valid_preview_name(&self.host)
+                    && !self.host.eq_ignore_ascii_case("auto")
+                    && self.host.len() <= MAX_FIELD_BYTES - FORECAST_HOST.len()))
             && valid_groups(&self.groups)
             && valid_locks(&self.locks)
             && (!self.exclusive || self.locks.is_empty())
@@ -76,20 +87,73 @@ impl QueueDraft {
             && [&self.host, &self.label, &self.cwd]
                 .into_iter()
                 .chain(self.sync_local_dir.iter())
-                .all(|v| v.len() <= 8192 && !v.chars().any(char::is_control) && !private_text(v))
+                .all(|v| {
+                    v.len() <= MAX_FIELD_BYTES
+                        && !v.chars().any(char::is_control)
+                        && !private_text(v)
+                })
     }
 }
 
-pub fn load(catalog: &Path) -> Result<Vec<QueueDraft>> {
-    let drafts = read_private::<QueueDraft>(&catalog.with_extension("queue-drafts.json"))?;
+fn read(path: &Path) -> Result<(Vec<QueueDraft>, bool)> {
+    let Some(bytes) = read_private_bytes(path)? else {
+        return Ok((Vec::new(), false));
+    };
+    // The strict decoder rejects duplicate and unknown fields. Check the same
+    // snapshot for an explicit false, also unreadable by the old client.
+    #[derive(Deserialize)]
+    struct Experimental {
+        forecast_choice: Option<bool>,
+    }
+    let mut drafts: Vec<QueueDraft> = serde_json::from_slice(&bytes)?;
+    let fields: Vec<Experimental> = serde_json::from_slice(&bytes)?;
+    let mut migrate = false;
     let mut ids = std::collections::HashSet::new();
-    for draft in &drafts {
+    for (draft, field) in drafts.iter_mut().zip(fields) {
+        migrate |= field.forecast_choice.is_some();
+        if let Some(host) = draft.host.strip_prefix(FORECAST_HOST) {
+            ensure!(field.forecast_choice.is_none(), "Ambiguous queue draft");
+            draft.host = host.to_owned();
+            draft.forecast_choice = true;
+        }
         ensure!(
             draft.valid() && ids.insert(&draft.id),
             "Invalid queue drafts"
         );
     }
-    Ok(drafts)
+    Ok((drafts, migrate))
+}
+
+fn prepare_file(items: &mut [QueueDraft]) -> Result<()> {
+    for item in items.iter_mut() {
+        if item.forecast_choice {
+            item.host.insert_str(0, FORECAST_HOST);
+            item.forecast_choice = false;
+        }
+    }
+    ensure!(
+        serde_json::to_vec_pretty(items)?.len() < MAX_BYTES as usize,
+        "Queue drafts too large"
+    );
+    Ok(())
+}
+
+pub fn load(catalog: &Path) -> Result<Vec<QueueDraft>> {
+    let path = catalog.with_extension("queue-drafts.json");
+    let (items, migrate) = read(&path)?;
+    if !migrate {
+        return Ok(items);
+    }
+    // Re-read under the same lock as append/remove. Never resurrect a draft
+    // that another client consumed between reading and acquiring the lock.
+    let _lock = edit_lock(&path)?;
+    let (items, migrate) = read(&path)?;
+    if migrate {
+        let mut stored = items.clone();
+        prepare_file(&mut stored)?;
+        replace_file(&path, &stored)?;
+    }
+    Ok(items)
 }
 
 /// Keep the lock across preflight, withdrawal of all waiting tickets, and one atomic write.
@@ -108,7 +172,7 @@ impl PreparedDrafts {
             "Linked directory"
         );
         let lock = edit_lock(&path)?;
-        let items = load(catalog)?;
+        let (items, _) = read(&path)?;
         Ok(Self {
             _lock: lock,
             path,
@@ -128,16 +192,8 @@ impl PreparedDrafts {
             ensure!(ids.insert(&draft.id), "Duplicate queue draft");
         }
         batch.items.extend_from_slice(pending);
-        batch.check_size()?;
+        prepare_file(&mut batch.items)?;
         Ok(batch)
-    }
-
-    fn check_size(&self) -> Result<()> {
-        ensure!(
-            serde_json::to_vec_pretty(&self.items)?.len() < MAX_BYTES as usize,
-            "Queue drafts too large"
-        );
-        Ok(())
     }
 
     pub fn commit(self) -> Result<()> {
@@ -158,7 +214,7 @@ pub fn remove(catalog: &Path, draft: &QueueDraft) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("Queue draft changed or was already removed"))?;
     batch.items.remove(index);
     batch.items.retain(|d| d.remaining() > 0);
-    batch.check_size()?;
+    prepare_file(&mut batch.items)?;
     batch.commit()
 }
 
@@ -220,21 +276,184 @@ mod tests {
         assert!(!tmp.path().join("settings.json").exists());
     }
 
-    #[test]
-    fn draft_restores_the_forecast_choice_only_for_a_named_worker() {
+    // Frozen v0.33.0 schema. This client rejects an unknown field in *any* row.
+    #[derive(Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Draft033 {
+        id: String,
+        expires_at: u64,
+        host: String,
+        label: String,
+        priority: String,
+        groups: Vec<String>,
+        cwd: String,
+        sync_local_dir: Option<String>,
+        locks: Vec<String>,
+        exclusive: bool,
+        bg: bool,
+        capture_changes: bool,
+        prefer_measured: bool,
+    }
+
+    fn pair() -> [QueueDraft; 2] {
         let mut req = request();
+        let mut ordinary = QueueDraft::pending(&req).unwrap();
+        ordinary.expires_at = timestamp() as u64 + 240;
         req.prefer_measured = false;
         req.forecast_choice = true;
         assert!(!QueueDraft::pending(&req).unwrap().forecast_choice);
         req.host = "studio".into();
         let mut draft = QueueDraft::pending(&req).unwrap();
-        draft.expires_at = timestamp() as u64 + 240;
+        draft.expires_at = ordinary.expires_at;
+        [ordinary, draft]
+    }
+
+    #[test]
+    fn mixed_batch_keeps_ordinary_drafts_readable_and_forecast_workers_unavailable_on_033() {
         let tmp = tempfile::tempdir().unwrap();
         let catalog = tmp.path().join("hosts.json");
-        insert(&catalog, draft.clone()).unwrap();
-        let saved = load(&catalog).unwrap();
-        assert!(saved[0].forecast_choice);
-        assert!(saved == [draft]);
+        let path = catalog.with_extension("queue-drafts.json");
+        let drafts = pair();
+        PreparedDrafts::append(&catalog, &drafts)
+            .unwrap()
+            .commit()
+            .unwrap();
+        let mut old: Vec<Draft033> = super::super::templates::read_private(&path).unwrap();
+        assert_eq!(old.len(), 2);
+        assert_eq!(
+            serde_json::to_value(&old[0]).unwrap(),
+            serde_json::to_value(&drafts[0]).unwrap()
+        );
+        // 0.33 accepts this string in a draft but cannot select it as a worker.
+        let host = &old[1].host;
+        assert_eq!(host, "--forecast-choice=studio");
+        assert!(!host.trim().is_empty() && host.len() <= 8192);
+        assert!(!host.chars().any(char::is_control) && !private_text(host));
+        assert!(crate::hosts_config::validate_host_name(host).is_err());
+        assert!(load(&catalog).unwrap() == drafts);
+
+        // The old client consumes the ordinary row and rewrites the other.
+        old.remove(0);
+        replace_file(&path, &old).unwrap();
+        let [_, forecast] = drafts;
+        assert!(load(&catalog).unwrap() == [forecast.clone()]);
+        let mut unchecked = forecast.clone();
+        unchecked.forecast_choice = false;
+        assert!(remove(&catalog, &unchecked).is_err());
+        remove(&catalog, &forecast).unwrap();
+        assert!(load(&catalog).unwrap().is_empty());
+        assert!(remove(&catalog, &forecast).is_err());
+    }
+
+    #[test]
+    fn manual_catalog_names_round_trip_within_the_033_byte_limit() {
+        let mut longest = String::from("Сборка 2 ");
+        longest.push_str(&"x".repeat(8192 - FORECAST_HOST.len() - longest.len()));
+        for name in ["mac studio", "Сборка 2", &longest] {
+            let tmp = tempfile::tempdir().unwrap();
+            let catalog = tmp.path().join("hosts.json");
+            let path = catalog.with_extension("queue-drafts.json");
+            let mut drafts = pair();
+            drafts[1].host = name.into();
+            PreparedDrafts::append(&catalog, &drafts)
+                .unwrap()
+                .commit()
+                .unwrap();
+            let old: Vec<Draft033> = super::super::templates::read_private(&path).unwrap();
+            assert_eq!(old[1].host, format!("{FORECAST_HOST}{name}"));
+            assert!(old[1].host.len() <= 8192);
+            assert!(load(&catalog).unwrap() == drafts);
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        let path = catalog.with_extension("queue-drafts.json");
+        let mut drafts = pair();
+        drafts[1].host = format!("{longest}x");
+        assert!(PreparedDrafts::append(&catalog, &drafts).is_err());
+        assert!(!path.exists());
+        drafts[1].host = format!("{FORECAST_HOST}{longest}x");
+        drafts[1].forecast_choice = false;
+        replace_file(&path, &drafts).unwrap();
+        assert!(load(&catalog).is_err());
+    }
+
+    #[test]
+    fn experimental_drafts_migrate_once_and_a_failed_write_leaves_every_row_intact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        let path = catalog.with_extension("queue-drafts.json");
+        let drafts = pair();
+        let mut experimental = serde_json::to_value(&drafts).unwrap();
+        experimental[0]["forecast_choice"] = false.into();
+        assert_eq!(experimental[1]["forecast_choice"], true);
+        replace_file(&path, &experimental).unwrap();
+        let before = fs::read(&path).unwrap();
+        assert!(serde_json::from_slice::<Vec<Draft033>>(&before).is_err());
+        let collision = tmp.path().join(format!(
+            ".hosts.queue-drafts.json.tmp.{}",
+            std::process::id()
+        ));
+        fs::write(&collision, "occupied").unwrap();
+        assert!(load(&catalog).is_err());
+        assert!(remove(&catalog, &drafts[1]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        fs::remove_file(&collision).unwrap();
+        assert!(load(&catalog).unwrap() == drafts);
+        let compatible = fs::read(&path).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Vec<Draft033>>(&compatible)
+                .unwrap()
+                .len(),
+            2
+        );
+        fs::write(&collision, "occupied").unwrap();
+        assert!(load(&catalog).unwrap() == drafts);
+        assert!(
+            PreparedDrafts::append(&catalog, &pair())
+                .unwrap()
+                .commit()
+                .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), compatible);
+        fs::remove_file(&collision).unwrap();
+        remove(&catalog, &drafts[1]).unwrap();
+        assert!(load(&catalog).unwrap() == drafts[..1]);
+    }
+
+    #[test]
+    fn malformed_or_ambiguous_forecast_hosts_are_never_restored_or_rewritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        let path = catalog.with_extension("queue-drafts.json");
+        let mut rows = serde_json::to_value(pair()).unwrap();
+        rows[1].as_object_mut().unwrap().remove("forecast_choice");
+        for invalid in [
+            "",
+            "  ",
+            "auto",
+            "AUTO",
+            "-flag",
+            "a/b",
+            "a\\b",
+            "one\ntwo",
+            "one\u{2028}two",
+            " studio",
+            "studio ",
+            "--forecast-choice=studio",
+        ] {
+            rows[1]["host"] = format!("{FORECAST_HOST}{invalid}").into();
+            replace_file(&path, &rows).unwrap();
+            let before = fs::read(&path).unwrap();
+            assert!(load(&catalog).is_err());
+            assert!(insert(&catalog, pair()[0].clone()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+        rows[1]["host"] = "--forecast-choice=studio".into();
+        for conflicting in [false, true] {
+            rows[1]["forecast_choice"] = conflicting.into();
+            replace_file(&path, &rows).unwrap();
+            assert!(load(&catalog).is_err());
+        }
     }
 
     #[test]

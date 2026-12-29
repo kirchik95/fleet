@@ -134,6 +134,13 @@ pub fn load(catalog: &Path) -> Result<Vec<TaskTemplate>> {
 }
 
 pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Vec<T>> {
+    let Some(bytes) = read_private_bytes(path)? else {
+        return Ok(Vec::new());
+    };
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+pub(super) fn read_private_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
     ensure!(
         !path.parent().is_some_and(Path::is_symlink),
         "Linked directory"
@@ -144,7 +151,7 @@ pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
         .open(path)
     {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let meta = file.metadata()?;
@@ -159,7 +166,7 @@ pub(super) fn read_private<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     ensure!(bytes.len() as u64 <= MAX_BYTES, "File too large");
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(Some(bytes))
 }
 
 /// Leave room for the newline added by replace_file. The simulator shares this limit.
