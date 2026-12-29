@@ -93,3 +93,5 @@ CREATE TABLE IF NOT EXISTS result_receipts (
     PRIMARY KEY (worker,finished,id)
 );
 CREATE INDEX IF NOT EXISTS receipt_time ON result_receipts(finished);
+-- Older writers can claim the shared retention hour without cleaning receipts.
+CREATE TABLE IF NOT EXISTS receipt_retention (hour INTEGER PRIMARY KEY);
