@@ -5410,7 +5410,9 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
         r#"{"env":{"CHECK":"a'b @@q_cmd@@ $HOME","PREFIX":"/usr/local"},"cache":true,"resource_env":["TEST_DB"]}"#,
     )
     .unwrap();
-    let result = p.get(&["run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
+    let output = p.raw(&["--json", "run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
+    eprintln!("launch stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
     assert_eq!(result["stage"], "run");
     let job = p.ok(&["stats", "w1", "--job", result["job_id"].as_str().unwrap()]);
@@ -5426,6 +5428,50 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     assert_eq!(blocked["status"], "busy");
     assert!(!p.worker().join("repeated").exists());
     p.ok(&["kill", "w1", &id]);
+}
+
+#[test]
+fn foreground_launch_recovers_busy_statistics_without_resubmitting() {
+    let p = Pool::new();
+    p.ok(&["run", "--host", "w1", "--", "true"]);
+    let path = fs::read_dir(p.root().join("state/daemon"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let child = p
+        .cmd(CLI)
+        .args([
+            "--json",
+            "run",
+            "--host",
+            "w1",
+            "--timeout",
+            "20",
+            "--",
+            r#"echo run >> "$HOME/count"; while [ ! -f "$HOME/go" ]; do sleep 0.05; done; exit 7"#,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The local index is appended only after the first statistics write returns.
+    let index = p.root().join("state/client-jobs.jsonl");
+    eventually(|| (fs::read_to_string(&index).ok()?.lines().count() == 2).then_some(()));
+    db.execute_batch("ROLLBACK").unwrap();
+    fs::write(p.worker().join("go"), "").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(p.worker().join("count")).unwrap(),
+        "run\n"
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let job = p.ok(&["stats", "w1", "--job", result["job_id"].as_str().unwrap()]);
+    assert_eq!(job["exit_code"], 7);
+    check_submit_details(&job, "script", false);
 }
 
 #[test]
