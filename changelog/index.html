@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.32.0">
-  <link rel="stylesheet" href="changelog.css?v=0.32.0">
-  <script defer src="changelog.js?v=0.32.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.33.0">
+  <link rel="stylesheet" href="changelog.css?v=0.33.0">
+  <script defer src="changelog.js?v=0.33.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -76,6 +76,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.32.0">v0.32.0</option>
 <option value="v0.31.1">v0.31.1</option>
 <option value="v0.31.0">v0.31.0</option>
 <option value="v0.30.0">v0.30.0</option>
@@ -116,10 +117,23 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.32.0">
+    <div id="entries" data-latest="0.33.0">
+<article id="v0.33.0" class="release" aria-labelledby="title-v0.33.0">
+<div class="stamp"><a href="#v0.33.0">v0.33.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-29">2026-12-29</time></div>
+<div class="notes"><h2 id="title-v0.33.0"><span lang="ru">Простое начало работы и понятные ошибки SSH</span><span lang="en">Easier first steps and clear SSH errors</span></h2><ul>
+<li><span lang="ru">Добавьте машину без приложения. Команда <code>fleet hosts add linux-box --name builder</code> проверит её по SSH и внесёт в список. Машину без Bash она не добавит, потому что задачи на ней зависают.</span><span lang="en">Add a worker without the app. <code>fleet hosts add linux-box --name builder</code> checks the machine over SSH and writes it to the list. It refuses a machine without Bash, because jobs hang there.</span></li>
+<li><span lang="ru">Fleet объясняет, почему не удалось подключение по SSH, и подсказывает следующий шаг. Он различает неизвестный или изменённый ключ, отказ входа, неверный адрес и отсутствие ответа.</span><span lang="en">See why SSH failed and what to do next: an unknown or changed key, a refused login, a wrong address or no answer.</span></li>
+<li><span lang="ru">Если задача не дошла до машины, Fleet больше не называет запуск неподтверждённым. В ответе JSON нет полей <code>job_id</code> и <code>unconfirmed</code>.</span><span lang="en">A job that never reached the worker is no longer reported as an unconfirmed launch. In JSON, such a reply has no <code>job_id</code> and no <code>unconfirmed</code>.</span></li>
+<li><span lang="ru">Новая установка без приложения не создаёт две вымышленные машины. Fleet подсказывает команду, которая добавит первую.</span><span lang="en">A new CLI-only install no longer creates two made-up machines. Fleet names the command that adds the first one.</span></li>
+<li><span lang="ru">Прочитайте, [что доступно задаче](https://kirchik95.github.io/fleet/docs/ru/infrastructure/#что-доступно-задаче) на машине. В инструкции описано и первое подключение по SSH.</span><span lang="en">Read [what a job can access](https://kirchik95.github.io/fleet/docs/infrastructure/#what-a-job-can-access) on a worker. The guide also covers the first SSH connection.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.33.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.32.0...v0.33.0"><span lang="ru">Сравнить с v0.32.0</span><span lang="en">Compare with v0.32.0</span></a>
+</div></div>
+</article>
 <article id="v0.32.0" class="release" aria-labelledby="title-v0.32.0">
 <div class="stamp"><a href="#v0.32.0">v0.32.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-29">2026-12-29</time></div>
 <div class="notes"><h2 id="title-v0.32.0"><span lang="ru">Время запуска, графики по машинам и повторная синхронизация</span><span lang="en">Launch timings, worker charts and faster repeat syncs</span></h2><ul>
 <li><span lang="ru">Откройте «Статистика → Сравнение → Один запуск». Показаны время подготовки запроса, обмен по SSH, размер запроса и пауза после синхронизации. Локальный замер не нужен.</span><span lang="en">Open Statistics → Compare → One run to inspect a job without a local benchmark. See request preparation, SSH time, request size and the gap after sync.</span></li>
@@ -500,7 +514,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.32.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.33.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
