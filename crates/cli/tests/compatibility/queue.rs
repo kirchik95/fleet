@@ -147,31 +147,57 @@ fn forecast_choice_rechecks_a_partly_occupied_worker_on_each_queue_turn() {
 
 #[test]
 fn forecast_choice_rejects_a_job_starting_after_the_probe() {
-    let p = Pool::new();
-    p.fixed_worker_metrics();
-    let ssh = p.root().join("ssh");
-    let race = fs::read_to_string(&ssh).unwrap().replace(
-        "exec /bin/sh",
-        r#"jobs="$HOME/.local/state/fleet/jobs"
+    for mode in ["script", "agent"] {
+        let p = Pool::new();
+        p.catalog(json!([{"name":"w1", "ssh":"w1", "max_jobs":4}]));
+        if mode == "agent" {
+            p.start();
+        }
+        p.fixed_worker_metrics();
+        let ssh = p.root().join("ssh");
+        let race = fs::read_to_string(&ssh).unwrap().replace(
+            "exec /bin/sh",
+            r#"case "$*" in
+    *"stage 1"*) echo agent > "$HOME/transport" ;;
+    *"exec sh -s"*) echo script > "$HOME/transport" ;;
+    *) exec /bin/sh -c "$*" ;;
+esac
+jobs="$HOME/.local/state/fleet/jobs"
 mkdir -p "$jobs"
 date +%s > "$jobs/racing.starting"
+date +%s > "$jobs/another.starting"
 exec /bin/sh"#,
-    );
-    executable(&ssh, &race);
-    let reply = p.get(
-        &[
-            "run",
-            "--host",
-            "w1",
-            "--forecast-choice",
-            "--",
-            "touch submitted",
-        ],
-        75,
-    );
-    assert_eq!(reply["status"], "busy");
-    assert!(p.state().join("jobs/racing.starting").exists());
-    assert!(!p.worker().join("submitted").exists());
+        );
+        executable(&ssh, &race);
+        if mode == "agent" {
+            p.ok(&["daemon", "start"]);
+            p.online();
+        }
+        let reply = p.get(
+            &[
+                "run",
+                "--host",
+                "w1",
+                "--forecast-choice",
+                "--",
+                "touch submitted",
+            ],
+            75,
+        );
+        assert_eq!(reply["stage"], "launch");
+        assert_eq!(reply["status"], "busy");
+        assert_eq!(
+            reply["error"],
+            "FLEET_BUSY: the recommended worker must have no active or starting jobs (currently 2)"
+        );
+        assert_eq!(
+            fs::read_to_string(p.worker().join("transport"))
+                .unwrap()
+                .trim(),
+            mode
+        );
+        assert!(!p.worker().join("submitted").exists());
+    }
 }
 
 fn pool() -> Pool {
