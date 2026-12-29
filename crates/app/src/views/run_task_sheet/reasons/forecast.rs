@@ -319,7 +319,7 @@ impl MainWindowView {
                 .as_ref()
                 .and_then(|f| f.recommended.clone())
         {
-            form.set_target(host, true);
+            form.set_target(host, Some(key.clone()));
             form.prefer_measured = false;
             form.clear_reasons();
         }

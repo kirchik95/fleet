@@ -319,6 +319,7 @@ impl Contention {
 pub struct Ticket {
     dir: Directory,
     entry: Entry,
+    pub(crate) restored: bool,
     exclusive: bool,
     app_parent: Option<libc::pid_t>,
     deadline: Option<u64>,
@@ -438,8 +439,8 @@ impl Ticket {
         file.write_all(&serde_json::to_vec(&entry)?)?;
         // Consume once under the same queue lock, before exposing a runnable ticket.
         // Any earlier validation or file error leaves the draft available for review.
-        if let Some(draft) = restore
-            && let Err(error) = drafts::remove(c.monitor.path(), &draft)
+        if let Some(draft) = &restore
+            && let Err(error) = drafts::remove(c.monitor.path(), draft)
         {
             let _ = fs::remove_file(dir.file(&entry.row.id));
             return Err(error);
@@ -455,6 +456,7 @@ impl Ticket {
         Ok(Self {
             dir,
             entry,
+            restored: restore.is_some(),
             exclusive: req.exclusive,
             app_parent,
             deadline,

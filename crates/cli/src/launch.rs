@@ -1253,6 +1253,9 @@ async fn run_tracked(
             c.extra = unconfirmed;
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };
+        // A restored draft keeps the worker's admission checks but has no
+        // original command to match against the one the user re-entered.
+        let restored = ticket.as_ref().is_some_and(|t| t.restored);
         drop(ticket);
         if auto && a.get_flag("prefer-measured") {
             if c.json {
@@ -1263,6 +1266,9 @@ async fn run_tracked(
             }
         }
         if let Some((key, estimate, cache)) = prediction {
+            // Only attribute a recommendation when the actual workload and
+            // cache state on this worker still support a local estimate.
+            let has_estimate = estimate.is_some();
             obs.timing.submission.set_forecast(key, estimate);
             if let Some(bytes) = sent.transferred_bytes {
                 obs.timing.submission.set_sync_bytes(bytes);
@@ -1276,7 +1282,7 @@ async fn run_tracked(
                 use fleet_core::monitor::daemon::statistics::PickMethod;
                 if auto {
                     obs.timing.submission.set_pick_method(PickMethod::Auto);
-                } else if a.get_flag("forecast-choice") {
+                } else if a.get_flag("forecast-choice") && has_estimate && !restored {
                     obs.timing
                         .submission
                         .set_pick_method(PickMethod::Recommended);

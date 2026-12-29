@@ -471,6 +471,128 @@ fn forecast_map_retires_stale_advice_without_closing_the_task(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn editing_the_forecast_workload_keeps_the_worker_but_clears_the_choice(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("edited-forecast", cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts = serde_json::from_str(include_str!("../../../screenshots/workers.json")).unwrap();
+        crate::screenshots::forecast_workers(c);
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.fill_choice_example(true, w, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "forecast-choose");
+    b.view.update_in(cx, |v, w, cx| {
+        let form = &mut v.run_form;
+        form.label_input
+            .update(cx, |i, cx| i.set_value("CI", w, cx));
+        form.queue_priority = Some("normal");
+        form.bg_in_rex = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("forecast-selected").is_some());
+    b.view.update_in(cx, |v, w, cx| {
+        let form = &mut v.run_form;
+        let original = form.build_request(cx);
+        assert!(original.forecast_choice);
+        assert_eq!(original.host, "forge");
+        // Check the request even if Enter precedes the next render.
+        for (field, value) in [
+            (&form.locks_input, "compiler"),
+            (&form.cwd_input, "backend"),
+            (&form.sync_dir_input, "~/Projects/other"),
+        ] {
+            let before = field.read(cx).value().to_string();
+            field.update(cx, |i, cx| i.set_value(value, w, cx));
+            assert!(!form.build_request(cx).forecast_choice);
+            field.update(cx, |i, cx| i.set_value(before, w, cx));
+        }
+        form.exclusive = true;
+        assert!(!form.build_request(cx).forecast_choice);
+        form.exclusive = false;
+        form.groups.push("home".into());
+        assert!(!form.build_request(cx).forecast_choice);
+        form.groups.clear();
+        form.capture_changes = true;
+        assert!(!form.build_request(cx).forecast_choice);
+        form.capture_changes = false;
+        form.sync_before_run = false;
+        assert!(!form.build_request(cx).forecast_choice);
+        form.sync_before_run = true;
+        assert_eq!(form.build_request(cx), original);
+        form.cmd_input
+            .update(cx, |i, cx| i.set_value("cargo build", w, cx));
+        let edited = form.build_request(cx);
+        assert!(!edited.forecast_choice);
+        assert!(!edited.cli_preview().contains("--forecast-choice"));
+        assert!(form.can_submit(v.controller.read(cx), cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("forecast-selected").is_none());
+    b.view.read_with(cx, |v, cx| {
+        let edited = v.run_form.build_request(cx);
+        assert_eq!(edited.host, "forge");
+        assert_eq!(edited.cmd, "cargo build");
+        assert_eq!(edited.queue_priority.as_deref(), Some("normal"));
+        assert!(!edited.forecast_choice);
+        assert!(
+            !fleet_core::settings::drafts::QueueDraft::pending(&edited)
+                .unwrap()
+                .forecast_choice
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn enter_after_command_edit_uses_named_worker_rules_before_render(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("forecast-enter", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+[ "$1 $2" = "run --host" ] || exit 2
+printf '%s\n' "$@" > "$HOME/request"
+echo '{"ok":true,"host":"a","job_id":"test-1"}'
+"#,
+    )
+    .unwrap();
+    queue::configure(&b, cx, script);
+    b.ctrl.update(cx, |c, cx| {
+        let host = &mut c.hosts[0];
+        host.state = HostState::Light;
+        host.max_jobs = 2;
+        host.starting_jobs = 1;
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        let form = &mut v.run_form;
+        form.cmd_input
+            .update(cx, |i, cx| i.set_value("cargo test", w, cx));
+        let accepted = form.build_request(cx);
+        form.set_target("a".into(), Some(accepted.into()));
+        assert!(form.build_request(cx).forecast_choice);
+        assert!(!form.can_submit(v.controller.read(cx), cx));
+        form.cmd_input
+            .update(cx, |i, cx| i.set_value("cargo build", w, cx));
+        assert!(!form.build_request(cx).forecast_choice);
+        assert!(form.can_submit(v.controller.read(cx), cx));
+        // Use the Enter handler before GPUI gets a chance to render the edit.
+        v.submit_run_form(w, cx);
+    });
+    queue::settle(&b, cx, |c| !c.busy_action);
+    let args = fs::read_to_string(b.dir.join("request")).unwrap();
+    assert!(args.starts_with("run\n--host\na\n"));
+    assert!(args.ends_with("--\ncargo build\n"));
+    assert!(!args.contains("--forecast-choice"));
+}
+
+#[gpui_kit::test]
 fn forecast_needs_two_free_workers_even_if_one_has_spare_slots(cx: &mut TestAppContext) {
     let (b, cx) = Bench::new("forecast-load", cx);
     b.ctrl.update(cx, |c, cx| {
@@ -512,15 +634,23 @@ fn forecast_needs_two_free_workers_even_if_one_has_spare_slots(cx: &mut TestAppC
 
     click(cx, "forecast-choose");
     b.view.update_in(cx, |v, w, cx| {
-        let form = &v.run_form;
+        let form = &mut v.run_form;
         let req = form.build_request(cx);
         assert!(req.forecast_choice);
         assert_eq!(req.host, "forge");
         assert!(form.can_submit(v.controller.read(cx), cx));
         form.cwd_input
             .update(cx, |i, cx| i.set_value("~/shared", w, cx));
+        // The edited destination invalidates the choice. A named launch may
+        // use it, but a request still marked as recommended must never do so.
+        let edited = form.build_request(cx);
+        assert!(!edited.forecast_choice);
+        assert!(form.can_submit(v.controller.read(cx), cx));
+        form.set_target("forge".into(), Some(edited.into()));
+        assert!(form.build_request(cx).forecast_choice);
         assert!(!form.can_submit(v.controller.read(cx), cx));
         form.cwd_input.update(cx, |i, cx| i.set_value("", w, cx));
+        form.set_target("forge".into(), Some(req.into()));
     });
     b.ctrl.update(cx, |c, cx| {
         c.hosts[0].starting_jobs = 1;

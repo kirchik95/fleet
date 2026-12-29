@@ -778,7 +778,7 @@ fn desktop_at(p: &Pool, id: &str, host: &str, restore: Option<&Value>) -> Child 
     cmd.stdout(Stdio::piped()).spawn().unwrap()
 }
 
-fn draft(id: &str) -> QueueDraft {
+pub(super) fn draft(id: &str) -> QueueDraft {
     QueueDraft {
         id: id.into(),
         expires_at: 0,

@@ -81,13 +81,15 @@ fn saved_template_refills_a_new_draft_and_requires_confirmation_to_delete(cx: &m
     );
     click(cx, "template-back");
     bench.view.update_in(cx, |v, w, cx| {
-        v.run_form.set_target("a".into(), true);
         v.run_form
             .cmd_input
             .update(cx, |i, cx| i.set_value("other command", w, cx));
         v.run_form.queue_priority = Some("high");
         v.run_form.capture_changes = true;
         v.run_form.groups = vec!["home".into(), "office".into()];
+        let accepted = v.run_form.build_request(cx);
+        v.run_form.set_target("a".into(), Some(accepted.into()));
+        assert!(v.run_form.build_request(cx).forecast_choice);
     });
     cx.run_until_parked();
     click(cx, "open-templates");
