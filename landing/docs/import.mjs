@@ -94,7 +94,8 @@ async function convert(file, source, title) {
   const heading = /^# (.+)\n/m.exec(text);
   text = text.replace(heading[0], '').trimStart();
   // The sidebar, the header and the language menu replace the row of links under the title.
-  text = text.replace(/^\[[^\n]*\](?:\([^)\n]*\))(?: · \[[^\]\n]*\]\([^)\n]*\))*\n+/, '');
+  // The README has a paragraph between its title and that row.
+  text = text.replace(/^((?!\[)[^\n]+\n+)?\[[^\n]*\](?:\([^)\n]*\))(?: · \[[^\]\n]*\]\([^)\n]*\))*\n+/, '$1');
   text = text.replace(/(?: · )?\[(?:English|Русский)\]\([^)\n]*\)/g, '');
   const description = summary(text);
   text = await rewrite(
