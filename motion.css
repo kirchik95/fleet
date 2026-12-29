@@ -148,10 +148,10 @@
 .network:is(.paused, .away) :is(.live *, .job, .job::before, .job::after, small) { animation-play-state: paused }
 .network:is(.paused, .away) .job::before, .network:is(.paused, .away) .job::after { animation-play-state: paused }
 
-/* The film. The white picture needs a dark band around it. */
-.film { background: #14171c; color: #edf0f5; scroll-margin-top: -8px }
-.film > .wrap { display: grid; gap: 28px; padding-block: clamp(44px, 5vw, 76px) }
-.player { position: relative; border-radius: clamp(8px, 1vw, 14px); overflow: hidden; background: #fdfdfd; box-shadow: 0 0 0 1px #ffffff1f, 0 30px 70px -30px #000 }
+/* The film. The white picture needs a dark card around it. */
+.film { scroll-margin-top: 24px }
+.film > .wrap { display: grid; gap: 28px; padding: clamp(20px, 2.2vw, 32px); border-radius: 16px; background: #14171c; color: #edf0f5 }
+.player { position: relative; border-radius: clamp(8px, 1vw, 14px); overflow: hidden; background: #fdfdfd }
 .player video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9 }
 #film-cover { position: absolute; inset: 0; width: 100%; display: grid; place-items: center }
 #film-cover[hidden] { display: none }
@@ -216,7 +216,13 @@
 .russian { margin-top: .9rem; font-size: .88rem; color: #8d97a5 }
 .russian:empty { display: none }
 @media (min-width: 1180px) {
-  .film > .wrap { grid-template-columns: minmax(0, 1fr) 330px; gap: 46px }
+  .film > .wrap { grid-template-columns: minmax(0, 1fr) 320px; gap: 36px }
+}
+/* On a phone the picture takes the full width of the card. */
+@media (max-width: 639px) {
+  .film > .wrap { gap: 20px; padding: 0 }
+  .player { border-radius: 16px 16px 0 0 }
+  .scenes { padding: 0 16px 12px }
 }
 @media (min-width: 640px) and (max-width: 1179px) {
   .scenes ol { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px }
