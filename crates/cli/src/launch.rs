@@ -1057,6 +1057,27 @@ async fn run_tracked(
         if let Some(shared) = &shared {
             meta["join"] = json!(shared.key);
         }
+        // Freeze a local estimate before submission. Never re-probe a worker or
+        // read Git again: resolve() describes the files actually sent. Discard
+        // the estimate on refusal, cancellation or missing acknowledgement.
+        let prediction = if !sent.unverified_paths
+            && let Some(workload) = forecast::launched_key(&plan, &meta)
+            && let Some(ep) = c.endpoint()
+        {
+            // A missing database on the first launch must not prevent learning.
+            // A retry can carry costs from a different host. Keep its identity
+            // so a failed run interrupts the streak, but don't score its timing.
+            let estimate = if obs.timing.pressure.is_none() {
+                ep.forecast(&h, &workload, &[], plan.copy.is_some())
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            Some((workload, estimate))
+        } else {
+            None
+        };
         // The script may include profile values. Never expose them in local process arguments.
         let started = Instant::now();
         if let Some(end) = synced_at {
@@ -1177,6 +1198,9 @@ async fn run_tracked(
             } else if !a.get_flag("quiet") {
                 eprintln!("[fleet] {} ({reason})", h.name);
             }
+        }
+        if let Some((key, estimate)) = prediction {
+            obs.timing.submission.set_forecast(key, estimate);
         }
         obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
