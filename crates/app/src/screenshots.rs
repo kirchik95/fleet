@@ -134,6 +134,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("statistics-savings-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("statistics-workers",ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-workers-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("statistics-submission",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("statistics-submission-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     (
                         "infrastructure",
                         ThemePreference::Light,
@@ -700,7 +702,7 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_measured_example(window, cx))
             })?;
         }
-        if file.starts_with("statistics-savings") || file.starts_with("statistics-workers") {
+        if comparison_screen(file) {
             handle.update(cx, |_, window, cx| {
                 view.update(cx, |v, cx| v.fill_comparison_example(window, cx))
             })?;
@@ -775,6 +777,16 @@ pub(crate) fn forecast_history(host: &mut fleet_core::HostStatus) {
     }
 }
 
+fn comparison_screen(file: &str) -> bool {
+    [
+        "statistics-savings",
+        "statistics-workers",
+        "statistics-submission",
+    ]
+    .iter()
+    .any(|prefix| file.starts_with(prefix))
+}
+
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
     use fleet_core::monitor::daemon::statistics::{
@@ -840,13 +852,13 @@ fn operations(c: &mut FleetController, file: &str) {
         use crate::controller::comparison::{Mode, State, StatsTab};
         if file.starts_with("statistics-analytics") {
             c.stats.tab = StatsTab::Analytics;
-        } else if file.starts_with("statistics-savings") || file.starts_with("statistics-workers") {
+        } else if comparison_screen(file) {
             c.stats.tab = StatsTab::Compare;
             let now = fleet_core::monitor::timestamp();
             for entry in &mut c.history {
                 entry.finished_at = now - 60;
             }
-            use fleet_core::monitor::daemon::statistics::JobTiming;
+            use fleet_core::monitor::daemon::statistics::{JobTiming, SubmitDetails};
             let job = Box::new(JobTiming {
                 host: "forge".into(),
                 job_id: "demo-0".into(),
@@ -856,11 +868,21 @@ fn operations(c: &mut FleetController, file: &str) {
                 wait_ms: Some(2_000),
                 sync_ms: Some(3_400),
                 submit_ms: Some(200),
+                submit_details: Some(SubmitDetails {
+                    mode: "agent".into(),
+                    prepare_ms: 20,
+                    ssh_ms: 180,
+                    request_bytes: 864,
+                    after_sync_ms: Some(35),
+                }),
                 pull_ms: Some(800),
                 observed_total_ms: Some(102_500),
                 ..Default::default()
             });
-            c.stats.comparison.state = if file.starts_with("statistics-workers") {
+            c.stats.comparison.state = if file.starts_with("statistics-submission") {
+                c.stats.comparison.mode = Mode::Single;
+                State::Single { job }
+            } else if file.starts_with("statistics-workers") {
                 c.stats.comparison.mode = Mode::Workers;
                 // The second execution is shorter, but its queue and transfers take longer.
                 let mut other = c.history[0].clone();
@@ -880,6 +902,13 @@ fn operations(c: &mut FleetController, file: &str) {
                         wait_ms: Some(18_000),
                         sync_ms: Some(6_000),
                         submit_ms: Some(200),
+                        submit_details: Some(SubmitDetails {
+                            mode: "script".into(),
+                            prepare_ms: 40,
+                            ssh_ms: 160,
+                            request_bytes: 12_480,
+                            after_sync_ms: Some(50),
+                        }),
                         pull_ms: Some(1_200),
                         observed_total_ms: Some(109_500),
                         ..Default::default()

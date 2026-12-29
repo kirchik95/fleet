@@ -85,9 +85,9 @@ pub(crate) fn render_hosts_sheet<V: 'static>(
                 (Mode::Local, 1) => "fleet stats HOST --job ID --local-seconds N --days 1",
                 (Mode::Local, 30) => "fleet stats HOST --job ID --local-seconds N --days 30",
                 (Mode::Local, _) => "fleet stats HOST --job ID --local-seconds N --days 7",
-                (Mode::Workers, 1) => "fleet stats HOST --job ID --days 1",
-                (Mode::Workers, 30) => "fleet stats HOST --job ID --days 30",
-                (Mode::Workers, _) => "fleet stats HOST --job ID --days 7",
+                (Mode::Workers | Mode::Single, 1) => "fleet stats HOST --job ID --days 1",
+                (Mode::Workers | Mode::Single, 30) => "fleet stats HOST --job ID --days 30",
+                (Mode::Workers | Mode::Single, _) => "fleet stats HOST --job ID --days 7",
             }
         }
         HostsTab::Statistics => match ctrl.stats.days {

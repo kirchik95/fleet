@@ -1,3 +1,4 @@
+mod submit;
 mod workers;
 use super::*;
 use crate::{
@@ -43,6 +44,16 @@ fn fields(owner: &Owner, form: &ComparisonForm, mode: Mode, l: Language, t: &Fle
     let worker = L10n::pick(l, "Машина", "Worker");
     let id = L10n::pick(l, "ID задачи", "Job ID");
     let (hint, inputs) = match mode {
+        Mode::Single => (
+            L10n::pick(
+                l,
+                "Выберите задачу или укажите машину и ID. Локальное время не нужно.",
+                "Choose a job or enter the worker and job ID. No local time is needed.",
+            ),
+            row()
+                .child(render_input_field(worker, &form.host, t))
+                .child(render_input_field(id, &form.job, t)),
+        ),
         Mode::Local => (
             L10n::pick(
                 l,
@@ -97,6 +108,11 @@ fn fields(owner: &Owner, form: &ComparisonForm, mode: Mode, l: Language, t: &Fle
                     "comparison-workers",
                     L10n::pick(l, "Две машины", "Two workers"),
                 ))
+                .child(choice(
+                    Mode::Single,
+                    "comparison-single",
+                    L10n::pick(l, "Один запуск", "One run"),
+                ))
                 .child(note(t, hint).flex_1().min_w_0()),
         )
         .child(
@@ -104,7 +120,11 @@ fn fields(owner: &Owner, form: &ComparisonForm, mode: Mode, l: Language, t: &Fle
                 design::button("compare-job", design::Action::Primary, t)
                     .debug_selector(|| "compare-job".into())
                     .w(px(96.))
-                    .child(L10n::pick(l, "Сравнить", "Compare"))
+                    .child(if mode == Mode::Single {
+                        L10n::pick(l, "Показать", "Show")
+                    } else {
+                        L10n::pick(l, "Сравнить", "Compare")
+                    })
                     .on_click(move |_, _, cx| submit.submit(&owner, cx)),
             ),
         )
@@ -188,7 +208,7 @@ fn result(job: &JobTiming, local: u64, l: Language, t: &FleetTheme) -> Div {
         (L10n::pick(l, "Выбор", "Selection"), job.select_ms),
         (L10n::pick(l, "Ожидание", "Wait"), job.wait_ms),
         (L10n::pick(l, "Синхронизация", "Sync"), job.sync_ms),
-        (L10n::pick(l, "Запуск", "Submit"), job.submit_ms),
+        (L10n::pick(l, "Отправка", "Submission"), job.submit_ms),
         (L10n::pick(l, "Получение файлов", "Download"), job.pull_ms),
     ];
     card(t)
@@ -263,9 +283,11 @@ fn result(job: &JobTiming, local: u64, l: Language, t: &FleetTheme) -> Div {
 fn recent_jobs(history: &[HistoryJob], mode: Mode, days: u32, now: i64) -> Vec<&HistoryJob> {
     const LIMIT: usize = 5;
     let from = now - i64::from(days) * 86_400;
-    let mut eligible = history
-        .iter()
-        .filter(|j| j.finished_at > from && j.finished_at <= now && j.issue().is_none());
+    let mut eligible = history.iter().filter(|j| {
+        j.finished_at > from
+            && j.finished_at <= now
+            && (mode == Mode::Single || j.issue().is_none())
+    });
     // History is newest first. Keep the four latest runs even when one worker
     // fills the list, and offer the most recent alternative in the last slot.
     let mut jobs: Vec<_> = eligible.by_ref().take(LIMIT).collect();
@@ -298,23 +320,31 @@ fn recent(
                 row()
                     .child(heading(
                         t,
-                        L10n::pick(l, "Недавние успешные задачи", "Recent successful jobs"),
+                        if mode == Mode::Single {
+                            L10n::pick(l, "Недавние задачи", "Recent jobs")
+                        } else {
+                            L10n::pick(l, "Недавние успешные задачи", "Recent successful jobs")
+                        },
                     ))
                     .child(div().flex_1())
                     .child(note(
                         t,
-                        if mode == Mode::Workers {
-                            L10n::pick(
+                        match mode {
+                            Mode::Workers => L10n::pick(
                                 l,
                                 "Нажмите A или B в строке задачи.",
                                 "Choose A or B next to a job.",
-                            )
-                        } else {
-                            L10n::pick(
+                            ),
+                            Mode::Single => L10n::pick(
+                                l,
+                                "Выберите задачу, чтобы увидеть замеры.",
+                                "Select a job to see its timings.",
+                            ),
+                            Mode::Local => L10n::pick(
                                 l,
                                 "Выберите задачу, чтобы заполнить поля.",
                                 "Select a job to fill in the fields.",
-                            )
+                            ),
                         },
                     )),
             )
@@ -325,6 +355,11 @@ fn recent(
                     let host = job.host.clone();
                     let id = job.id.clone();
                     move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        if mode == Mode::Single {
+                            form.fill(&host, &id, "", window, cx);
+                            form.submit(&owner, cx);
+                            return;
+                        }
                         // Programmatic field updates do not emit InputEvent::Change.
                         owner.update(cx, |c, cx| {
                             c.stats.comparison.clear();
@@ -375,7 +410,7 @@ fn recent(
                             }),
                         )
                     })
-                    .when(mode == Mode::Local, |r| {
+                    .when(mode != Mode::Workers, |r| {
                         r.cursor_pointer()
                             .hover(|s| s.bg(t.surface_hover))
                             .on_click(select(Side::A))
@@ -448,8 +483,15 @@ pub(super) fn render(
     body = match &ctrl.stats.comparison.state {
         State::Empty => body,
         State::Reading => body.child(note(t, L10n::pick(l, "Читаем замеры…", "Reading timings…"))),
-        State::Ready { job, local_seconds } => body.child(result(job, *local_seconds, l, t)),
-        State::Pair { a, b } => body.child(workers::result(a, b, l, t)),
+        State::Single { job } => body
+            .child(submit::single(job, l, t))
+            .children(submit::details(job, None, l, t)),
+        State::Ready { job, local_seconds } => body
+            .child(result(job, *local_seconds, l, t))
+            .children(submit::details(job, None, l, t)),
+        State::Pair { a, b } => body
+            .child(workers::result(a, b, l, t))
+            .children(submit::details(a, Some(b), l, t)),
         error => body.child(warning(t, message(error, mode, l))),
     };
     body.children(recent(owner, ctrl, form, t))

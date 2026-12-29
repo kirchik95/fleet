@@ -49,7 +49,7 @@ pub(super) fn result(a: &JobTiming, b: &JobTiming, l: Language, t: &FleetTheme) 
         ),
         (L10n::pick(l, "Синхронизация", "Sync"), a.sync_ms, b.sync_ms),
         (
-            L10n::pick(l, "Запуск", "Submission"),
+            L10n::pick(l, "Отправка", "Submission"),
             a.submit_ms,
             b.submit_ms,
         ),
@@ -78,6 +78,9 @@ pub(super) fn result(a: &JobTiming, b: &JobTiming, l: Language, t: &FleetTheme) 
     ];
     card(t)
         .gap(px(4.))
+        .when(a.submit_details.is_some() || b.submit_details.is_some(), |card| {
+            card.line_height(px(16.)).gap(px(2.)).py(px(9.))
+        })
         .child(
             row()
                 .text_color(t.text)
@@ -105,7 +108,7 @@ pub(super) fn result(a: &JobTiming, b: &JobTiming, l: Language, t: &FleetTheme) 
                 .children(totals.into_iter().map(|(label, a, b)| line(label, a, b))),
         )
         .child(note(t, L10n::pick(l,
-            "Fleet суммирует этапы. Запуск и выполнение могут пересекаться. Пауза до скачивания не входит.",
+            "Fleet суммирует этапы. Отправка и выполнение могут пересекаться. Пауза до скачивания не входит.",
             "Fleet adds the phases. Submission and execution may overlap. The gap before download is excluded.",
         )).pt(px(3.)))
         .child(note(t, if end_a.is_none() || end_b.is_none() {
