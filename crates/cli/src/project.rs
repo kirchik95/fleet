@@ -160,7 +160,7 @@ pub struct Profile {
     pub images: Vec<Image>,
 }
 impl Profile {
-    pub fn load(dir: &Path, project: &Project) -> Result<Self> {
+    pub fn load(dir: &Path, project: &Project, show_hints: bool) -> Result<Self> {
         for root in std::iter::once(dir).chain(project.root.as_deref()) {
             let file = root.join(".fleet.json");
             if !file.try_exists()? {
@@ -169,8 +169,10 @@ impl Profile {
             ensure!(!file.is_symlink(), "Refusing a linked project profile");
             let mut raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&file)?)?;
             ensure!(raw.is_object(), "Expected an object in .fleet.json");
-            for hint in key_hints(&raw) {
-                eprintln!("fleet: {}: {hint}", file.display());
+            if show_hints {
+                for hint in key_hints(&raw) {
+                    eprintln!("fleet: {}: {hint}", file.display());
+                }
             }
             if let Some(v) = raw["sync"].get("include_env") {
                 ensure!(v.is_boolean(), "sync.include_env must be boolean");

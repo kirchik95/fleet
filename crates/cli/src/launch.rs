@@ -5,6 +5,7 @@ mod hint;
 mod join;
 mod measured;
 mod metrics;
+pub(crate) mod predict;
 mod rex;
 use crate::{
     args,
@@ -107,6 +108,10 @@ struct Plan {
 }
 impl Plan {
     async fn new(c: &Client<'_>) -> Result<Self> {
+        Self::build(c, true).await
+    }
+
+    async fn build(c: &Client<'_>, show_profile_hints: bool) -> Result<Self> {
         let a = c.a;
         let command = command(a)?;
         ensure!(
@@ -147,7 +152,7 @@ impl Plan {
         let mut profile = if a.get_flag("no-profile") {
             Profile::default()
         } else {
-            Profile::load(&local, &project)?
+            Profile::load(&local, &project, show_profile_hints)?
         };
         if !sync || a.get_flag("no-setup") {
             profile.setup.clear();
@@ -268,6 +273,28 @@ impl Plan {
             keep: a.get_flag("keep"),
         })
     }
+    fn mac_paths_on_linux(&self, a: &ArgMatches, h: &HostConfig) -> bool {
+        h.os == "linux"
+            && !a.get_flag("allow-mac-paths")
+            && (self.command.contains("/Users/") || self.cwd.starts_with("/Users/"))
+    }
+
+    async fn check_capture(&self, c: &Client<'_>, h: &HostConfig) -> Result<()> {
+        let probe = c
+            .remote(
+                h,
+                r#""$HOME/.local/share/fleet/agent/fleet-agent" capture-changes"#,
+                10,
+            )
+            .await?;
+        ensure!(
+            probe.status.success() && text(&probe.stdout) == "1",
+            "--capture-changes requires a compatible fleet-agent on {}. Install or update the agent first",
+            h.name
+        );
+        Ok(())
+    }
+
     /// Setup and image builds run before the command and count as the setup stage.
     fn prepares(&self) -> bool {
         !self.profile.setup.is_empty() || !self.profile.images.is_empty()
@@ -981,10 +1008,7 @@ async fn run_tracked(
             continue;
         }
         obs.host = Some(h.clone());
-        if h.os == "linux"
-            && !a.get_flag("allow-mac-paths")
-            && (plan.command.contains("/Users/") || plan.cwd.starts_with("/Users/"))
-        {
+        if plan.mac_paths_on_linux(a, &h) {
             c.code = 2;
             c.stage = "validate";
             bail!("macOS path on Linux. Use --allow-mac-paths to override")
@@ -998,18 +1022,7 @@ async fn run_tracked(
             let start = Instant::now();
             if a.get_flag("capture-changes") {
                 // Refuse an unsupported helper before copying the project, even in a dry run.
-                let probe = c
-                    .remote(
-                        &h,
-                        r#""$HOME/.local/share/fleet/agent/fleet-agent" capture-changes"#,
-                        10,
-                    )
-                    .await?;
-                ensure!(
-                    probe.status.success() && text(&probe.stdout) == "1",
-                    "--capture-changes requires a compatible fleet-agent on {}. Install or update the agent first",
-                    h.name
-                );
+                plan.check_capture(c, &h).await?;
             }
             let sent = copy.send(c, &h).await;
             let end = Instant::now();

@@ -215,7 +215,7 @@ pub fn parse(mode: crate::Mode) -> ArgMatches {
     match cli.try_get_matches_from_mut(std::env::args_os()) {
         Ok(a) => {
             if mode == crate::Mode::Fleet
-                && let Some(("run", run)) = a.subcommand()
+                && let Some(("run" | "predict", run)) = a.subcommand()
                 && let Some(name) = run.get_one::<String>("template")
             {
                 return crate::templates::apply(&mut cli, run, name).unwrap_or_else(|message| {
@@ -227,6 +227,20 @@ pub fn parse(mode: crate::Mode) -> ArgMatches {
             a
         }
         Err(e) => {
+            // clap may quote the offending value, including an unseparated command.
+            if mode == crate::Mode::Fleet
+                && e.use_stderr()
+                && let Some(json) = predict_output()
+            {
+                let code = crate::error(
+                    &mut std::io::stdout(),
+                    json,
+                    "Invalid prediction arguments. Use fleet predict [OPTIONS] -- COMMAND. See fleet predict --help",
+                    2,
+                )
+                .unwrap_or(141);
+                std::process::exit(code.into())
+            }
             if e.kind() == ErrorKind::UnknownArgument
                 && let Some(ContextValue::String(raw)) = e.get(ContextKind::InvalidArg)
                 && let Some(arg) = raw.strip_prefix("--")
@@ -249,6 +263,27 @@ pub fn parse(mode: crate::Mode) -> ArgMatches {
             e.exit()
         }
     }
+}
+
+// On parse failure there are no matches. Skip global option values and ignore
+// everything after the separator, including a literal "predict" or "--json".
+fn predict_output() -> Option<bool> {
+    let mut args = std::env::args_os().skip(1).take_while(|arg| arg != "--");
+    let mut json = false;
+    while let Some(arg) = args.next() {
+        match arg.to_str()? {
+            "predict" => return Some(json || args.any(|arg| arg == "--json")),
+            "--json" => json = true,
+            "--config" | "--ssh" | "--session" | "--state-dir" | "--rsync-bin" | "--rex-bin"
+            | "--mutagen-bin" => {
+                args.next()?;
+            }
+            "--allow-write" => {}
+            other if other.starts_with("--") && other.contains('=') => {}
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn near(a: &str, b: &str) -> bool {

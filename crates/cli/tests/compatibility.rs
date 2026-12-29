@@ -21,6 +21,8 @@ const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");
 const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
 #[path = "compatibility/mcp.rs"]
 mod mcp;
+#[path = "compatibility/predict.rs"]
+mod predict;
 #[path = "compatibility/queue.rs"]
 mod queue;
 #[path = "compatibility/restored.rs"]

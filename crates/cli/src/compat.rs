@@ -143,7 +143,8 @@ pub fn configure(mut cli: Command) -> Result<Command> {
     if let Some(id) = session() {
         cli = cli.mut_arg("session", |a| a.default_value(id).hide_default_value(true));
     }
-    Ok(cli)
+    let predict = crate::launch::predict::command(cli.find_subcommand("run").unwrap());
+    Ok(cli.subcommand(predict))
 }
 
 fn caller() -> String {

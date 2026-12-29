@@ -139,7 +139,7 @@ const DEFAULTS: &[&str] = &[
     ".DS_Store",
 ];
 
-fn destination(s: &str) -> Result<()> {
+pub(crate) fn destination(s: &str) -> Result<()> {
     let path = s
         .strip_prefix("~/")
         .or_else(|| s.strip_prefix('/'))
