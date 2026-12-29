@@ -3,7 +3,7 @@ use crate::controller::comparison::{Side, State, StatsTab};
 use fleet_core::{
     HistoryJob, Language, ThemePreference,
     monitor::{
-        daemon::statistics::{Launch, Outcome},
+        daemon::statistics::{Launch, Outcome, SubmitMode},
         timestamp,
     },
 };
@@ -15,6 +15,18 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
         .center();
     cx.simulate_click(at, Modifiers::default());
     cx.run_until_parked();
+}
+
+fn choose_another_job(cx: &mut VisualTestContext, id: &'static str) {
+    // The full timing breakdown can push the recent jobs below the fold.
+    let position = cx.debug_bounds("submission-A").unwrap().center();
+    cx.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    click(cx, id);
 }
 
 fn open_comparison(bench: &Bench, cx: &mut VisualTestContext) {
@@ -41,12 +53,16 @@ fn open_comparison(bench: &Bench, cx: &mut VisualTestContext) {
         setup_s: Some(3),
         ..Default::default()
     };
-    let launch = Launch {
+    let mut launch = Launch {
         wait: Duration::from_secs(1),
         sync: Some(Duration::from_millis(250)),
         submit: Some(Duration::from_millis(100)),
         ..Default::default()
     };
+    launch
+        .submission
+        .record(SubmitMode::Agent, 864, Duration::from_millis(80));
+    launch.submission.after_sync = Some(Duration::from_millis(35));
     endpoint
         .record_launch(
             Some(&hosts[1]),
@@ -63,24 +79,63 @@ fn open_comparison(bench: &Bench, cx: &mut VisualTestContext) {
     other.host = "a".into();
     other.duration_s = 1;
     other.setup_s = None;
+    let mut second = Launch {
+        wait: Duration::from_secs(12),
+        submission: Default::default(),
+        ..launch
+    };
+    second
+        .submission
+        .record(SubmitMode::Script, 12_480, Duration::from_millis(95));
     endpoint
         .record_launch(
             Some(&hosts[0]),
             Some(&other.id),
             "user",
             Outcome::Accepted,
-            &Launch {
-                wait: Duration::from_secs(12),
-                ..launch
-            },
+            &second,
         )
         .unwrap();
     endpoint.record_result(&hosts[0], &other, None).unwrap();
+    let failed = HistoryJob {
+        id: "failed".into(),
+        exit_code: 3,
+        failed_stage: Some("setup".into()),
+        ..job.clone()
+    };
+    endpoint
+        .record_launch(
+            Some(&hosts[1]),
+            Some(&failed.id),
+            "user",
+            Outcome::Accepted,
+            &second,
+        )
+        .unwrap();
+    endpoint.record_result(&hosts[1], &failed, None).unwrap();
+    endpoint
+        .record_launch(
+            Some(&hosts[1]),
+            Some("pending"),
+            "user",
+            Outcome::Accepted,
+            &second,
+        )
+        .unwrap();
+    // Only the completion of this 25-hour job falls in the 24-hour report.
+    let old = HistoryJob {
+        host: "a".into(),
+        id: "old".into(),
+        started_at: job.finished_at - 25 * 3600,
+        duration_s: 25 * 3600,
+        ..job.clone()
+    };
+    endpoint.record_result(&hosts[0], &old, None).unwrap();
     bench.ctrl.update(cx, |c, cx| {
         c.client = client;
         c.active_modal = ActiveModal::ManageHosts;
         c.editor.tab = HostsTab::Statistics;
-        c.history = vec![job, other];
+        c.history = vec![job, other, failed, old];
         c.load_stats(7, cx);
     });
     queue::settle(bench, cx, |c| !c.stats.loading);
@@ -113,6 +168,11 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
         };
         assert_eq!((job.host.as_str(), *local_seconds), ("b", 10));
         let delta = job.compare_local(*local_seconds).unwrap();
+        let details = job.submit_details.as_ref().unwrap();
+        assert_eq!(
+            (details.prepare_ms, details.ssh_ms, details.after_sync_ms),
+            (20, 80, Some(35))
+        );
         assert_eq!(delta.execution_delta_s, 1);
         assert_eq!(delta.overhead_ms, Some(1400));
         assert_eq!(delta.estimated_savings_ms, Some(-400));
@@ -127,6 +187,8 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
             cx.run_until_parked();
             let result = cx.debug_bounds("comparison-result").unwrap();
             assert!(result.right() <= px(1160.) && result.bottom() <= px(800.));
+            assert!(cx.debug_bounds("submission-A").unwrap().bottom() <= px(670.));
+            assert!(cx.debug_bounds("submission-B").is_none());
             assert!(cx.debug_bounds("stats-refresh").unwrap().right() <= px(1160.));
         }
     }
@@ -138,6 +200,7 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
         assert_eq!(v.comparison_form.local.read(cx).value().as_ref(), "100");
     });
     assert!(cx.debug_bounds("comparison-result").is_none());
+    assert!(cx.debug_bounds("submission-A").is_none());
     click(cx, "compare-job");
     queue::settle(&bench, cx, |c| {
         !matches!(c.stats.comparison.state, State::Reading)
@@ -153,7 +216,7 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
         let delta = job.compare_local(*local_seconds).unwrap();
         assert_eq!(delta.estimated_savings_ms, Some(89_600));
     });
-    click(cx, "comparison-recent-1");
+    choose_another_job(cx, "comparison-recent-1");
     assert!(cx.debug_bounds("comparison-result").is_none());
     click(cx, "compare-job");
     bench.ctrl.read_with(cx, |c, _| {
@@ -222,6 +285,10 @@ fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
         assert_eq!((a.host.as_str(), b.host.as_str()), ("b", "a"));
         assert_eq!((a.observed_total_ms, a.pull_ms), (Some(10_400), Some(50)));
         assert_eq!((b.observed_total_ms, b.pull_ms), (Some(13_350), None));
+        assert_eq!(a.submit_details.as_ref().unwrap().mode, "agent");
+        let detail = b.submit_details.as_ref().unwrap();
+        assert_eq!(detail.mode, "script");
+        assert_eq!(detail.after_sync_ms, None);
     });
     for lang in [Language::En, Language::Ru] {
         for theme in [ThemePreference::Light, ThemePreference::Dark] {
@@ -233,6 +300,10 @@ fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
             cx.run_until_parked();
             let totals = cx.debug_bounds("comparison-totals").unwrap();
             assert!(totals.right() <= px(1160.) && totals.bottom() <= px(670.));
+            let first = cx.debug_bounds("submission-A").unwrap();
+            let second = cx.debug_bounds("submission-B").unwrap();
+            assert!(first.bottom() <= second.origin.y);
+            assert!(second.bottom() <= px(670.));
         }
     }
 
@@ -240,6 +311,7 @@ fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
     cx.simulate_input("unknown-id");
     cx.run_until_parked();
     assert!(cx.debug_bounds("comparison-totals").is_none());
+    assert!(cx.debug_bounds("submission-B").is_none());
     click(cx, "compare-job");
     queue::settle(&bench, cx, settled);
     bench.ctrl.read_with(cx, |c, _| {
@@ -253,4 +325,105 @@ fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
         assert_eq!(v.comparison_form.host.read(cx).value().as_ref(), "b");
         assert!(v.comparison_form.local.read(cx).value().is_empty());
     });
+}
+
+#[gpui_kit::test]
+fn one_run_shows_failed_and_legacy_jobs_without_a_local_measurement(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("one-run", cx);
+    open_comparison(&bench, cx);
+    let settled = |c: &FleetController| !matches!(c.stats.comparison.state, State::Reading);
+    click(cx, "stats-day");
+    queue::settle(&bench, cx, |c| !c.stats.loading);
+    click(cx, "comparison-single");
+    click(cx, "comparison-recent-2");
+    queue::settle(&bench, cx, settled);
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Single { job } = &c.stats.comparison.state else {
+            panic!("Expected a failed job, got {:?}", c.stats.comparison.state);
+        };
+        assert_eq!(job.exit_code, Some(3));
+        assert_eq!(job.result.as_deref(), Some("setup"));
+        assert_eq!(job.submit_details.as_ref().unwrap().ssh_ms, 95);
+        assert_eq!(job.observed_total_ms, None);
+    });
+    for language in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = language;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("single-job-timings").is_some());
+            assert!(cx.debug_bounds("submission-A").is_some());
+            assert!(cx.debug_bounds("comparison-result").is_none());
+        }
+    }
+
+    choose_another_job(cx, "comparison-recent-3");
+    queue::settle(&bench, cx, settled);
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Single { job } = &c.stats.comparison.state else {
+            panic!("Expected a completion without launch measurements");
+        };
+        assert_eq!(c.stats.days, 1);
+        assert_eq!(job.duration_s, Some(25 * 3600));
+        assert_eq!(
+            (job.submit_ms, job.sync_ms, job.wait_ms),
+            (None, None, None)
+        );
+    });
+    assert!(cx.debug_bounds("single-job-timings").is_some());
+    assert!(cx.debug_bounds("single-job-missing").is_some());
+    assert!(cx.debug_bounds("submission-A").is_none());
+    click(cx, "comparison-local");
+    assert!(cx.debug_bounds("single-job-timings").is_none());
+}
+
+#[gpui_kit::test]
+fn one_run_shows_a_submission_without_a_completion(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("one-pending", cx);
+    open_comparison(&bench, cx);
+    click(cx, "comparison-single");
+    bench.view.update_in(cx, |view, window, cx| {
+        view.comparison_form.fill("b", "pending", "", window, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "compare-job");
+    queue::settle(&bench, cx, |c| {
+        !matches!(c.stats.comparison.state, State::Reading)
+    });
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Single { job } = &c.stats.comparison.state else {
+            panic!("Expected a launch without a completion");
+        };
+        assert!(job.exit_code.is_none() && job.duration_s.is_none());
+        assert!(job.observed_total_ms.is_none());
+    });
+    assert!(cx.debug_bounds("single-job-missing").is_some());
+    assert!(cx.debug_bounds("submission-A").is_some());
+}
+
+#[gpui_kit::test]
+fn two_workers_show_both_rows_even_when_only_b_has_details(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("compare-partial", cx);
+    open_comparison(&bench, cx);
+    click(cx, "comparison-workers");
+    click(cx, "comparison-a-2");
+    click(cx, "comparison-b-0");
+    click(cx, "compare-job");
+    queue::settle(&bench, cx, |c| {
+        !matches!(c.stats.comparison.state, State::Reading)
+    });
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Pair { a, b } = &c.stats.comparison.state else {
+            panic!("Expected a pair with details only for worker B");
+        };
+        assert!(a.submit_details.is_none());
+        assert_eq!(b.submit_details.as_ref().unwrap().after_sync_ms, Some(35));
+    });
+    let first = cx.debug_bounds("submission-A").unwrap();
+    let second = cx.debug_bounds("submission-B").unwrap();
+    assert!(first.bottom() <= second.origin.y);
+    assert!(second.bottom() <= px(670.));
 }

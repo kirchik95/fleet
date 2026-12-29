@@ -18,6 +18,7 @@ pub(crate) enum Mode {
     #[default]
     Local,
     Workers,
+    Single,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +63,9 @@ pub(crate) enum State {
     NoData(Side),
     Unsuccessful(Side),
     ReadError,
+    Single {
+        job: Box<JobTiming>,
+    },
     Ready {
         job: Box<JobTiming>,
         local_seconds: u64,
@@ -98,12 +102,14 @@ fn read_job(
     id: &str,
     days: u32,
     side: Side,
+    mode: Mode,
 ) -> Result<Box<JobTiming>, State> {
     let job = endpoint
         .job_timing(worker, id, days)
         .map_err(|_| State::ReadError)?
         .ok_or(State::NoData(side))?;
-    if job.duration_s.is_none() || !job.successful() {
+    // A submission can be measured before completion or even if execution failed.
+    if mode != Mode::Single && (job.duration_s.is_none() || !job.successful()) {
         return Err(State::Unsuccessful(side));
     }
     Ok(Box::new(job))
@@ -133,7 +139,8 @@ impl FleetController {
             comparison.state = State::InvalidJob(Side::A);
             return;
         }
-        let local_seconds = match comparison.mode {
+        let mode = comparison.mode;
+        let local_seconds = match mode {
             Mode::Local => {
                 let Some(seconds) = seconds(&local) else {
                     comparison.state = State::InvalidTime;
@@ -145,7 +152,7 @@ impl FleetController {
                 comparison.state = State::InvalidJob(Side::B);
                 return;
             }
-            Mode::Workers => None,
+            Mode::Workers | Mode::Single => None,
         };
         let Some(endpoint) = self.client.daemon().cloned() else {
             comparison.state = State::NoData(Side::A);
@@ -162,10 +169,13 @@ impl FleetController {
                 let Some(first) = a.worker(&hosts) else {
                     return Ok(State::UnknownWorker(Side::A));
                 };
-                let job_a = || read_job(&endpoint, first, &a.id, days, Side::A);
-                if let Some(local_seconds) = local_seconds {
+                let job_a = || read_job(&endpoint, first, &a.id, days, Side::A, mode);
+                if mode != Mode::Workers {
                     return Ok(match job_a() {
-                        Ok(job) => State::Ready { job, local_seconds },
+                        Ok(job) => match local_seconds {
+                            Some(local_seconds) => State::Ready { job, local_seconds },
+                            None => State::Single { job },
+                        },
                         Err(error) => error,
                     });
                 }
@@ -176,7 +186,7 @@ impl FleetController {
                     return Ok(State::SameWorker);
                 }
                 let jobs = job_a().and_then(|a| {
-                    read_job(&endpoint, second, &b.id, days, Side::B).map(|b| (a, b))
+                    read_job(&endpoint, second, &b.id, days, Side::B, mode).map(|b| (a, b))
                 });
                 Ok(match jobs {
                     Ok((a, b)) => State::Pair { a, b },

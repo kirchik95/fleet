@@ -110,6 +110,7 @@ impl MainWindowView {
     pub(crate) fn fill_comparison_example(&self, window: &mut Window, cx: &mut App) {
         use crate::controller::comparison::{Side, State};
         let (first, local, second) = match &self.controller.read(cx).stats.comparison.state {
+            State::Single { job } => (job, String::new(), None),
             State::Ready { job, local_seconds } => (job, local_seconds.to_string(), None),
             State::Pair { a, b } => (a, String::new(), Some((b.host.clone(), b.job_id.clone()))),
             _ => return,
