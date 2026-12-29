@@ -1175,10 +1175,13 @@ impl CopyPlan {
         if (self.delete || (tracked && !dry)) && !self.isolated && !c.a.get_flag("force") {
             let rows = c
                 .monitor
-                .snapshot(Query {
-                    names: vec![h.name.clone()],
-                    ..Default::default()
-                })
+                .snapshot_for_launch(
+                    Query {
+                        project_dir: Some(self.local.clone()),
+                        ..Default::default()
+                    },
+                    &[h],
+                )
                 .await?;
             ensure!(
                 rows.iter()
@@ -1924,7 +1927,7 @@ pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
     Ok(())
 }
 pub fn sync_host(c: &Client<'_>, name: &str) -> Result<HostConfig> {
-    let h = c.host(name)?;
+    let h = c.launch_host(name)?;
     let req = fleet_core::monitor::Requirements {
         groups: args::groups(c.a).map_err(anyhow::Error::msg)?,
         ..Default::default()

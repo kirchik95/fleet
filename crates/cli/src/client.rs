@@ -1,8 +1,12 @@
 //! Transport and session settings are resolved once by the selected CLI profile.
 use crate::{audit, demo, jobs, launch, transfer};
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::ArgMatches;
-use fleet_core::{HostConfig, hosts_config::validate_ssh_target, monitor::Monitor};
+use fleet_core::{
+    HostConfig,
+    hosts_config::validate_ssh_target,
+    monitor::{Machine, Monitor},
+};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -101,11 +105,7 @@ impl Client<'_> {
     pub fn hosts(&self, names: &[String]) -> Result<Vec<HostConfig>> {
         let catalog = self.monitor.hosts()?;
         for name in names {
-            match catalog.iter().filter(|h| h.matches(name)).count() {
-                0 => bail!("Unknown host: {name}"),
-                1 => (),
-                _ => bail!("Ambiguous host: {name}"),
-            }
+            Machine::resolve(&catalog, name)?;
         }
         Ok(catalog
             .into_iter()
@@ -115,6 +115,21 @@ impl Client<'_> {
     }
     pub fn host(&self, name: &str) -> Result<HostConfig> {
         self.hosts(&[name.into()])?.pop().context("Missing worker")
+    }
+
+    /// Launches reuse the canonical name for probes, retries and job lookup.
+    /// A unique alias alone is insufficient if that name resolves ambiguously.
+    pub fn launch_host(&self, name: &str) -> Result<HostConfig> {
+        let catalog = self.monitor.hosts()?;
+        let host = Machine::resolve(&catalog, name)?;
+        if host.name != name {
+            ensure!(
+                Machine::resolve(&catalog, &host.name)? == host,
+                "Ambiguous host: {}",
+                host.name
+            );
+        }
+        Ok(host.clone())
     }
     pub fn ssh(&self, h: &HostConfig, script: &str) -> Result<Command> {
         validate_ssh_target(&h.ssh)?;

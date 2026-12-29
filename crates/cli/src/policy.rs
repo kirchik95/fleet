@@ -209,16 +209,13 @@ pub async fn check_admission(
         let forecast = pre_sync.filter(|_| c.a.get_flag("forecast-choice"));
         let mut rows = c
             .monitor
-            .snapshot(Query {
-                names: vec![h.name.clone()],
-                project_dir: forecast.and_then(|req| req.project_dir.clone()),
-                groups: forecast.map(|req| req.groups.clone()).unwrap_or_default(),
-                skip_docker: true,
-                image_sets: cache_probe.image_sets,
-                cargo_project: cache_probe.cargo_project,
-                history: cache_probe.history,
-                ..Default::default()
-            })
+            .snapshot_for_launch(
+                Query {
+                    skip_docker: true,
+                    ..cache_probe
+                },
+                &[h],
+            )
             .await?;
         let reading = rows.pop().context("Worker missing")?;
         let row = &reading.host;

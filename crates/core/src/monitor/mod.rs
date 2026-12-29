@@ -54,6 +54,16 @@ impl Machine {
         self.config.matches(alias)
     }
 
+    /// Resolve a name or alias unambiguously within one catalog snapshot.
+    pub fn resolve<'a>(catalog: &'a [Self], name: &str) -> Result<&'a HostConfig> {
+        let mut matches = catalog.iter().filter(|worker| worker.matches(name));
+        let worker = matches
+            .next()
+            .with_context(|| format!("Unknown host: {name}"))?;
+        ensure!(matches.next().is_none(), "Ambiguous host: {name}");
+        Ok(&worker.config)
+    }
+
     fn initial(&self) -> HostStatus {
         let c = &self.config;
         HostStatus {
@@ -256,15 +266,34 @@ impl Monitor {
     }
 
     pub async fn start(&self, query: Query) -> Result<Poll> {
-        self.poll(query, false).await
+        self.poll(query, false, None).await
     }
 
     /// Fetch current jobs without a full host survey. Never use these rows to schedule work.
     pub async fn jobs(&self, query: Query) -> Result<Vec<Reading>> {
-        self.poll(query, true).await?.ordered().await
+        self.poll(query, true, None).await?.ordered().await
     }
 
-    async fn poll(&self, query: Query, jobs_only: bool) -> Result<Poll> {
+    /// Only probe the workers approved for this launch. Check the names and
+    /// settings against the same catalog that supplies the SSH destinations.
+    /// If one candidate changed, the others can still take the job.
+    pub async fn snapshot_for_launch(
+        &self,
+        query: Query,
+        approved: &[&HostConfig],
+    ) -> Result<Vec<Reading>> {
+        self.poll(query, false, Some(approved))
+            .await?
+            .ordered()
+            .await
+    }
+
+    async fn poll(
+        &self,
+        query: Query,
+        jobs_only: bool,
+        approved: Option<&[&HostConfig]>,
+    ) -> Result<Poll> {
         let monitor = self.clone();
         let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
             let workers = monitor.hosts()?;
@@ -277,7 +306,10 @@ impl Monitor {
             Ok((workers, Arc::new(source)))
         })
         .await??;
-        let mut selected = select(workers, &query.names)?;
+        let mut selected = match approved {
+            Some(hosts) => select_for_launch(workers, hosts)?,
+            None => select(workers, &query.names)?,
+        };
         if let Some(dir) = &query.project_dir {
             selected.retain(|w| w.config.allows_project(dir));
             ensure!(!selected.is_empty(), crate::hosts_config::PROJECT_DENIED);
@@ -285,6 +317,10 @@ impl Monitor {
         if !query.groups.is_empty() {
             selected
                 .retain(|w| pick::group_priority(&query.groups, &w.config.capabilities).is_some());
+            ensure!(
+                approved.is_none() || !selected.is_empty(),
+                "No workers in selected groups"
+            );
         }
         let mut tasks = JoinSet::new();
         let query = Arc::new(query);
@@ -302,6 +338,28 @@ impl Monitor {
     pub async fn snapshot(&self, query: Query) -> Result<Vec<Reading>> {
         self.start(query).await?.ordered().await
     }
+}
+
+fn select_for_launch(workers: Vec<Machine>, approved: &[&HostConfig]) -> Result<Vec<Machine>> {
+    ensure!(!approved.is_empty(), "No approved workers");
+    let mut names = Vec::new();
+    let mut rejected = Vec::new();
+    for &host in approved {
+        let name = &host.name;
+        match Machine::resolve(&workers, name) {
+            Err(error) => rejected.push(error.to_string()),
+            Ok(current) if current != host => {
+                rejected.push(format!("{name}: Worker changed during selection"));
+            }
+            Ok(current) => match current.fleet_policy.blocked() {
+                Some(reason) => rejected.push(format!("{name}: policy: {reason}")),
+                None => names.push(name.clone()),
+            },
+        }
+    }
+    // An empty name filter would poll every worker, including denied ones.
+    ensure!(!names.is_empty(), "{}", rejected.join("; "));
+    select(workers, &names)
 }
 
 fn select(workers: Vec<Machine>, names: &[String]) -> Result<Vec<Machine>> {

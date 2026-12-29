@@ -591,9 +591,11 @@ async fn choose(
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
     let report = &mut output.details;
     let target = value(c.a, "host");
-    let (probe, cache_query) = cache_query(plan);
+    let (probe, mut cache_query) = cache_query(plan);
+    cache_query.project_dir = req.project_dir.clone();
+    cache_query.groups = req.groups.clone();
     if target != "auto" {
-        let host = c.host(target).map_err(|error| {
+        let host = c.launch_host(target).map_err(|error| {
             // A catalog that cannot be read now may be readable at the next attempt.
             if c.monitor.hosts().is_ok() {
                 anyhow::Error::new(Unsatisfiable(error.to_string()))
@@ -677,7 +679,7 @@ async fn choose(
                 });
             }
         } else {
-            candidates.push(name.clone());
+            candidates.push(&machine.config);
         }
     }
     if candidates.is_empty() {
@@ -715,26 +717,27 @@ async fn choose(
     };
     let rows = c
         .monitor
-        .snapshot(Query {
-            names: candidates,
-            project_dir: req.project_dir.clone(),
-            groups: req.groups.clone(),
-            affinity_dir: plan
-                .and_then(|p| p.copy.as_ref())
-                .filter(|p| !p.isolated)
-                .map(|p| p.remote.clone())
-                .unwrap_or_default(),
-            history: if cache_query.history > 0
-                || workload.is_some()
-                || (explain && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
-            {
-                measured::HISTORY
-            } else {
-                0
+        .snapshot_for_launch(
+            Query {
+                affinity_dir: plan
+                    .and_then(|p| p.copy.as_ref())
+                    .filter(|p| !p.isolated)
+                    .map(|p| p.remote.clone())
+                    .unwrap_or_default(),
+                history: if cache_query.history > 0
+                    || workload.is_some()
+                    || (explain
+                        && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
+                {
+                    measured::HISTORY
+                } else {
+                    0
+                },
+                skip_docker: true,
+                ..cache_query
             },
-            skip_docker: true,
-            ..cache_query
-        })
+            &candidates,
+        )
         .await?;
     // The catalog can change between filtering and the fresh snapshot.
     let candidates = rows.iter().filter(|r| !skip.contains(&r.host.name));
@@ -993,7 +996,7 @@ async fn run_tracked(
                 obs.blocked(&error.to_string());
             }
             if !auto {
-                obs.host = c.host(value(a, "host")).ok();
+                obs.host = c.launch_host(value(a, "host")).ok();
             }
         }
         let (h, reason, change) = match choice {
