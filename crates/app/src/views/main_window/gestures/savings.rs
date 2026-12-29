@@ -3,7 +3,7 @@ use crate::controller::comparison::{Side, State, StatsTab};
 use fleet_core::{
     HistoryJob, Language, ThemePreference,
     monitor::{
-        daemon::statistics::{Launch, Outcome, SubmitMode},
+        daemon::statistics::{Launch, Outcome, SubmitMode, TimeEstimate},
         timestamp,
     },
 };
@@ -63,6 +63,21 @@ fn open_comparison(bench: &Bench, cx: &mut VisualTestContext) {
         .submission
         .record(SubmitMode::Agent, 864, Duration::from_millis(80));
     launch.submission.after_sync = Some(Duration::from_millis(35));
+    launch.submission.set_forecast(
+        [17; 32],
+        Some(TimeEstimate {
+            samples: 5,
+            low_ms: 8_000,
+            high_ms: 11_000,
+            total_ms: 8_500,
+            select_ms: 100,
+            wait_ms: 100,
+            sync_ms: Some(200),
+            submit_ms: 100,
+            worker_ms: 8_000,
+            setup_ms: Some(1_000),
+        }),
+    );
     endpoint
         .record_launch(
             Some(&hosts[1]),
@@ -186,6 +201,7 @@ fn comparing_a_recent_job_includes_overhead_and_clears_stale_results(cx: &mut Te
             });
             cx.run_until_parked();
             let result = cx.debug_bounds("comparison-result").unwrap();
+            assert!(cx.debug_bounds("forecast-result").is_none());
             assert!(result.right() <= px(1160.) && result.bottom() <= px(800.));
             assert!(cx.debug_bounds("submission-A").unwrap().bottom() <= px(670.));
             assert!(cx.debug_bounds("submission-B").is_none());
@@ -328,6 +344,46 @@ fn comparing_workers_requires_two_explicit_pairs_and_preserves_a_missing_pull(
 }
 
 #[gpui_kit::test]
+fn forecast_result_uses_only_the_selected_run_and_disappears_on_edit(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("one-forecast", cx);
+    open_comparison(&bench, cx);
+    click(cx, "comparison-single");
+    click(cx, "comparison-recent-0");
+    queue::settle(&bench, cx, |c| {
+        !matches!(c.stats.comparison.state, State::Reading)
+    });
+    bench.ctrl.read_with(cx, |c, _| {
+        let State::Single { job } = &c.stats.comparison.state else {
+            panic!("Expected one run");
+        };
+        let summary = job.forecast_result.as_ref().unwrap();
+        assert_eq!((summary.actual_ms, summary.delta_ms), (10_350, 1_850));
+        assert_eq!(job.observed_total_ms, Some(10_400));
+    });
+    for language in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            bench.ctrl.update(cx, |c, cx| {
+                c.language = language;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let result = cx.debug_bounds("forecast-result").unwrap();
+            assert!(result.right() <= px(1160.) && result.bottom() <= px(670.));
+            assert!(cx.debug_bounds("single-job-timings").is_none());
+            assert!(cx.debug_bounds("comparison-result").is_none());
+        }
+    }
+    bench.view.update_in(cx, |view, window, cx| {
+        window.focus(&view.comparison_form.job.read(cx).focus_handle(cx), cx);
+    });
+    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_input("different-id");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("forecast-result").is_none());
+}
+
+#[gpui_kit::test]
 fn one_run_shows_failed_and_legacy_jobs_without_a_local_measurement(cx: &mut TestAppContext) {
     let (bench, cx) = Bench::new("one-run", cx);
     open_comparison(&bench, cx);
@@ -355,6 +411,7 @@ fn one_run_shows_failed_and_legacy_jobs_without_a_local_measurement(cx: &mut Tes
             });
             cx.run_until_parked();
             assert!(cx.debug_bounds("single-job-timings").is_some());
+            assert!(cx.debug_bounds("forecast-result").is_none());
             assert!(cx.debug_bounds("submission-A").is_some());
             assert!(cx.debug_bounds("comparison-result").is_none());
         }

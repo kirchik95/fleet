@@ -5910,6 +5910,78 @@ exec /bin/sh -c "$*""#,
 }
 
 #[test]
+fn stats_compare_a_saved_forecast_with_the_matching_job_before_download() {
+    use fleet_core::monitor::{
+        daemon::{
+            Endpoint,
+            statistics::{Launch, Outcome, TimeEstimate},
+        },
+        timestamp,
+    };
+    let p = Pool::new();
+    let config = p.root().join("hosts.json");
+    let host = &fleet_core::load_host_configs_from(&config).unwrap()[0];
+    let ep = Endpoint::new(&p.root().join("state"), &config, &p.root().join("ssh"));
+    let mut launch = Launch {
+        select: Duration::from_millis(100),
+        sync: Some(Duration::from_millis(700)),
+        submit: Some(Duration::from_millis(200)),
+        ..Default::default()
+    };
+    launch.submission.set_forecast(
+        [17; 32],
+        Some(TimeEstimate {
+            samples: 5,
+            total_ms: 10_000,
+            low_ms: 9_000,
+            high_ms: 12_000,
+            select_ms: 100,
+            wait_ms: 0,
+            sync_ms: Some(700),
+            submit_ms: 200,
+            worker_ms: 9_000,
+            setup_ms: Some(2_000),
+        }),
+    );
+    ep.record_launch(
+        Some(host),
+        Some("forecast"),
+        "user",
+        Outcome::Accepted,
+        &launch,
+    )
+    .unwrap();
+    let args = ["stats", "w1", "--job", "forecast"];
+    assert!(p.ok(&args).get("forecast_result").is_none());
+    let job = fleet_core::HistoryJob {
+        id: "forecast".into(),
+        duration_s: 11,
+        setup_s: Some(3),
+        finished_at: timestamp(),
+        ..Default::default()
+    };
+    ep.record_result(host, &job, Some((Duration::from_secs(2), 80)))
+        .unwrap();
+    let timing = p.ok(&args);
+    let report = &timing["forecast_result"];
+    assert_eq!(timing["observed_total_ms"], 14_000);
+    assert_eq!(report["estimate"]["total_ms"], 10_000);
+    assert_eq!(report["actual_ms"], 12_000);
+    assert_eq!(report["delta_ms"], 2_000);
+    assert_eq!(report["delta_pct"], 20.0);
+    assert_eq!(report["phases"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        report["largest_overrun"],
+        json!({
+            "phase": "worker", "estimated_ms": 9000, "actual_ms": 11000, "delta_ms": 2000
+        })
+    );
+    assert!(report.get("workload").is_none());
+    let text = String::from_utf8(p.raw(&args, 0).stdout).unwrap();
+    assert!(text.contains("actual minus forecast +2000 ms (+20.0%)"));
+}
+
+#[test]
 fn stats_track_one_real_launch_with_setup_wait_and_download() {
     let p = Pool::new();
     p.ok(&["run", "--dry-run", "--", "true"]);

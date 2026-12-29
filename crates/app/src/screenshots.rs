@@ -140,6 +140,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("statistics-submission-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("launch-delay",ThemePreference::Light,ActiveModal::ManageHosts),
                     ("launch-delay-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("forecast-result",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("forecast-result-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     (
                         "infrastructure",
                         ThemePreference::Light,
@@ -433,7 +435,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         } else if file.starts_with("diagnostics")
                             || file.starts_with("statistics")
                             || file.starts_with("worker-performance")
-                            || file.starts_with("launch-delay")
+                            || comparison_screen(file)
                             || file.starts_with("updates")
                         {
                             operations(&mut ctrl, file);
@@ -789,6 +791,7 @@ fn comparison_screen(file: &str) -> bool {
         "statistics-workers",
         "statistics-submission",
         "launch-delay",
+        "forecast-result",
     ]
     .iter()
     .any(|prefix| file.starts_with(prefix))
@@ -889,7 +892,9 @@ fn operations(c: &mut FleetController, file: &str) {
                 observed_total_ms: Some(102_500),
                 ..Default::default()
             });
-            if file.starts_with("launch-delay") {
+            let forecast = file.starts_with("forecast-result");
+            let show_launch_delay = file.starts_with("launch-delay") || forecast;
+            if show_launch_delay {
                 use fleet_core::monitor::daemon::statistics::{LaunchDelay, LaunchStage};
                 job.wait_ms = Some(0);
                 job.submit_ms = Some(4_820);
@@ -908,8 +913,26 @@ fn operations(c: &mut FleetController, file: &str) {
                     samples: 5,
                 });
             }
+            if forecast {
+                use fleet_core::monitor::daemon::statistics::{ForecastResult, TimeEstimate};
+                job.result = Some("success".into());
+                job.setup_s = Some(16);
+                let estimate = TimeEstimate {
+                    samples: 8,
+                    total_ms: 98_000,
+                    low_ms: 93_000,
+                    high_ms: 102_000,
+                    select_ms: 200,
+                    wait_ms: 0,
+                    sync_ms: Some(3_200),
+                    submit_ms: 600,
+                    worker_ms: 94_000,
+                    setup_ms: Some(15_000),
+                };
+                job.forecast_result = ForecastResult::compare(estimate, &job);
+            }
             c.stats.comparison.state =
-                if file.starts_with("statistics-submission") || file.starts_with("launch-delay") {
+                if file.starts_with("statistics-submission") || show_launch_delay {
                     c.stats.comparison.mode = Mode::Single;
                     State::Single { job }
                 } else if file.starts_with("statistics-workers") {
