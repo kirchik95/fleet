@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.34.0](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) · 2026-12-29
+
+### Compare the estimated time on available workers
+
+- Open New Task, choose Auto and check the worker selection. Fleet shows the median time, observed range and number of comparable runs on each worker.
+- View both workers on the map. A recommendation needs at least three comparable successful runs per worker and a possible gain of at least five seconds and 20%. Automatic selection stays the same.
+- Run `fleet predict --sync --isolated -- cargo test` to see the estimates without copying the project, reserving a worker or starting the tests.
+- Open Statistics → Compare → One run to compare the saved estimate with the result. Check which phase took longer than expected.
+- Fleet accounts for small differences between worker and client clocks. Older clients can still open their saved drafts after you save a recommendation in the queue.
+
+[Compare with v0.33.0](https://github.com/kirchik95/fleet/compare/v0.33.0...v0.34.0)
+
 ## [v0.33.0](https://github.com/kirchik95/fleet/releases/tag/v0.33.0) · 2026-12-29
 
 ### Easier first steps and clear SSH errors
