@@ -50,13 +50,19 @@ Each stream keeps the last eligible raw block and its compressed bytes. The rela
 
 ## Launch and recovery
 
-The CLI asks the local daemon whether this worker announced `stage 1`. It sends a [JSON job specification](../crates/cli/src/stage.rs) up to 1 MiB to `fleet-agent stage 1` over a separate SSH invocation. In all other cases it renders the existing script locally. Both paths use the same admission lock, slot rules, environment, runner and job ID. Automatic selection and cleanup still query workers directly.
+The CLI asks the local daemon whether the worker supports `stage 1`. A separate SSH invocation carries either a [JSON job specification](../crates/cli/src/stage.rs) up to 1 MiB or a script prepared by the CLI. Both formats use the same admission lock, slot rules and runner. Named locks and source change capture use the script. Automatic selection and cleanup still query workers directly.
 
-A missing acknowledgment leaves the outcome uncertain. Check the reported worker and ID with `fleet jobs HOST --history 12` or `fleet wait HOST JOB_ID` before retrying. Only an explicit admission refusal permits automatic resubmission. Closing either monitor leaves running jobs intact.
+An exclusive launch (`--exclusive`) can use the compact format without `--force`. The daemon checks the worker name and SSH target. A single fresh observation must confirm `stage 1` and an exact agent version match with the CLI. If the daemon cannot confirm both, including with an older agent, the CLI sends the script.
+
+The installed agent can change while the monitoring connection stays open. Before passing a compact exclusive request to the agent, the worker checks the installed binary’s version and the digest of its launch templates. If this check fails, the worker returns exit code 78 with a one-time refusal marker. Only this exact reply lets the CLI send its script once to the same worker. When invoked, the agent checks the requested version again.
+
+For an exclusive job, the CLI treats exit code 75 as an admission refusal only with `FLEET_BUSY:` or `FLEET_LOCKED:` and no acknowledgment. If the agent fails after the check or the acknowledgment is lost, the CLI does not resubmit the job, even with `--wait-lock`. For `unconfirmed=true`, use the original `host` and `job_id` with `fleet wait HOST JOB_ID --json`. Keep that pair if you stop either monitor. Running jobs continue.
 
 ## Measure a change
 
 Check `fleet daemon status --json` for each worker. The `rpc` flag indicates availability. The `rpc_requests` counter tracks requests sent. The `rx_bytes` and `tx_bytes` counters cover the whole shared stream, including heartbeats and snapshots. They exclude direct sessions, file transfers and SSH overhead. Take differences between readings on the same daemon and catalog entry.
+
+For the separate submission, [`fleet stats HOST --job JOB_ID --json`](commands.md#job-submission-timings) can report the request size in `submit_details.request_bytes`. These statistics record the size and timings without storing the request or the worker’s reply.
 
 Build the CLI, agent and [benchmark](../crates/cli/examples/agent_bench.rs) in release mode. The benchmark creates a private worker home, runs the actual binaries with a local transport and stops its own monitors. Give it a directory containing both `fleet` and `fleet-agent` for the current platform.
 

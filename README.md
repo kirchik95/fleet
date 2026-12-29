@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.31.0](https://github.com/kirchik95/fleet/releases/tag/v0.31.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.31.1](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,12 +70,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.31.0 |
+| Platform | Stable 0.31.1 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.31.0/fleet-0.31.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.31.0/fleet-0.31.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.31.1/fleet-0.31.1-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.31.1/fleet-0.31.1-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.31.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.31.1/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -318,7 +318,7 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 
 ## New features
 
-In Fleet 0.31.0, repeated `--sync --isolated` jobs can reuse the same Git base while creating the worker folder. The client checks local changes again before sending files. [Compare the two versions](docs/experiments/sync-results.md) on the same checkout.
+In Fleet 0.31.1, a matching worker agent can launch an exclusive job without receiving the full launch script. Use `fleet stats HOST --job ID --json` to check the submission method, request size and time spent waiting for SSH.
 
 | Goal | How it works |
 | --- | --- |

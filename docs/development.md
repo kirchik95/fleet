@@ -63,7 +63,13 @@ The worker scripts in [crates/cli/src/worker](../crates/cli/src/worker) are frag
 bash Packaging/shellcheck.sh
 ```
 
-[GitHub Actions](../.github/workflows/ci.yml) runs these checks on every pull request and on `main`: formatting, ShellCheck, the website, and Clippy and tests of the CLI and the core on Linux. The workflow pins the Rust version. Change it together with the Rust version on the workers. The workflow does not build or publish a release.
+[GitHub Actions](../.github/workflows/ci.yml) checks formatting, shell scripts and the website on every pull request and on `main`. On Linux it runs Clippy and tests for the CLI and core. The workflow pins the Rust version. Change it together with the Rust version on the workers. The workflow does not build or publish a release.
+
+The `sync-check` job tests the [benchmark scripts](#compare-sync-and-time-to-result) with synthetic data. Run the same tests locally without contacting workers.
+
+```sh
+python3 -B -m unittest discover -s docs/experiments/tests
+```
 
 GitHub checks macOS only on request, because its Mac runners often have a long queue. Run the macOS checks on your own Mac or on a Mac worker before you merge:
 
@@ -91,6 +97,47 @@ FLEET_BUILD_COMMIT="$(git rev-parse --short=12 HEAD)" cargo build --locked --rel
 ```
 
 Without the variable the commit is `null` in JSON and `unknown` in text. `--version` prints only `fleet X.Y.Z` or `fleet-agent X.Y.Z`, because the install scripts compare that line.
+
+### Compare sync and time to result
+
+The [benchmark](experiments/compare-sync.py) runs real jobs. Start from the root of a clean Fleet checkout. Substitute two different live CLI binaries for the paths below. Keep the checkout and both binaries unchanged throughout the run. Use a new or empty report directory outside the checkout.
+
+```sh
+report_dir="$(mktemp -d)"
+python3 -B docs/experiments/compare-sync.py \
+  --before /path/to/old/fleet --after /path/to/new/fleet \
+  --report-dir "$report_dir" --repeats 4
+python3 -B docs/experiments/check-sync.py "$report_dir/report.json"
+```
+
+By default the driver selects two Macs and reserves the entire worker for each job. Add `--host NAME` once for a single Mac or twice for two distinct Macs. To measure a single slot, use `--reservation shared` in a separate series with a fresh report directory. Both modes use isolated copies and skip the project profile.
+
+For workers specified with `--host`, the driver records `initial_slots_used` from a direct status check before warmup. This count includes running and starting jobs. Other jobs can start or finish during the series. Automatic selection omits the count, so the checker prints `unknown`.
+
+After warmup, the driver alternates the order of the two clients for each worker and workload. The job labels match within a pair. It verifies the returned commit and compares the downloaded files with local controls for `Cargo.toml` and the Rust sources. If interrupted, use `jobs.jsonl` to check the original worker and job IDs before repeating a series.
+
+Read `summary.by_host_and_workload` in `report.json`. Check the number of complete pairs for each metric. `sync_flags` counts Git base reuse and `submit_modes` counts each client’s submission formats. An `unknown` mode means that the report lacks valid [submission details](commands.md#job-submission-timings). The original measurements appear in `measured_runs`.
+
+| Metric | Measurement |
+| --- | --- |
+| `sync_ms` | Sync time from the job’s local statistics. |
+| `time_to_result_s` | Elapsed time in `run --bg` plus all `wait` calls on the client. |
+| `total_with_pull_s` | Time to result plus elapsed time in `pull`. |
+
+The [offline checker](experiments/check-sync.py) calculates paired differences (`after − before`) for each worker, workload and metric. It sets `limit` to the larger of two thresholds. The relative threshold defaults to 15% of the reference median. The absolute threshold defaults to 50 ms for sync and 150 ms for time to result. Override these with `--percent`, `--sync-ms` and `--result-ms`.
+
+The default A/B check requires different CLI digests. For an A/A control run, give `compare-sync.py` the same CLI for `--before` and `--after` and a fresh report directory. Pass `--control` to `check-sync.py` for that report. This mode requires matching CLI digests and checks for noise in either direction.
+
+| Output | A/B | A/A with `--control` |
+| --- | --- | --- |
+| Reference median | All `before` times in the group | All `before` and `after` times pooled together |
+| Result | `REGRESSION` if the median difference exceeds `limit` | `NOISE` if the absolute value of the median difference exceeds `limit` |
+| `above` | Pairs whose difference exceeds `limit` | Pairs whose absolute difference exceeds `limit` |
+| `max delta` | Largest difference in milliseconds | Difference with the largest absolute value, with its sign preserved |
+
+For example, consider A/A differences of −1000, +1000, −1000 and +1000 ms with a limit of 225 ms. The checker reports `max delta=-1000.000 ms` and `above=4/4`. Each change exceeds the limit by 775 ms in magnitude. The group still passes because the median of the signed differences is zero.
+
+Exit code 0 means no group crossed both limits. Code 1 indicates a regression or excessive noise in a control run. Code 2 means invalid arguments or an unusable report, including missing timings or fewer than `--min-pairs` pairs per group (default 4). A passing result does not establish a general speedup. See the [sync measurements](experiments/sync-results.md) and [launch measurements](experiments/launch-results.md).
 
 ### Test the settings workflow
 
