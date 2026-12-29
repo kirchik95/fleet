@@ -20,21 +20,41 @@ mod tests;
 
 /// Restricted to the cache layouts we can inspect without walking the source
 /// tree or running another command on a worker. --ref need not match this tree.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CacheProbe {
     pub(super) cargo_project: Option<String>,
+    pub(super) image_sets: Vec<Vec<String>>,
     cargo: bool,
     images: bool,
+    revision: Option<CacheRevision>,
+}
+
+#[derive(Clone)]
+struct CacheRevision {
+    head: Option<String>,
+    stale: CacheState,
 }
 
 /// Keep only the selected worker's bounded history until we know the actual
 /// Git revision. As in the preview, a worker-side failure can veto the index.
 pub(super) struct Observation {
-    pub(super) state: CacheState,
+    state: CacheState,
+    revision: Option<CacheRevision>,
     history: Vec<Value>,
 }
 
 impl Observation {
+    // Keep an unknown row for a stale probe. Otherwise a legacy history match
+    // could reintroduce a launch whose cache state we could not verify.
+    pub(super) fn cache_for(&self, meta: &Value) -> CacheState {
+        if let Some(revision) = &self.revision
+            && (revision.head.is_none() || meta["commit"].as_str() != revision.head.as_deref())
+        {
+            return revision.stale;
+        }
+        self.state
+    }
+
     pub(super) fn allows_estimate(&self, plan: &Plan, meta: &Value, host: &str) -> bool {
         if self.history.is_empty() {
             return true;
@@ -61,42 +81,77 @@ impl CacheProbe {
         };
         Observation {
             state: self.observed(row),
+            revision: self.revision.clone(),
             history,
         }
     }
 
-    pub(super) fn new(plan: &Plan) -> Self {
+    pub(super) async fn new(plan: &Plan) -> Self {
+        // --ref builds from the archive, which may have different inputs.
+        let Some(copy) = plan.copy.as_ref().filter(|c| c.reference.is_empty()) else {
+            return Self::default();
+        };
         let mut probe = Self {
-            // --ref builds from the archive and deliberately probes no local
-            // stamps. Missing inputs in an ordinary checkout are still unknown.
-            images: !plan.profile.images.is_empty()
-                && plan
-                    .copy
-                    .as_ref()
-                    .is_none_or(|copy| copy.reference.is_empty()),
+            images: !plan.profile.images.is_empty(),
             ..Default::default()
         };
-        let Some(copy) = plan.copy.as_ref().filter(|copy| {
-            plan.profile.cache
-                && !plan.keep
-                && copy.isolated
-                && copy.git
-                && copy.reference.is_empty()
-        }) else {
+        if !copy.git {
+            probe.image_sets = plan.profile.image_sets(&copy.local, None);
             return probe;
-        };
-        match std::fs::symlink_metadata(copy.local.join("Cargo.lock")) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return probe,
-            Ok(meta) if meta.is_file() => {
-                if let Some(project) = plan.meta["project"].as_str().filter(|s| {
-                    !s.trim().is_empty() && !s.contains(['/', '\\']) && !contains_private_text(s)
-                }) {
-                    probe.cargo_project = Some(crate::stage::slug(project, 80));
-                }
-            }
-            _ => {}
         }
-        probe.cargo = true;
+        let cargo = plan.profile.cache && !plan.keep && copy.isolated;
+        if !cargo && !probe.images {
+            return probe;
+        }
+        let mut roots: Vec<_> = plan
+            .profile
+            .images
+            .iter()
+            .flat_map(|image| {
+                std::iter::once(&image.dockerfile)
+                    .chain(&image.inputs)
+                    .map(String::as_str)
+            })
+            .collect();
+        let image_roots = roots.len();
+        if cargo {
+            // An absent lockfile can appear in a later commit while waiting.
+            probe.cargo = true;
+            roots.push("Cargo.lock");
+        }
+        // Normally one file list covers both groups.
+        let (head, files) = tokio::join!(copy.cache_revision(&roots), copy.cache_files(&roots));
+        probe.revision = Some(CacheRevision {
+            head,
+            stale: probe.observed(None),
+        });
+        // A hidden lockfile or nested image repository can invalidate just
+        // one group. Only retry a failed combined read, keeping literal paths.
+        let (images, lock) = if files.is_none() && probe.images && cargo {
+            let (inputs, lock) = roots.split_at(image_roots);
+            tokio::join!(copy.cache_files(inputs), copy.cache_files(lock))
+        } else {
+            (None, None)
+        };
+        if let Some(paths) = files.as_deref().or(images.as_deref()) {
+            probe.image_sets = plan.profile.image_sets(&copy.local, Some(paths));
+        }
+        if cargo && let Some(paths) = files.as_deref().or(lock.as_deref()) {
+            // An ignored or excluded lockfile never reaches the worker.
+            probe.cargo = paths.iter().any(|file| file == "Cargo.lock");
+            if probe.cargo
+                && copy
+                    .local
+                    .join("Cargo.lock")
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_file())
+                && let Some(project) = plan.meta["project"].as_str().filter(|s| {
+                    !s.trim().is_empty() && !s.contains(['/', '\\']) && !contains_private_text(s)
+                })
+            {
+                probe.cargo_project = Some(crate::stage::slug(project, 80));
+            }
+        }
         probe
     }
 
@@ -112,7 +167,11 @@ impl CacheProbe {
                 self.cargo,
                 row.and_then(|r| self.cargo_project.as_ref().and(r.cargo_cache)),
             ),
-            images: signal(self.images, row.and_then(|r| r.image_cache)),
+            images: signal(
+                self.images,
+                row.filter(|_| !self.image_sets.is_empty())
+                    .and_then(|r| r.image_cache),
+            ),
         }
     }
 }
@@ -229,6 +288,13 @@ pub(super) async fn compare(
     } else {
         key(plan).await?
     };
+    // The preview may also have waited for a worker. Compare the workload
+    // already resolved above rather than reading the repository again.
+    if let Some(revision) = &probe.revision
+        && digest(plan, revision.head.as_deref()) != Some(workload)
+    {
+        return None;
+    }
     let now = timestamp();
     let catalog = c.monitor.hosts().ok()?;
     let mut candidates = Vec::new();
