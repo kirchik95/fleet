@@ -129,11 +129,11 @@ impl Endpoint {
              ), recent AS (
                 SELECT s.id, s.at, finished, select_ms, wait_ms, sync_ms, submit_ms,
                        duration, setup_s, pressure IS NULL AND {single_method} AS clean,
-                       code=0 AND kind='success' AS success
+                       code=0 AND kind='success' AND duration>0 AS measured_success
                 FROM starts s JOIN results USING(id) JOIN candidates USING(id)
                 WHERE (indexed_at IS NULL OR indexed_at=s.at)
                   AND (sync_ms IS NOT NULL)=?6
-                ORDER BY finished DESC, success ASC, s.at DESC, s.id DESC LIMIT ?7
+                ORDER BY finished DESC, measured_success ASC, s.at DESC, s.id DESC LIMIT ?7
              )
              SELECT select_ms, wait_ms, sync_ms, submit_ms, duration, setup_s,
                     clean AND NOT EXISTS (
@@ -142,8 +142,8 @@ impl Endpoint {
                          AND r.duration>0 AND o.duration BETWEEN 1 AND o.finished
                          AND o.finished>r.finished-r.duration
                          AND o.finished-o.duration<r.finished
-                    ), success
-             FROM recent r ORDER BY finished DESC, success ASC, at DESC, id DESC"
+                    ), measured_success
+             FROM recent r ORDER BY finished DESC, measured_success ASC, at DESC, id DESC"
         ))?;
         let now = timestamp();
         let worker = key(&host.name, &host.ssh);
@@ -159,8 +159,9 @@ impl Endpoint {
             ])?;
             let mut runs = Vec::new();
             while let Some(row) = rows.next()? {
-                // Do not recover a reassuring estimate from successes before a
-                // recent failure. Missing result metadata is not confirmed success.
+                // A zero-second run is below the worker clock's resolution.
+                // Like a failure, it rules out earlier samples even when
+                // supplementing the index with IDs from older clients.
                 match row.get::<_, Option<bool>>(7)? {
                     Some(false) => break,
                     None => continue,
@@ -402,6 +403,65 @@ mod tests {
         save(&ep, &h, &launch, &failed);
         assert!(read(&[]).is_none());
         assert!(read(&history).is_none());
+    }
+
+    #[test]
+    fn zero_seconds_ends_the_forecast_series_but_preserves_the_saved_comparison() {
+        let (_dir, ep, h) = fixture();
+        let now = timestamp() - 200;
+        let mut launch = launch();
+        let legacy = ["old-a", "old-b", "old-c"].map(String::from);
+        let read = |ids: &[String]| ep.forecast(&h, &KEY, ids, false).unwrap();
+        for (i, id) in legacy.iter().enumerate() {
+            save(&ep, &h, &launch, &job(id, now + i as i64 * 10, 5));
+        }
+        launch.submission.set_forecast(KEY, None);
+        for (id, offset) in [("a", 30), ("b", 40), ("c", 50)] {
+            save(&ep, &h, &launch, &job(id, now + offset, 5));
+        }
+        let original = read(&[]).unwrap();
+        launch.submission.set_forecast(KEY, Some(original.clone()));
+        save(&ep, &h, &launch, &job("instant", now + 60, 0));
+        let current = ep.job_timing(&h, "instant", 1).unwrap().unwrap();
+        assert_eq!(current.duration_s, Some(0));
+        assert_eq!(current.forecast_result.unwrap().estimate, original);
+
+        // Neither the preview nor the next submission can use older runs,
+        // even though the client measured nonzero launch overhead.
+        for (id, offset) in [("new-a", 70), ("new-b", 80), ("new-c", 90)] {
+            let at_launch = read(&[]);
+            assert!(at_launch.is_none());
+            assert!(read(&legacy).is_none());
+            launch.submission.set_forecast(KEY, at_launch);
+            save(&ep, &h, &launch, &job(id, now + offset, 2));
+            assert!(
+                ep.job_timing(&h, id, 1)
+                    .unwrap()
+                    .unwrap()
+                    .forecast_result
+                    .is_none()
+            );
+        }
+        let after = read(&[]).unwrap();
+        assert_eq!((after.samples, after.total_ms), (3, 2600));
+        assert_eq!(read(&legacy).unwrap(), after);
+    }
+
+    #[test]
+    fn zero_seconds_cannot_supply_a_missing_legacy_or_indexed_sample() {
+        let (_dir, ep, h) = fixture();
+        let now = timestamp() - 100;
+        let mut launch = launch();
+        let history = ["a", "b", "c"].map(String::from);
+        for (i, id) in history.iter().enumerate() {
+            save(&ep, &h, &launch, &job(id, now + i as i64, 0));
+        }
+        assert!(ep.forecast(&h, &KEY, &history, false).unwrap().is_none());
+        launch.submission.set_forecast(KEY, None);
+        for (id, offset) in [("d", 10), ("e", 20), ("f", 30)] {
+            save(&ep, &h, &launch, &job(id, now + offset, 0));
+        }
+        assert!(ep.forecast(&h, &KEY, &[], false).unwrap().is_none());
     }
 
     #[test]
@@ -739,7 +799,15 @@ mod tests {
         let estimate = read().unwrap();
         assert_eq!((estimate.samples, estimate.total_ms), (30, 117_100));
         assert_eq!((estimate.low_ms, estimate.high_ms), (102_600, 131_600));
+        save(&ep, &h, &launch, &job("instant", now + 4800, 0));
+        assert!(read().is_none());
         let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute(
+            "UPDATE job_forecasts SET at=?1 WHERE id='instant'",
+            [now - RETENTION_SECONDS],
+        )
+        .unwrap();
+        assert_eq!(read().unwrap(), estimate);
         db.execute("UPDATE job_forecasts SET at=?1", [now - RETENTION_SECONDS])
             .unwrap();
         assert!(read().is_none());
