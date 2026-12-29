@@ -287,7 +287,7 @@ impl Observation {
         self.accepted = true;
         let at = fleet_core::monitor::timestamp();
         if let Err(err) = self.record_accepted(c, id, at) {
-            if !c.a.get_flag("bg") && statistics_busy(&err) {
+            if statistics_busy(&err) {
                 return Some(at);
             }
             eprintln!("Fleet statistics: {err}");

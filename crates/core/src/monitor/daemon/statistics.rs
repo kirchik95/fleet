@@ -163,7 +163,7 @@ pub struct Project {
     pub avg_seconds: f64,
 }
 
-/// Bound each write. Foreground clients can retry once after waiting for the job.
+/// Bound each write. A launch can retry once after its background reply or foreground wait.
 /// The tests start many writers at once and need more time on a slow disk. A deadlock of two
 /// writers still fails at once, because SQLite does not wait in that case.
 const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 30_000 } else { 650 });

@@ -1228,7 +1228,7 @@ async fn run_tracked(
         if let Some(shared) = &mut shared {
             shared.release();
         }
-        if a.get_flag("bg") {
+        let result = if a.get_flag("bg") {
             let mut answer = background_answer(&h, &id, home, &meta);
             if plan.copy.is_some()
                 && let Some(sync) = sync_summary(copy)
@@ -1256,19 +1256,24 @@ async fn run_tracked(
                     crate::render::locks(&plan.req.locks)
                 ),
             )?;
-            return Ok(0);
-        }
-        let result = follow(
-            c,
-            &h,
-            &id,
-            copy["isolated"] == true && !a.get_flag("keep"),
-            false,
-            target,
-            out,
-        )
-        .await;
-        // The worker has already accepted the command. Retry only the local transaction.
+            if pending_stats.is_some() {
+                // Give the caller the job ID before SQLite can block again.
+                out.flush()?;
+            }
+            Ok(0)
+        } else {
+            follow(
+                c,
+                &h,
+                &id,
+                copy["isolated"] == true && !a.get_flag("keep"),
+                false,
+                target,
+                out,
+            )
+            .await
+        };
+        // The queue and join locks are released. Retry only the local transaction once.
         if let Some(at) = pending_stats
             && let Err(err) = obs.record_accepted(c, &id, at)
         {
