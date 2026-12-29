@@ -103,6 +103,20 @@ impl Waiter {
     }
 }
 
+/// Both submission paths enforce an empty worker by sending a limit of one.
+/// Keep the original refusal for statistics and explain the limit to the caller.
+pub(super) fn explain_refusal(stderr: &str, forecast_choice: bool) -> std::borrow::Cow<'_, str> {
+    if !forecast_choice {
+        return std::borrow::Cow::Borrowed(stderr);
+    }
+    static BUSY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?mR)^FLEET_BUSY: slots full \(([1-9][0-9]*)/1\)$").unwrap());
+    BUSY.replace_all(
+        stderr,
+        "FLEET_BUSY: the recommended worker must have no active or starting jobs (currently $1)",
+    )
+}
+
 /// The worker explains a refusal on its last line. SSH may print warnings before it.
 pub(super) fn refusal(stderr: &str) -> &str {
     let line = stderr.trim_end().lines().last().unwrap_or("");
@@ -317,6 +331,24 @@ mod tests {
             Some("fleet: waiting up to 50 s: w1: slots full (2/2)")
         );
         assert!(notice(Pressure::Memory, "w1: avail RAM 2G < 4G", 40_000).is_some());
+    }
+
+    #[test]
+    fn only_a_forecast_slot_refusal_uses_the_empty_worker_message() {
+        let text = "SSH notice\r\nFLEET_BUSY: slots full (1/1)\r\n";
+        assert_eq!(explain_refusal(text, false), text);
+        let explained = explain_refusal(text, true);
+        let reason = "the recommended worker must have no active or starting jobs (currently 1)";
+        assert_eq!(explained, format!("SSH notice\r\nFLEET_BUSY: {reason}\r\n"));
+        assert_eq!(refusal(&explained), reason);
+        for unchanged in [
+            "FLEET_BUSY: slots full (4/4)",
+            "FLEET_BUSY: admission lock timeout",
+            "FLEET_LOCKED: resource db held by job x",
+            "SSH warning: FLEET_BUSY: slots full (2/1)",
+        ] {
+            assert_eq!(explain_refusal(unchanged, true), unchanged);
+        }
     }
 
     #[test]

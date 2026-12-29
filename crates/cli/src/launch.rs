@@ -1151,6 +1151,7 @@ async fn run_tracked(
                 .filter(|_| auto || !limit.is_zero())
                 .and_then(distributed::Target::before_retry);
             obs.blocked(&stderr);
+            let stderr = metrics::explain_refusal(&stderr, a.get_flag("forecast-choice"));
             let why = format!("{}: {}", h.name, metrics::refusal(&stderr));
             // Only an ordinary named launch retains its copy. A new queue turn can use
             // a different worker or follow another sync into the same shared directory.
