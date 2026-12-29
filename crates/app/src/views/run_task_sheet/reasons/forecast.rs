@@ -84,7 +84,30 @@ impl Panel {
         let forecast = preview.forecast.as_ref()?;
         let l = ctrl.language;
         let text = |ru, en| L10n::pick(l, ru, en);
-        if forecast.workers.iter().all(|row| row.estimate.is_none()) {
+        let has_estimates = forecast.workers.iter().any(|row| row.estimate.is_some());
+        if forecast
+            .workers
+            .iter()
+            .all(|row| row.statistics_unavailable)
+        {
+            return Some(
+                design::hint(
+                    text(
+                        "Fleet не смог прочитать локальную статистику. Повторите проверку.",
+                        "Fleet could not read local statistics. Check again.",
+                    ),
+                    t,
+                )
+                .text_color(t.amber.fg)
+                .debug_selector(|| "forecast-unavailable".into()),
+            );
+        }
+        if !has_estimates
+            && !forecast
+                .workers
+                .iter()
+                .any(|row| row.statistics_unavailable)
+        {
             return Some(
                 design::hint(
                     text(
@@ -164,7 +187,7 @@ impl Panel {
                 .child(cell(108., text("Прогноз", "Estimate")))
                 .child(cell(182., text("Диапазон", "Range")))
                 .child(cell(70., text("Запуски", "Runs"))))
-            .children(forecast.workers.iter().map(|worker| {
+            .children(forecast.workers.iter().enumerate().map(|(index, worker)| {
                 let name = ctrl.title(&worker.host);
                 let label = if worker.host == selected {
                     format!("{name} · {}", text("Авто", "Auto"))
@@ -175,13 +198,19 @@ impl Panel {
                     .when(Some(&worker.host) == forecast.recommended.as_ref(), |r| r.text_color(t.green.fg))
                     .child(name_cell(label));
                 let Some(e) = &worker.estimate else {
+                    if worker.statistics_unavailable {
+                        return line.child(design::hint(text(
+                            "Локальная статистика недоступна", "Local statistics unavailable",
+                        ), t).text_color(t.amber.fg).w(px(372.))
+                            .debug_selector(move || format!("forecast-unavailable-{index}")));
+                    }
                     return line.child(design::hint(text("Мало данных", "Too few runs"), t).w(px(372.)));
                 };
                 line.child(cell(108., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
                     .child(cell(182., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
                     .child(cell(70., e.samples.to_string()))
             }))
-            .child(row().justify_between().child(
+            .when(has_estimates, |panel| panel.child(row().justify_between().child(
                 design::hint(if self.show_stages {
                     text("Скрыть этапы", "Hide stages")
                 } else {
@@ -219,8 +248,8 @@ impl Panel {
                             view.open_forecast_map(window, cx);
                         }
                     })))
-            }))
-            .when(self.show_stages, |panel| panel.child(stages(forecast, ctrl, t)));
+            })))
+            .when(has_estimates && self.show_stages, |panel| panel.child(stages(forecast, ctrl, t)));
         Some(panel)
     }
 }
@@ -316,6 +345,7 @@ pub(super) fn example() -> Forecast {
     use fleet_core::{cli::WorkerForecast, monitor::daemon::statistics::TimeEstimate};
     let worker = |host: &str, samples, seconds: u64, low, high| WorkerForecast {
         host: host.into(),
+        statistics_unavailable: false,
         estimate: Some(TimeEstimate {
             samples,
             total_ms: seconds * 1000,

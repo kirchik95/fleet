@@ -285,6 +285,7 @@ fn predict_keeps_auto_and_needs_matching_metadata_to_recommend_a_faster_worker()
         let expected = if row["host"] == "w1" { 50_150 } else { 24_150 };
         assert_eq!(row["estimate"]["samples"], 3);
         assert_eq!(row["estimate"]["total_ms"], expected);
+        assert!(row.get("statistics_unavailable").is_none());
     }
     let text = p.raw(&predict, 0);
     public_output(&p, &text);
@@ -295,4 +296,47 @@ fn predict_keeps_auto_and_needs_matching_metadata_to_recommend_a_faster_worker()
     for field in ["host", "forecast", "pick_details"] {
         assert_eq!(result[field], dry[field], "{field}");
     }
+}
+
+#[test]
+fn unreadable_local_statistics_do_not_change_auto_or_leak_details() {
+    let p = Pool::new();
+    p.fixed_worker_metrics();
+    p.catalog(json!([{"name":"w1","primary":true},{"name":"w2"}]));
+    let args = &["--project", "private-app", "--branch", "main", "--", CMD][..];
+    let predict = [&["predict"][..], args].concat();
+    let empty = p.ok(&predict);
+    for row in empty["forecast"]["workers"].as_array().unwrap() {
+        assert!(row["estimate"].is_null() && row.get("statistics_unavailable").is_none());
+    }
+    history(&p, timestamp(), false);
+    let db = fs::read_dir(p.root().join("state/daemon"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|f| f.extension().is_some_and(|ext| ext == "sqlite3"))
+        .unwrap();
+    // This fixture owns the database. A damaged header makes the read error
+    // deterministic without a race between a lock holder and a child process.
+    fs::write(&db, "private-invalid-header".repeat(20)).unwrap();
+    let report = p.ok(&predict);
+    assert_eq!(report["host"], empty["host"]);
+    assert!(report["forecast"]["recommended"].is_null());
+    assert!(!report.to_string().contains("private"));
+    let workers = report["forecast"]["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 2);
+    for row in workers {
+        assert_eq!(
+            *row,
+            json!({"host":row["host"],"estimate":null,"statistics_unavailable":true})
+        );
+    }
+    let out = p.raw(&predict, 0);
+    public_output(&p, &out);
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(text.matches("local statistics unavailable").count(), 2);
+    assert!(!text.contains("insufficient history") && !text.contains("No comparable"));
+    let dry = p.ok(&[&["run", "--dry-run"][..], args].concat());
+    assert_eq!(dry["forecast"], report["forecast"]);
+    assert_eq!(dry["host"], report["host"]);
 }

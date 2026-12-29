@@ -9,6 +9,7 @@ use fleet_core::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
@@ -112,7 +113,10 @@ pub(super) async fn compare(
     selected: &HostStatus,
     rows: &[Reading],
 ) -> Option<Forecast> {
-    let ep = c.endpoint()?;
+    if c.monitor.is_demo() {
+        return None;
+    }
+    let ep = c.endpoint();
     // Only workloads already supported by --prefer-measured have enough
     // worker-side metadata to link old launches. Other keys stay local.
     let work = measured::Workload::new(plan).await;
@@ -124,6 +128,7 @@ pub(super) async fn compare(
     let now = timestamp();
     let catalog = c.monitor.hosts().ok()?;
     let mut candidates = Vec::new();
+    let start = Instant::now();
     for row in rows {
         let host = &row.host;
         if req.evaluate(host).is_err() {
@@ -137,16 +142,31 @@ pub(super) async fn compare(
             Some(work) => work.history_ids(&host.name, row.raw_history(), now),
             None => Some(Vec::new()),
         };
-        let estimate = ids.and_then(|history| {
-            ep.forecast(&machine.config, &workload, &history, plan.copy.is_some())
-                .ok()
-                .flatten()
-        });
+        // A missing database on first use is ordinary empty history. A read
+        // error affects only this estimate, not the selection or other rows.
+        let (estimate, statistics_unavailable) = match (&ep, ids) {
+            (None, _) => (None, true),
+            (Some(_), None) => (None, false),
+            (Some(ep), Some(history)) => {
+                let wait = Duration::from_millis(150).saturating_sub(start.elapsed());
+                match ep.forecast_with_wait(
+                    &machine.config,
+                    &workload,
+                    &history,
+                    plan.copy.is_some(),
+                    wait,
+                ) {
+                    Ok(estimate) => (estimate, false),
+                    Err(_) => (None, true),
+                }
+            }
+        };
         candidates.push((
             host,
             WorkerForecast {
                 host: host.name.clone(),
                 estimate,
+                statistics_unavailable,
             },
         ));
     }

@@ -74,12 +74,23 @@ impl Endpoint {
         history: &[String],
         sync: bool,
     ) -> Result<Option<TimeEstimate>> {
+        // Freezing an optional estimate must not delay a real submission.
+        self.forecast_with_wait(host, workload, history, sync, Duration::from_millis(15))
+    }
+
+    /// Previews share a short lock-wait budget across all eligible workers.
+    pub fn forecast_with_wait(
+        &self,
+        host: &HostConfig,
+        workload: &[u8; 32],
+        history: &[String],
+        sync: bool,
+        wait: Duration,
+    ) -> Result<Option<TimeEstimate>> {
         let Some(mut conn) = self.stats_db(false)? else {
             return Ok(None);
         };
-        // Predictions are optional on the launch path. Do not incur the
-        // normal writer timeout once per candidate worker.
-        conn.busy_timeout(Duration::from_millis(15))?;
+        conn.busy_timeout(wait)?;
         let db = conn.transaction()?;
         let (timings, indexed, details): (bool, bool, bool) = db.query_row(
             "SELECT count(*) FILTER(WHERE name IN ('launches','completed','job_facts'))=3,
@@ -304,6 +315,19 @@ mod tests {
         ep.record_launch(Some(host), Some(&job.id), "user", Outcome::Accepted, launch)
             .unwrap();
         ep.record_result(host, job, None).unwrap();
+    }
+
+    #[test]
+    fn preview_distinguishes_an_exclusive_lock_from_empty_history() {
+        let (_dir, ep, h) = fixture();
+        let read = || ep.forecast_with_wait(&h, &KEY, &[], false, Duration::ZERO);
+        assert!(read().unwrap().is_none());
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute_batch(include_str!("schema.sql")).unwrap();
+        db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        assert!(read().is_err());
+        db.execute_batch("ROLLBACK").unwrap();
+        assert!(read().unwrap().is_none());
     }
 
     #[test]

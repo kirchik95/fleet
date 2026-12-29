@@ -115,6 +115,9 @@ pub struct Forecast {
 pub struct WorkerForecast {
     pub host: String,
     pub estimate: Option<TimeEstimate>,
+    /// Do not forward the underlying SQLite error, which may contain a private path.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub statistics_unavailable: bool,
 }
 
 impl WorkerForecast {
@@ -204,6 +207,7 @@ fn consistent_forecast(
         names.insert(&row.host)
             && eligible.contains_key(row.host.as_str())
             && !row.host.eq_ignore_ascii_case("auto")
+            && !(row.statistics_unavailable && row.estimate.is_some())
             && row
                 .estimate
                 .as_ref()
@@ -383,7 +387,21 @@ mod tests {
         let mut no_history = data;
         no_history["forecast"] = json!({"workers":[{"host":"one","estimate":null}],
             "recommended":null,"savings_ms":null});
-        assert!(decode(&no_history).forecast.is_some());
+        let legacy = decode(&no_history).forecast.unwrap();
+        assert!(!legacy.workers[0].statistics_unavailable);
+        assert_eq!(json!(legacy), no_history["forecast"]);
+        no_history["forecast"]["workers"][0]["statistics_unavailable"] = json!(true);
+        no_history["forecast"]["workers"]
+            .as_array_mut()
+            .unwrap()
+            .push(worker("two", 50));
+        let partial = decode(&no_history).forecast.unwrap();
+        assert!(partial.workers[0].statistics_unavailable);
+        assert!(partial.workers[1].estimate.is_some());
+        assert!(partial.recommended.is_none());
+        // Never allow an unavailable measurement to drive a UI action.
+        no_history["forecast"]["workers"][1]["statistics_unavailable"] = json!(true);
+        assert!(decode(&no_history).forecast.is_none());
     }
 
     #[test]

@@ -119,13 +119,14 @@ Exit code 0 means a worker qualified, even if `forecast` is `null`. Code 1 means
 
 | Field in `forecast` | Meaning |
 | --- | --- |
-| `workers` | Currently eligible workers, including those in the fallback group. Each entry has a `host` and an `estimate`. A `null` estimate means insufficient comparable timings. |
+| `workers` | Currently eligible workers, including those in the fallback group. Each entry has a `host` and an `estimate`. A `null` estimate means no forecast is available for that worker. |
+| `workers[].statistics_unavailable` | Fleet adds this field with value `true` only if it cannot read local statistics for that worker. Its `estimate` is `null`. Estimates for other workers remain available. |
 | `workers[].estimate.samples` | Number of past runs used for this worker. |
 | `total_ms`, `low_ms`, `high_ms` in each estimate | Median, minimum and maximum of all qualifying run totals, in milliseconds. |
 | `select_ms`, `wait_ms`, `sync_ms`, `submit_ms`, `worker_ms` in each estimate | Median per phase. `wait_ms` describes past waits. It cannot predict a future queue. Without sync, `sync_ms` is `null`. Worker time includes setup. The separate `setup_ms` is `null` if any setup timing is missing. |
 | `recommended`, `savings_ms` | Suggested alternative and the smaller of two estimated gains against `host`, with and without selection and waiting. Both are `null` when there is no recommendation. |
 
-An automatic `fleet run --dry-run --json` preview can also include `forecast`. [How Fleet uses history and when estimates are unavailable](operations.md#estimate-time-by-worker)
+An automatic `fleet run --dry-run --json` preview can also include `forecast`. If local statistics are unavailable, retry the preview later. With too few comparable runs, Fleet omits `statistics_unavailable`. Older versions can omit it even on a read error. [How Fleet uses history and when estimates are unavailable](operations.md#estimate-time-by-worker)
 
 ### Choose the files
 
