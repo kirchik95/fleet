@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Compact paired A/B sync benchmark for two Fleet CLI binaries on two macOS workers.
+"""Compact paired A/B sync benchmark for two Fleet CLI binaries on one or two macOS workers.
 
 Run from a clean Fleet Git checkout root with an empty --report-dir outside the checkout:
   python3 docs/experiments/compare-sync.py --before OLD --after NEW --report-dir /tmp/bench --repeats 4
+Add --host NAME once or twice to repeat a series on selected workers. Use a fresh
+report directory with --reservation shared to measure launches without --exclusive.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ METRICS = (
     "sync_ms", "select_ms", "wait_ms", "submit_ms", "pull_ms", "duration_s",
     "sync_duration_s", "run_wall_s", "wait_wall_s", "pull_wall_s", "time_to_result_s", "total_with_pull_s",
 )
+SUBMIT_MODES = ("agent", "script", "mixed")
 
 
 def sha256(src: Any) -> str:
@@ -62,6 +65,20 @@ def git_out(cwd: Path, *args: str) -> str:
 def num(d: dict[str, Any], k: str) -> Optional[float]:
     v = d.get(k)
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def submit_details(raw: Any) -> Optional[dict[str, Any]]:
+    """Keep only the worker submission counters defined by Fleet job statistics."""
+    if not isinstance(raw, dict) or raw.get("mode") not in SUBMIT_MODES:
+        return None
+    details = {"mode": raw["mode"]}
+    for key in ("prepare_ms", "ssh_ms", "request_bytes", "after_sync_ms"):
+        value = raw.get(key)
+        if type(value) is int and 0 <= value < 2**64:
+            details[key] = value
+        elif key != "after_sync_ms":
+            return None
+    return details
 
 
 def validate_env(args: argparse.Namespace) -> tuple[Path, Path, Path, str, Path]:
@@ -108,14 +125,78 @@ def local_controls(root: Path) -> dict[str, dict[str, Any]]:
     }
 
 
+def reservation_flags(reservation: str) -> list[str]:
+    return ["--exclusive"] if reservation == "exclusive" else []
+
+
+def run_args(cli: Path, host: str, wl: tuple[str, str, str], reservation: str,
+             phase: str, dry_run: bool = False) -> list[str]:
+    # Keep Fleet's label identical for each A/B pair. Only local records include the variant.
+    _, task, cmd = wl
+    if phase == "warmup":
+        task = f"warmup {task}"
+    return [str(cli), "run", "--host", host, "--need", "macos", "--sync", "--isolated",
+            "--no-profile", *reservation_flags(reservation), "--bg", "--no-rex", "--task", task,
+            "--timeout", "120", "--json", *(["--dry-run"] if dry_run else []), "--", cmd]
+
+
+def select_hosts(clis: dict[str, Path], root: Path, pinned: Sequence[str],
+                 reservation: str) -> tuple[list[str], dict[str, int]]:
+    if not pinned:
+        rc, data, err, _ = cli_json([str(clis["before"]), "test", "--need", "macos",
+                                     *reservation_flags(reservation), "--bg", "--target", "a",
+                                     "--target", "b", "--dry-run", "--json", "--", "echo"], root)
+        targets = data.get("targets") if isinstance(data.get("targets"), list) else []
+        hosts = [t["host"] for t in targets if isinstance(t, dict) and isinstance(t.get("host"), str) and t["host"]]
+        if rc != 0 or data.get("ok") is not True or len(hosts) != 2 or hosts[0] == hosts[1]:
+            raise SystemExit(f"error: failed to select two distinct macOS workers (rc={rc}): {data or err}")
+        return hosts, {}
+
+    # Pinned run previews check the copy but do not enforce busy slots or --need.
+    hosts, endpoints = [], set()
+    initial_slots_used = {}
+    for name in pinned:
+        rc, data, err, _ = cli_json([str(clis["before"]), "status", name, "--direct", "--no-rex", "--json"], root)
+        rows = data.get("hosts")
+        if (rc or data.get("ok") is not True or not isinstance(rows, list) or len(rows) != 1
+                or not isinstance(rows[0], dict)):
+            raise SystemExit(f"error: cannot inspect worker {name}: {err or data.get('error', 'invalid status')}")
+        row = rows[0]
+        host, ssh = row.get("name"), row.get("ssh")
+        if not host or not ssh or host in hosts or ssh in endpoints:
+            raise SystemExit("error: --host must identify distinct workers and SSH destinations")
+        if row.get("reachable") is not True or row.get("os") != "macos" or row.get("admission_blocked"):
+            raise SystemExit(f"error: {host} is not an available macOS worker")
+        jobs = row["jobs"]
+        used = len(jobs) + row.get("starting_jobs", 0)
+        if (row.get("state") == "exclusive" or row.get("exclusive_lock") is not None
+                or any(job.get("exclusive") for job in jobs) or used >= (row["max_jobs"] or 2)
+                or (reservation == "exclusive" and used)):
+            raise SystemExit(f"error: {host} is busy for a {reservation} run")
+        hosts.append(host)
+        initial_slots_used[host] = used
+        endpoints.add(ssh)
+
+    for host in hosts:
+        for variant, cli in clis.items():
+            for wl in WORKLOADS:
+                cmd = run_args(cli, host, wl, reservation, "measured", dry_run=True)
+                rc, data, err, _ = cli_json(cmd, root)
+                if (rc or data.get("ok") is not True or data.get("dry_run") is not True
+                        or data.get("host") != host or data.get("exclusive") is not (reservation == "exclusive")
+                        or data.get("sync", {}).get("isolated") is not True):
+                    raise SystemExit(f"error: {variant} dry run failed for {host}/{wl[0]}: {err or data.get('error', 'unexpected plan')}")
+    return hosts, initial_slots_used
+
+
 def run_one(
     cli: Path, variant: str, phase: str, pair: int, order_pos: int, host: str,
     wl: tuple[str, str, str], root: Path, head: str, rdir: Path, jobs_log: Path, expected: dict[str, dict[str, Any]],
+    reservation: str,
 ) -> dict[str, Any]:
-    wl_id, task_base, cmd = wl
+    wl_id = wl[0]
     slug = f"{phase}-p{pair:02d}-{wl_id}-{host}-{variant}"
-    task = f"{'warmup ' if phase == 'warmup' else ''}{task_base} {variant}"
-    argv = [str(cli), "run", "--host", host, "--need", "macos", "--sync", "--isolated", "--no-profile", "--exclusive", "--bg", "--no-rex", "--task", task, "--timeout", "120", "--json", "--", cmd]
+    argv = run_args(cli, host, wl, reservation, phase)
     r_rc, r_data, r_err, run_s = cli_json(argv, root)
     j_host, j_id = r_data.get("host"), r_data.get("job_id")
     if isinstance(j_host, str) and j_host and isinstance(j_id, str) and j_id:
@@ -161,6 +242,7 @@ def run_one(
         "slug": slug, "phase": phase, "pair": pair, "order_position": order_pos,
         "workload": wl_id, "host": j_host, "variant": variant, "job_id": j_id,
         "wait_polls": polls, "control_sha256": sha256(ctrl.encode("utf-8")),
+        "submit_details": submit_details(st.get("submit_details")),
         "base_hit": sync_obj["base_hit"] if isinstance(sync_obj.get("base_hit"), bool) else None,
         "base_applied_in_prepare": sync_obj["base_applied_in_prepare"] if isinstance(sync_obj.get("base_applied_in_prepare"), bool) else None,
         "metrics": {
@@ -174,8 +256,11 @@ def run_one(
 
 def summarize_paired(runs: Sequence[dict[str, Any]], keys: Sequence[tuple[str, str, int]]) -> dict[str, Any]:
     by_key: dict[tuple[str, str, int], dict[str, dict[str, Any]]] = {}
+    modes = {v: dict.fromkeys((*SUBMIT_MODES, "unknown"), 0) for v in ("before", "after")}
     for r in runs:
         by_key.setdefault((r["host"], r["workload"], r["pair"]), {})[r["variant"]] = r
+        details = r.get("submit_details")
+        modes[r["variant"]][details["mode"] if details else "unknown"] += 1
     def med(xs: Sequence[float]) -> Optional[float]:
         return round(statistics.median(xs), 6) if xs else None
     total = len(keys)
@@ -190,41 +275,46 @@ def summarize_paired(runs: Sequence[dict[str, Any]], keys: Sequence[tuple[str, s
         paired[m] = {"median_after_minus_before": med(diffs), "complete_pairs": len(diffs), "skipped_pairs": total - len(diffs)}
     medians = {v: {m: med([r["metrics"][m] for r in runs if r["variant"] == v and r["metrics"][m] is not None]) for m in METRICS} for v in ("before", "after")}
     flags = {v: {f: {k: sum(1 for r in runs if r["variant"] == v and r[f] is t) for k, t in (("true", True), ("false", False), ("null", None))} for f in ("base_hit", "base_applied_in_prepare")} for v in ("before", "after")}
-    return {"total_pairs": total, "complete_pairs": complete, "skipped_pairs": total - complete, "medians": medians, "paired_after_minus_before": paired, "sync_flags": flags}
+    return {"total_pairs": total, "complete_pairs": complete, "skipped_pairs": total - complete,
+            "medians": medians, "paired_after_minus_before": paired, "sync_flags": flags,
+            "submit_modes": modes}
 
 
 def main(argv: Sequence[str]) -> int:
-    ap = argparse.ArgumentParser(description="Paired A/B Fleet isolated sync benchmark on two macOS workers.")
+    ap = argparse.ArgumentParser(description="Paired A/B Fleet isolated sync benchmark on one or two macOS workers.")
     ap.add_argument("--before", required=True, help="Baseline fleet CLI path.")
     ap.add_argument("--after", required=True, help="Candidate fleet CLI path.")
     ap.add_argument("--report-dir", required=True, help="Empty or new report directory outside checkout.")
     ap.add_argument("--repeats", type=int, default=4, help="Alternating A/B pairs per workload and host (default: 4).")
+    ap.add_argument("--host", action="append", default=[], metavar="HOST",
+                    help="Pin one macOS worker. Repeat for a second distinct worker. Default: select two automatically.")
+    ap.add_argument("--reservation", choices=("exclusive", "shared"), default="exclusive",
+                    help="Reserve the entire worker or use one available slot (default: exclusive).")
     args = ap.parse_args(argv)
     if args.repeats < 1:
         ap.error("--repeats must be >= 1")
+    if (len(args.host) > 2 or len(set(args.host)) != len(args.host)
+            or any(not h.strip() or h == "auto" or h.startswith("-") for h in args.host)):
+        ap.error("specify at most two distinct worker names with --host")
     before, after, root, head, rdir = validate_env(args)
     clis = {"before": before, "after": after}
     shas = {k: sha256(v) for k, v in clis.items()}
     versions = {k: cli_json([str(v), "version", "--json"], root)[1] for k, v in clis.items()}
-    d_rc, d_data, d_err, _ = cli_json([str(before), "test", "--need", "macos", "--exclusive", "--bg", "--target", "a", "--target", "b", "--dry-run", "--json", "--", "echo"], root)
-    targets = d_data.get("targets") if isinstance(d_data.get("targets"), list) else []
-    hosts = [t["host"] for t in targets if isinstance(t, dict) and isinstance(t.get("host"), str) and t["host"]]
-    if d_rc != 0 or d_data.get("ok") is not True or len(hosts) != 2 or hosts[0] == hosts[1]:
-        raise SystemExit(f"error: failed to select two distinct macOS workers (rc={d_rc}): {d_data or d_err}")
-    print(f"HEAD={head[:12]} | hosts={hosts[0]},{hosts[1]} | before_sha256={shas['before'][:12]} after_sha256={shas['after'][:12]}")
+    hosts, initial_slots_used = select_hosts(clis, root, args.host, args.reservation)
+    print(f"HEAD={head[:12]} | hosts={','.join(hosts)} | reservation={args.reservation} | before_sha256={shas['before'][:12]} after_sha256={shas['after'][:12]}")
     expected, jobs_log = local_controls(root), rdir / "jobs.jsonl"
     warmups, measured, error = [], [], None
     all_keys = [(h, wl[0], p) for p in range(1, args.repeats + 1) for wl in WORKLOADS for h in hosts]
     try:
         for h in hosts:
             for pos, v in enumerate(("before", "after")):
-                warmups.append(run_one(clis[v], v, "warmup", 0, pos, h, WORKLOADS[0], root, head, rdir, jobs_log, expected))
+                warmups.append(run_one(clis[v], v, "warmup", 0, pos, h, WORKLOADS[0], root, head, rdir, jobs_log, expected, args.reservation))
         for p in range(1, args.repeats + 1):
             for wi, wl in enumerate(WORKLOADS):
                 for hi, h in enumerate(hosts):
                     order = ("before", "after") if (p + wi + hi) % 2 == 1 else ("after", "before")
                     for pos, v in enumerate(order):
-                        measured.append(run_one(clis[v], v, "measured", p, pos, h, wl, root, head, rdir, jobs_log, expected))
+                        measured.append(run_one(clis[v], v, "measured", p, pos, h, wl, root, head, rdir, jobs_log, expected, args.reservation))
         if git_out(root, "rev-parse", "HEAD").strip() != head or git_out(root, "status", "--porcelain").strip():
             raise RuntimeError("checkout HEAD or clean state changed during benchmark")
         if any(sha256(v) != shas[k] for k, v in clis.items()):
@@ -233,6 +323,7 @@ def main(argv: Sequence[str]) -> int:
         error = str(exc)
     report: dict[str, Any] = {
         "ok": error is None, "checkout": {"root": str(root), "head": head}, "hosts": hosts, "repeats": args.repeats,
+        "reservation": args.reservation, "selection": "pinned" if args.host else "automatic",
         "cli": {**{k: {"path": str(v), "sha256": shas[k], "version": versions[k]} for k, v in clis.items()}, "different_sha256": shas["before"] != shas["after"]},
         "control_sha256": {k: sha256(v["control"].encode("utf-8")) for k, v in expected.items()},
         "warmup_runs": warmups, "measured_runs": measured,
@@ -244,6 +335,8 @@ def main(argv: Sequence[str]) -> int:
             "warmup": summarize_paired(warmups, [(h, WORKLOADS[0][0], 0) for h in hosts]),
         },
     }
+    if initial_slots_used:
+        report["initial_slots_used"] = initial_slots_used
     ov = report["summary"]["overall"]
     if error is None and not ov["paired_after_minus_before"]["sync_ms"]["complete_pairs"]:
         error = "no complete sync_ms pairs. Check fleet stats for the jobs in jobs.jsonl"
@@ -257,7 +350,7 @@ def main(argv: Sequence[str]) -> int:
     d_sync, d_res = ov["paired_after_minus_before"]["sync_ms"], ov["paired_after_minus_before"]["time_to_result_s"]
     flags = ov["sync_flags"]["after"]
     print(f"candidate: base_hit={flags['base_hit']} base_applied_in_prepare={flags['base_applied_in_prepare']}")
-    print(f"OK: hosts={hosts[0]},{hosts[1]} | warmup={len(warmups)} measured={len(measured)} | pairs={ov['complete_pairs']}/{ov['total_pairs']} (skipped={ov['skipped_pairs']}) | median_delta sync_ms={d_sync['median_after_minus_before']} (skipped={d_sync['skipped_pairs']}) time_to_result_s={d_res['median_after_minus_before']} | report={rdir / 'report.json'}")
+    print(f"OK: hosts={','.join(hosts)} | warmup={len(warmups)} measured={len(measured)} | pairs={ov['complete_pairs']}/{ov['total_pairs']} (skipped={ov['skipped_pairs']}) | median_delta sync_ms={d_sync['median_after_minus_before']} (skipped={d_sync['skipped_pairs']}) time_to_result_s={d_res['median_after_minus_before']} | report={rdir / 'report.json'}")
     return 0
 
 
