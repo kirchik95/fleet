@@ -172,7 +172,7 @@ pub struct PickPreview {
 
 // Existing catalogs may use spaces or non-ASCII names. Reject paths and control
 // characters here. The app also checks exact membership in its worker list.
-fn valid_preview_name(name: &str) -> bool {
+pub(crate) fn valid_preview_name(name: &str) -> bool {
     !name.is_empty()
         && name == name.trim()
         && !name.starts_with('-')
