@@ -118,6 +118,21 @@ pub(super) struct Observation {
 }
 
 impl Observation {
+    /// Time one existing SSH exchange, including the worker's admission reply.
+    pub async fn send_request(
+        &mut self,
+        mode: SubmitMode,
+        command: tokio::process::Command,
+        payload: &[u8],
+    ) -> Result<std::process::Output> {
+        let started = Instant::now();
+        let result = capture(command, Some(payload), 20).await;
+        self.timing
+            .submission
+            .record(mode, payload.len(), started.elapsed());
+        result
+    }
+
     /// A slot or a reservation was the obstacle. Load, disk and connection problems are not.
     pub fn admission_busy(&self) -> bool {
         matches!(

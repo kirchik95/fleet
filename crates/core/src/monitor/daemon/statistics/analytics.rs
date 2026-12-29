@@ -410,6 +410,51 @@ impl Accumulator {
     }
 }
 
+#[derive(Debug, Serialize)]
+pub struct SubmitDetails {
+    pub mode: String,
+    pub prepare_ms: u64,
+    pub ssh_ms: u64,
+    pub request_bytes: u64,
+    /// Outside submit_ms. Only a fresh copy has a measured post-sync interval.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_sync_ms: Option<u64>,
+}
+
+impl SubmitDetails {
+    fn read(
+        db: &Connection,
+        hash: &[u8],
+        id: &str,
+        at: i64,
+        submit_ms: u64,
+    ) -> Result<Option<Self>> {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='submit_details')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(None);
+        }
+        // Derive preparation from the original total so rounding cannot change its sum.
+        let mut stmt = db.prepare(
+            "SELECT mode, ?1-ssh_ms, ssh_ms, request_bytes, after_sync_ms FROM submit_details
+             WHERE worker=?2 AND id=?3 AND at=?4 AND ssh_ms BETWEEN 0 AND ?1
+               AND mode IN ('agent','script','mixed')",
+        )?;
+        let mut rows = stmt.query(params![submit_ms, hash, id, at])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            mode: row.get(0)?,
+            prepare_ms: row.get(1)?,
+            ssh_ms: row.get(2)?,
+            request_bytes: row.get(3)?,
+            after_sync_ms: row.get(4)?,
+        }))
+    }
+}
+
 #[derive(Default, Debug, Serialize)]
 pub struct JobTiming {
     pub host: String,
@@ -421,6 +466,8 @@ pub struct JobTiming {
     pub wait_ms: Option<u64>,
     pub sync_ms: Option<u64>,
     pub submit_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submit_details: Option<SubmitDetails>,
     pub setup_s: Option<u64>,
     pub duration_s: Option<u64>,
     pub exit_code: Option<i32>,
@@ -450,7 +497,7 @@ impl Endpoint {
         if !matches!(schema, Schema::Base) {
             job.joined_requests = offload::joined_requests(&db, &hash, from, now, Some(id))?;
             let mut stmt = db.prepare(
-                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms,pressure,outcome FROM launches
+                "SELECT caller,select_ms,wait_ms,sync_ms,submit_ms,pressure,outcome,at FROM launches
               WHERE worker=? AND id=? AND at>? AND at<=? ORDER BY at DESC LIMIT 2",
             )?;
             let mut rows = stmt.query(params![hash, id, from, now])?;
@@ -461,7 +508,11 @@ impl Endpoint {
                 job.sync_ms = row.get(3)?;
                 job.submit_ms = row.get(4)?;
                 job.pressure = pressure(row.get(5)?, job.wait_ms.unwrap_or_default());
+                let at = row.get(7)?;
                 unique_launch = row.get::<_, String>(6)? == "accepted" && rows.next()?.is_none();
+                if unique_launch && let Some(submit_ms) = job.submit_ms {
+                    job.submit_details = SubmitDetails::read(&db, &hash, id, at, submit_ms)?;
+                }
             }
             let mut stmt = db.prepare(
                 "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND id=? AND at>? AND at<=?",

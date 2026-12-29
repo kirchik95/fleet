@@ -8,9 +8,9 @@ mod tests_analytics;
 use super::Endpoint;
 use crate::monitor::timestamp;
 use crate::{HistoryJob, HostConfig, HostStatus};
-pub use analytics::{Agent, Analytics, HostChoice, JobTiming, Phase, Reservation};
+pub use analytics::{Agent, Analytics, HostChoice, JobTiming, Phase, Reservation, SubmitDetails};
 use anyhow::{Context, Result, ensure};
-pub use events::{Choice, Launch, Outcome, Pressure};
+pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
 pub use offload::{LocalComparison, Offload};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -20,6 +20,12 @@ use std::os::unix::fs::DirBuilderExt;
 use std::time::Duration;
 
 const DAY: i64 = 86400;
+const RETENTION_SECONDS: i64 = 30 * DAY;
+
+fn prune_submit_details(db: &Connection, oldest: i64) -> Result<()> {
+    db.execute("DELETE FROM submit_details WHERE at<?", [oldest])?;
+    Ok(())
+}
 
 fn key(name: &str, ssh: &str) -> Vec<u8> {
     Sha256::digest(format!("{name}\0{ssh}")).to_vec()
@@ -209,13 +215,14 @@ impl Endpoint {
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("statistics/schema.sql"))?;
         save(&tx)?;
-        let oldest = now - 30 * DAY;
+        let oldest = now - RETENTION_SECONDS;
         let hour = now / 3600 * 3600;
         if tx.execute("INSERT OR IGNORE INTO retention VALUES(?)", [hour])? != 0 {
             tx.execute("DELETE FROM retention WHERE hour<>?", [hour])?;
             tx.execute("DELETE FROM capacity WHERE minute<?", [oldest])?;
             tx.execute("DELETE FROM launches WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM launch_choices WHERE at<?", [oldest])?;
+            prune_submit_details(&tx, oldest)?;
             tx.execute("DELETE FROM joined_requests WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;

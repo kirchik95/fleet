@@ -19,7 +19,7 @@ use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
     cli::{MeasuredPick, PickCandidate, PickDetails, PickOutcome},
-    monitor::{PickChange, Query, Requirements, selection_reason},
+    monitor::{PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason},
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -403,6 +403,7 @@ async fn submit(
     stage: Stage,
     has_setup: bool,
     target: Option<&distributed::Target>,
+    obs: &mut metrics::Observation,
 ) -> Result<std::process::Output> {
     // Select the wire format before sending anything. Never retry a submission on transport failure.
     // Older helpers ignore named locks and can miss the starting-to-running
@@ -423,14 +424,21 @@ async fn submit(
             if let Some(target) = target {
                 target.begin_submission();
             }
-            return capture(c.ssh(h, command)?, Some(&envelope), 20).await;
+            return obs
+                .send_request(SubmitMode::Agent, c.ssh(h, command)?, &envelope)
+                .await;
         }
     }
     let script = stage.render()?;
     if let Some(target) = target {
         target.begin_submission();
     }
-    capture(c.ssh(h, "exec sh -s")?, Some(script.as_bytes()), 20).await
+    obs.send_request(
+        SubmitMode::Script,
+        c.ssh(h, "exec sh -s")?,
+        script.as_bytes(),
+    )
+    .await
 }
 
 /// The catalog itself rules the request out, so `--wait-lock` cannot help: no worker has the
@@ -903,6 +911,7 @@ async fn run_tracked(
             bail!("macOS path on Linux. Use --allow-mac-paths to override")
         }
         c.stage = "sync";
+        let mut synced_at = None;
         let key = h.ssh.clone();
         if let Some(copy) = &plan.copy
             && !copies.contains_key(&key)
@@ -924,7 +933,9 @@ async fn run_tracked(
                 );
             }
             let sent = copy.send(c, &h).await;
-            *obs.timing.sync.get_or_insert(Duration::ZERO) += start.elapsed();
+            let end = Instant::now();
+            *obs.timing.sync.get_or_insert(Duration::ZERO) += end.duration_since(start);
+            synced_at = Some(end);
             copies.insert(key.clone(), sent?);
         }
         let no_copy = SentCopy::default();
@@ -956,12 +967,19 @@ async fn run_tracked(
         }
         // The script may include profile values. Never expose them in local process arguments.
         let started = Instant::now();
+        if let Some(end) = synced_at {
+            *obs.timing
+                .submission
+                .after_sync
+                .get_or_insert(Duration::ZERO) += started.duration_since(end);
+        }
         let submission = submit(
             c,
             &h,
             plan.stage(&meta, &h, copy, c)?,
             plan.prepares(),
             target,
+            obs,
         )
         .await;
         *obs.timing.submit.get_or_insert(Duration::ZERO) += started.elapsed();
