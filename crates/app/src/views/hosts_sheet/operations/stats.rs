@@ -326,6 +326,8 @@ pub(in crate::views::hosts_sheet) fn statistics(
             || r.analytics.attempts > 0
             || r.analytics.pull.count > 0
             || r.analytics.joined_requests > 0
+            || r.analytics.forecast_accuracy.is_some()
+            || r.analytics.pick_comparison.is_some()
     }) else {
         let text = if s.loading {
             L10n::pick(l, "Читаем историю…", "Reading history…")

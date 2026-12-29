@@ -1,3 +1,4 @@
+mod forecasts;
 use super::*;
 use crate::views::decimal;
 use fleet_core::monitor::daemon::statistics::Analytics;
@@ -464,6 +465,8 @@ pub(super) fn overview(a: &Analytics, l: Language, t: &FleetTheme) -> Div {
     panel(t)
         .gap(px(8.))
         .child(top)
+        .child(forecasts::accuracy(a.forecast_accuracy.as_ref(), l, t))
+        .children(forecasts::comparison(a.pick_comparison.as_ref(), l, t))
         .child(offload(a, l, t))
         .when(!a.pressures.is_empty(), |p| p.child(pressures(a, l, t)))
         .when(a.completed > 0, |p| p.child(reservations(a, l, t)))

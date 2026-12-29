@@ -130,6 +130,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("statistics-analytics", ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-analytics-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("statistics-analytics-empty",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("statistics-analytics-empty-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("worker-performance",ThemePreference::Light,ActiveModal::ManageHosts),
                     ("worker-performance-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("statistics-savings",ThemePreference::Light,ActiveModal::ManageHosts),
@@ -835,8 +837,8 @@ fn comparison_screen(file: &str) -> bool {
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
     use fleet_core::monitor::daemon::statistics::{
-        Agent, Analytics, Offload, Phase, Project, Report, Reservation, SubmissionSamples, Worker,
-        WorkerSubmissions,
+        Agent, Analytics, ForecastAccuracy, Offload, Phase, PickComparison, Project, Report,
+        Reservation, SubmissionSamples, Worker, WorkerSubmissions,
     };
     let current = env!("CARGO_PKG_VERSION");
     if file.starts_with("diagnostics") {
@@ -1024,9 +1026,22 @@ fn operations(c: &mut FleetController, file: &str) {
             avg_ms: Some(avg),
             p95_ms: Some(p95),
         };
+        let comparisons = !file.starts_with("statistics-analytics-empty");
         c.stats.report = Some(Report {
             days: 7,
             analytics: Analytics {
+                forecast_accuracy: comparisons.then_some(ForecastAccuracy {
+                    samples: 50,
+                    within_range: 42,
+                    median_abs_error_ms: 1_240,
+                    large_errors: 3,
+                }),
+                pick_comparison: comparisons.then_some(PickComparison {
+                    samples: 12,
+                    auto_faster: 3,
+                    recommended_faster: 7,
+                    median_delta_ms: 3_400,
+                }),
                 worker_submissions: [
                     ("forge", 52, 180., Some(240), 14, 4, 4, 1),
                     ("studio", 32, 150., Some(600), 6, 2, 3, 0),
