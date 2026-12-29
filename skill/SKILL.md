@@ -123,13 +123,16 @@ On older clients, use explicit flags only when all required settings are known a
 
 ### Optional time forecast
 
-Experimental builds after Fleet 0.33.0 support `fleet predict`. If `fleet --help` lists `predict`, you can estimate the time for a repeated job on eligible workers. Keep the same command, project and worker requirements. It supports only automatic selection and never copies files, reserves a slot or runs the job.
+Fleet CLI 0.34.0+ supports `fleet predict`. If `fleet --help` lists `predict`, you can estimate the time for a repeated job on eligible workers. Keep the same command, project and worker requirements. Use either preview below for an ordinary automatic choice. Neither copies files, reserves a slot or starts the job.
 
 ```bash
-fleet predict --need linux --sync --isolated --json -- cargo test
+fleet predict --host auto --need linux --sync --isolated --json -- cargo test
+fleet run --host auto --need linux --sync --isolated --dry-run --json -- cargo test
 ```
 
-`host` gives the ordinary choice. `forecast.recommended` is optional advice. It never changes selection or enables `--prefer-measured`. A `fleet run --host auto --dry-run --json` preview can also include `forecast`. A missing forecast or a null worker estimate means the time is unknown. A successful prediction says nothing about the outcome of the job.
+`host` gives the ordinary choice. `forecast.recommended` is optional advice. A missing forecast or a null worker estimate means the time is unknown. A successful prediction says nothing about the outcome of the job.
+
+`fleet predict` accepts only automatic selection. It rejects `--prefer-measured`. To preview a request with that option, use `fleet run --dry-run` with the requested flags. Keep the requested selection mode at launch. Never replace `--host auto` with a recommendation on your own. A named worker can bypass project requirements.
 
 Each worker’s `estimate.total_ms` is the median total of at least three comparable successful runs. It includes selection, past waiting time, sync when used, submission and worker time. Downloads are excluded. Report the sample count and full range from minimum to maximum. The forecast applies to available workers and cannot predict future queue delays. Treat `savings_ms` as a possible gain because cache contents and load can change.
 

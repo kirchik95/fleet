@@ -2,7 +2,7 @@
 
 **Run builds and tests on your other computers over SSH.** When several coding agents run checks at once, they can use up your laptop’s CPU and memory. Fleet picks a free Linux or macOS machine and runs your command there.
 
-[Website](https://kirchik95.github.io/fleet/?lang=en) · [Documentation](https://kirchik95.github.io/fleet/docs/) · [Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.33.0](https://github.com/kirchik95/fleet/releases/tag/v0.33.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
+[Website](https://kirchik95.github.io/fleet/?lang=en) · [Documentation](https://kirchik95.github.io/fleet/docs/) · [Demo](https://kirchik95.github.io/fleet/?lang=en#demo) · [Install](#quick-start) · [Download 0.34.0](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) · [Commands](docs/commands.md) · [AI agents](#the-remote-hosts-skill) · [New features](#new-features) · [Русский](README.ru.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -65,12 +65,12 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
 <details>
 <summary>Downloads, system requirements and upgrades</summary>
 
-| Platform | Stable 0.33.0 |
+| Platform | Stable 0.34.0 |
 | --- | --- |
-| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-macos-arm64.zip) |
-| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-linux-x86_64.tar.gz) |
+| macOS 14+ on Apple Silicon | [CLI and Mac app · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip) |
+| Linux x86-64 with glibc 2.39+ | [CLI · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.33.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS) · [Changelog](CHANGELOG.md) · [Compare versions](https://kirchik95.github.io/fleet/changelog/?lang=en)
 
 Apple has not notarized the app. For the CLI alone, use `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. If the shell cannot find `fleet`, add `~/.local/bin` to `PATH`.
 
@@ -120,7 +120,7 @@ After this job finishes, run `fleet pull HOST JOB_ID` with its own identifiers. 
 | Preview a Linux worker without reserving it | `fleet pick --need linux` |
 | List local [task templates](docs/commands.md#use-a-task-template) by name | `fleet templates --json` |
 | Preview a command with the settings from template `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
-| [Estimate the time by worker](docs/commands.md#fleet-predict) without starting a job (experimental build) | `fleet predict --sync --isolated --json -- cargo test` |
+| [Estimate the time by worker](docs/commands.md#fleet-predict) without starting a job | `fleet predict --sync --isolated --json -- cargo test` |
 | Preview [automatic selection with recent timings](docs/operations.md#use-recent-job-durations) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Check slots and memory | `fleet status --compact --json` |
 | Test a commit without local edits | `fleet run --sync --ref HEAD -- cargo test` |
@@ -137,7 +137,7 @@ Templates and `--prefer-measured` require Fleet CLI 0.29.0 or later. Always supp
 
 In Fleet CLI 0.30.0+, preview a run with `--host auto --dry-run --json`. Check [`pick_details.candidates`](docs/commands.md#explain-automatic-selection) for each worker’s score or reason for rejection. With `--prefer-measured`, check `pick_reason` in the launch reply to see whether recent runs changed the choice.
 
-The [worker forecast](docs/operations.md#estimate-time-by-worker) requires an experimental build after Fleet 0.33.0. Check that `fleet --help` lists `predict`. Fleet estimates the time from similar runs. A recommendation leaves automatic selection unchanged.
+In Fleet CLI 0.34.0+, `fleet predict` uses [timings from similar runs](docs/operations.md#estimate-time-by-worker). The `host` field shows the usual choice. A faster alternative in `forecast.recommended` is optional. It never changes automatic selection.
 
 In Fleet Next Live, [compare estimates](docs/fleet-settings.md#worker-forecast) before you run the job and [check the result](docs/fleet-settings.md#forecast-and-result) afterwards. Fleet can show the usual choice even when it lacks enough data for a forecast.
 
@@ -317,6 +317,12 @@ If a reading expires, Fleet falls back to direct SSH for that worker. Scheduling
 </details>
 
 ## New features
+
+Fleet 0.34.0 estimates how long a repeated job could take on each available worker. [Compare the stages](docs/fleet-settings.md#worker-forecast) and [see the recommendation on the map](docs/fleet-settings.md#map-forecast). After a successful run, [check the estimate against the measured time](docs/fleet-settings.md#forecast-and-result).
+
+| Worker forecast | Map | Forecast and result |
+| --- | --- | --- |
+| [Light](docs/screenshots/worker-forecast.png) · [Dark](docs/screenshots/worker-forecast-dark.png) | [Light](docs/screenshots/map-forecast.png) · [Dark](docs/screenshots/map-forecast-dark.png) | [Light](docs/screenshots/forecast-result.png) · [Dark](docs/screenshots/forecast-result-dark.png) |
 
 In Fleet 0.33.0, `fleet hosts add` [checks a new worker over SSH](docs/quick-start.md#3-add-the-worker) and adds it to the list. A failed launch names the SSH problem and the next step.
 

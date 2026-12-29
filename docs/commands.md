@@ -2,12 +2,12 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.33.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.34.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
 | Run tests on a free machine | `fleet run --sync -- cargo test` |
-| Estimate time by worker without starting tests (experimental builds after 0.33.0) | `fleet predict --sync --isolated -- cargo test` |
+| Estimate time by worker without starting tests | `fleet predict --sync --isolated -- cargo test` |
 | List local [task template](#use-a-task-template) names | `fleet templates [--json]` |
 | Start a job and return at once | `fleet run --sync --bg --json -- cargo test` |
 | Wait for the result | `fleet wait HOST JOB_ID` |
@@ -104,7 +104,7 @@ With `--prefer-measured`, check [`pick_details.measured`](operations.md#use-rece
 
 ### fleet predict
 
-`fleet predict` requires an **experimental build after Fleet 0.33.0**. Check that `fleet --help` lists `predict`.
+`fleet predict` is available in Fleet CLI 0.34.0 and later.
 
 Use `fleet predict [OPTIONS] -- COMMAND` to check the usual automatic choice and get a time estimate. Fleet probes the workers. It copies no files, reserves no slot and never starts the command.
 
@@ -269,6 +269,8 @@ These commands change nothing.
 | `fleet diagnose HOST` | Checks SSH, the daemon, the agent, the disk, Docker and rsync of one machine. |
 | `fleet stats [HOST]` | Shows the statistics of this computer for `--days 1`, `7` or `30`. `--compare` adds the previous period. |
 | `fleet stats HOST --job ID [--local-seconds N]` | Shows phase durations and counts `--join` requests. Supply a [comparable local measurement](fleet-settings.md#compare-one-job) to estimate savings including waiting and transfers. |
+
+In Fleet 0.34.0 and later, `fleet stats` can count a confirmed result immediately even if the worker’s finish time is up to five seconds ahead of the client clock. [How Fleet assigns a result to a reporting period](fleet-settings.md#read-the-statistics)
 
 ### Job submission timings
 

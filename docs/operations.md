@@ -52,7 +52,7 @@ These durations exclude waiting and transfers. To account for them, [compare two
 
 ### Estimate time by worker
 
-In experimental builds after Fleet 0.33.0, [`fleet predict`](commands.md#fleet-predict) estimates how long a repeated job could take on each eligible worker. It uses measured times from previous jobs. It never starts the command or reserves a slot. The forecast never changes selection or enables `--prefer-measured`.
+In Fleet CLI 0.34.0 and later, [`fleet predict`](commands.md#fleet-predict) estimates how long a repeated job could take on each eligible worker. It uses measured times from previous jobs. It never starts the command or reserves a slot. The forecast never changes selection or enables `--prefer-measured`.
 
 1. Preview the same command, project and requirements you plan to use.
 

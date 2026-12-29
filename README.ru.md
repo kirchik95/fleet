@@ -2,7 +2,7 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Сайт](https://kirchik95.github.io/fleet/?lang=ru) · [Документация](https://kirchik95.github.io/fleet/docs/ru/) · [Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.33.0](https://github.com/kirchik95/fleet/releases/tag/v0.33.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
+[Сайт](https://kirchik95.github.io/fleet/?lang=ru) · [Документация](https://kirchik95.github.io/fleet/docs/ru/) · [Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.34.0](https://github.com/kirchik95/fleet/releases/tag/v0.34.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -65,12 +65,12 @@ Fleet запустит тесты в отдельной копии проект�
 <details>
 <summary>Архивы, системные требования и обновление</summary>
 
-| Система | Стабильная версия 0.33.0 |
+| Система | Стабильная версия 0.34.0 |
 | --- | --- |
-| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-macos-arm64.zip) |
-| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.33.0/fleet-0.33.0-linux-x86_64.tar.gz) |
+| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-macos-arm64.zip) |
+| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.34.0/fleet-0.34.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.33.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.34.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 Приложение не проходило нотариализацию Apple. Чтобы установить только команду `fleet`, выполните `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
 
@@ -120,7 +120,7 @@ fleet run --sync --isolated --bg --json -- \
 | Узнать, какую машину с Linux выберет Fleet, без резервирования | `fleet pick --need linux` |
 | Узнать имена локальных [шаблонов задач](docs/commands.ru.md#запуск-по-шаблону) | `fleet templates --json` |
 | Проверить план запуска с параметрами шаблона `NAME` | `fleet run --template NAME --dry-run -- cargo test` |
-| [Оценить время по машинам](docs/commands.ru.md#fleet-predict) без запуска задачи (экспериментальная сборка) | `fleet predict --sync --isolated --json -- cargo test` |
+| [Оценить время по машинам](docs/commands.ru.md#fleet-predict) без запуска задачи | `fleet predict --sync --isolated --json -- cargo test` |
 | Проверить [выбор машины по времени прошлых запусков](docs/operations.ru.md#выбор-по-времени-прошлых-запусков) | `fleet run --host auto --prefer-measured --sync --isolated --dry-run --json -- cargo test` |
 | Проверить свободные слоты и память | `fleet status --compact --json` |
 | Проверить коммит без локальных правок | `fleet run --sync --ref HEAD -- cargo test` |
@@ -137,7 +137,7 @@ fleet run --sync --isolated --bg --json -- \
 
 В Fleet CLI 0.30.0 или новее проверьте план с `--host auto --dry-run --json`. Поле [`pick_details.candidates`](docs/commands.ru.md#почему-fleet-выбрал-эту-машину) показывает оценки машин и причины отказа. Если вы указали `--prefer-measured`, проверьте `pick_reason` в ответе на запуск. Это поле показывает, изменили ли прошлые запуски выбор машины.
 
-Для [прогноза времени по машинам](docs/operations.ru.md#прогноз-времени-по-машинам) нужна экспериментальная сборка после Fleet 0.33.0. Проверьте, есть ли `predict` в выводе `fleet --help`. Fleet строит прогноз по замерам похожих запусков. Рекомендация не меняет автовыбор.
+С версии 0.34.0 команда `fleet predict` использует [замеры похожих запусков](docs/operations.ru.md#прогноз-времени-по-машинам). Поле `host` показывает обычный выбор. В поле `forecast.recommended` Fleet может предложить другую машину. Рекомендация не меняет автовыбор.
 
 В Fleet Next Live [сравните прогнозы](docs/fleet-settings.ru.md#прогноз-по-машинам) перед запуском. После завершения задачи [проверьте результат](docs/fleet-settings.ru.md#прогноз-и-результат). Если данных для прогноза мало, Fleet всё равно может показать обычный выбор.
 
@@ -339,6 +339,12 @@ fleet daemon stop            # Остановите мониторинг без 
 </details>
 
 ## Что нового
+
+Fleet 0.34.0 оценивает время повторной задачи на каждой доступной машине. [Сравните этапы](docs/fleet-settings.ru.md#прогноз-по-машинам) и [посмотрите рекомендацию на схеме](docs/fleet-settings.ru.md#прогноз-на-схеме). После успешного запуска [сравните прогноз с замерами](docs/fleet-settings.ru.md#прогноз-и-результат).
+
+| Прогноз по машинам | Схема | Прогноз и результат |
+| --- | --- | --- |
+| [Светлая тема](docs/screenshots/ru/worker-forecast.png) · [Тёмная](docs/screenshots/ru/worker-forecast-dark.png) | [Светлая тема](docs/screenshots/ru/map-forecast.png) · [Тёмная](docs/screenshots/ru/map-forecast-dark.png) | [Светлая тема](docs/screenshots/ru/forecast-result.png) · [Тёмная](docs/screenshots/ru/forecast-result-dark.png) |
 
 В Fleet 0.33.0 команда `fleet hosts add` [проверяет новую машину по SSH](docs/quick-start.ru.md#3-добавьте-рабочую-машину) и добавляет её в список. При ошибке запуска Fleet называет проблему с SSH и следующий шаг.
 
