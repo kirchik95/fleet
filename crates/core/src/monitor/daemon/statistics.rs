@@ -258,6 +258,11 @@ impl Endpoint {
         save(&tx)?;
         let oldest = now - RETENTION_SECONDS;
         let hour = now / 3600 * 3600;
+        // Run once per hour on the first receipt-aware write, even without clock skew.
+        if tx.execute("INSERT OR IGNORE INTO receipt_retention VALUES(?)", [hour])? != 0 {
+            tx.execute("DELETE FROM receipt_retention WHERE hour<>?", [hour])?;
+            tx.execute("DELETE FROM result_receipts WHERE finished<?", [oldest])?;
+        }
         if tx.execute("INSERT OR IGNORE INTO retention VALUES(?)", [hour])? != 0 {
             tx.execute("DELETE FROM retention WHERE hour<>?", [hour])?;
             tx.execute("DELETE FROM capacity WHERE minute<?", [oldest])?;
@@ -269,7 +274,6 @@ impl Endpoint {
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM job_facts WHERE finished<?", [oldest])?;
-            tx.execute("DELETE FROM result_receipts WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM completed WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM usage WHERE at<?", [oldest])?;
             let cutoff = hour - 2 * DAY;

@@ -332,6 +332,54 @@ fn a_fast_worker_is_counted_once_at_first_receipt_across_adjacent_periods() {
 }
 
 #[test]
+fn receipts_expire_once_per_hour_even_when_a_legacy_daemon_claimed_retention() {
+    let (_dir, ep, h) = fixture();
+    let seen = 100 * DAY;
+    let mut host = HostStatus {
+        name: h.name,
+        ssh: h.ssh,
+        history: vec![
+            history("expired", seen + 1, 8),
+            history("boundary", seen + 2, 8),
+            history("recent", seen + 3, 8),
+        ],
+        ..Default::default()
+    };
+    ep.record_at(vec![Sample::from_host(&host, 0)], seen)
+        .unwrap();
+    let db = ep.stats_db(true).unwrap().unwrap();
+    let now = seen + RETENTION_SECONDS + 2;
+    // The old daemon expires completed jobs but knows nothing about receipts.
+    db.execute("DELETE FROM retention", []).unwrap();
+    db.execute("INSERT INTO retention VALUES(?)", [now / 3600 * 3600])
+        .unwrap();
+    db.execute(
+        "DELETE FROM completed WHERE finished<?",
+        [now - RETENTION_SECONDS],
+    )
+    .unwrap();
+    let receipts = || {
+        db.query_row(
+            "SELECT count(*),min(finished) FROM result_receipts",
+            [],
+            |row| Ok((row.get::<_, usize>(0)?, row.get::<_, Option<i64>>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(receipts(), (3, Some(seen + 1)));
+
+    // No new clock skew. Keep the exact cutoff even though its receipt is older.
+    host.history = vec![history("ordinary", now, 8)];
+    ep.record_at(vec![Sample::from_host(&host, 0)], now)
+        .unwrap();
+    assert_eq!(receipts(), (2, Some(seen + 2)));
+    ep.record_at(vec![], now + 1).unwrap();
+    assert_eq!(receipts(), (2, Some(seen + 2)));
+    ep.record_at(vec![], now + 3600).unwrap();
+    assert_eq!(receipts(), (0, None));
+}
+
+#[test]
 fn only_confirmed_small_clock_offsets_can_move_a_result_into_a_report() {
     let (_dir, ep, h) = fixture();
     let hosts = std::slice::from_ref(&h);
