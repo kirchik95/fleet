@@ -265,6 +265,7 @@ impl Endpoint {
         if query.history > HISTORY
             || !query.affinity_dir.is_empty()
             || !query.image_sets.is_empty()
+            || query.cargo_project.is_some()
             || query.timeout != Query::default().timeout
         {
             return None;

@@ -45,7 +45,16 @@ fn save(
         params![hash, at, id],
     )
     .unwrap();
-    forecast::record(db, &hash, id, at, &[7; 32], Some(&estimate())).unwrap();
+    forecast::record(
+        db,
+        &hash,
+        id,
+        at,
+        &[7; 32],
+        Some(&estimate()),
+        CacheState::default(),
+    )
+    .unwrap();
     let job = HistoryJob {
         id: id.into(),
         finished_at: finished,

@@ -20,6 +20,74 @@ fn probe(data: &str) -> Result<Reading> {
 }
 
 #[test]
+fn absent_cache_fields_are_unknown_and_never_change_selection() {
+    let old = probe("===META===\nCORES=8\n===JOBS===\n").unwrap();
+    let new = probe("===META===\nCORES=8\nIMAGE_CACHE=0\nCARGO_CACHE=1\n===JOBS===\n").unwrap();
+    assert_eq!((old.cargo_cache, old.image_cache), (None, None));
+    assert_eq!(
+        (new.cargo_cache, new.image_cache),
+        (Some(true), Some(false))
+    );
+    assert_eq!(old.to_json(), new.to_json());
+    assert!(!new.host.images_ready);
+}
+
+#[test]
+fn image_probe_distinguishes_missing_stamps_from_an_uncheckable_path() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let home = tempfile::tempdir().unwrap();
+    let fleet = home.path().join(".local/state/fleet");
+    let images = fleet.join("images");
+    // Run the image part of the actual worker script without sampling this machine.
+    let meta = transport::PROBE
+        .split_once("echo \"===JOBS===\"")
+        .unwrap()
+        .0;
+    let section = &meta[meta.find(r#"if [ -n "${IMG_SETS:-}" ]"#).unwrap()..];
+    let check = |sets: &str| {
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", section])
+            .env_clear()
+            .env("HOME", home.path())
+            .env("IMG_SETS", sets)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let sets = "a b|c";
+    assert_eq!(check(sets), "IMAGE_CACHE=0\n");
+    fs::create_dir_all(fleet.parent().unwrap()).unwrap();
+    symlink("missing-parent", &fleet).unwrap();
+    assert_eq!(check(sets), "");
+    fs::remove_file(&fleet).unwrap();
+    fs::create_dir_all(&images).unwrap();
+    assert_eq!(check(sets), "IMAGE_CACHE=0\n");
+    fs::set_permissions(&fleet, fs::Permissions::from_mode(0o000)).unwrap();
+    // A privileged test process can still search a mode-000 directory.
+    if fs::metadata(&images).is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        assert_eq!(check(sets), "");
+    }
+    fs::set_permissions(&fleet, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(images.join("c"), "").unwrap();
+    assert_eq!(check(""), "");
+    assert_eq!(check(sets), "IMAGES=1\nIMAGE_CACHE=1\n");
+
+    // A linked cache can still give the picker its usual IMAGES signal.
+    fs::rename(&images, fleet.join("actual")).unwrap();
+    symlink("actual", &images).unwrap();
+    assert_eq!(check(sets), "IMAGES=1\n");
+    fs::remove_file(&images).unwrap();
+    symlink("dangling", &images).unwrap();
+    assert_eq!(check(sets), "");
+    fs::remove_file(&images).unwrap();
+    fs::write(&images, "").unwrap();
+    fs::set_permissions(&images, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(check(sets), "");
+}
+
+#[test]
 fn only_a_missing_or_empty_catalog_can_start_first_worker_setup() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("hosts.json");
@@ -243,4 +311,94 @@ fn preview_and_picker_report_the_same_constraints_without_leaking_ssh_output() {
         req.explain_change(&chosen, Some(&previous)),
         PickChange::Rejected(PickRejection::Offline)
     );
+}
+
+mod cargo_cache {
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    fn hint(home: &Path) -> String {
+        // Match transport.rs: macOS sh parses the helper inside $(...).
+        let output = Command::new("/bin/sh")
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", home.join("empty-bin"))
+            .arg("-c")
+            .arg(concat!(
+                "set -eu\nCARGO_HINT=$(\nPROJECT=demo\n",
+                include_str!("cargo-cache.sh"),
+                "\n)\nprintf '%s' \"$CARGO_HINT\"\n"
+            ))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "{output:?}"
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn lease(home: &Path, name: &str, pid: u32) -> PathBuf {
+        let dir = home.join("fleet-cache/cargo-target/demo").join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.with_extension(format!("lease-{pid}")), "").unwrap();
+        dir
+    }
+
+    const FREE: u32 = 2_147_483_647;
+
+    #[test]
+    fn free_profile_and_target_directories_signal_prior_use() {
+        for layout in [
+            "debug/deps",
+            "release/deps",
+            "ci/deps",
+            "x86_64-unknown-linux-gnu/debug/deps",
+            "aarch64-apple-darwin/ci/deps",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path().join("worker home");
+            let dir = lease(&home, "build-A", FREE);
+            assert_eq!(hint(&home), "0");
+            fs::create_dir_all(dir.join(layout)).unwrap();
+            assert_eq!(hint(&home), "1", "{layout}");
+        }
+    }
+
+    #[test]
+    fn busy_or_deep_directories_are_not_cache_evidence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let busy = lease(home, "build-A", std::process::id());
+        fs::create_dir_all(busy.join("target/ci/deps")).unwrap();
+        let deep = lease(home, "build-B", FREE);
+        fs::create_dir_all(deep.join("one/two/three/deps")).unwrap();
+        assert_eq!(hint(home), "0");
+    }
+
+    #[test]
+    fn links_at_each_depth_and_excess_entries_leave_the_hint_unknown() {
+        for link in ["ci", "ci/deps", "target", "target/ci", "target/ci/deps"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = tmp.path();
+            let candidate = lease(home, "build-A", FREE).join(link);
+            let outside = home.join("outside");
+            fs::create_dir_all(outside.join("ci/deps")).unwrap();
+            fs::create_dir_all(outside.join("deps")).unwrap();
+            fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+            symlink(outside, candidate).unwrap();
+            assert_eq!(hint(home), "", "{link}");
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let dir = lease(home, "build-A", FREE);
+        for i in 0..65 {
+            fs::write(dir.join(format!("artifact-{i}")), "").unwrap();
+        }
+        assert_eq!(hint(home), "");
+    }
 }

@@ -45,8 +45,26 @@ impl Ssh {
             .map(|set| set.join(" "))
             .collect::<Vec<_>>()
             .join("|");
+        // The helper is sent only for this direct probe. Passive agents do
+        // not need a new request type or a copy of the project identifier.
+        let cargo = query
+            .cargo_project
+            .as_deref()
+            .filter(|name| {
+                (1..=80).contains(&name.len())
+                    && name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            })
+            .map(|name| {
+                format!(
+                    "CARGO_HINT=$(\nPROJECT='{name}'\n{}\n)\n",
+                    include_str!("cargo-cache.sh")
+                )
+            })
+            .unwrap_or_default();
         let script = format!(
-            "{skip_docker}HIST_N={}\nAFF_DIR='{}'\nIMG_SETS='{image_sets}'\n{PROBE}",
+            "{skip_docker}HIST_N={}\nAFF_DIR='{}'\nIMG_SETS='{image_sets}'\n{cargo}{PROBE}",
             query.history,
             query.affinity_dir.replace('\'', "'\"'\"'")
         );

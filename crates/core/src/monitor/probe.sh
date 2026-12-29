@@ -3,6 +3,7 @@ echo "===META==="
 OS="$(uname -s)"
 NOW="$(date +%s)"
 echo "NOW=$NOW"
+case "${CARGO_HINT:-}" in 0|1) echo "CARGO_CACHE=$CARGO_HINT" ;; esac
 PROCS_RAW="$(LC_ALL=C ps -eo pid=,pcpu=,pmem=,etime=,comm=,args= 2>/dev/null || true)"
 if [ -n "$PROCS_RAW" ]; then
   echo "CPU_SUM=$(printf '%s\n' "$PROCS_RAW" | awk '{s+=$2} END {printf "%.1f", s+0}')"
@@ -33,6 +34,7 @@ fi
 if [ -n "${IMG_SETS:-}" ]; then
   IMG_DIR="$HOME/.local/state/fleet/images"
   IMG_REST="$IMG_SETS|"
+  IMG_READY=0
   while [ -n "$IMG_REST" ]; do
     IMG_SET="${IMG_REST%%|*}"
     IMG_REST="${IMG_REST#*|}"
@@ -40,8 +42,21 @@ if [ -n "${IMG_SETS:-}" ]; then
     for IMG_STAMP in $IMG_SET; do
       [ -f "$IMG_DIR/$IMG_STAMP" ] || IMG_OK=0
     done
-    if [ -n "$IMG_SET" ] && [ "$IMG_OK" = 1 ]; then echo "IMAGES=1"; break; fi
+    if [ -n "$IMG_SET" ] && [ "$IMG_OK" = 1 ]; then echo "IMAGES=1"; IMG_READY=1; break; fi
   done
+  # Keep the picker's IMAGES signal above. For forecasts, a missing path is
+  # evidence only when we could search its parent. Check links before -e.
+  fl_image_cache_known() {
+    [ ! -L "$HOME" ] && [ -d "$HOME" ] && [ -x "$HOME" ] || return 1
+    for IMG_PATH in "$HOME/.local" "$HOME/.local/state" "$HOME/.local/state/fleet" "$IMG_DIR"; do
+      [ ! -L "$IMG_PATH" ] || return 1
+      [ -e "$IMG_PATH" ] || return 0
+      [ -d "$IMG_PATH" ] && [ -x "$IMG_PATH" ] || return 1
+    done
+  }
+  if fl_image_cache_known; then
+    echo "IMAGE_CACHE=$IMG_READY"
+  fi
 fi
 
 echo "===JOBS==="

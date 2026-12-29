@@ -173,7 +173,7 @@ esac
       }
       /^===JOBS===$/ { jobs = 1 }
       /^===PROCS===$/ { print; exit }
-      jobs || /^(NOW|IMAGES|AFFINITY)=/ { print }
+      jobs || /^(NOW|IMAGES|AFFINITY|CARGO_CACHE|IMAGE_CACHE)=/ { print }
     '
     exit $? ;;
 esac

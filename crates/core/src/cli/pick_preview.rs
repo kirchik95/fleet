@@ -5,7 +5,7 @@ use crate::{
     HostStatus, L10n, Language,
     monitor::{
         PickRejection, Requirements,
-        daemon::statistics::{ForecastConfidence, TimeEstimate},
+        daemon::statistics::{CacheState, ForecastConfidence, TimeEstimate},
     },
 };
 use anyhow::{Result, ensure};
@@ -119,6 +119,8 @@ pub struct WorkerForecast {
     pub host: String,
     #[serde(default, serialize_with = "serialize_estimate")]
     pub estimate: Option<TimeEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_state: Option<CacheState>,
     /// Do not forward the underlying SQLite error, which may contain a private path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub statistics_unavailable: bool,
@@ -149,6 +151,12 @@ fn serialize_estimate<S: serde::Serializer>(
 impl WorkerForecast {
     /// Only the timing comparison. Callers must also check live capacity and group priority.
     pub fn savings_over(&self, selected: &Self) -> Option<u64> {
+        if [self, selected]
+            .iter()
+            .any(|row| row.cache_state.is_some_and(|s| !s.known()))
+        {
+            return None;
+        }
         let stable = |t: &TimeEstimate| {
             t.samples >= 3
                 && t.total_ms > 0

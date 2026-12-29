@@ -19,7 +19,7 @@ pub use analytics::{
 use anyhow::{Context, Result, ensure};
 pub use delay::{LaunchDelay, LaunchStage, RecentLaunches};
 pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode, statistics_busy};
-pub use forecast::{ForecastConfidence, TimeEstimate};
+pub use forecast::{CacheSignal, CacheState, ForecastConfidence, TimeEstimate};
 pub use forecast_accuracy::ForecastAccuracy;
 pub use forecast_result::{ForecastPhase, ForecastResult, PhaseComparison};
 pub use offload::{LocalComparison, Offload};

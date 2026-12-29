@@ -367,6 +367,7 @@ pub(super) fn example() -> Forecast {
     use fleet_core::{cli::WorkerForecast, monitor::daemon::statistics::TimeEstimate};
     let worker = |host: &str, samples, seconds: u64, low, high| WorkerForecast {
         host: host.into(),
+        cache_state: None,
         statistics_unavailable: false,
         estimate: Some(TimeEstimate {
             samples,

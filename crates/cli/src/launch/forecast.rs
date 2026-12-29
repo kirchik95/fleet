@@ -4,7 +4,11 @@ use super::{Client, Plan, measured};
 use fleet_core::{
     HostState, HostStatus,
     cli::{Forecast, WorkerForecast},
-    monitor::{Reading, Requirements, timestamp},
+    monitor::{
+        Reading, Requirements,
+        daemon::statistics::{CacheSignal, CacheState},
+        timestamp,
+    },
     settings::contains_private_text,
 };
 use serde_json::{Value, json};
@@ -13,6 +17,105 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
+
+/// Restricted to the cache layouts we can inspect without walking the source
+/// tree or running another command on a worker. --ref need not match this tree.
+#[derive(Default)]
+pub(super) struct CacheProbe {
+    pub(super) cargo_project: Option<String>,
+    cargo: bool,
+    images: bool,
+}
+
+/// Keep only the selected worker's bounded history until we know the actual
+/// Git revision. As in the preview, a worker-side failure can veto the index.
+pub(super) struct Observation {
+    pub(super) state: CacheState,
+    history: Vec<Value>,
+}
+
+impl Observation {
+    pub(super) fn allows_estimate(&self, plan: &Plan, meta: &Value, host: &str) -> bool {
+        if self.history.is_empty() {
+            return true;
+        }
+        let Some(key) = plan.meta["isolated_cwd_key"].as_str() else {
+            return false;
+        };
+        let Some(commit) = meta["commit"].as_str() else {
+            return false;
+        };
+        measured::Workload::isolated(plan, key, commit.into())
+            .history_ids(host, &self.history, timestamp())
+            .is_some()
+    }
+}
+
+impl CacheProbe {
+    pub(super) fn selected(&self, row: Option<&Reading>) -> Observation {
+        let history = if let Some(row) = row.filter(|_| self.cargo_project.is_some()) {
+            let all = row.raw_history();
+            all[all.len().saturating_sub(measured::HISTORY)..].to_vec()
+        } else {
+            Vec::new()
+        };
+        Observation {
+            state: self.observed(row),
+            history,
+        }
+    }
+
+    pub(super) fn new(plan: &Plan) -> Self {
+        let mut probe = Self {
+            // --ref builds from the archive and deliberately probes no local
+            // stamps. Missing inputs in an ordinary checkout are still unknown.
+            images: !plan.profile.images.is_empty()
+                && plan
+                    .copy
+                    .as_ref()
+                    .is_none_or(|copy| copy.reference.is_empty()),
+            ..Default::default()
+        };
+        let Some(copy) = plan.copy.as_ref().filter(|copy| {
+            plan.profile.cache
+                && !plan.keep
+                && copy.isolated
+                && copy.git
+                && copy.reference.is_empty()
+        }) else {
+            return probe;
+        };
+        match std::fs::symlink_metadata(copy.local.join("Cargo.lock")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return probe,
+            Ok(meta) if meta.is_file() => {
+                if let Some(project) = plan.meta["project"].as_str().filter(|s| {
+                    !s.trim().is_empty() && !s.contains(['/', '\\']) && !contains_private_text(s)
+                }) {
+                    probe.cargo_project = Some(crate::stage::slug(project, 80));
+                }
+            }
+            _ => {}
+        }
+        probe.cargo = true;
+        probe
+    }
+
+    pub(super) fn observed(&self, row: Option<&Reading>) -> CacheState {
+        let signal = |applies, value| match (applies, value) {
+            (false, _) => CacheSignal::NotApplicable,
+            (true, Some(true)) => CacheSignal::Present,
+            (true, Some(false)) => CacheSignal::Missing,
+            (true, None) => CacheSignal::Unknown,
+        };
+        CacheState {
+            cargo: signal(
+                self.cargo,
+                row.and_then(|r| self.cargo_project.as_ref().and(r.cargo_cache)),
+            ),
+            images: signal(self.images, row.and_then(|r| r.image_cache)),
+        }
+    }
+}
 
 /// The key is independent of the worker. The statistics database separately
 /// scopes every observation to its catalog, worker name and SSH destination.
@@ -112,6 +215,7 @@ pub(super) async fn compare(
     req: &Requirements,
     selected: &HostStatus,
     rows: &[Reading],
+    probe: &CacheProbe,
 ) -> Option<Forecast> {
     if c.monitor.is_demo() {
         return None;
@@ -144,16 +248,18 @@ pub(super) async fn compare(
         };
         // A missing database on first use is ordinary empty history. A read
         // error affects only this estimate, not the selection or other rows.
+        let cache = probe.observed(Some(row));
         let (estimate, statistics_unavailable) = match (&ep, ids) {
             (None, _) => (None, true),
             (Some(_), None) => (None, false),
             (Some(ep), Some(history)) => {
                 let wait = Duration::from_millis(150).saturating_sub(start.elapsed());
-                match ep.forecast_with_wait(
+                match ep.forecast_with_cache(
                     &machine.config,
                     &workload,
                     &history,
                     plan.copy.is_some(),
+                    cache,
                     wait,
                 ) {
                     Ok(estimate) => (estimate, false),
@@ -165,6 +271,7 @@ pub(super) async fn compare(
             host,
             WorkerForecast {
                 host: host.name.clone(),
+                cache_state: (cache != CacheState::default()).then_some(cache),
                 estimate,
                 statistics_unavailable,
             },
