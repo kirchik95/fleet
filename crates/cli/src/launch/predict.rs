@@ -4,7 +4,7 @@ use super::{Plan, SelectionReport, choose};
 use crate::client::{Client, Writer, value};
 use anyhow::{Result, anyhow, ensure};
 use clap::{Command, parser::ValueSource};
-use fleet_core::cli::Forecast;
+use fleet_core::{cli::Forecast, monitor::daemon::statistics::ForecastConfidence};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -160,9 +160,14 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
             writeln!(out, "  {}  {reason}", worker.host)?;
             continue;
         };
+        let confidence = match t.confidence() {
+            ForecastConfidence::Low => "low",
+            ForecastConfidence::Medium => "medium",
+            ForecastConfidence::High => "high",
+        };
         writeln!(
             out,
-            "  {}  {} total ({} to {}, {} runs)",
+            "  {}  {} total ({} to {}, {} runs) · {confidence} confidence",
             worker.host,
             time(t.total_ms),
             time(t.low_ms),
@@ -188,6 +193,12 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
             write!(out, " (includes {} setup)", time(setup))?;
         }
         writeln!(out)?;
+    }
+    if forecast.workers.iter().any(|w| w.estimate.is_some()) {
+        writeln!(
+            out,
+            "Medium confidence requires at least 5 runs and high confidence requires at least 8. A wider range lowers confidence. Worker time is measured in whole seconds."
+        )?;
     }
     if let (Some(other), Some(saving)) = (&forecast.recommended, forecast.savings_ms) {
         writeln!(
@@ -223,5 +234,28 @@ mod tests {
         assert!(text.contains("one  local statistics unavailable"));
         assert!(text.contains("two  insufficient history"));
         assert!(text.contains("three  1.0 s total"));
+        assert_eq!(text.matches("· low confidence").count(), 1);
+        assert!(text.contains("whole seconds"));
+        assert!(!text.contains('%'));
+    }
+
+    #[test]
+    fn text_and_json_describe_the_same_sample_without_trusting_an_input_label() {
+        let mut report: Forecast = serde_json::from_value(json!({
+            "workers":[{"host":"one","estimate":{
+                "samples":3,"total_ms":60000,"select_ms":0,"wait_ms":0,"sync_ms":null,
+                "submit_ms":0,"worker_ms":60000,"setup_ms":null,
+                "low_ms":59000,"high_ms":61000,"confidence":"untrusted"
+            }}]
+        }))
+        .unwrap();
+        for (samples, label) in [(3, "low"), (5, "medium"), (8, "high")] {
+            report.workers[0].estimate.as_mut().unwrap().samples = samples;
+            let mut output = Vec::new();
+            render(&mut output, "one", Some(&report)).unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert!(text.contains(&format!("· {label} confidence")));
+            assert_eq!(json!(report)["workers"][0]["estimate"]["confidence"], label);
+        }
     }
 }

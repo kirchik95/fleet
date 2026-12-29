@@ -1,6 +1,6 @@
 use super::*;
 use crate::views::duration;
-use fleet_core::cli::Forecast;
+use fleet_core::{cli::Forecast, monitor::daemon::statistics::ForecastConfidence};
 
 impl RunTaskFormState {
     // Both views read the same checked request. The map never caches a second
@@ -184,9 +184,10 @@ impl Panel {
             })
             .child(row().text_color(t.text_secondary)
                 .child(name_cell(text("Машина", "Worker")))
-                .child(cell(108., text("Прогноз", "Estimate")))
-                .child(cell(182., text("Диапазон", "Range")))
-                .child(cell(70., text("Запуски", "Runs"))))
+                .child(cell(88., text("Прогноз", "Estimate")))
+                .child(cell(164., text("Диапазон", "Range")))
+                .child(cell(66., text("Запуски", "Runs")))
+                .child(cell(94., text("Надёжность", "Confidence"))))
             .children(forecast.workers.iter().enumerate().map(|(index, worker)| {
                 let name = ctrl.title(&worker.host);
                 let label = if worker.host == selected {
@@ -201,15 +202,28 @@ impl Panel {
                     if worker.statistics_unavailable {
                         return line.child(design::hint(text(
                             "Локальная статистика недоступна", "Local statistics unavailable",
-                        ), t).text_color(t.amber.fg).w(px(372.))
+                        ), t).text_color(t.amber.fg).w(px(430.))
                             .debug_selector(move || format!("forecast-unavailable-{index}")));
                     }
-                    return line.child(design::hint(text("Мало данных", "Too few runs"), t).w(px(372.)));
+                    return line.child(design::hint(text("Мало данных", "Too few runs"), t).w(px(430.)));
                 };
-                line.child(cell(108., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
-                    .child(cell(182., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
-                    .child(cell(70., e.samples.to_string()))
+                let confidence = e.confidence();
+                let ink = match confidence {
+                    ForecastConfidence::High => t.green.fg,
+                    ForecastConfidence::Medium => t.text,
+                    ForecastConfidence::Low => t.amber.fg,
+                };
+                line.child(cell(88., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
+                    .child(cell(164., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
+                    .child(cell(66., e.samples.to_string()))
+                    .child(cell(94., confidence_label(confidence, l))
+                        .text_color(ink)
+                        .debug_selector(move || format!("forecast-confidence-{index}")))
             }))
+            .when(has_estimates, |panel| panel.child(design::hint(text(
+                "Средняя — от 5 запусков, высокая — от 8. Большой разброс снижает оценку. Шаг замера на машине — 1 с.",
+                "Medium requires 5 runs or more and high requires 8. A wider range lowers confidence. Worker times use whole seconds.",
+            ), t).text_size(px(11.)).debug_selector(|| "forecast-confidence-note".into())))
             .when(has_estimates, |panel| panel.child(row().justify_between().child(
                 design::hint(if self.show_stages {
                     text("Скрыть этапы", "Hide stages")
@@ -293,6 +307,14 @@ fn row() -> Div {
         .line_height(px(16.))
 }
 
+fn confidence_label(confidence: ForecastConfidence, lang: Language) -> &'static str {
+    match confidence {
+        ForecastConfidence::Low => L10n::pick(lang, "Низкая", "Low"),
+        ForecastConfidence::Medium => L10n::pick(lang, "Средняя", "Medium"),
+        ForecastConfidence::High => L10n::pick(lang, "Высокая", "High"),
+    }
+}
+
 fn name_cell(label: impl Into<SharedString>) -> Div {
     div().flex_1().min_w_0().truncate().child(label.into())
 }
@@ -366,5 +388,22 @@ pub(super) fn example() -> Forecast {
         ],
         recommended: Some("forge".into()),
         savings_ms: Some(25_000),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ForecastConfidence, Language, confidence_label};
+
+    #[test]
+    fn confidence_labels_are_qualitative_in_both_languages() {
+        for (level, ru, en) in [
+            (ForecastConfidence::Low, "Низкая", "Low"),
+            (ForecastConfidence::Medium, "Средняя", "Medium"),
+            (ForecastConfidence::High, "Высокая", "High"),
+        ] {
+            assert_eq!(confidence_label(level, Language::Ru), ru);
+            assert_eq!(confidence_label(level, Language::En), en);
+        }
     }
 }

@@ -6,6 +6,15 @@ use serde::Deserialize;
 const MIN_SAMPLES: usize = 3;
 const MAX_SAMPLES: usize = 30;
 
+/// A description of the sample behind a forecast. Worker selection does not use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForecastConfidence {
+    Low,
+    Medium,
+    High,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeEstimate {
     pub samples: u32,
@@ -24,6 +33,25 @@ pub struct TimeEstimate {
 }
 
 impl TimeEstimate {
+    /// Use the larger deviation from the median so that a single slow run
+    /// matters even when all other runs agree. Worker durations have one-second
+    /// resolution, so a narrow observed range cannot imply greater precision.
+    pub fn confidence(&self) -> ForecastConfidence {
+        if !self.is_valid() {
+            return ForecastConfidence::Low;
+        }
+        let deviation = (self.total_ms - self.low_ms)
+            .max(self.high_ms - self.total_ms)
+            .max(1_000);
+        if self.samples >= 8 && deviation <= self.total_ms / 10 {
+            ForecastConfidence::High
+        } else if self.samples >= 5 && deviation <= self.total_ms / 5 {
+            ForecastConfidence::Medium
+        } else {
+            ForecastConfidence::Low
+        }
+    }
+
     /// Invariants shared by statistics readers and consumers of CLI JSON.
     pub fn is_valid(&self) -> bool {
         (MIN_SAMPLES..=MAX_SAMPLES).contains(&(self.samples as usize))
@@ -846,5 +874,90 @@ mod tests {
         assert_eq!(count(), 1);
         ep.record_at(vec![], timestamp() + 31 * DAY).unwrap();
         assert_eq!(count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod confidence_tests {
+    use super::{ForecastConfidence::*, TimeEstimate};
+
+    fn estimate(samples: u32, total_ms: u64) -> TimeEstimate {
+        TimeEstimate {
+            samples,
+            total_ms,
+            low_ms: total_ms,
+            high_ms: total_ms,
+            select_ms: 0,
+            wait_ms: 0,
+            sync_ms: None,
+            submit_ms: 0,
+            worker_ms: total_ms,
+            setup_ms: None,
+        }
+    }
+
+    #[test]
+    fn both_sample_size_and_worker_clock_resolution_limit_confidence() {
+        for (samples, total, expected) in [
+            (3, 60_000, Low),
+            (4, 60_000, Low),
+            (5, 60_000, Medium),
+            (7, 60_000, Medium),
+            (8, 60_000, High),
+            (30, 0, Low),
+            (30, 4_999, Low),
+            (30, 5_000, Medium),
+            (30, 9_999, Medium),
+            (30, 10_000, High),
+            (30, u64::MAX, High),
+            (31, 60_000, Low),
+        ] {
+            assert_eq!(
+                estimate(samples, total).confidence(),
+                expected,
+                "{samples} runs at {total} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn either_end_of_the_range_can_lower_confidence_without_rounding_up() {
+        for (deviation, expected) in [
+            (6_000, High),
+            (6_001, Medium),
+            (12_000, Medium),
+            (12_001, Low),
+        ] {
+            let mut fast = estimate(8, 60_001);
+            let mut slow = fast.clone();
+            fast.low_ms -= deviation;
+            slow.high_ms += deviation;
+            assert_eq!(fast.confidence(), expected);
+            assert_eq!(slow.confidence(), expected);
+        }
+        let mut malformed = estimate(30, 60_000);
+        malformed.low_ms = u64::MAX;
+        assert_eq!(malformed.confidence(), Low);
+        malformed.low_ms = 60_000;
+        malformed.high_ms = 0;
+        assert_eq!(malformed.confidence(), Low);
+    }
+
+    #[test]
+    fn very_large_medians_and_outliers_do_not_overflow() {
+        let mut t = estimate(8, u64::MAX);
+        t.low_ms = u64::MAX - u64::MAX / 10;
+        assert_eq!(t.confidence(), High);
+        t.low_ms -= 1;
+        assert_eq!(t.confidence(), Medium);
+        t.low_ms = u64::MAX - u64::MAX / 5;
+        assert_eq!(t.confidence(), Medium);
+        t.low_ms -= 1;
+        assert_eq!(t.confidence(), Low);
+        t.low_ms = 0;
+        assert_eq!(t.confidence(), Low);
+        let mut outlier = estimate(30, 10_000);
+        outlier.high_ms = u64::MAX;
+        assert_eq!(outlier.confidence(), Low);
     }
 }
