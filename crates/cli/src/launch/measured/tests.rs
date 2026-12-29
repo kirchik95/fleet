@@ -52,6 +52,22 @@ fn only_three_recent_distinct_complete_successes_count() {
     let sample = |rows: &[Value]| task.sample("a", rows, now);
     assert_eq!(sample(&valid).unwrap().median, 50);
     assert!(sample(&valid[..2]).is_none());
+    // A subsecond success has equal start and finish timestamps, even when
+    // the client recorded a nonzero submission time.
+    let mut instant = job("instant", now);
+    instant["started_at"] = json!(now);
+    instant["duration_s"] = json!(0);
+    let mut mixed = valid.to_vec();
+    mixed.push(instant);
+    assert!(sample(&mixed).is_none());
+    assert!(task.history_ids("a", &mixed, now).is_none());
+    mixed[3]["started_at"] = json!(now - 400);
+    mixed[3]["finished_at"] = json!(now - 400);
+    assert_eq!(sample(&mixed).unwrap().median, 50);
+    assert_eq!(
+        task.history_ids("a", &mixed, now).unwrap(),
+        ["three", "two", "one"]
+    );
     let mut ahead = valid.clone();
     ahead[2] = job("three", now + 2);
     assert_eq!(sample(&ahead).unwrap().median, 50);

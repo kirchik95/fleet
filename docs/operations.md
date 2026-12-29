@@ -99,6 +99,8 @@ For simple jobs, Fleet also checks the three latest comparable attempts in worke
 
 Fleet needs at least three successful runs after the last failure with complete phase timings and the same sync mode. It skips ambiguous IDs and runs that local records show overlapped another job on the same worker.
 
+Workers record whole seconds. A run with `duration_s = 0` remains in statistics. Fleet needs three new qualifying runs with a positive duration before it can estimate again.
+
 If a job had to wait for a slot or faced another recorded constraint (`pressure`), Fleet keeps its workload key in the local index. The same applies to a mixed submission (`mixed`). Fleet saves no forecast for those jobs and excludes their timings. A failure still rules out earlier successes.
 
 **When Fleet suggests another worker.** The two workers must be free and [comparable](#use-recent-job-durations), with the same group priority. Both ranges must stay within 20% of their respective medians. The alternative’s longest qualifying run must be shorter than the selected worker’s shortest.
