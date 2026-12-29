@@ -92,9 +92,10 @@ impl Endpoint {
         if !timings || (!indexed && history.is_empty()) {
             return Ok(None);
         }
+        let completed = completed_in_period(&db)?;
         let candidates = if indexed {
             "SELECT id,at FROM job_forecasts
-             WHERE worker=?1 AND workload=?2 AND at>?3 AND at<=?4
+             WHERE worker=?1 AND workload=?4 AND at>?2 AND at<=?3
              UNION SELECT value,NULL FROM json_each(?5)
              WHERE value!='' AND NOT EXISTS (
                  SELECT 1 FROM job_forecasts WHERE worker=?1 AND id=value
@@ -110,20 +111,20 @@ impl Endpoint {
         };
         // Group before filtering outcomes. Repeated IDs cannot match a launch
         // to a result, even if only one of the results succeeded. Check
-        // overlap on the worker clock for the most recent pairs only. Keep
-        // failures visible even when the run was concurrent or retried.
+        // overlap on the worker clock against every known completion. Another
+        // job can overlap a sample even if its own finish is outside the local
+        // report period. Concurrent and retried failures remain visible.
         let mut stmt = db.prepare(&format!(
             "WITH candidates(id,indexed_at) AS ({candidates}),
              starts AS (
                 SELECT id, at, select_ms, wait_ms, sync_ms, submit_ms, pressure
-                FROM launches WHERE worker=?1 AND at>?3 AND at<=?4
+                FROM launches WHERE worker=?1 AND at>?2 AND at<=?3
                   AND id IN (SELECT id FROM candidates)
                 GROUP BY id HAVING count(*)=1 AND outcome='accepted'
              ), results AS (
                 SELECT id, finished, duration, code, kind, setup_s
-                FROM completed LEFT JOIN job_facts USING(worker,finished,id)
-                WHERE worker=?1 AND finished>?3 AND finished<=?4
-                  AND id IN (SELECT id FROM candidates)
+                FROM {completed} LEFT JOIN job_facts USING(worker,finished,id)
+                WHERE id IN (SELECT id FROM candidates)
                 GROUP BY id HAVING count(*)=1
              ), recent AS (
                 SELECT s.id, s.at, finished, select_ms, wait_ms, sync_ms, submit_ms,
@@ -149,9 +150,9 @@ impl Endpoint {
         let mut read = |ids: &[String]| -> Result<Option<TimeEstimate>> {
             let mut rows = stmt.query(params![
                 worker,
-                workload.as_slice(),
                 now - RETENTION_SECONDS,
                 now,
+                workload.as_slice(),
                 serde_json::to_string(ids)?,
                 sync,
                 MAX_SAMPLES,
@@ -519,6 +520,51 @@ mod tests {
         // One of the two results for 'a' overlaps. Both must be ineligible.
         ep.record_result(&h, &job("a", now + 65, 5), None).unwrap();
         assert!(read().is_none());
+    }
+
+    #[test]
+    fn forecast_rejects_overlap_with_a_result_ahead_of_the_client_clock() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp();
+        for (id, ago) in [("a", 300), ("b", 200), ("c", 0)] {
+            save(&ep, &h, &launch, &job(id, now - ago, 100));
+        }
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+        assert_eq!(read().unwrap().samples, 3);
+
+        // The worker has already reported this job, but the client cannot
+        // include it in the period yet. Its first 20 s overlap job c.
+        ep.record_result(&h, &job("parallel", now + 60, 80), None)
+            .unwrap();
+        assert!(read().is_none());
+        let report = ep.report_at(&[h], 30, now).unwrap().analytics;
+        assert_eq!((report.completed, report.compute_seconds), (3, 300));
+    }
+
+    #[test]
+    fn forecast_checks_overlap_before_the_start_of_the_retention_window() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        let now = timestamp();
+        let start = now - RETENTION_SECONDS;
+        save(&ep, &h, &launch, &job("a", start + 600, 700));
+        save(&ep, &h, &launch, &job("b", now - 60, 20));
+        save(&ep, &h, &launch, &job("c", now - 30, 20));
+        let read = || ep.forecast(&h, &KEY, &[], false).unwrap();
+        assert_eq!(read().unwrap().samples, 3);
+
+        // An older writer may leave this row until the next hourly cleanup.
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute(
+            "INSERT INTO completed VALUES(?, 'parallel', ?, 'other', 20, 0)",
+            params![key(&h.name, &h.ssh), start - 1],
+        )
+        .unwrap();
+        assert!(read().is_none());
+        assert_eq!(ep.report_at(&[h], 30, now).unwrap().analytics.completed, 3);
     }
 
     #[test]

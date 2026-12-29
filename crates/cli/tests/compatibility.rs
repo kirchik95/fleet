@@ -5953,13 +5953,30 @@ fn stats_compare_a_saved_forecast_with_the_matching_job_before_download() {
     .unwrap();
     let args = ["stats", "w1", "--job", "forecast"];
     assert!(p.ok(&args).get("forecast_result").is_none());
+    fs::create_dir_all(p.state().join("results")).unwrap();
+    let finished_at = timestamp() + 2;
     let job = fleet_core::HistoryJob {
         id: "forecast".into(),
+        host: "w1".into(),
         duration_s: 11,
         setup_s: Some(3),
-        finished_at: timestamp(),
+        started_at: finished_at - 11,
+        finished_at,
         ..Default::default()
     };
+    fs::write(
+        p.state().join("results/forecast.json"),
+        serde_json::to_vec(&job).unwrap(),
+    )
+    .unwrap();
+    // A worker clock slightly ahead must not hide a successful wait.
+    for _ in 0..2 {
+        let reply = p.ok(&["wait", "w1", "forecast"]);
+        assert_eq!(reply["job"]["finished_at"], finished_at);
+        let immediate = p.ok(&args);
+        assert_eq!(immediate["result"], "success");
+        assert_eq!(immediate["forecast_result"]["actual_ms"], 12_000);
+    }
     ep.record_result(host, &job, Some((Duration::from_secs(2), 80)))
         .unwrap();
     let timing = p.ok(&args);

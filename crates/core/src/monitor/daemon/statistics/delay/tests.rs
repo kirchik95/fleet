@@ -179,7 +179,10 @@ fn database_matches_the_snapshot_once_and_ignores_ambiguous_or_incompatible_jobs
     let dir = tempfile::tempdir().unwrap();
     let ep = Endpoint::new(dir.path(), "hosts".as_ref(), "ssh".as_ref());
     let now = timestamp();
-    let mut host = snapshot(now);
+    // Read the latest result at its local receipt time while matching the
+    // worker's original timestamp in the comparison snapshot.
+    let mut host = snapshot(now + 62);
+    assert_eq!(host.history[0].finished_at, now + 2);
     let config = HostConfig {
         name: host.name.clone(),
         ssh: host.ssh.clone(),

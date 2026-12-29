@@ -3,7 +3,7 @@
 use super::{CopyPlan, Plan, Profile};
 use fleet_core::{
     HostState, HostStatus,
-    monitor::{Reading, Requirements, timestamp},
+    monitor::{Reading, Requirements, daemon::statistics::latest_worker_finish, timestamp},
 };
 use serde_json::{Value, json};
 
@@ -162,7 +162,7 @@ impl<'a> Workload<'a> {
                 break;
             }
             let id = job["id"].as_str()?;
-            if end > now
+            if end > latest_worker_finish(now)
                 || super::validate_id(id).is_err()
                 || ids.iter().any(|old| old == id)
                 || Self::reliable(job, name, history).is_none()
@@ -184,7 +184,10 @@ impl<'a> Workload<'a> {
             let job = *attempts.get(index)?;
             let id = job["id"].as_str()?;
             let end = job["finished_at"].as_i64()?;
-            if id.is_empty() || !ids.insert(id) || !(now - MAX_AGE..=now).contains(&end) {
+            if id.is_empty()
+                || !ids.insert(id)
+                || !(now - MAX_AGE..=latest_worker_finish(now)).contains(&end)
+            {
                 return None;
             }
             *time = Self::reliable(job, name, history)?;

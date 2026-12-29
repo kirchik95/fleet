@@ -51,7 +51,11 @@ impl From<&HistoryJob> for ResultRow {
 
 impl ResultRow {
     pub(super) fn store(&self, db: &Connection, worker: &[u8], now: i64) -> Result<()> {
-        if self.id.is_empty() || !(now - RETENTION_SECONDS..=now + 300).contains(&self.finished) {
+        if self.id.is_empty()
+            || self.finished <= 0
+            || !(now.saturating_sub(RETENTION_SECONDS)..=now.saturating_add(300))
+                .contains(&self.finished)
+        {
             return Ok(());
         }
         db.prepare_cached("INSERT OR IGNORE INTO completed VALUES(?,?,?,?,?,?)")?
@@ -63,6 +67,12 @@ impl ResultRow {
                 self.seconds,
                 self.code
             ])?;
+        // Preserve the first observation even outside the small skew window.
+        // Another wait closer to the worker time must not change eligibility.
+        if self.finished > now {
+            db.prepare_cached("INSERT OR IGNORE INTO result_receipts VALUES(?,?,?,?)")?
+                .execute(params![worker, self.finished, self.id, now])?;
+        }
         // A legacy observer can miss the stop flag. Keep the confirmed stop
         // even if another observation later reports only a zero exit code.
         db.prepare_cached(

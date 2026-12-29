@@ -9,7 +9,10 @@ use crate::{
 };
 use fleet_core::{
     HistoryJob,
-    monitor::{daemon::statistics::JobTiming, timestamp},
+    monitor::{
+        daemon::statistics::{JobTiming, latest_worker_finish},
+        timestamp,
+    },
 };
 use gpui_kit::component::input::Enter;
 
@@ -278,7 +281,7 @@ fn recent_jobs(history: &[HistoryJob], mode: Mode, days: u32, now: i64) -> Vec<&
     let from = now - i64::from(days) * 86_400;
     let mut eligible = history.iter().filter(|j| {
         j.finished_at > from
-            && j.finished_at <= now
+            && j.finished_at <= latest_worker_finish(now)
             && (mode == Mode::Single || j.issue().is_none())
     });
     // History is newest first. Keep the four latest runs even when one worker
@@ -533,6 +536,10 @@ mod tests {
         history[1].host = "e".into();
         history[7].stopped = None;
         assert_eq!(ids(&history, Mode::Workers), first);
+        history[0].finished_at = now + 2;
+        assert_eq!(ids(&history, Mode::Single), first);
+        history[0].finished_at = now + 6;
+        assert_eq!(ids(&history, Mode::Single), ["1", "2", "3", "4", "5"]);
     }
 
     #[test]
