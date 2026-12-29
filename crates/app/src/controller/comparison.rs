@@ -10,7 +10,15 @@ pub(crate) enum StatsTab {
     #[default]
     Load,
     Analytics,
+    Performance,
     Compare,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SubmissionFilter {
+    Agent,
+    Script,
+    Unknown,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

@@ -47,6 +47,7 @@ fn old_database_is_read_only_until_first_write_and_gains_known_callers() {
     let r = ep.statistics(hosts, 7).unwrap();
     assert_eq!(r.analytics.agents[0].name, "unknown");
     assert_eq!(r.analytics.sync.avg_ms, None);
+    assert!(r.analytics.worker_submissions.is_empty());
     assert!(db.prepare("SELECT * FROM launches").is_err());
     ep.record_result(&h, &history("abc", now, 12), None)
         .unwrap();
@@ -550,6 +551,130 @@ fn phase_percentiles_include_zero_and_ignore_absent_observations() {
         (a.sync.avg_ms, a.sync.p95_ms, a.sync.count),
         (None, None, 0)
     );
+}
+
+#[test]
+fn worker_submissions_count_only_accepted_measurements_in_the_period() {
+    let (_dir, ep, one) = fixture();
+    let two = HostConfig {
+        name: "two".into(),
+        ..one.clone()
+    };
+    let third = HostConfig {
+        name: "three".into(),
+        ..one.clone()
+    };
+    let now = 100 * DAY;
+    ep.write_statistics(now, |db| {
+        let insert = |host: &HostConfig, at: i64, outcome: &str, ms: Option<u64>| {
+            db.execute(
+                "INSERT INTO launches VALUES(?, ?, NULL, 'user', ?, NULL, 5, 0, NULL, ?)",
+                params![key(&host.name, &host.ssh), at, outcome, ms],
+            )
+        };
+        for ms in (0..20).rev() {
+            insert(&one, now, "accepted", Some(ms))?;
+        }
+        insert(&one, now, "accepted", None)?;
+        insert(&one, now, "rejected", Some(9000))?;
+        insert(&one, now, "unconfirmed", Some(20_000))?;
+        insert(&one, now, "unconfirmed", None)?;
+        insert(&one, now - DAY, "unconfirmed", Some(20_000))?;
+        insert(&one, now - DAY, "accepted", Some(6000))?;
+        insert(&one, now + 1, "accepted", Some(5000))?;
+        for _ in 0..19 {
+            insert(&two, now - DAY + 1, "accepted", Some(0))?;
+        }
+        insert(&third, now, "accepted", None)?;
+        Ok(())
+    })
+    .unwrap();
+
+    // Earlier clients do not identify the submission method.
+    ep.stats_db(true)
+        .unwrap()
+        .unwrap()
+        .execute_batch("DROP TABLE submit_details")
+        .unwrap();
+    let report = ep.report_at(&[one, two, third], 1, now).unwrap();
+    // Submissions are available before a usage sample or completion is recorded.
+    assert!(report.workers.is_empty());
+    let rows = &report.analytics.worker_submissions;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].name, "one");
+    assert_eq!((rows[0].missing, rows[0].excluded), (1, 0));
+    assert_eq!((rows[0].unconfirmed, rows[1].unconfirmed), (2, 0));
+    assert_eq!(rows[0].agent.count, 0);
+    assert_eq!((rows[0].unknown.count, rows[0].accepted), (20, 21));
+    assert_eq!(
+        (rows[0].unknown.median_ms, rows[0].unknown.p95_ms),
+        (Some(9.5), Some(18))
+    );
+    assert_eq!((rows[1].unknown.count, rows[1].accepted), (19, 19));
+    assert_eq!(
+        (rows[1].unknown.median_ms, rows[1].unknown.p95_ms),
+        (Some(0.), None)
+    );
+    assert_eq!((rows[2].unknown.count, rows[2].accepted), (0, 1));
+    assert_eq!(
+        (rows[2].unknown.median_ms, rows[2].unknown.p95_ms),
+        (None, None)
+    );
+    // The fleet-wide phase still includes measured rejected and unconfirmed submissions.
+    assert_eq!(report.analytics.submit.count, 41);
+    assert!(
+        serde_json::to_value(report).unwrap()["analytics"]
+            .get("worker_submissions")
+            .is_none()
+    );
+}
+
+#[test]
+fn worker_submissions_separate_methods_and_exclude_retries_and_ambiguous_ids() {
+    let (_dir, ep, h) = fixture();
+    let other = HostConfig {
+        name: "two".into(),
+        ..h.clone()
+    };
+    let record = |host: &HostConfig, id: &str, ms, mode, pressure| {
+        let mut launch = Launch {
+            submit: Some(Duration::from_millis(ms)),
+            pressure,
+            ..Default::default()
+        };
+        launch
+            .submission
+            .record(mode, 200, Duration::from_millis(10));
+        ep.record_launch(Some(host), Some(id), "user", Outcome::Accepted, &launch)
+            .unwrap();
+    };
+    for ms in 60..65 {
+        record(&h, &format!("agent-{ms}"), ms, SubmitMode::Agent, None);
+    }
+    for ms in 1_000..1_004 {
+        record(&h, &format!("script-{ms}"), ms, SubmitMode::Script, None);
+    }
+    // A previous worker refused after 5 s. The accepting worker took only 60 ms.
+    record(&h, "retry", 5060, SubmitMode::Agent, Some(Pressure::Slots));
+    record(&h, "mixed", 10_000, SubmitMode::Mixed, None);
+    record(&h, "twice", 1, SubmitMode::Script, None);
+    record(&h, "twice", 2, SubmitMode::Agent, None);
+    record(&other, "twice", 3, SubmitMode::Agent, None);
+    let r = ep.statistics(&[h, other], 7).unwrap();
+    let rows = &r.analytics.worker_submissions;
+    assert_eq!(r.analytics.accepted, 14);
+    assert_eq!(r.analytics.submit.count, 14);
+    assert_eq!(
+        (rows[0].accepted, rows[0].excluded, rows[0].missing),
+        (13, 4, 0)
+    );
+    assert_eq!(
+        (rows[0].agent.count, rows[0].agent.median_ms),
+        (5, Some(62.))
+    );
+    assert_eq!((rows[0].script.count, rows[0].script.median_ms), (4, None));
+    assert_eq!(rows[0].unknown.count, 0);
+    assert_eq!((rows[1].agent.count, rows[1].excluded), (1, 0));
 }
 
 #[test]
