@@ -125,7 +125,7 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<Assignment>> {
         .iter()
         .filter(|m| first.req.catalog_rejection(&m.config).is_none())
         .filter(|m| catalog.iter().filter(|w| w.matches(&m.config.name)).count() == 1)
-        .map(|m| m.config.name.clone())
+        .map(|m| &m.config)
         .collect();
     ensure!(
         candidates.len() >= plans.len(),
@@ -138,13 +138,15 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<Assignment>> {
     let (probe, query) = cache_query(plans);
     let readings = c
         .monitor
-        .snapshot(Query {
-            names: candidates,
-            project_dir: first.req.project_dir.clone(),
-            groups: first.req.groups.clone(),
-            skip_docker: true,
-            ..query
-        })
+        .snapshot_for_launch(
+            Query {
+                project_dir: first.req.project_dir.clone(),
+                groups: first.req.groups.clone(),
+                skip_docker: true,
+                ..query
+            },
+            &candidates,
+        )
         .await?;
     let mut used = HashSet::new();
     let mut workers = Vec::new();

@@ -6477,6 +6477,168 @@ fn regression_auto_preview_rejects_an_ambiguous_worker_name() {
 }
 
 #[test]
+fn pinned_cache_probe_rejects_ambiguous_canonical_names_before_ssh() {
+    let r = SyncRepo::new();
+    let p = &r.pool;
+    fs::write(r.repo.join("Cargo.lock"), "version = 4\n").unwrap();
+    r.git(&["add", "Cargo.lock"]);
+    r.git(&["commit", "-qm", "cargo"]);
+    let log = p.root().join("workers/contacts");
+    p.fixed_worker_metrics();
+    let ssh = fs::read_to_string(p.root().join("ssh")).unwrap().replace(
+        "export HOME=",
+        r#"echo "$host" >> "$FLEET_FAKE_ROOT/contacts"
+case "$*" in *===META===*example-project*|*example-project*===META===*) ;; *) exit 99 ;; esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    executable(
+        &r.rsync,
+        "#!/bin/sh\necho rsync >> \"$FLEET_FAKE_ROOT/contacts\"\nexit 99\n",
+    );
+    let run = |options: &[&str]| {
+        let args = [
+            "--rsync-bin",
+            r.rsync.to_str().unwrap(),
+            "run",
+            "--host",
+            "safe",
+            "--sync",
+            "repo",
+            "--isolated",
+            "--cache",
+            "--project",
+            "example-project",
+            "--no-profile",
+        ];
+        p.get(&[&args[..], options, &["--", "true"]].concat(), 1)
+    };
+    for strict in [false, true] {
+        let mut hosts = [
+            json!({"name":"w1", "aliases":["W2"], "allowed_projects":[]}),
+            json!({"name":"w2", "aliases":["safe"], "fleet_policy":{"enforce_limits":strict}}),
+        ];
+        for _ in 0..2 {
+            p.catalog(json!(hosts));
+            for flags in [&[][..], &["--force"], &["--queue", "--wait-lock", "2"]] {
+                let result = run(flags);
+                assert!(
+                    result["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Ambiguous host: w2"),
+                    "{result}"
+                );
+                assert!(!log.exists(), "{flags:?}");
+            }
+            hosts.reverse();
+        }
+    }
+
+    // A unique alias must still respect the group and the worker's enforced limits.
+    p.catalog(json!([
+        {"name":"w1", "allowed_projects":[]},
+        {"name":"w2", "aliases":["safe"], "capabilities":["group:build"],
+         "min_free_ram_gb":16, "fleet_policy":{"enforce_limits":true}},
+    ]));
+    let denied = run(&["--force", "--group", "other"]);
+    assert!(
+        denied["error"]
+            .as_str()
+            .unwrap()
+            .contains("outside selected groups"),
+        "{denied}"
+    );
+    assert!(!log.exists());
+    let limited = run(&["--force", "--group", "build"]);
+    assert!(
+        limited["error"]
+            .as_str()
+            .unwrap()
+            .contains("w2: policy: ram"),
+        "{limited}"
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "w2\n");
+}
+
+#[tokio::test]
+async fn launch_probe_rechecks_the_catalog_before_ssh() {
+    use fleet_core::monitor::{Monitor, Query};
+
+    let p = Pool::new();
+    let ssh = p.root().join("ssh");
+    executable(
+        &ssh,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/contacted\"\nexit 99\n",
+    );
+    let monitor = Monitor::read_only(p.root().join("hosts.json"), ssh, None);
+    let original = json!({"name":"w1", "ssh":"w1", "capabilities":["group:build"]});
+    p.catalog(json!([original]));
+    let catalog = monitor.hosts().unwrap();
+    for changed in [
+        json!([original, {"name":"w2","aliases":["w1"]}]),
+        json!([{"name":"w1","ssh":"w2","capabilities":["group:build"]}]),
+        json!([{"name":"w1","ssh":"w1","capabilities":["group:build"],"allowed_projects":[]}]),
+        json!([{"name":"w1","ssh":"w1","capabilities":["group:other"]}]),
+    ] {
+        p.catalog(changed.clone());
+        let result = monitor
+            .snapshot_for_launch(
+                Query {
+                    cargo_project: Some("example-project".into()),
+                    ..Default::default()
+                },
+                &[&catalog[0].config],
+            )
+            .await;
+        assert!(result.is_err(), "{changed}");
+        assert!(!p.root().join("contacted").exists(), "{changed}");
+    }
+}
+
+#[tokio::test]
+async fn launch_probe_keeps_unchanged_workers_and_never_expands_an_empty_list() {
+    use fleet_core::monitor::{Monitor, Query};
+
+    let p = Pool::new();
+    let ssh = p.root().join("ssh");
+    executable(
+        &ssh,
+        r#"#!/bin/sh
+while [ "$1" = -o ]; do shift 2; done
+echo "$1" >> "$(dirname "$0")/contacts"
+echo ===META===
+"#,
+    );
+    let monitor = Monitor::read_only(p.root().join("hosts.json"), ssh, None);
+    p.catalog(json!([{"name":"w1"}, {"name":"w2"}]));
+    let catalog = monitor.hosts().unwrap();
+    let approved = [&catalog[0].config, &catalog[1].config];
+    p.catalog(json!([{"name":"w1","allowed_projects":[]}, {"name":"w2"}]));
+    let rows = monitor
+        .snapshot_for_launch(Query::default(), &approved)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].host.name, "w2");
+    assert!(rows[0].host.reachable);
+
+    p.catalog(json!([{"name":"w1","allowed_projects":[]}, {"name":"w2","ssh":"other"}]));
+    for hosts in [&approved[..], &[]] {
+        assert!(
+            monitor
+                .snapshot_for_launch(Query::default(), hosts)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(p.root().join("contacts")).unwrap(),
+        "w2\n"
+    );
+}
+
+#[test]
 fn regression_auto_never_retries_a_busy_worker_through_an_alias() {
     let p = Pool::new();
     p.catalog(json!([

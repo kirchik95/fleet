@@ -338,7 +338,7 @@ impl Ticket {
                 .map(|h| h.config.name)
                 .collect())
         } else {
-            Ok(vec![c.host(host)?.name])
+            Ok(vec![c.launch_host(host)?.name])
         }
     }
 

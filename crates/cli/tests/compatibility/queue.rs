@@ -823,6 +823,27 @@ fn save(p: &Pool, pending: &[QueueDraft]) -> anyhow::Result<()> {
 }
 
 #[test]
+fn desktop_keeps_a_restored_draft_when_the_worker_name_is_ambiguous() {
+    use fleet_core::{monitor::timestamp, settings::drafts};
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1", "aliases":["w2"]},
+        {"name":"w2", "aliases":["safe"]}
+    ]));
+    let catalog = p.root().join("hosts.json");
+    let mut saved = draft("q-0101010101010101");
+    saved.host = "safe".into();
+    saved.expires_at = timestamp() as u64 + 120;
+    drafts::insert(&catalog, saved.clone()).unwrap();
+
+    let child = desktop_at(&p, "q-0202020202020202", "safe", Some(&json!(saved)));
+    let reply = answer(child, 1);
+    assert_eq!(reply["stage"], "queue");
+    assert_eq!(reply["error"], "Ambiguous host: w2");
+    assert!(drafts::load(&catalog).unwrap() == [saved]);
+}
+
+#[test]
 fn desktop_033_can_choose_auto_and_consume_a_forecast_draft_once() {
     use fleet_core::{monitor::timestamp, settings::drafts};
     let p = Pool::new();
