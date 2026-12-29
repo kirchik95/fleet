@@ -124,6 +124,7 @@ if [ -d "$STATE/sync/bases" ] && [ "$STARTING" = 0 ]; then
     elif [ "$GC_APPLY" = "1" ] && [ -f "$bmeta" ] && [ ! -L "$bmeta" ]; then
       cur="$(sed -n 's/^DIR=//p' "$bmeta" | head -n 1)"
       find "$bdir" -mindepth 1 -maxdepth 1 -type d -name 'g-*' ! -name "$cur" -mmin +10 -exec rm -rf -- {} + 2>/dev/null || true
+      find "$bdir" -mindepth 1 -maxdepth 1 -type d -name '.restored-g-*' ! -name ".restored-$cur" -mmin +10 -exec rm -rf -- {} + 2>/dev/null || true
     fi
   done
 fi

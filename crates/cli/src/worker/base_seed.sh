@@ -55,4 +55,5 @@ done
 mv "$TMP" "$BASES/$BKEY/$BGEN"
 mv -f "$META" "$BASES/$BKEY.meta"
 find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 ! -type l \( -type d -name 'g-*' ! -name "$BGEN" -mmin +5 \
+  -o -type d -name '.restored-g-*' ! -name ".restored-$BGEN" -mmin +5 \
   -o -name '.*.tmp.*' -mmin +10 -o ! -type d -name '.*.meta.*' -mmin +10 \) -exec rm -rf -- {} + 2>/dev/null || true

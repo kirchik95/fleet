@@ -606,6 +606,7 @@ case "$1" in *exclusive.lock) echo b > "$1/job_id"; echo b > "$1/claim" ;; esac"
         );
         for (name, text) in [
             ("base_apply.sh", include_str!("worker/base_apply.sh")),
+            ("base_restore.sh", include_str!("worker/base_restore.sh")),
             ("base_seed.sh", include_str!("worker/base_seed.sh")),
             ("cargo.sh", include_str!("worker/cargo.sh")),
             (
