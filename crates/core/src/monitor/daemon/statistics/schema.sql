@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS job_forecasts (
 CREATE INDEX IF NOT EXISTS forecast_time ON job_forecasts(at);
 CREATE INDEX IF NOT EXISTS forecast_workload ON job_forecasts(worker,workload,at);
 
+-- Only the measured size, never rsync output or names of transferred files.
+-- A zero means no file bytes, a missing row means unknown.
+CREATE TABLE IF NOT EXISTS sync_payloads (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    bytes INTEGER NOT NULL CHECK(bytes>=0),
+    PRIMARY KEY (worker,id,at)
+);
+CREATE INDEX IF NOT EXISTS sync_payload_time ON sync_payloads(at);
+
 -- Only a result already seen on this client can precede its worker timestamp.
 -- Preserve the raw completion key for older writers and repeated wait/pull.
 CREATE TABLE IF NOT EXISTS result_receipts (

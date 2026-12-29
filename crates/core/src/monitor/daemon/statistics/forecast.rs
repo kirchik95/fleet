@@ -3,6 +3,8 @@
 use super::*;
 use serde::Deserialize;
 
+mod speed;
+
 const MIN_SAMPLES: usize = 3;
 const MAX_SAMPLES: usize = 30;
 
@@ -18,7 +20,8 @@ pub enum ForecastConfidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimeEstimate {
     pub samples: u32,
-    /// Median of whole-run phase sums; individual medians need not add up.
+    /// Median of phase sums, adjusted for sustained changes in sync speed.
+    /// Individual phase medians need not add up.
     pub total_ms: u64,
     pub select_ms: u64,
     pub wait_ms: u64,
@@ -68,6 +71,7 @@ impl TimeEstimate {
 
 pub(super) fn prune(db: &Connection, oldest: i64) -> Result<()> {
     db.execute("DELETE FROM job_forecasts WHERE at<?", [oldest])?;
+    db.execute("DELETE FROM sync_payloads WHERE at<?", [oldest])?;
     Ok(())
 }
 
@@ -120,13 +124,14 @@ impl Endpoint {
         };
         conn.busy_timeout(wait)?;
         let db = conn.transaction()?;
-        let (timings, indexed, details): (bool, bool, bool) = db.query_row(
+        let (timings, indexed, details, payloads): (bool, bool, bool, bool) = db.query_row(
             "SELECT count(*) FILTER(WHERE name IN ('launches','completed','job_facts'))=3,
                     count(*) FILTER(WHERE name='job_forecasts')>0,
-                    count(*) FILTER(WHERE name='submit_details')>0
+                    count(*) FILTER(WHERE name='submit_details')>0,
+                    count(*) FILTER(WHERE name='sync_payloads')>0
              FROM sqlite_master WHERE type='table'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         if !timings || (!indexed && history.is_empty()) {
             return Ok(None);
@@ -147,6 +152,12 @@ impl Endpoint {
              WHERE d.worker=?1 AND d.id=s.id AND d.at=s.at AND d.mode='mixed')"
         } else {
             "1"
+        };
+        let payload = if sync && payloads && indexed {
+            "(SELECT bytes FROM sync_payloads p
+              WHERE p.worker=?1 AND p.id=r.id AND p.at=r.at)"
+        } else {
+            "NULL"
         };
         // Group before filtering outcomes. Repeated IDs cannot match a launch
         // to a result, even if only one of the results succeeded. Check
@@ -181,7 +192,7 @@ impl Endpoint {
                          AND r.duration>0 AND o.duration BETWEEN 1 AND o.finished
                          AND o.finished>r.finished-r.duration
                          AND o.finished-o.duration<r.finished
-                    ), measured_success
+                    ), measured_success, {payload} AS payload_bytes
              FROM recent r ORDER BY finished DESC, measured_success ASC, at DESC, id DESC"
         ))?;
         let now = timestamp();
@@ -231,6 +242,7 @@ struct Run {
     select: u64,
     wait: u64,
     sync: Option<u64>,
+    sync_bytes: Option<u64>,
     submit: u64,
     worker: u64,
     setup: Option<u64>,
@@ -265,6 +277,7 @@ impl Run {
             select,
             wait,
             sync,
+            sync_bytes: row.get("payload_bytes").ok(),
             submit,
             worker,
             setup,
@@ -289,7 +302,7 @@ fn estimate(runs: &[Run]) -> Option<TimeEstimate> {
             .collect::<Option<Vec<_>>>()
             .map(median)
     };
-    Some(TimeEstimate {
+    let mut estimate = TimeEstimate {
         samples: n as u32,
         total_ms: phase(|r| r.total),
         select_ms: phase(|r| r.select),
@@ -300,7 +313,9 @@ fn estimate(runs: &[Run]) -> Option<TimeEstimate> {
         setup_ms: optional(|r| r.setup),
         low_ms: runs.iter().map(|r| r.total).min()?,
         high_ms: runs.iter().map(|r| r.total).max()?,
-    })
+    };
+    speed::adjust(&mut estimate, runs);
+    Some(estimate)
 }
 
 #[cfg(test)]
@@ -536,6 +551,104 @@ mod tests {
             .query_row("SELECT count(*) FROM job_forecasts", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 0);
+    }
+
+    #[test]
+    fn sync_speed_uses_the_same_history_for_preview_and_saved_estimate() {
+        let (_dir, ep, h) = fixture();
+        let mut launch = launch();
+        launch.submission.set_forecast(KEY, None);
+        launch.submission.set_sync_bytes(4 * 1024 * 1024);
+        let now = timestamp() - 150;
+        for i in 0..7 {
+            launch.sync = Some(Duration::from_secs(if i < 4 { 4 } else { 1 }));
+            save(
+                &ep,
+                &h,
+                &launch,
+                &job(&format!("sync-{i}"), now + i * 10, 2),
+            );
+        }
+        let preview = ep
+            .forecast_with_wait(&h, &KEY, &[], true, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        assert_eq!((preview.sync_ms, preview.total_ms), (Some(1000), 3600));
+        assert_eq!(
+            (preview.samples, preview.low_ms, preview.high_ms),
+            (7, 3600, 6600)
+        );
+        assert!(preview.is_valid());
+        assert_eq!(ep.forecast(&h, &KEY, &[], true).unwrap().unwrap(), preview);
+
+        // Measurements from another occurrence of a reused job ID cannot
+        // account for this launch's sync. A mismatched timestamp fails closed.
+        let db = ep.stats_db(true).unwrap().unwrap();
+        db.execute("UPDATE sync_payloads SET at=at-1 WHERE id='sync-6'", [])
+            .unwrap();
+        let unadjusted = ep.forecast(&h, &KEY, &[], true).unwrap().unwrap();
+        assert_eq!(
+            (unadjusted.sync_ms, unadjusted.total_ms),
+            (Some(4000), 6600)
+        );
+        db.execute("UPDATE sync_payloads SET at=at+1 WHERE id='sync-6'", [])
+            .unwrap();
+
+        // The next launch moves zero bytes. This changes future evidence,
+        // never the prediction attached to the launch itself.
+        launch.sync = Some(Duration::from_millis(100));
+        launch.submission.set_forecast(KEY, Some(preview.clone()));
+        launch.submission.set_sync_bytes(0);
+        save(&ep, &h, &launch, &job("cached", now + 80, 2));
+        let timing = ep.job_timing(&h, "cached", 1).unwrap().unwrap();
+        assert_eq!(timing.forecast_result.unwrap().estimate, preview);
+        let next = ep.forecast(&h, &KEY, &[], true).unwrap().unwrap();
+        assert_eq!((next.sync_ms, next.total_ms), (Some(2500), 5100));
+    }
+
+    #[test]
+    fn sync_payload_history_handles_legacy_databases_zero_unknown_and_pruning() {
+        let (_dir, ep, h) = fixture();
+        let now = timestamp() - 100;
+        let mut launch = launch();
+        launch.sync = Some(Duration::from_secs(2));
+        launch.submission.set_forecast(KEY, None);
+        save(&ep, &h, &launch, &job("missing", now, 2));
+        launch.submission.set_sync_bytes(u64::MAX);
+        save(&ep, &h, &launch, &job("overflow", now + 10, 2));
+        launch.submission.set_sync_bytes(0);
+        save(&ep, &h, &launch, &job("empty", now + 20, 2));
+        let db = ep.stats_db(true).unwrap().unwrap();
+        let count = || {
+            db.query_row("SELECT COUNT(*) FROM sync_payloads", [], |r| {
+                r.get::<_, u64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count(), 1);
+        let bytes: u64 = db
+            .query_row(
+                "SELECT bytes FROM sync_payloads WHERE id='empty'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(bytes, 0);
+        let read = || ep.forecast(&h, &KEY, &[], true).unwrap().unwrap();
+        let baseline = read();
+        assert_eq!((baseline.samples, baseline.sync_ms), (3, Some(2000)));
+        db.execute_batch("DROP TABLE sync_payloads").unwrap();
+        assert_eq!(read(), baseline);
+        assert!(db.prepare("SELECT * FROM sync_payloads").is_err());
+        launch.submission.set_sync_bytes(2_000_000);
+        save(&ep, &h, &launch, &job("first", now + 30, 2));
+        assert_eq!(count(), 1);
+        db.execute("UPDATE sync_payloads SET at=?1", [now - RETENTION_SECONDS])
+            .unwrap();
+        save(&ep, &h, &launch, &job("second", now + 40, 2));
+        assert_eq!(count(), 1);
+        ep.record_at(vec![], timestamp() + 31 * DAY).unwrap();
+        assert_eq!(count(), 0);
     }
 
     #[test]

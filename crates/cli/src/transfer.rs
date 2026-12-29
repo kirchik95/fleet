@@ -238,6 +238,45 @@ pub struct CopyPlan {
 pub(crate) struct SentCopy {
     pub data: Value,
     pub unverified_paths: bool,
+    pub transferred_bytes: Option<u64>,
+}
+
+// Logical file bytes, not the size of the whole tree or SSH traffic.
+// An unrecognised rsync report must not look like a measured cache hit.
+fn rsync_payload_bytes(output: &str) -> Option<u64> {
+    let mut size = None;
+    let mut no_files = false;
+    for line in output.lines() {
+        if let Some(count) = line
+            .strip_prefix("Number of regular files transferred:")
+            .or_else(|| line.strip_prefix("Number of files transferred:"))
+        {
+            no_files = count.trim() == "0";
+        }
+        if let Some(value) = line.strip_prefix("Total transferred file size:") {
+            let mut fields = value.split_ascii_whitespace();
+            let number = fields.next()?;
+            if size.is_some()
+                || !matches!(fields.next(), Some("bytes" | "B"))
+                || fields.next().is_some()
+                || !number.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            {
+                return None;
+            }
+            if number.contains(',') {
+                let mut groups = number.split(',');
+                if !(1..=3).contains(&groups.next()?.len()) || groups.any(|s| s.len() != 3) {
+                    return None;
+                }
+            }
+            size = Some(number.replace(',', "").parse().ok()?);
+        }
+    }
+    match (size, no_files) {
+        (Some(1..), true) => None,
+        (None, true) => Some(0),
+        _ => size,
+    }
 }
 
 fn excluded(path: &Path, set: &GlobSet) -> bool {
@@ -1552,7 +1591,8 @@ impl CopyPlan {
         }
         let mut delta_count = 0usize;
         let mut base_commit_matched = false;
-        let mut stdout = String::new();
+        // None means no rsync was necessary. Some("") means it ran silently.
+        let mut stdout = None;
         if base_applied {
             let base = base
                 .as_ref()
@@ -1627,9 +1667,10 @@ impl CopyPlan {
             delta_count = delta_transfer.len() + local.delete.len();
             base_commit_matched = true;
             if !delta_transfer.is_empty() {
-                stdout = self
-                    .push_delta(c, h, &source, &dest, &delta_transfer)
-                    .await?;
+                stdout = Some(
+                    self.push_delta(c, h, &source, &dest, &delta_transfer)
+                        .await?,
+                );
                 // Only repair a stable, clean hit whose entire delta is the original
                 // omission list. A failed repair must never fail the completed sync.
                 if can_restore
@@ -1726,9 +1767,10 @@ impl CopyPlan {
                     delta_count = delta_transfer.len() + delta_delete.len();
                     base_commit_matched = base.commit == commit;
                     if !delta_transfer.is_empty() {
-                        stdout = self
-                            .push_delta(c, h, &source, &dest, &delta_transfer)
-                            .await?;
+                        stdout = Some(
+                            self.push_delta(c, h, &source, &dest, &delta_transfer)
+                                .await?,
+                        );
                     }
                 }
             }
@@ -1758,7 +1800,7 @@ impl CopyPlan {
                 c.extra["rsync_exit"] = r.status.code().into();
                 bail!("rsync failed: {}", text(&r.stderr));
             }
-            stdout = String::from_utf8_lossy(&r.stdout).into_owned();
+            stdout = Some(String::from_utf8_lossy(&r.stdout).into_owned());
         }
         if allow_seed
             && let Some(bkey) = bkey.as_deref()
@@ -1801,16 +1843,17 @@ impl CopyPlan {
             } else {
                 0
             };
-        let stats = if used_base && stdout.is_empty() {
-            "0 files transferred (warm base)".into()
-        } else {
-            stdout
+        let (transferred_bytes, stats) = if let Some(output) = stdout.as_deref() {
+            let stats = output
                 .lines()
                 .filter(|s| {
                     s.contains("files transferred:") || s.contains("Total transferred file size:")
                 })
                 .collect::<Vec<_>>()
-                .join("; ")
+                .join("; ");
+            (rsync_payload_bytes(output), stats)
+        } else {
+            (Some(0), "0 files transferred (warm base)".into())
         };
         let mut data = json!({"ok":true,"host":h.name,"local":self.local,"remote":if dry && !exists {remote}else{absolute},
             "mode":mode,"isolated":self.isolated,"duration_s":start.elapsed().as_secs_f64(),"dry_run":dry,
@@ -1830,7 +1873,12 @@ impl CopyPlan {
         }
         if dry {
             let (mut files, mut extra) = (vec![], vec![]);
-            for line in stdout.lines().filter(|line| !line.ends_with('/')) {
+            for line in stdout
+                .as_deref()
+                .unwrap_or_default()
+                .lines()
+                .filter(|line| !line.ends_with('/'))
+            {
                 if let Some(name) = line.strip_prefix("*deleting") {
                     // The rsync of macOS prints no separator here.
                     let name = name.trim_start();
@@ -1853,6 +1901,7 @@ impl CopyPlan {
         Ok(SendAttempt::Done(SentCopy {
             data,
             unverified_paths,
+            transferred_bytes,
         }))
     }
 }
@@ -1927,6 +1976,42 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_payload_uses_transferred_file_bytes_and_preserves_unknowns() {
+        assert_eq!(
+            rsync_payload_bytes(
+                "Number of regular files transferred: 4\nTotal file size: 9,000,000 bytes\nTotal transferred file size: 1,234,567 bytes\nTotal bytes sent: 9,999"
+            ),
+            Some(1_234_567)
+        );
+        assert_eq!(
+            rsync_payload_bytes(
+                "Number of files transferred: 1\nTotal transferred file size: 512 B"
+            ),
+            Some(512)
+        );
+        assert_eq!(
+            rsync_payload_bytes("Number of files transferred: 0"),
+            Some(0)
+        );
+        assert_eq!(
+            rsync_payload_bytes("Total transferred file size: 0 bytes"),
+            Some(0)
+        );
+        for invalid in [
+            "",
+            "Total file size: 123 bytes",
+            "Number of files transferred: 3",
+            "Total transferred file size: 1,12 B",
+            "Total transferred file size: 5 MB",
+            "Total transferred file size: 18446744073709551616 bytes",
+            "Total transferred file size: 1 B\nTotal transferred file size: 2 B",
+            "Number of files transferred: 0\nTotal transferred file size: 4 B",
+        ] {
+            assert_eq!(rsync_payload_bytes(invalid), None);
+        }
+    }
 
     #[test]
     fn hex_and_rsync_flavor_detection_handle_openrsync_gnu_and_mocks() {

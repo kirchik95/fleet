@@ -192,6 +192,7 @@ impl SubmitMode {
 #[derive(Default)]
 pub struct Submission {
     forecast: Option<([u8; 32], Option<TimeEstimate>)>,
+    sync_bytes: Option<i64>,
     mode: Option<SubmitMode>,
     ssh: Duration,
     request_bytes: u64,
@@ -203,6 +204,12 @@ impl Submission {
     /// no raw command, and a missing estimate still indexes a warmup run.
     pub fn set_forecast(&mut self, workload: [u8; 32], estimate: Option<TimeEstimate>) {
         self.forecast = Some((workload, estimate));
+    }
+
+    /// A reported zero is different from missing statistics. Ignore values
+    /// outside SQLite's integer range without losing the launch.
+    pub fn set_sync_bytes(&mut self, bytes: u64) {
+        self.sync_bytes = i64::try_from(bytes).ok();
     }
 
     pub fn record(&mut self, mode: SubmitMode, bytes: usize, ssh: Duration) {
@@ -308,6 +315,16 @@ impl Endpoint {
                         && e.sync_ms.is_some() == event.sync.is_some()
                 });
                 forecast::record(db, &worker, id, at, workload, snapshot)?;
+                if event.sync.is_some()
+                    && event.pressure.is_none()
+                    && submission.mode != Some(SubmitMode::Mixed)
+                    && let Some(bytes) = submission.sync_bytes
+                {
+                    db.execute(
+                        "INSERT OR IGNORE INTO sync_payloads(worker,id,at,bytes) VALUES(?,?,?,?)",
+                        params![worker, id, at, bytes],
+                    )?;
+                }
             }
             if let (Outcome::Accepted, Some(id), Some(mode)) = (outcome, id, submission.mode) {
                 // An older daemon may have claimed this hour's cleanup without pruning this table.

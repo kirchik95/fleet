@@ -1219,6 +1219,9 @@ async fn run_tracked(
         }
         if let Some((key, estimate)) = prediction {
             obs.timing.submission.set_forecast(key, estimate);
+            if let Some(bytes) = sent.transferred_bytes {
+                obs.timing.submission.set_sync_bytes(bytes);
+            }
         }
         let pending_stats = obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());
