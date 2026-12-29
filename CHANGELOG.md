@@ -2,6 +2,18 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.33.0](https://github.com/kirchik95/fleet/releases/tag/v0.33.0) · 2026-12-29
+
+### Easier first steps and clear SSH errors
+
+- Add a worker without the app. `fleet hosts add linux-box --name builder` checks the machine over SSH and writes it to the list. It refuses a machine without Bash, because jobs hang there.
+- See why SSH failed and what to do next: an unknown or changed key, a refused login, a wrong address or no answer.
+- A job that never reached the worker is no longer reported as an unconfirmed launch. In JSON, such a reply has no `job_id` and no `unconfirmed`.
+- A new CLI-only install no longer creates two made-up machines. Fleet names the command that adds the first one.
+- Read [what a job can access](https://kirchik95.github.io/fleet/docs/infrastructure/#what-a-job-can-access) on a worker. The guide also covers the first SSH connection.
+
+[Compare with v0.32.0](https://github.com/kirchik95/fleet/compare/v0.32.0...v0.33.0) · [#132](https://github.com/kirchik95/fleet/pull/132)
+
 ## [v0.32.0](https://github.com/kirchik95/fleet/releases/tag/v0.32.0) · 2026-12-29
 
 ### Launch timings, worker charts and faster repeat syncs
