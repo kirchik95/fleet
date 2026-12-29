@@ -85,6 +85,7 @@ How it behaves:
 - `--host auto` is the default. `fleet` weighs slots, CPU, RAM, disk, and capabilities. It prefers a worker that already holds a copy of this project, so build caches stay warm.
 - In a Git repository, `--sync` copies tracked and untracked non-ignored files to `~/fleet-work/<name>`. Repeated runs transfer changes and prune files removed from the previous copy. Outside Git, `fleet` uses rsync filters.
 - Fleet 0.13.0+ can reuse unchanged files on the worker for `--sync --isolated` from a Git repository root with at least 256 selected files. Each job still gets its own directory. The sync result reports `"base_hit": true` when Fleet uses a base copy. Package caches use the separate `--cache` flag.
+- A base hit can still involve file transfers. If up to 16 omitted regular files all return to `HEAD` on the same commit, a clean isolated sync can cache them on the worker. Reuse requires `git`, `cmp` and `stat` on the worker. Fleet may narrow parent directory permissions in the new copy. If the contents or permissions still differ from the source, Fleet uses rsync.
 - With Fleet 0.31.0+, check `sync` in the response to `fleet run --sync --bg --json` or the top-level result of `fleet sync --json`. A true `base_applied_in_prepare` means the worker reused the Git base during directory preparation. Report `duration_s` as sync time when present. In a completed 0.31.0 sync, missing `base_hit` means no base reuse. A true `base_hit` without `base_applied_in_prepare` means a separate SSH call. Older launch receipts may have no `sync` object.
 - By default, `fleet` excludes `.git`, `.env*`, `*.pem`, `*.key`, and `*.p12`. Check the project's `sync.include_env` setting before copying files. See [Artifacts and sensitive files](#6-artifacts-and-sensitive-files).
 - With `--host auto`, Fleet can try another worker if the first fills up. With a named host and `--sync`, Fleet 0.13.0+ checks slots and reservations before uploading. The worker checks again at launch.
@@ -166,7 +167,9 @@ fleet wait <host> <job_id> --timeout 600 --json
 
 For a timing investigation, use `fleet stats HOST --job JOB_ID --json` on the submitting computer. The optional `submit_details.mode` is `agent` for a compact request, `script` for the bundled script or `mixed` for both across attempts. Compact exclusive launches require matching CLI and agent versions and launch templates. Fleet can send its own script to older workers. Both formats preserve the reservation.
 
-Within `submit_details`, `prepare_ms + ssh_ms` equals the top-level `submit_ms`. The optional `after_sync_ms` falls outside that sum. `request_bytes` counts request data only. The counters include explicitly refused attempts. Missing fields mean unknown measurements. To report time to result, measure the client’s `run --bg` and `wait` calls. A smaller request alone does not establish a faster job.
+Within `submit_details`, `prepare_ms + ssh_ms` equals the top-level `submit_ms`. The optional `after_sync_ms` falls outside that sum. `request_bytes` counts request data only. The counters include explicitly refused attempts, even on other workers. Missing fields mean unknown measurements.
+
+To report time to result, measure the client’s `run --bg` and `wait` calls. A smaller request alone does not establish a faster job.
 
 ### Reporting test results
 

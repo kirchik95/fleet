@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.31.1 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.32.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -234,7 +234,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.31.0, use [Updates](#update-fleet) to install 0.31.1. From 0.7.0 or earlier, install the [0.31.1 archive](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.31.1, use [Updates](#update-fleet) to install 0.32.0. From 0.7.0 or earlier, install the [0.32.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.32.0) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
@@ -378,11 +378,67 @@ The local database also stores caller categories, constraints, phase durations a
 
 **Remote runs** shows mean wait, sync and remote runtime for the same successful jobs (`analytics.offload`). Each needs one accepted launch with measured sync and submission, and one result on the same worker in the period. `joined_requests` counts observed attachments via `--join` separately, even if a caller later detaches. Older clients did not record attachments. A stopped job can lead to a separate launch.
 
+### Submission time by worker
+
+1. Open **Settings → Statistics → Submission**. Select a period.
+2. Choose **Agent**, **Script** or **Unknown method**. Fleet initially selects the group with the most samples across all workers. It repeats this choice when you change the period.
+3. Check the sample count next to each method. The chart and the **No samples** and **Small sample** labels refer to the selected method. The totals and the per-worker counts for **Excluded**, **Missing timings** and **Unconfirmed** cover all methods.
+
+[![Median and P95 submission times by worker](screenshots/worker-performance.png)](screenshots/worker-performance-dark.png)
+
+All workers share one scale in milliseconds. The blue bar shows the median submission time once the worker has at least five samples. With at least 20 samples, the line extends to P95. At least 95% of measured submissions took that long or less. **Gap** is P95 minus the median. A dash means there is too little data.
+
+The chart is available only in the app. **Accepted** counts confirmed launches from this Mac. **Unknown method** includes accepted launches with a recorded time (`submit_ms`) but no recorded method. These samples contribute to that group’s statistics.
+
+| Counter | Why the launch has no sample on the chart |
+| --- | --- |
+| Excluded | The client recorded a constraint during selection or submission, mixed methods or a repeated job ID on the same worker within the period. |
+| Missing timings | The launch was accepted and passed the filters, but the client did not record submission time. |
+| Unconfirmed | The client received no confirmation. Fleet counts these submissions separately from accepted launches. The job may already be running. |
+
+Submission includes request preparation and the SSH exchange. It excludes queue time, sync and execution. The gap helps assess how consistent submission times were. It does not measure the worker’s computing speed.
+
+### Inspect one run
+
+1. Open **Settings → Statistics → Compare → One run**. Select a period that includes the launch.
+2. Click a recent job or enter the `host` and `job_id` from the launch reply. For manual entry, click **Show** or press Enter.
+
+[![Recorded phases and submission details for one job](screenshots/statistics-submission.png)](screenshots/statistics-submission-dark.png)
+
+No local timing is needed. You can inspect a failed job. Fleet uses the recorded reason to distinguish a setup failure from a job timeout. If Fleet has yet to record a result, enter the worker and job ID manually.
+
+**Job timings** lists all six phases. **On worker** includes setup. A dash means no data, so check the period and the computer used to submit the job.
+
+All three comparison modes show **Submission** when [`submit_details`](commands.md#job-submission-timings) is available. Check the submission method and request size in bytes. **Request preparation** and **SSH exchange** add up to the submission time. These measurements can include earlier attempts, including those on other workers. **After sync** shows a pause outside that sum. When only one of two jobs has submission details, the other row shows dashes.
+
+### Slower than usual
+
+In **Statistics → Compare**, the **Slower than usual** card flags the phase that took the most extra time. Compare its duration with the median. Check how many similar runs Fleet found. The card does not diagnose the cause.
+
+[![Delayed phase alongside its usual duration](screenshots/launch-delay.png)](screenshots/launch-delay-dark.png)
+
+Fleet checks only the worker’s 12 most recent jobs, including the selected successful run. **Each phase** needs measurements from at least five similar successful runs in the selected period. Those runs must have finished before the selected job started.
+
+Fleet matches the command, `caller`, project, branch, Git worktree and working directory. It skips commands of 300 characters or more. For isolated copies, Fleet can match the source folder and relative working directory across different job folders. The CPU count (`cpus`), reservations, timeout, change capture and presence of a setup timing must also match.
+
+Fleet compares the source, cache setting and whether to keep the copy in `comparison_settings`. It omits this field for shared syncs and for profiles that use `env`, `resource_env`, `setup` or `images`, among other cases. If only one record has this field, the runs do not match. If both lack it, Fleet treats them as a match on this criterion and can miss a change to `--cache`.
+
+| Phase | Which measurements qualify | Minimum increase over the median |
+| --- | --- | --- |
+| Worker selection or wait | Both runs must have the same recorded selection method. Missing selection records do not affect other phases. | 1 second |
+| Sync | Fleet compares recorded sync times independently of the submission method. | 1 second |
+| Pause after sync, request preparation or SSH exchange | Both runs used the same method (agent or script). Both have a sync timing or neither does. Request sizes differ by at most 25% of the smaller size. | 1 second |
+| Worker setup or execution excluding setup | A unique successful result in the local database can qualify even if another client launched the job. Without setup timings, Fleet compares total worker time. | 5 seconds |
+
+If a run has a recorded constraint (`pressure`), only wait and the phases on the worker remain eligible. Fleet does not compare downloads.
+
+The phase must also take at least twice as long as its median. Its increase must be **strictly greater than** three times the median absolute deviation, a measure of how much earlier timings varied. If the comparison is incomplete and no phase meets all three thresholds, **One run** shows **Not enough similar runs**.
+
 ### Compare one job
 
 Time the same successful command locally, including setup. Use equivalent inputs and cache state. Fleet uses your measurement for this comparison only.
 
-1. In Fleet Next Live 0.29.0+, open **Settings → Statistics → Compare**. If the app offers two modes, choose **This Mac**. Select a period that covers the launch and completion (24 hours, 7 days or 30 days).
+1. In Fleet Next Live 0.29.0+, open **Settings → Statistics → Compare**. Choose **This Mac** if the app offers a choice. Select a period that covers the launch and completion (24 hours, 7 days or 30 days).
 2. Select a recent job or enter the exact `host` and `job_id` from the launch.
 3. Enter the local duration in whole seconds greater than zero. Click **Compare** or press Enter.
 

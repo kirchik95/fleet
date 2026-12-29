@@ -2,6 +2,17 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.32.0](https://github.com/kirchik95/fleet/releases/tag/v0.32.0) · 2026-12-29
+
+### Launch timings, worker charts and faster repeat syncs
+
+- Open Statistics → Compare → One run to inspect a job without a local benchmark. See request preparation, SSH time, request size and the gap after sync.
+- Compare workers by submission method in Statistics → Submission. The chart shows the median after five samples and P95 after twenty.
+- See which phase took longer than usual, how long it normally takes and how many similar jobs Fleet found in recent history.
+- Reuse up to 16 restored Git files in isolated syncs on the same worker and commit. Fleet checks contents and permissions before skipping a transfer.
+
+[Compare with v0.31.1](https://github.com/kirchik95/fleet/compare/v0.31.1...v0.32.0) · [#127](https://github.com/kirchik95/fleet/pull/127) · [#128](https://github.com/kirchik95/fleet/pull/128) · [#129](https://github.com/kirchik95/fleet/pull/129) · [#130](https://github.com/kirchik95/fleet/pull/130) · [#131](https://github.com/kirchik95/fleet/pull/131)
+
 ## [v0.31.1](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) · 2026-12-29
 
 ### Exclusive jobs and submission timing

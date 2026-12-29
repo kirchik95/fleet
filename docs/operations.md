@@ -86,6 +86,14 @@ In Fleet 0.31.0, the worker can copy the base while creating the isolated direct
 
 This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
 
+When Fleet creates a base, it leaves out tracked files with local edits. After you restore those files to `HEAD` on the same commit, the next clean sync to that worker transfers them again.
+
+If the worker applied the base during directory preparation, Fleet can cache the restored files alongside it. This requires all the omitted files to be regular files, up to 16 in total. The macOS or Linux worker needs `git`, `cmp` and `stat`. In one extra SSH call, the worker checks the contents and executable flag against the commit.
+
+On later clean syncs, the worker can restore more restrictive permissions on existing parent directories. It uses permissions recorded after a successful rsync transfer. This step affects only the new isolated copy. It never grants extra access or changes the base.
+
+The client then checks the restored files against their local contents. It compares all permission bits (`0o7777`) for each file and its parent directories inside the project. Fleet uses rsync if contents or permissions still differ, a parent directory is missing from the base or a required tool is unavailable.
+
 For `fleet sync --json`, read these fields at the top level. For `fleet run --sync --bg --json`, check the `sync` object. The `duration_s` field gives total sync time in seconds. In a completed sync with Fleet 0.31.0, an absent `base_hit` means Fleet did not use a base. If `base_hit` is true and `base_applied_in_prepare` is absent, the worker used the base in a separate SSH call. [Compare two versions on the same workers](experiments/sync-results.md).
 
 If the Git commit changes repeatedly during a snapshot, wait for the commits to finish and try again. A timeout during base preparation can leave an unused isolated directory. Fleet retries once in a new directory.
@@ -259,6 +267,8 @@ Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `f
 ### Read job timings
 
 Use `fleet stats HOST --job JOB_ID --json` to see where the time went. Check [`submit_details`](commands.md#job-submission-timings) to see how Fleet sent the request. The client can record these timings even if the command later fails.
+
+In Fleet Next Live, [inspect one run](fleet-settings.md#inspect-one-run) to see which phases [took longer than usual](fleet-settings.md#slower-than-usual). To compare submission times across workers, open [**Statistics → Submission**](fleet-settings.md#submission-time-by-worker).
 
 ```text
 sync_ms -> after_sync_ms -> submit_ms = prepare_ms + ssh_ms

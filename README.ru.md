@@ -2,7 +2,7 @@
 
 **Запускайте сборки и тесты на других компьютерах по SSH.** Когда несколько ИИ-агентов одновременно запускают проверки, ноутбуку может не хватить памяти и мощности процессора. Fleet выберет свободную машину с Linux или macOS и выполнит на ней вашу команду.
 
-[Сайт](https://kirchik95.github.io/fleet/?lang=ru) · [Документация](https://kirchik95.github.io/fleet/docs/ru/) · [Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.31.1](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
+[Сайт](https://kirchik95.github.io/fleet/?lang=ru) · [Документация](https://kirchik95.github.io/fleet/docs/ru/) · [Демо](https://kirchik95.github.io/fleet/?lang=ru#demo) · [Установка](#быстрый-старт) · [Скачать 0.32.0](https://github.com/kirchik95/fleet/releases/tag/v0.32.0) · [Команды](docs/commands.ru.md) · [ИИ-агенты](#навык-remote-hosts) · [Что нового](#что-нового) · [English](README.md)
 
 ```sh
 fleet run --sync --isolated \
@@ -70,12 +70,12 @@ Fleet запустит тесты в отдельной копии проект�
 <details>
 <summary>Архивы, системные требования и обновление</summary>
 
-| Система | Стабильная версия 0.31.1 |
+| Система | Стабильная версия 0.32.0 |
 | --- | --- |
-| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.31.1/fleet-0.31.1-macos-arm64.zip) |
-| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.31.1/fleet-0.31.1-linux-x86_64.tar.gz) |
+| macOS 14 или новее на Apple Silicon | [Команда fleet и приложение · ZIP](https://github.com/kirchik95/fleet/releases/download/v0.32.0/fleet-0.32.0-macos-arm64.zip) |
+| Linux x86-64 с glibc 2.39 или новее | [Команда fleet · TAR.GZ](https://github.com/kirchik95/fleet/releases/download/v0.32.0/fleet-0.32.0-linux-x86_64.tar.gz) |
 
-[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.31.1/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
+[SHA256SUMS](https://github.com/kirchik95/fleet/releases/download/v0.32.0/SHA256SUMS) · [История версий](CHANGELOG.ru.md) · [Сравнить версии](https://kirchik95.github.io/fleet/changelog/?lang=ru)
 
 Приложение не проходило нотариализацию Apple. Чтобы установить только команду `fleet`, выполните `curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh -s -- --no-app --no-skill`. Если оболочка не находит `fleet`, добавьте `~/.local/bin` в `PATH`.
 
@@ -340,7 +340,7 @@ fleet daemon stop            # Остановите мониторинг без 
 
 ## Что нового
 
-В Fleet 0.31.1 агент той же версии может принять задачу с `--exclusive` без передачи полного сценария запуска. Команда `fleet stats HOST --job ID --json` показывает способ отправки, размер запроса и время ожидания ответа SSH.
+В Fleet 0.32.0 откройте [один запуск](docs/fleet-settings.ru.md#один-запуск), чтобы увидеть время подготовки запроса и ответа SSH. [Сравните время отправки](docs/fleet-settings.ru.md#время-отправки-по-машинам) по машинам. Если похожих запусков достаточно, Fleet выделит [этап с задержкой](docs/fleet-settings.ru.md#дольше-обычного). При создании [отдельных копий Git](docs/operations.ru.md#отдельные-копии-git) Fleet может использовать кеш для файлов, которые вы вернули к версии из коммита.
 
 | Задача | Как это работает |
 | --- | --- |
