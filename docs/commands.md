@@ -2,7 +2,7 @@
 
 [Quick start](quick-start.md) · [Running jobs](operations.md) · [Monitoring](monitoring.md) · [Русский](commands.ru.md)
 
-This reference covers Fleet 0.31.0. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
+This reference covers Fleet 0.31.1. Run `fleet COMMAND --help` for every option of your version. Replace `HOST` with a name from `fleet hosts` and `JOB_ID` with the identifier that `fleet run` prints.
 
 | Task | Command |
 | --- | --- |
@@ -71,7 +71,7 @@ On older clients, pass the verified settings as explicit flags only if the clien
 | `--min-ram-gb N` | Require this much free memory. |
 | `--fast-single` | Prefer a machine with the label `fast-single-core`, for example for linters. |
 | `--prefer-measured` | Fleet CLI 0.29.0+. With `--host auto`, prefer a comparable worker with [consistently shorter runs](operations.md#use-recent-job-durations). Off by default. |
-| `--exclusive` | Reserve the whole machine. |
+| `--exclusive` | [Reserve the whole machine](operations.md#reserve-resources-on-one-worker). The reservation works with or without a worker agent. |
 | `--lock NAME` | [Reserve a shared resource](operations.md#reserve-resources-on-one-worker) on the machine. Repeat it for each resource. |
 | `--wait-lock SEC` | Wait for a free slot instead of failing. Without a number Fleet waits up to 600 seconds. |
 | `--force` | Skip the admission checks of the machine. Other jobs can then suffer. |
@@ -243,6 +243,20 @@ These commands change nothing.
 | `fleet diagnose HOST` | Checks SSH, the daemon, the agent, the disk, Docker and rsync of one machine. |
 | `fleet stats [HOST]` | Shows the statistics of this computer for `--days 1`, `7` or `30`. `--compare` adds the previous period. |
 | `fleet stats HOST --job ID [--local-seconds N]` | Shows phase durations and counts `--join` requests. Supply a [comparable local measurement](fleet-settings.md#compare-one-job) to estimate savings including waiting and transfers. |
+
+### Job submission timings
+
+Run `fleet stats HOST --job JOB_ID --days 7 --json` on the computer that submitted the job. Choose a period that includes the launch. The optional `submit_details` object describes one accepted launch. Older records or multiple launch records for the same worker and job ID can leave it absent. Missing measurements are unknown.
+
+| Field in `submit_details` | Meaning |
+| --- | --- |
+| `mode` | `agent` sends a compact job description. `script` sends the launch script. `mixed` means the request used both formats across attempts. |
+| `prepare_ms` | Time in the submission phase outside the SSH exchange, including the choice of format and preparation of the request. |
+| `ssh_ms` | Time spent sending the request over SSH and waiting for the worker’s admission reply. |
+| `request_bytes` | Bytes supplied to SSH on standard input. Excludes project files, replies and SSH overhead. |
+| `after_sync_ms` | Optional time between a fresh sync and the start of submission. It falls outside both `sync_ms` and `submit_ms`. |
+
+The counters include earlier attempts that a worker explicitly refused, even on a different worker. For example, `prepare_ms=10` and `ssh_ms=80` give `submit_ms=90`. Count those 90 ms once. [Compare submission time with job duration](operations.md#read-job-timings).
 
 ## Local MCP server
 

@@ -2,6 +2,17 @@
 
 [English](CHANGELOG.md) · [Сравнить версии на сайте](https://kirchik95.github.io/fleet/changelog/?lang=ru) · [Как обновить Fleet](MIGRATION.md)
 
+## [v0.31.1](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) · 2026-12-29
+
+### Запуск с резервированием машины и замеры времени отправки
+
+- Для задач с `--exclusive` Fleet может передать совместимому агенту только параметры задачи. Клиент проверяет работающий процесс и файл агента на машине. Прежним агентам Fleet передаёт полный сценарий.
+- Fleet повторно отправляет задачу с полным сценарием только при явном отказе агента до запуска. Если подтверждение потеряно, проверьте задачу по имени машины и номеру задачи перед повторным запуском.
+- Выполните `fleet stats HOST --job JOB_ID --json`. Для новых задач поле `submit_details` показывает время подготовки и отправки по SSH, способ передачи и размер запроса.
+- Скрипт сравнивает время отдельно для каждой машины и задачи. Контрольный запуск с одним и тем же клиентом помогает оценить разброс результатов.
+
+[Сравнить с v0.31.0](https://github.com/kirchik95/fleet/compare/v0.31.0...v0.31.1) · [#121](https://github.com/kirchik95/fleet/pull/121) · [#122](https://github.com/kirchik95/fleet/pull/122) · [#123](https://github.com/kirchik95/fleet/pull/123) · [#124](https://github.com/kirchik95/fleet/pull/124) · [#125](https://github.com/kirchik95/fleet/pull/125) · [Замеры запуска](https://github.com/kirchik95/fleet/blob/v0.31.1/docs/experiments/launch-results.md)
+
 ## [v0.31.0](https://github.com/kirchik95/fleet/releases/tag/v0.31.0) · 2026-12-29
 
 ### Копирование проекта при подготовке папки задачи

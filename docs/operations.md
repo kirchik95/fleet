@@ -212,6 +212,8 @@ Names appear in job metadata and worker history. Use public identifiers. A lock 
 
 The CLI sends its admission script over SSH for named locks, including on workers with older agents. The worker checks active and starting jobs under the existing admission lock. An abandoned start expires after 30 seconds. A late runner checks ownership again before it runs setup.
 
+With `--exclusive`, Fleet can send a [compact job description](agent-protocol.md#launch-and-recovery) over a separate SSH connection. This requires matching CLI and agent versions and matching launch templates. Without a compatible agent or a fresh capability check, the CLI sends its own script. Both methods reserve the whole worker.
+
 ## Share one run between identical launches
 
 Two agents can start the same check of the same code at the same time. Pass `--join` to both launches. The second launch then attaches to the job of the first one. It sends no files and takes no slot.
@@ -254,6 +256,18 @@ local tree -> sync -> worker slot -> process group -> result manifest
 
 Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `fleet logs HOST JOB_ID --until REGEX --timeout N` to stop at the first matching line. The example redirects both streams to an artifact. `$FLEET_JOB_ID` identifies the job. `$FLEET_WORK_DIR` identifies the synced copy. The worker keeps artifacts separately from that copy.
 
+### Read job timings
+
+Use `fleet stats HOST --job JOB_ID --json` to see where the time went. Check [`submit_details`](commands.md#job-submission-timings) to see how Fleet sent the request. The client can record these timings even if the command later fails.
+
+```text
+sync_ms -> after_sync_ms -> submit_ms = prepare_ms + ssh_ms
+```
+
+In the launch reply, `sync.duration_s` measures the copy in seconds. In the result from `wait`, `duration_s` measures execution on the worker, including setup. The worker can begin execution before the CLI receives confirmation. The phase sum `observed_total_ms` is an estimate. It excludes `after_sync_ms` and includes the first verified download if recorded.
+
+To measure time to result for a background job, time `run` and the subsequent `wait` calls on the client. Measure `pull` separately. A smaller request or a shorter sync can still coincide with a longer SSH exchange or a slower job.
+
 ### Recover from interruptions
 
 | Observation | Next action |
@@ -261,6 +275,7 @@ Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `f
 | `wait` exits with `124` and `"status":"timeout"` | Only the wait expired. Repeat the same `wait`. |
 | Result contains `"timed_out":true` | The job exceeded its limit and stopped. Inspect the log and artifacts. A command that returns `124` by itself before the limit gets no such field. |
 | Result contains `"stopped":true` | `fleet kill` or Ctrl-C ended the job, possibly from another session. Older agents may omit this field. Exit code `137` alone cannot establish the cause. |
+| Launch returns `"unconfirmed":true` | The job may already be running. Use the returned `host` and `job_id` in `fleet wait HOST JOB_ID --json`. Do not repeat `fleet run` while the outcome is unknown. |
 | A connection drops or `stage=wait` reports a lost connection | Look up `fleet jobs HOST --history 10 --json` and resume with the original ID. Check before submitting a duplicate. |
 | `Worker settings changed during preparation. Retry selection` | The selected worker’s settings changed during preparation or sync. Fleet canceled the launch. Review the settings and repeat `fleet run` to select a worker again. |
 | `stage=setup` | Inspect the profile setup command. The requested command has yet to run. |

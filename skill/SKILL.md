@@ -159,8 +159,14 @@ fleet wait <host> <job_id> --timeout 600 --json
 - For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker. The user can turn Rex off for every job in the app or with `{"rex": false}` in `~/.config/fleet/settings.json`. Leave that file to the user.
 - Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
 - Wait for a line such as a server's ready message with `fleet logs <host> <job_id> --until 'Listening on' --timeout 120`. Do not poll with `sleep`. Exit code 0 means the line was found, 1 means the job ended first, and 124 means the time ran out.
-- If `run --json` fails with `"unconfirmed":true`, the job may be running. Check it with `fleet wait <host> <job_id>` from the same answer before you start it again.
+- If `run --json` fails with `"unconfirmed":true`, check the returned pair with `fleet wait <host> <job_id> --json`. Do not submit another copy while the outcome is unknown, even with `--exclusive` or `--wait-lock`.
 - To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
+
+### Reading submission timings
+
+For a timing investigation, use `fleet stats HOST --job JOB_ID --json` on the submitting computer. The optional `submit_details.mode` is `agent` for a compact request, `script` for the bundled script or `mixed` for both across attempts. Compact exclusive launches require matching CLI and agent versions and launch templates. Fleet can send its own script to older workers. Both formats preserve the reservation.
+
+Within `submit_details`, `prepare_ms + ssh_ms` equals the top-level `submit_ms`. The optional `after_sync_ms` falls outside that sum. `request_bytes` counts request data only. The counters include explicitly refused attempts. Missing fields mean unknown measurements. To report time to result, measure the client’s `run --bg` and `wait` calls. A smaller request alone does not establish a faster job.
 
 ### Reporting test results
 

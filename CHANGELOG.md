@@ -2,6 +2,17 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.31.1](https://github.com/kirchik95/fleet/releases/tag/v0.31.1) · 2026-12-29
+
+### Exclusive jobs and submission timing
+
+- For eligible `--exclusive` jobs, Fleet sends job parameters to a matching agent. It checks the installed executable as well as the running monitor. Older workers still receive the full launch script.
+- Fleet retries with the full script only if the worker explicitly declines the compact request before launch. If the acknowledgement is lost, check the job by host and job ID before starting another copy.
+- Use `fleet stats HOST --job JOB_ID --json` to see how much time Fleet spent preparing and sending a new job over SSH. `submit_details` also reports the transfer mode and request size.
+- The benchmark checks each worker and workload separately. A control run with the same client helps distinguish timing variation from a regression.
+
+[Compare with v0.31.0](https://github.com/kirchik95/fleet/compare/v0.31.0...v0.31.1) · [#121](https://github.com/kirchik95/fleet/pull/121) · [#122](https://github.com/kirchik95/fleet/pull/122) · [#123](https://github.com/kirchik95/fleet/pull/123) · [#124](https://github.com/kirchik95/fleet/pull/124) · [#125](https://github.com/kirchik95/fleet/pull/125) · [Launch measurements](https://github.com/kirchik95/fleet/blob/v0.31.1/docs/experiments/launch-results.md)
+
 ## [v0.31.0](https://github.com/kirchik95/fleet/releases/tag/v0.31.0) · 2026-12-29
 
 ### Reuse a matching Git base while preparing an isolated copy
