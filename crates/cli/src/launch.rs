@@ -1265,6 +1265,20 @@ async fn run_tracked(
                 obs.timing.submission.set_sync_bytes(bytes);
             }
             obs.timing.submission.set_forecast_cache(cache);
+            if worker.is_none()
+                && !a.get_flag("join")
+                && !a.get_flag("prefer-measured")
+                && !a.get_flag("force")
+            {
+                use fleet_core::monitor::daemon::statistics::PickMethod;
+                if auto {
+                    obs.timing.submission.set_pick_method(PickMethod::Auto);
+                } else if a.get_flag("forecast-choice") {
+                    obs.timing
+                        .submission
+                        .set_pick_method(PickMethod::Recommended);
+                }
+            }
         }
         let pending_stats = obs.started(c, &id);
         let sync_dir = plan.copy.as_ref().map(|copy| copy.local.as_path());

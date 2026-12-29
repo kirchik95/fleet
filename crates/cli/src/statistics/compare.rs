@@ -114,6 +114,52 @@ pub(super) fn write_summary(out: Writer<'_>, previous: &Report, current: &Report
         choice(a, |t| t.1),
         choice(b, |t| t.1),
     )?;
+    let display = |n: Option<u64>| n.map_or_else(|| "-".into(), |v| v.to_string());
+    if a.forecast_accuracy.is_some() || b.forecast_accuracy.is_some() {
+        let accuracy = [a.forecast_accuracy, b.forecast_accuracy];
+        for (label, [before, after]) in [
+            (
+                "Forecast accuracy · samples",
+                accuracy.map(|f| f.map(|v| v.samples)),
+            ),
+            (
+                "Forecasts within range (±1 s)",
+                accuracy.map(|f| f.map(|v| v.within_range)),
+            ),
+            (
+                "Median absolute forecast error (ms)",
+                accuracy.map(|f| f.map(|v| v.median_abs_error_ms)),
+            ),
+            (
+                "Large forecast errors",
+                accuracy.map(|f| f.map(|v| v.large_errors)),
+            ),
+        ] {
+            row(label, display(before), display(after))?;
+        }
+    }
+    if a.pick_comparison.is_some() || b.pick_comparison.is_some() {
+        let pairs = [a.pick_comparison, b.pick_comparison];
+        for (label, [before, after]) in [
+            (
+                "Observed Auto/recommended pairs",
+                pairs.map(|p| p.map(|x| x.samples)),
+            ),
+            (
+                "Auto faster by over 1 s",
+                pairs.map(|p| p.map(|x| x.auto_faster)),
+            ),
+            (
+                "Recommended faster by over 1 s",
+                pairs.map(|p| p.map(|x| x.recommended_faster)),
+            ),
+        ] {
+            row(label, display(before), display(after))?;
+        }
+        let [before, after] =
+            pairs.map(|p| p.map_or_else(|| "-".into(), |v| format!("{:+}", v.median_delta_ms)));
+        row("Median Auto minus recommended (ms)", before, after)?;
+    }
     row("Nonzero exits", a.failed.to_string(), b.failed.to_string())?;
     let exits = [previous, current].map(|r| exits::Exits::from_workers(&r.workers));
     for ((name, before), (_, after)) in exits[0]
@@ -190,4 +236,38 @@ pub(super) fn write_summary(out: Writer<'_>, previous: &Report, current: &Report
         "Wait grouped by last obstacle. A dash means no sample."
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fleet_core::monitor::daemon::statistics::ForecastAccuracy;
+
+    #[test]
+    fn forecast_accuracy_distinguishes_missing_periods_from_zero_errors() {
+        let summary = |a: &Report, b: &Report| {
+            let mut out = Vec::new();
+            write_summary(&mut out, a, b).unwrap();
+            String::from_utf8(out)
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let empty = Report::default();
+        let mut observed = Report::default();
+        observed.analytics.forecast_accuracy = Some(ForecastAccuracy {
+            samples: 8,
+            within_range: 6,
+            median_abs_error_ms: 1_240,
+            large_errors: 0,
+        });
+        assert!(!summary(&empty, &empty).to_lowercase().contains("forecast"));
+        let current = summary(&empty, &observed);
+        assert!(current.contains("Forecast accuracy · samples - 8"));
+        assert!(current.contains("Forecasts within range (±1 s) - 6"));
+        assert!(current.contains("Median absolute forecast error (ms) - 1240"));
+        assert!(current.contains("Large forecast errors - 0"));
+        assert!(summary(&observed, &empty).contains("Large forecast errors 0 -"));
+    }
 }

@@ -113,3 +113,12 @@ CREATE TABLE IF NOT EXISTS result_receipts (
 CREATE INDEX IF NOT EXISTS receipt_time ON result_receipts(finished);
 -- Older writers can claim the shared retention hour without cleaning receipts.
 CREATE TABLE IF NOT EXISTS receipt_retention (hour INTEGER PRIMARY KEY);
+
+-- Explicit choice for this exact indexed launch. Legacy launch_choices omits
+-- the job ID and cannot distinguish an accepted recommendation from a name.
+CREATE TABLE IF NOT EXISTS pick_markers (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    method TEXT NOT NULL CHECK(method IN ('auto','recommended')),
+    PRIMARY KEY (worker,id)
+);
+CREATE INDEX IF NOT EXISTS pick_time ON pick_markers(at);

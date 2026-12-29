@@ -122,6 +122,10 @@ fn each_test_target_learns_from_its_own_cache_observation() {
             fs::read_to_string(p.root().join("workers").join(host).join("probes")).unwrap();
         assert_eq!(probes, "observed\n".repeat(4));
     }
+    let markers: u64 = db
+        .query_row("SELECT count(*) FROM pick_markers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(markers, 0);
 }
 
 #[test]

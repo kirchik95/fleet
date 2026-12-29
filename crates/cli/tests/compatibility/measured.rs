@@ -333,3 +333,64 @@ fn isolated_git_runs_match_the_source_folder_and_commit_even_after_copy_cleanup(
     ]));
     assert_eq!(preview("one", &["--ref", "HEAD~1"])["host"], "w1");
 }
+
+#[test]
+fn stats_pairs_only_ordinary_auto_and_explicit_recommendations() {
+    let p = Pool::new();
+    setup(&p);
+    let command = "sleep 1 # private-pick-comparison";
+    let auto = run(&p, &["--host", "auto"], command);
+    assert_eq!(auto["host"], "w1");
+    assert!(p.ok(&["stats"])["analytics"]["pick_comparison"].is_null());
+    let recommended = run(&p, &["--host", "w2", "--forecast-choice"], command);
+    assert_eq!(recommended["host"], "w2");
+    let total = |job: &Value| {
+        let timing = p.ok(&[
+            "stats",
+            job["host"].as_str().unwrap(),
+            "--job",
+            job["job_id"].as_str().unwrap(),
+        ]);
+        timing["duration_s"].as_i64().unwrap() * 1000
+            + ["select_ms", "wait_ms", "submit_ms"]
+                .iter()
+                .map(|&name| timing[name].as_i64().unwrap())
+                .sum::<i64>()
+    };
+    let delta = total(&auto) - total(&recommended);
+    let report = p.ok(&["stats"]);
+    assert_eq!(
+        report["analytics"]["pick_comparison"],
+        json!({
+            "samples":1, "auto_faster":u64::from(delta < -1000),
+            "recommended_faster":u64::from(delta > 1000), "median_delta_ms":delta
+        })
+    );
+    assert_eq!(report["analytics"]["accepted"], 2);
+    assert!(!report.to_string().contains("private-pick-comparison"));
+    assert!(p.ok(&["stats", "w1"])["analytics"]["pick_comparison"].is_null());
+    let text = String::from_utf8(p.raw(&["stats"], 0).stdout).unwrap();
+    assert!(text.contains(&format!("Median Auto minus recommended {delta:+} ms")));
+    let periods = p.ok(&["stats", "--compare", "--days", "1"]);
+    assert_eq!(
+        periods["current"]["analytics"]["pick_comparison"],
+        report["analytics"]["pick_comparison"]
+    );
+    assert!(periods["previous"]["analytics"]["pick_comparison"].is_null());
+
+    // These are real launches too. Their provenance cannot be inferred from
+    // old automatic/named counters, even if --prefer-measured picks w1.
+    run(&p, &["--host", "w2"], CMD);
+    run(&p, &["--host", "auto", "--prefer-measured"], CMD);
+    run(&p, &["--host", "auto", "--join"], CMD);
+    let path = fs::read_dir(p.root().join("state/daemon"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "sqlite3"))
+        .unwrap();
+    let db = rusqlite::Connection::open(path).unwrap();
+    let markers: u64 = db
+        .query_row("SELECT count(*) FROM pick_markers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(markers, 2);
+}
