@@ -215,6 +215,7 @@ pub async fn dispatch(
         "update" => crate::update::run(&c, out).await,
         "diagnose" => crate::diagnostics::show(&c, out).await,
         "stats" => crate::statistics::show(&c, out).await,
+        "add" => crate::hosts::add(&c, out).await,
         "policy" => crate::policy::show(&c, out),
         "storage" => crate::storage::run(&c, out).await,
         "autostart" => crate::autostart::run(&c, out),

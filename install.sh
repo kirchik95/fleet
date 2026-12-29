@@ -137,13 +137,11 @@ if [ "$skill" = 1 ]; then
     fi
   done
 fi
+first_worker=0
 if [ -z "${FLEET_CONFIG:-}" ] && [ ! -e "$config_dir/hosts.json" ]; then
-  if [ "$app" = 1 ]; then
-    # Leave hosts.json for the first worker in the app or an explicit fleet init.
-    (umask 077; mkdir -p "$config_dir")
-  else
-    (umask 077; "$program" init)
-  fi
+  # Leave hosts.json for the first worker. Made-up machines would only hide that it is missing.
+  (umask 077; mkdir -p "$config_dir")
+  first_worker=1
 fi
 
 # Replace each link with rename(2). Already running clients keep their executable.
@@ -205,3 +203,6 @@ if [ "$skill" = 0 ] && [ -f "$skill_dir/SKILL.md" ] &&
   "$program" skill sync || echo "Skill unchanged. Check fleet skill status." >&2
 fi
 echo "Installed $version at $program"
+if [ "$first_worker" = 1 ] && [ "$app" = 0 ]; then
+  echo "Add your first worker: fleet hosts add SSH_ADDRESS"
+fi

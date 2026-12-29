@@ -2,6 +2,7 @@
 use super::FleetClient;
 use crate::hosts_config::{self, NEW_HOST_PROBE_SCRIPT};
 use crate::monitor::Monitor;
+use crate::ssh_failure::NotConnected;
 use crate::workers::{WorkerPaths, executable, setting};
 use crate::{HostConfig, HostProbeInfo};
 use anyhow::{Context, Result, ensure};
@@ -100,7 +101,16 @@ impl FleetClient {
                     &script,
                 ],
             )
-            .await?;
+            .await
+            .map_err(|error| {
+                let all = error.to_string();
+                // Skip the program and its status, which read_tool puts first.
+                let stderr = all.split_once("): ").map_or(&*all, |(_, stderr)| stderr);
+                match NotConnected::new(target, stderr) {
+                    Some(failure) => failure.into(),
+                    None => error,
+                }
+            })?;
         hosts_config::parse_new_host_probe(&data)
     }
 

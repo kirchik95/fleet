@@ -847,8 +847,14 @@ if command -v docker >/dev/null 2>&1; then
 fi
 RSYNC=0
 if command -v rsync >/dev/null 2>&1; then RSYNC=1; fi
-printf 'OS=%s\nARCH=%s\nCORES=%s\nMEM_BYTES=%s\nCPU=%s\nDOCKER=%s\nRSYNC=%s\n' \
-  "$OS" "$ARCH" "$CORES" "$MEM_BYTES" "$CPU" "$DOCKER" "$RSYNC"
+MISSING=""
+if ! command -v bash >/dev/null 2>&1; then
+  MISSING="Bash"
+elif ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
+  MISSING="sha256sum or shasum"
+fi
+printf 'OS=%s\nARCH=%s\nCORES=%s\nMEM_BYTES=%s\nCPU=%s\nDOCKER=%s\nRSYNC=%s\nMISSING=%s\n' \
+  "$OS" "$ARCH" "$CORES" "$MEM_BYTES" "$CPU" "$DOCKER" "$RSYNC" "$MISSING"
 "#;
 
 pub fn parse_new_host_probe(stdout: &str) -> Result<HostProbeInfo> {
@@ -873,6 +879,12 @@ pub fn parse_new_host_probe(stdout: &str) -> Result<HostProbeInfo> {
             "CPU" => raw_cpu = v.to_string(),
             "DOCKER" => docker = v.to_string(),
             "RSYNC" => has_rsync = v == "1",
+            // Without these a job starts, never reports back and looks stuck.
+            "MISSING" if !v.is_empty() => {
+                bail!(
+                    "The machine has no {v}. Fleet needs it to run jobs. Install it and try again"
+                )
+            }
             _ => {}
         }
     }
@@ -1374,6 +1386,10 @@ Host gpu-box
         assert_eq!(linux.cpu_model, "i9-9900");
         assert!(linux.capabilities.contains(&"heavy-ram".to_string()));
         assert_eq!(linux.suggested_max_jobs, 5);
+
+        let error = parse_new_host_probe("OS=Linux\nRSYNC=1\nMISSING=Bash\n").unwrap_err();
+        assert!(error.to_string().contains("has no Bash"), "{error}");
+        assert!(parse_new_host_probe("OS=Linux\nRSYNC=1\nMISSING=\n").is_ok());
     }
 
     #[test]

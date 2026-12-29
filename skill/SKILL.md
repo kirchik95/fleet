@@ -160,7 +160,7 @@ fleet wait <host> <job_id> --timeout 600 --json
 - For automated background runs that do not need a visible Rex tab, add `--no-rex` to skip Rex session lookup and launch directly on the worker. The user can turn Rex off for every job in the app or with `{"rex": false}` in `~/.config/fleet/settings.json`. Leave that file to the user.
 - Read matching log lines with `fleet logs <host> <job_id> --grep 'FAIL|Error' -n 40`.
 - Wait for a line such as a server's ready message with `fleet logs <host> <job_id> --until 'Listening on' --timeout 120`. Do not poll with `sleep`. Exit code 0 means the line was found, 1 means the job ended first, and 124 means the time ran out.
-- If `run --json` fails with `"unconfirmed":true`, check the returned pair with `fleet wait <host> <job_id> --json`. Do not submit another copy while the outcome is unknown, even with `--exclusive` or `--wait-lock`.
+- If `run --json` fails with `"unconfirmed":true`, check the returned pair with `fleet wait <host> <job_id> --json`. Do not submit another copy while the outcome is unknown, even with `--exclusive` or `--wait-lock`. A launch error without `job_id` started nothing.
 - To stop your job, use `fleet kill <host> <job_id>`. Check the identifiers before stopping it.
 
 ### Reading submission timings
@@ -241,6 +241,7 @@ Without a session ID, `wait`, `logs`, and `pull` use the latest entry across all
 | `fleet daemon start` / `fleet daemon stop` | Enable or disable background monitoring when requested. Jobs continue independently. Unavailable or stale readings fall back to SSH per worker. |
 | `fleet pick [--need CAP] [--min-ram-gb N] [--fast-single] [--lock NAME ... \| --exclusive] [--json]` | Show which worker `auto` would choose. Supply lock names explicitly. This only previews availability. |
 | `fleet exec [--host H] [--cwd DIR] [--timeout 60] [--stdin] -- <cmd>` | Short diagnostic command: no slot, no log, no history entry |
+| `fleet hosts add <ssh> [--name N] [--max-jobs N]` | Fleet 0.33.0+. Check a new worker over SSH and add it to the catalog, only when the user asks. Never confirm an SSH key for the user |
 | `fleet hosts [--md] [--json]` | Worker catalog from `hosts.json` (no network) |
 | `fleet sync <dir> <host>[:dir] [--isolated] [--git \| --ref REF] [--delete] [--dry-run] [--json]` | Copy a tree without running anything. With `--delete --dry-run` the plan lists the files to remove in `delete`. |
 | `fleet clean [hosts] [--json]` | Read-only audit: stale containers (>24h), Mutagen conflicts, disk warnings, workspace usage, Docker space that can be freed. `unchecked` names the workers that did not answer (`scope` is `all`) or whose disk scan failed (`storage`). The scope `mutagen` means that the local Mutagen gave no answer. No finding for such a worker does not mean that it is clean. |

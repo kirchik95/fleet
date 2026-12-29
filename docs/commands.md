@@ -294,6 +294,7 @@ Add `--logs` only if you trust the client with raw logs. It enables `fleet_logs`
 
 | Command | What it does |
 | --- | --- |
+| `fleet hosts add SSH_ADDRESS` | Checks a machine over SSH and adds it to the list. `--name` and `--max-jobs` replace the values that Fleet found. Available from 0.33.0. |
 | `fleet init` | Creates a sample list of machines in `~/.config/fleet/hosts.json`. |
 | `fleet policy HOST` | Shows or changes [the mode, the hours and the limits](infrastructure.md#worker-availability) of a machine. |
 | `fleet policy HOST --allow-project DIR` | Replaces the [allowed sync directories](infrastructure.md#project-sync). Repeat the option for each local directory. |
@@ -341,7 +342,7 @@ Add `--json` to use a command in a script. Foreground `fleet run` and `fleet wai
 | `commit`, `dirty` | The copied commit. `dirty` is `true` if the copy also has uncommitted changes. |
 | `stage` | The step that failed: `validate`, `select`, `sync`, `launch`, `setup`, `run`, `wait` or `pull`. |
 | `hint` | You named a busy machine while an equal one was free. |
-| `unconfirmed` | The worker did not confirm the launch. The job may be running. Check it with `fleet wait HOST JOB_ID`. |
+| `unconfirmed` | The worker did not confirm the launch. The job may be running. Check it with `fleet wait HOST JOB_ID`. If SSH did not reach the machine, the reply has no `job_id` and no `unconfirmed`. The job did not start, so you can repeat the launch. |
 | `diagnostic` | Optional. `kind` identifies the issue. `message` explains it. `next_step` shows a read-only command for the same job. |
 
 If `diagnostic.kind` is `setup`, `command`, `artifacts`, `stopped` or `job_timeout`, inspect the job log.

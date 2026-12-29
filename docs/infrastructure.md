@@ -4,6 +4,25 @@
 
 The updated menu and worker controls are available from [Fleet 0.10.0](../CHANGELOG.md). Check `fleet --help` on the client first.
 
+## What a job can access
+
+A job runs on the worker as the user from your SSH address. It can do everything that this account can do.
+
+- It can read, change and delete all files of the account, not only the copy of the project.
+- It can use the network, the keys and the programs of the account. Access to Docker on Linux usually equals administrator rights.
+- `--isolated` gives the job its own copy of the project. It does not limit the rights of the job.
+- An AI agent that uses Fleet gets the same rights on every worker in your list.
+
+Fleet itself needs no administrator rights and opens no network port on the worker. By default, `--sync` sends the project without `.git`, `.env*` and key files such as `*.pem`. [Which files Fleet copies](operations.md#choose-the-files-to-run)
+
+Before you connect a worker, choose the account.
+
+1. Create a separate account without administrator rights and without personal files.
+2. For code that you do not trust, use a separate machine or a virtual machine.
+3. To limit the projects that this computer can send, use [the list of allowed directories](#project-sync).
+
+Fleet counts slots and reservations for each account of a worker. Two people with different accounts on one machine do not see the limits of each other.
+
 ## macOS menu
 
 Click the Fleet icon to see active jobs, projects, worker load and warnings. Switch between agent sessions and projects. Click **Log** to open a job's output. **Stop** opens a confirmation dialog. Check the worker and job before confirming.

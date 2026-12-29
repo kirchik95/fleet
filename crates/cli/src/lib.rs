@@ -13,6 +13,7 @@ mod demo;
 mod diagnostics;
 mod exclusions;
 mod forward;
+mod hosts;
 mod jobs;
 mod launch;
 mod mcp;
@@ -111,6 +112,10 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
         "top" => dashboard::show(output, &monitor, cmd).await,
         "init" => dashboard::init(output, &monitor, cmd, mode),
         "templates" => templates::list(output, monitor.path(), as_json),
+        "hosts" if cmd.subcommand().is_some() => {
+            let (_, add) = cmd.subcommand().expect("checked above");
+            client::dispatch("add", add, &monitor, mode, output).await
+        }
         "hosts" => {
             let machines = monitor.hosts()?;
             if as_json {
@@ -216,6 +221,7 @@ async fn pick(
             Ok(0)
         }
         Err(why) => {
+            let why = hosts::example_hint(monitor, &rows).unwrap_or(why);
             let message = format!("No suitable host available ({why})");
             if as_json {
                 let hosts = rows.iter().map(Reading::to_json).collect::<Vec<_>>();

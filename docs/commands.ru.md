@@ -307,6 +307,7 @@ fleet test --bg --json --target compatibility --target contracts -- cargo test -
 
 | Команда | Что делает |
 | --- | --- |
+| `fleet hosts add SSH_ADDRESS` | Проверяет машину по SSH и добавляет её в список. Параметры `--name` и `--max-jobs` заменяют значения, которые нашёл Fleet. Работает с версии 0.33.0. |
 | `fleet init` | Создаёт пример списка машин в `~/.config/fleet/hosts.json`. |
 | `fleet policy HOST` | Показывает или меняет [режим, расписание и лимиты](infrastructure.ru.md#доступность-машины) машины. |
 | `fleet policy HOST --allow-project DIR` | Заменяет [список разрешённых каталогов](infrastructure.ru.md#передача-проектов). Повторите параметр для каждого локального каталога. |
@@ -354,7 +355,7 @@ fleet test --bg --json --target compatibility --target contracts -- cargo test -
 | `commit`, `dirty` | Скопированный коммит. `dirty` равен `true`, если в копии есть и незакоммиченные изменения. |
 | `stage` | Шаг, на котором произошла ошибка: `validate`, `select`, `sync`, `launch`, `setup`, `run`, `wait` или `pull`. |
 | `hint` | Вы назвали занятую машину, а такая же была свободна. |
-| `unconfirmed` | Машина не подтвердила запуск. Задача может уже выполняться. Проверьте её командой `fleet wait HOST JOB_ID`. |
+| `unconfirmed` | Машина не подтвердила запуск. Задача может уже выполняться. Проверьте её командой `fleet wait HOST JOB_ID`. Если SSH не дошёл до машины, в ответе нет полей `job_id` и `unconfirmed`. Задача не запускалась, поэтому запуск можно повторить. |
 | `diagnostic` | Необязательное поле. Поле `kind` содержит тип проблемы, а `message` — пояснение. Команда из `next_step` читает данные той же задачи. |
 
 Если поле `diagnostic.kind` содержит `setup`, `command`, `artifacts`, `stopped` или `job_timeout`, откройте журнал задачи.

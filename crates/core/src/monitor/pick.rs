@@ -1,4 +1,4 @@
-use crate::{HostConfig, HostState, HostStatus};
+use crate::{HostConfig, HostState, HostStatus, Language, ssh_failure::SshFailure};
 use serde::{Deserialize, Serialize};
 
 fn valid_name(name: &str) -> bool {
@@ -180,6 +180,7 @@ impl Requirements {
         let mut rejected = Vec::new();
         let mut all_blocked = true;
         let mut all_unresolved = true;
+        let mut advice = Vec::new();
         for host in hosts {
             match self.score(host, &needs) {
                 Ok(score) => {
@@ -195,7 +196,16 @@ impl Requirements {
                 Err(why) => {
                     all_blocked &= why == PickRejection::BlockedSsh;
                     all_unresolved &= why == PickRejection::Unresolved;
-                    rejected.push(format!("{}: {why}", host.name));
+                    let failure = (why == PickRejection::Offline)
+                        .then(|| SshFailure::find(host.error.as_deref()?))
+                        .flatten();
+                    rejected.push(match failure {
+                        Some(failure) => {
+                            advice.push(failure.advice(&host.ssh, Language::En));
+                            format!("{}: {why} ({})", host.name, failure.reason())
+                        }
+                        None => format!("{}: {why}", host.name),
+                    });
                 }
             }
         }
@@ -215,6 +225,8 @@ impl Requirements {
                 "{}. No worker name resolves: check the network connection. In a sandbox, rerun this command with network access",
                 rejected.join("; ")
             ))
+        } else if let ([_], [advice]) = (&rejected[..], &advice[..]) {
+            Err(format!("{}. {advice}", rejected[0]))
         } else {
             Err(rejected.join("; "))
         }

@@ -286,7 +286,7 @@ function setupInstructions() {
 
 1. Проверь, установлен ли Fleet. Сохрани настройки и не понижай версию. Для новой установки выполни curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh. Скрипт сам выберет архив, сверит SHA-256 и установит Fleet в домашнюю папку. Если он остановился, покажи причину. Проверь fleet --version.
 
-2. Спроси у меня SSH-псевдоним или user@host рабочей машины, если я его не указал. Проверь вход по SSH без запроса пароля. Если нужна моя помощь, объясни следующий шаг. Не проси присылать пароли или закрытые ключи. Проверь наличие rsync на обеих машинах. Путь к каталогу задаёт FLEET_CONFIG. По умолчанию это ~/.config/fleet/hosts.json. Если файла нет, создай его. Добавь только выбранную машину без дубликатов. Замени примеры только после новой установки CLI. Сохрани существующие машины.
+2. Спроси у меня SSH-псевдоним или user@host рабочей машины, если я его не указал. Проверь вход по SSH без запроса пароля. Если SSH просит подтвердить ключ машины, не подтверждай его сам. Попроси меня один раз подключиться и сверить ключ. Если нужна другая помощь, объясни следующий шаг. Не проси присылать пароли или закрытые ключи. Проверь наличие rsync на обеих машинах. Если машины ещё нет в ответе fleet hosts, добавь её командой fleet hosts add. Список машин лежит в ~/.config/fleet/hosts.json или в файле из FLEET_CONFIG. Сохрани существующие машины.
 
 3. Подставь имя машины из Fleet вместо NAME. Выполни команды по очереди без передачи файлов проекта.
 fleet status --direct NAME
@@ -298,7 +298,7 @@ Follow the guide at ${guide}
 
 1. Check whether Fleet is installed. Preserve existing settings and never downgrade. For a new installation, run curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh. The script picks the archive, verifies SHA-256 and installs Fleet in the home folder. If it stops, show me the reason. Check fleet --version.
 
-2. Ask me for the worker's SSH alias or user@host if I haven't supplied it. Check that SSH works without an interactive password prompt. If you need my help, explain the next step. Never ask me to send passwords or private keys. Check for rsync on both machines. Use the catalog specified by FLEET_CONFIG or the default ~/.config/fleet/hosts.json. Create it if missing. Add only the chosen worker without duplicates. Replace sample entries only on a fresh CLI-only install. Preserve existing workers.
+2. Ask me for the worker's SSH alias or user@host if I haven't supplied it. Check that SSH works without an interactive password prompt. If SSH asks to confirm the worker's key, do not confirm it yourself. Ask me to connect once and compare the key. If you need other help, explain the next step. Never ask me to send passwords or private keys. Check for rsync on both machines. If fleet hosts does not list the worker yet, add it with fleet hosts add. The list is in ~/.config/fleet/hosts.json or in the file from FLEET_CONFIG. Preserve existing workers.
 
 3. Replace NAME with the Fleet worker name. Run these commands in order without transferring project files.
 fleet status --direct NAME

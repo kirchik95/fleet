@@ -24,9 +24,10 @@ Fleet runs the tests in a separate copy of your project. You see the output and 
 
 The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer that runs your commands is a **worker**. It needs Bash and `sha256sum` or `shasum`. Install `rsync` on both computers to copy files.
 
-1. **Check SSH.** Replace `linux-box` with the worker's SSH alias or `user@host`. You should see `Linux` or `Darwin` without a password prompt.
+1. **Check SSH.** Replace `linux-box` with the worker's SSH alias or `user@host`. On the first connection, compare the worker's key and answer `yes`. The second command must print `Linux` or `Darwin` without a question.
 
    ```sh
+   ssh linux-box uname -s
    ssh -o BatchMode=yes linux-box uname -s
    ```
 
@@ -36,18 +37,10 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
    curl -fsSL https://kirchik95.github.io/fleet/install.sh | sh
    ```
 
-3. **Add the worker.** On first launch, click **Add machine** in Fleet Next Live. Enter the SSH address from step 1, check the details and add the worker. You can also use **Settings → Machines** or edit `~/.config/fleet/hosts.json`. Replace any sample entries with your own.
+3. **Add the worker.** On first launch, click **Add machine** in Fleet Next Live. Enter the SSH address from step 1, check the details and add the worker. Without the app, use the command below. It needs Fleet 0.33.0 or later. In an earlier version, [edit the list of workers](docs/quick-start.md#3-add-the-worker).
 
-   ```json
-   [
-     {
-       "name": "builder",
-       "ssh": "linux-box",
-       "os": "linux",
-       "max_jobs": 2,
-       "capabilities": ["linux"]
-     }
-   ]
+   ```sh
+   fleet hosts add linux-box --name builder
    ```
 
 4. **Run your first command.** Check the worker's load, then ask it for its operating system and CPU architecture.
@@ -64,6 +57,8 @@ The `fleet` CLI works on Apple Silicon Macs and Linux x86-64 PCs. The computer t
    Linux x86_64
    [fleet] 192952-uname--sm-207d6992 exit=0
    ```
+
+> A job has all the rights of your SSH account on the worker. `--isolated` separates the files, not the rights. Connect only machines that you trust with your code. [What a job can access](docs/infrastructure.md#what-a-job-can-access)
 
 [Setup guide and source build](docs/quick-start.md) · [Sample workers](hosts.example.json) · [Troubleshooting](docs/fleet-settings.md)
 

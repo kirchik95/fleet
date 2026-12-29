@@ -2,6 +2,7 @@ use super::Query;
 use crate::{
     HostConfig, RexBlock,
     hosts_config::{valid_rex_alias, validate_ssh_target},
+    ssh_failure::SshFailure,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::path::PathBuf;
@@ -98,16 +99,14 @@ impl Ssh {
 /// A connection can fail on this computer before SSH reaches the worker. A refused system call
 /// proves a sandbox. A name that does not resolve proves nothing about the reason.
 fn local_cause(error: &str) -> Option<&'static str> {
-    let error = error.to_lowercase();
-    let has = |needles: &[&str]| needles.iter().any(|needle| error.contains(needle));
-    if has(&["operation not permitted"])
-        || has(&["permission denied"]) && has(&["connect", "resolve", "socket", "control"])
-    {
-        Some("sandbox blocked ssh transport: retry outside sandbox / with escalation")
-    } else if has(&["nodename nor servname", "could not resolve hostname"]) {
-        Some("worker name did not resolve: check the network, the SSH name or the sandbox")
-    } else {
-        None
+    match SshFailure::find(error)? {
+        SshFailure::Sandbox => {
+            Some("sandbox blocked ssh transport: retry outside sandbox / with escalation")
+        }
+        SshFailure::Unresolved => {
+            Some("worker name did not resolve: check the network, the SSH name or the sandbox")
+        }
+        _ => None,
     }
 }
 

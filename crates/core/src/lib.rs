@@ -7,6 +7,7 @@ pub mod monitor;
 mod other_tests;
 pub mod policy;
 pub mod settings;
+pub mod ssh_failure;
 pub mod test_summary;
 pub mod workers;
 

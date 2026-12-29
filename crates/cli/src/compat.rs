@@ -58,6 +58,11 @@ pub fn configure(mut cli: Command) -> Result<Command> {
                         .default_value("7"),
                 ),
         )
+        .mut_subcommand("hosts", |s| {
+            s.about("List configured hosts without contacting them, or add one")
+                .subcommand(crate::hosts::command())
+                .args_conflicts_with_subcommands(true)
+        })
         .mut_subcommand("status", |s| {
             s.arg(
                 Arg::new("direct")
