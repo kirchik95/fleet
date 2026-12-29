@@ -589,6 +589,8 @@ pub struct JobTiming {
     pub bytes: Option<u64>,
     pub joined_requests: u64,
     pub observed_total_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_result: Option<ForecastResult>,
 }
 
 impl Endpoint {
@@ -616,7 +618,7 @@ impl Endpoint {
             ..Default::default()
         };
         let schema = Schema::read(&db)?;
-        let mut unique_launch = false;
+        let mut unique_launch = None;
         if !matches!(schema, Schema::Base) {
             job.joined_requests = offload::joined_requests(&db, &hash, from, now, Some(id))?;
             let mut stmt = db.prepare(
@@ -630,11 +632,17 @@ impl Endpoint {
                 job.wait_ms = row.get(2)?;
                 job.sync_ms = row.get(3)?;
                 job.submit_ms = row.get(4)?;
-                job.pressure = pressure(row.get(5)?, job.wait_ms.unwrap_or_default());
+                // Only a recorded constraint rules out a forecast. The display
+                // also labels waits without a recorded reason as "other".
+                let constraint: Option<String> = row.get(5)?;
+                let unconstrained = constraint.is_none();
+                job.pressure = pressure(constraint, job.wait_ms.unwrap_or_default());
                 let at = row.get(7)?;
-                unique_launch = row.get::<_, String>(6)? == "accepted" && rows.next()?.is_none();
-                if unique_launch && let Some(submit_ms) = job.submit_ms {
-                    job.submit_details = SubmitDetails::read(&db, &hash, id, at, submit_ms)?;
+                if row.get::<_, String>(6)? == "accepted" && rows.next()?.is_none() {
+                    unique_launch = Some((at, unconstrained));
+                    if let Some(submit_ms) = job.submit_ms {
+                        job.submit_details = SubmitDetails::read(&db, &hash, id, at, submit_ms)?;
+                    }
                 }
             }
             let mut stmt = db.prepare(
@@ -661,8 +669,13 @@ impl Endpoint {
             job.result = row.get(4)?;
             job.setup_s = row.get(5)?;
             job.reservation = row.get(7)?;
-            if unique_launch && rows.next()?.is_none() {
+            if let Some((at, unconstrained)) = unique_launch
+                && rows.next()?.is_none()
+            {
                 job.observed_total_ms = job.phase_sum();
+                if unconstrained {
+                    job.forecast_result = ForecastResult::read(&db, &hash, at, now, &job);
+                }
             }
             // Worker phases are available even if a different client launched
             // the job. A failed comparison never blocks ordinary timings.

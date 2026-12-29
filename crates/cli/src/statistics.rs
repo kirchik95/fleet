@@ -301,6 +301,24 @@ fn show_job(c: &Client<'_>, out: Writer<'_>, job: JobTiming) -> Result<u8> {
         };
         write!(text, "\nObserved phase sum {ms} ms ({scope})")?;
     }
+    if let Some(result) = &job.forecast_result {
+        write!(
+            text,
+            "\nForecast {} ms · actual phase sum {} ms · actual minus forecast {:+} ms ({:+.1}%)\nWorker time includes setup. Download excluded.",
+            result.estimate.total_ms, result.actual_ms, result.delta_ms, result.delta_pct,
+        )?;
+        if let Some(overrun) = result.largest_overrun {
+            use fleet_core::monitor::daemon::statistics::ForecastPhase;
+            let phase = match overrun.phase {
+                ForecastPhase::Select => "Worker selection",
+                ForecastPhase::Wait => "Wait",
+                ForecastPhase::Sync => "Sync",
+                ForecastPhase::Submit => "Submission",
+                ForecastPhase::Worker => "Time on worker",
+            };
+            write!(text, "\nLargest overrun · {phase} +{} ms", overrun.delta_ms)?;
+        }
+    }
     let mut json = serde_json::to_value(&job)?;
     json["ok"] = true.into();
     json["estimated_savings_ms"] = serde_json::Value::Null;

@@ -1,4 +1,5 @@
 mod delay;
+mod forecast;
 mod submit;
 mod workers;
 use super::*;
@@ -481,6 +482,15 @@ pub(super) fn render(
     let l = ctrl.language;
     let mode = ctrl.stats.comparison.mode;
     let mut body = panel(t).gap(px(8.)).child(fields(owner, form, mode, l, t));
+    if let State::Single { job } = &ctrl.stats.comparison.state
+        && let Some(result) = &job.forecast_result
+    {
+        return body
+            .child(forecast::card_for_job(job, result, l, t))
+            .children(delay::details(&ctrl.stats.comparison.state, l, t))
+            .children(submit::details(job, None, l, t))
+            .children(recent(owner, ctrl, form, t));
+    }
     body = match &ctrl.stats.comparison.state {
         State::Empty => body,
         State::Reading => body.child(note(t, L10n::pick(l, "Читаем замеры…", "Reading timings…"))),

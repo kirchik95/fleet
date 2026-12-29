@@ -3,6 +3,7 @@ mod analytics;
 mod delay;
 mod events;
 mod forecast;
+mod forecast_result;
 mod offload;
 #[cfg(test)]
 mod tests_analytics;
@@ -18,6 +19,7 @@ use anyhow::{Context, Result, ensure};
 pub use delay::{LaunchDelay, LaunchStage, RecentLaunches};
 pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
 pub use forecast::TimeEstimate;
+pub use forecast_result::{ForecastPhase, ForecastResult, PhaseComparison};
 pub use offload::{LocalComparison, Offload};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
