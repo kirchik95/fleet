@@ -4858,11 +4858,13 @@ fn hosts_add_checks_a_worker_and_writes_the_first_catalog() {
     assert!(labels.contains(&json!(os)), "{added}");
     assert_eq!(p.ok(&["run", "--", "true"])["exit_code"], 0);
 
-    let error = p.get(&["hosts", "add", "w1"], 1)["error"].clone();
+    let error = p.get(&["hosts", "add", "w2", "--name", "w1"], 1)["error"].clone();
     assert!(
         error.as_str().unwrap().contains("already exists"),
         "{error}"
     );
+    let error = p.get(&["hosts", "add", "w1", "--name", "again"], 1)["error"].clone();
+    assert_eq!(error, "w1 is already in the list as w1");
     p.get(&["hosts", "add", "w2", "--name", "bad name"], 1);
     p.raw(&["hosts", "add", "w2", "--max-jobs", "0"], 2);
     p.ok(&["hosts", "add", "w2", "--name", "second", "--max-jobs", "1"]);

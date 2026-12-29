@@ -54,6 +54,12 @@ pub async fn add(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         name => name,
     };
     validate_host_name(name).context("Choose another name with --name")?;
+    // The catalog allows two names for one address. Here it is a repeated command.
+    if let Ok(machines) = c.monitor.hosts()
+        && let Some(known) = machines.iter().find(|m| m.config.ssh == ssh)
+    {
+        bail!("{ssh} is already in the list as {}", known.config.name);
+    }
     let mut host: HostConfig = serde_json::from_value(json!({"name": name, "ssh": ssh}))?;
     let reply = c.remote(&host, NEW_HOST_PROBE_SCRIPT, 15).await?;
     if !reply.status.success() {
