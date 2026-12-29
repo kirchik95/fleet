@@ -566,6 +566,12 @@ impl SubmitDetails {
 pub struct JobTiming {
     pub host: String,
     pub job_id: String,
+    /// Optional local comparison for the app. No history is sent to CLI clients.
+    #[serde(skip)]
+    pub launch_delay: Option<LaunchDelay>,
+    /// Every eligible measured phase has enough recent examples.
+    #[serde(skip)]
+    pub launch_history_complete: bool,
     pub caller: Option<String>,
     pub pressure: Option<String>,
     pub reservation: Option<String>,
@@ -587,6 +593,16 @@ pub struct JobTiming {
 
 impl Endpoint {
     pub fn job_timing(&self, host: &HostConfig, id: &str, days: u32) -> Result<Option<JobTiming>> {
+        self.job_timing_with_history(host, id, days, &RecentLaunches::default())
+    }
+
+    pub fn job_timing_with_history(
+        &self,
+        host: &HostConfig,
+        id: &str,
+        days: u32,
+        recent: &RecentLaunches,
+    ) -> Result<Option<JobTiming>> {
         let Some(mut conn) = self.stats_db(false)? else {
             return Ok(None);
         };
@@ -647,6 +663,15 @@ impl Endpoint {
             job.reservation = row.get(7)?;
             if unique_launch && rows.next()?.is_none() {
                 job.observed_total_ms = job.phase_sum();
+            }
+            // Worker phases are available even if a different client launched
+            // the job. A failed comparison never blocks ordinary timings.
+            if job.successful()
+                && !matches!(schema, Schema::Base)
+                && let Ok(reference) = recent.analyze(&db, &hash, id, from, now)
+            {
+                job.launch_delay = reference.delay;
+                job.launch_history_complete = reference.complete;
             }
         }
         Ok((job.select_ms.is_some()

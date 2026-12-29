@@ -1,7 +1,11 @@
 use super::{ActiveModal, FleetController, HostsTab};
 use fleet_core::{
     HostConfig,
-    monitor::daemon::{Endpoint, protocol::validate_id, statistics::JobTiming},
+    monitor::daemon::{
+        Endpoint,
+        protocol::validate_id,
+        statistics::{JobTiming, RecentLaunches},
+    },
 };
 use gpui_kit::Context;
 
@@ -111,9 +115,10 @@ fn read_job(
     days: u32,
     side: Side,
     mode: Mode,
+    recent: &RecentLaunches,
 ) -> Result<Box<JobTiming>, State> {
     let job = endpoint
-        .job_timing(worker, id, days)
+        .job_timing_with_history(worker, id, days, recent)
         .map_err(|_| State::ReadError)?
         .ok_or(State::NoData(side))?;
     // A submission can be measured before completion or even if execution failed.
@@ -170,6 +175,12 @@ impl FleetController {
         let revision = comparison.revision;
         let days = self.stats.days;
         let catalog = self.client.catalog().to_owned();
+        let history_a = RecentLaunches::capture(&self.hosts, &a.id);
+        let history_b = if comparison.mode == Mode::Workers {
+            RecentLaunches::capture(&self.hosts, &b.id)
+        } else {
+            RecentLaunches::default()
+        };
         let task = self
             .runtime
             .spawn_blocking(move || -> anyhow::Result<State> {
@@ -177,7 +188,7 @@ impl FleetController {
                 let Some(first) = a.worker(&hosts) else {
                     return Ok(State::UnknownWorker(Side::A));
                 };
-                let job_a = || read_job(&endpoint, first, &a.id, days, Side::A, mode);
+                let job_a = || read_job(&endpoint, first, &a.id, days, Side::A, mode, &history_a);
                 if mode != Mode::Workers {
                     return Ok(match job_a() {
                         Ok(job) => match local_seconds {
@@ -194,7 +205,8 @@ impl FleetController {
                     return Ok(State::SameWorker);
                 }
                 let jobs = job_a().and_then(|a| {
-                    read_job(&endpoint, second, &b.id, days, Side::B, mode).map(|b| (a, b))
+                    read_job(&endpoint, second, &b.id, days, Side::B, mode, &history_b)
+                        .map(|b| (a, b))
                 });
                 Ok(match jobs {
                     Ok((a, b)) => State::Pair { a, b },

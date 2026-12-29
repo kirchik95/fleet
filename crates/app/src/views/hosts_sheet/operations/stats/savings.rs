@@ -1,3 +1,4 @@
+mod delay;
 mod submit;
 mod workers;
 use super::*;
@@ -494,7 +495,8 @@ pub(super) fn render(
             .children(submit::details(a, Some(b), l, t)),
         error => body.child(warning(t, message(error, mode, l))),
     };
-    body.children(recent(owner, ctrl, form, t))
+    body.children(delay::details(&ctrl.stats.comparison.state, l, t))
+        .children(recent(owner, ctrl, form, t))
 }
 
 #[cfg(test)]

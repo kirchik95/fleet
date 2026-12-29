@@ -309,6 +309,12 @@ pub struct RexBlock {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryJob {
+    /// Optional worker metadata for local comparisons. Keep the typed JSON
+    /// output compatible with clients that predate these fields.
+    #[serde(default, skip_serializing)]
+    pub cpus: Option<u64>,
+    #[serde(default, skip_serializing)]
+    pub comparison_settings: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
