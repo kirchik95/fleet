@@ -133,6 +133,8 @@ pub struct Analytics {
     /// Observed --join attachments. These are separate from launch attempts.
     pub joined_requests: u64,
     pub offload: Option<Offload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_accuracy: Option<ForecastAccuracy>,
     pub outcomes: BTreeMap<String, u64>,
     /// Only launches from clients that record the choice. Compare with `accepted`.
     pub host_choices: Vec<HostChoice>,
@@ -310,23 +312,25 @@ impl Accumulator {
             self.report.attempts += 1;
             self.report.accepted += accepted;
             *self.report.outcomes.entry(outcome).or_default() += 1;
-            let wait: u64 = row.get(4)?;
+            // A corrupt interval must not hide valid jobs or turn into a zero-time sample.
+            let timing = |column: usize| row.get::<_, Option<u64>>(column).ok().flatten();
+            let wait = timing(4);
             let obstacle: Option<String> = row.get(2)?;
             let blocked = obstacle.is_some();
-            if let Some(reason) = pressure(obstacle, wait) {
+            if let Some(reason) = pressure(obstacle, wait.unwrap_or_default()) {
                 let total = self
                     .report
                     .pressure_wait_ms
                     .entry(reason.clone())
                     .or_default();
-                *total = total.saturating_add(wait);
+                *total = total.saturating_add(wait.unwrap_or_default());
                 *self.report.pressures.entry(reason).or_default() += 1;
             }
-            self.report.waited += u64::from(wait > 0);
-            self.select.push(row.get(3)?);
-            self.wait.push(Some(wait));
-            self.sync.push(row.get(5)?);
-            let submit_ms = row.get(6)?;
+            self.report.waited += u64::from(wait.is_some_and(|ms| ms > 0));
+            self.select.push(timing(3));
+            self.wait.push(wait);
+            self.sync.push(timing(5));
+            let submit_ms = timing(6);
             self.submit.push(submit_ms);
             if accepted != 0 && worker.is_some() {
                 summary.accepted += 1;
@@ -426,7 +430,10 @@ impl Accumulator {
             self.remote
                 .push(Some((seconds as u64).saturating_mul(1000)));
             self.setup.push(
-                row.get::<_, Option<u64>>(5)?
+                row.get::<_, Option<u64>>(5)
+                    .ok()
+                    .flatten()
+                    .filter(|&s| s <= seconds as u64)
                     .map(|s| s.saturating_mul(1000)),
             );
             if start < end {

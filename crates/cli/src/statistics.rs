@@ -163,6 +163,13 @@ fn describe(text: &mut String, a: &Analytics, exits: &exits::Exits) -> Result<()
             s.jobs, s.avg_wait_ms, s.avg_sync_ms, s.avg_remote_ms
         )?;
     }
+    if let Some(f) = a.forecast_accuracy {
+        write!(
+            text,
+            "\nForecast accuracy · {}/{} within range (±1 s) · median absolute error {} ms · {} large errors",
+            f.within_range, f.samples, f.median_abs_error_ms, f.large_errors
+        )?;
+    }
     if a.completed > 0 {
         text.push_str("\nSavings require a comparable local measurement for one job (--job ID --local-seconds N).");
     }
@@ -369,7 +376,24 @@ pub(crate) fn observe_result(
 #[cfg(test)]
 mod tests {
     use super::{Analytics, describe, exits::Exits};
-    use fleet_core::monitor::daemon::statistics::{HostChoice, Reservation};
+    use fleet_core::monitor::daemon::statistics::{ForecastAccuracy, HostChoice, Reservation};
+
+    #[test]
+    fn text_report_only_shows_forecast_accuracy_for_matched_jobs() {
+        let mut report = Analytics::default();
+        let mut text = String::new();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(!text.contains("Forecast accuracy"));
+        report.forecast_accuracy = Some(ForecastAccuracy {
+            samples: 8,
+            median_abs_error_ms: 1_240,
+            within_range: 6,
+            large_errors: 2,
+        });
+        text.clear();
+        describe(&mut text, &report, &Exits::default()).unwrap();
+        assert!(text.contains("Forecast accuracy · 6/8 within range (±1 s) · median absolute error 1240 ms · 2 large errors"));
+    }
 
     #[test]
     fn text_report_distinguishes_legacy_constraints_and_missing_reservations() {
