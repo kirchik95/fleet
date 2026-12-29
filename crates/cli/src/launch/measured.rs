@@ -101,7 +101,11 @@ impl<'a> Workload<'a> {
             }
     }
 
-    fn sample(&self, name: &str, history: &[Value], now: i64) -> Option<Sample> {
+    pub(super) fn commit(&self) -> Option<&str> {
+        self.commit.as_deref()
+    }
+
+    fn attempts<'b>(&self, history: &'b [Value]) -> Option<Vec<&'b Value>> {
         // Take attempts before checking their outcomes. Never replace a failure
         // or a missing exit code with an older success.
         let mut attempts: Vec<_> = history.iter().filter(|j| self.matches(j)).collect();
@@ -111,37 +115,79 @@ impl<'a> Workload<'a> {
         if attempts.len() > 3 && attempts[2]["finished_at"] == attempts[3]["finished_at"] {
             return None;
         }
+        Some(attempts)
+    }
+
+    fn reliable(job: &Value, name: &str, history: &[Value]) -> Option<u64> {
+        let start = job["started_at"].as_i64()?;
+        let end = job["finished_at"].as_i64()?;
+        let duration = job["duration_s"].as_u64()?;
+        if job["host"] != name
+            || start <= 0
+            || start >= end
+            || duration != (end - start) as u64
+            || job["exit_code"] != 0
+            || job["timed_out"] == true
+            || job["stopped"] == true
+            || job["artifact_error"] == true
+            || job.get("failed_stage").is_some()
+            || job.get("setup_s").is_some()
+            // Include unrelated jobs and failed runs in this check. Times
+            // are whole seconds, so adjacent runs can share an endpoint.
+            || history.iter().any(|other| {
+                !std::ptr::eq(other, job)
+                    && other["started_at"].as_i64().is_none_or(|s| s < end)
+                    && other["finished_at"].as_i64().is_none_or(|e| e > start)
+            })
+        {
+            return None;
+        }
+        Some(duration)
+    }
+
+    /// Old clients did not index comparable workloads locally. Join their job
+    /// IDs to local timing records, never substituting worker-only durations.
+    /// An empty list permits an indexed estimate. None vetoes it for this worker.
+    pub(super) fn history_ids(
+        &self,
+        name: &str,
+        history: &[Value],
+        now: i64,
+    ) -> Option<Vec<String>> {
+        let history = &history[history.len().saturating_sub(HISTORY)..];
+        let mut ids = Vec::new();
+        for job in self.attempts(history)? {
+            let end = job["finished_at"].as_i64()?;
+            if end < now - 30 * 24 * 3600 {
+                break;
+            }
+            let id = job["id"].as_str()?;
+            if end > now
+                || super::validate_id(id).is_err()
+                || ids.iter().any(|old| old == id)
+                || Self::reliable(job, name, history).is_none()
+            {
+                // A failed or overlapping recent run must not be hidden behind
+                // three older successes in the local database.
+                return (ids.len() >= 3).then_some(ids);
+            }
+            ids.push(id.to_owned());
+        }
+        Some(ids)
+    }
+
+    fn sample(&self, name: &str, history: &[Value], now: i64) -> Option<Sample> {
+        let attempts = self.attempts(history)?;
         let mut ids = std::collections::HashSet::new();
         let mut times = [0; 3];
         for (index, time) in times.iter_mut().enumerate() {
             let job = *attempts.get(index)?;
             let id = job["id"].as_str()?;
-            let start = job["started_at"].as_i64()?;
             let end = job["finished_at"].as_i64()?;
-            *time = job["duration_s"].as_u64()?;
-            if job["host"] != name
-                || id.is_empty()
-                || !ids.insert(id)
-                || !(now - MAX_AGE..=now).contains(&end)
-                || start <= 0
-                || start >= end
-                || *time != (end - start) as u64
-                || job["exit_code"] != 0
-                || job["timed_out"] == true
-                || job["stopped"] == true
-                || job["artifact_error"] == true
-                || job.get("failed_stage").is_some()
-                || job.get("setup_s").is_some()
-                // Include unrelated jobs and failed runs in this check. Times
-                // are whole seconds, so adjacent runs can share an endpoint.
-                || history.iter().any(|other| {
-                    !std::ptr::eq(other, job)
-                        && other["started_at"].as_i64().is_none_or(|s| s < end)
-                        && other["finished_at"].as_i64().is_none_or(|e| e > start)
-                })
-            {
+            if id.is_empty() || !ids.insert(id) || !(now - MAX_AGE..=now).contains(&end) {
                 return None;
             }
+            *time = Self::reliable(job, name, history)?;
         }
         Sample::stable(times)
     }
@@ -169,7 +215,7 @@ impl<'a> Workload<'a> {
     }
 }
 
-fn peer(req: &Requirements, base: &HostStatus, other: &HostStatus) -> bool {
+pub(super) fn peer(req: &Requirements, base: &HostStatus, other: &HostStatus) -> bool {
     let fast = |host: &HostStatus| {
         host.capabilities
             .iter()

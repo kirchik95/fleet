@@ -1,5 +1,6 @@
 //! Build a plan once. Only retry a submission after an explicit worker refusal.
 pub(crate) mod distributed;
+mod forecast;
 mod hint;
 mod join;
 mod measured;
@@ -18,7 +19,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
-    cli::{MeasuredPick, PickCandidate, PickDetails, PickOutcome},
+    cli::{Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome},
     monitor::{PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason},
     ssh_failure::NotConnected,
 };
@@ -101,6 +102,8 @@ struct Plan {
     meta: Value,
     cwd: String,
     image_sets: Vec<Vec<String>>,
+    custom_env: bool,
+    keep: bool,
 }
 impl Plan {
     async fn new(c: &Client<'_>) -> Result<Self> {
@@ -237,6 +240,7 @@ impl Plan {
         }
         // Check before adding the deterministic --cpus values. At the storage limit
         // two different commands can have the same prefix.
+        let custom_env = !profile.env.is_empty() || !profile.resource_env.is_empty();
         if meta["project"]
             .as_str()
             .is_some_and(|p| !p.trim().is_empty())
@@ -260,6 +264,8 @@ impl Plan {
             cwd,
             command,
             image_sets,
+            custom_env,
+            keep: a.get_flag("keep"),
         })
     }
     /// Setup and image builds run before the command and count as the setup stage.
@@ -316,8 +322,10 @@ impl Plan {
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         if c.json {
-            if let Some(details) = c.extra.get("pick_details") {
-                data["pick_details"] = details.clone();
+            for key in ["pick_details", "forecast"] {
+                if let Some(value) = c.extra.get(key) {
+                    data[key] = value.clone();
+                }
             }
             writeln!(out, "{data}")?;
         } else {
@@ -508,6 +516,12 @@ impl std::fmt::Display for Unsatisfiable {
 
 impl std::error::Error for Unsatisfiable {}
 
+#[derive(Default)]
+struct SelectionReport {
+    details: PickDetails,
+    forecast: Option<Forecast>,
+}
+
 async fn choose(
     c: &Client<'_>,
     req: &Requirements,
@@ -515,8 +529,9 @@ async fn choose(
     plan: Option<&Plan>,
     check_pinned_busy: bool,
     queue: Option<&mut crate::queue::Contention>,
-    report: &mut PickDetails,
+    output: &mut SelectionReport,
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
+    let report = &mut output.details;
     let target = value(c.a, "host");
     if target != "auto" {
         let host = c.host(target).map_err(|error| {
@@ -639,7 +654,9 @@ async fn choose(
                 .map(|p| p.remote.clone())
                 .unwrap_or_default(),
             image_sets: plan.map(|p| p.image_sets.clone()).unwrap_or_default(),
-            history: if workload.is_some() {
+            history: if workload.is_some()
+                || (explain && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
+            {
                 measured::HISTORY
             } else {
                 0
@@ -696,6 +713,9 @@ async fn choose(
     } else {
         (standard, String::new())
     };
+    if explain && let Some(plan) = plan {
+        output.forecast = forecast::compare(c, plan, req, h, &rows).await;
+    }
     let host = catalog
         .into_iter()
         .find(|m| m.config.name == h.name)
@@ -730,7 +750,7 @@ async fn exec(c: &Client<'_>) -> Result<u8> {
         None,
         false,
         None,
-        &mut PickDetails::default(),
+        &mut SelectionReport::default(),
     )
     .await?;
     let script = format!(
@@ -857,7 +877,7 @@ async fn run_tracked(
         c.stage = "select";
         let start = Instant::now();
         let mut turn = crate::queue::Contention::default();
-        let mut report = PickDetails::default();
+        let mut report = SelectionReport::default();
         let choice = if let Some(worker) = &worker {
             ensure!(
                 &c.host(&worker.name)? == worker,
@@ -886,9 +906,12 @@ async fn run_tracked(
             .await
         };
         obs.timing.select += start.elapsed();
-        if !report.candidates.is_empty() {
+        if !report.details.candidates.is_empty() {
             c.extra["dry_run"] = true.into();
-            c.extra["pick_details"] = json!(report);
+            c.extra["pick_details"] = json!(report.details);
+            if let Some(forecast) = report.forecast {
+                c.extra["forecast"] = json!(forecast);
+            }
         }
         if let Err(error) = &choice {
             if skip.is_empty() {
@@ -1137,7 +1160,7 @@ async fn run_tracked(
         if auto && a.get_flag("prefer-measured") {
             if c.json {
                 c.extra["pick_reason"] = reason.into();
-                c.extra["measured"] = json!(report.measured);
+                c.extra["measured"] = json!(report.details.measured);
             } else if !a.get_flag("quiet") {
                 eprintln!("[fleet] {} ({reason})", h.name);
             }

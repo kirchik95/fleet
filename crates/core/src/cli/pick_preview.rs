@@ -3,7 +3,7 @@
 use super::{FleetClient, RunTaskRequest};
 use crate::{
     HostStatus, L10n, Language,
-    monitor::{PickRejection, Requirements},
+    monitor::{PickRejection, Requirements, daemon::statistics::TimeEstimate},
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -101,6 +101,58 @@ impl PickCandidate {
                 },
             },
         }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Forecast {
+    pub workers: Vec<WorkerForecast>,
+    pub recommended: Option<String>,
+    pub savings_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WorkerForecast {
+    pub host: String,
+    pub estimate: Option<TimeEstimate>,
+}
+
+impl WorkerForecast {
+    /// Only the timing comparison. Callers must also check live capacity and group priority.
+    pub fn savings_over(&self, selected: &Self) -> Option<u64> {
+        let stable = |t: &TimeEstimate| {
+            t.samples >= 3
+                && t.total_ms > 0
+                && t.low_ms <= t.total_ms
+                && t.total_ms <= t.high_ms
+                && t.total_ms - t.low_ms <= t.total_ms / 5
+                && t.high_ms - t.total_ms <= t.total_ms / 5
+        };
+        let candidate = self.estimate.as_ref()?;
+        let base = selected.estimate.as_ref()?;
+        if self.host == selected.host
+            || !stable(candidate)
+            || !stable(base)
+            || candidate.sync_ms.is_some() != base.sync_ms.is_some()
+            || candidate.high_ms >= base.low_ms
+        {
+            return None;
+        }
+        // A named launch can skip the catalog probe. Require a gain even
+        // without selection and queue delays. worker_ms already includes setup.
+        let cost = |t: &TimeEstimate| {
+            t.sync_ms
+                .unwrap_or_default()
+                .checked_add(t.submit_ms)?
+                .checked_add(t.worker_ms)
+        };
+        let gain = |before: u64, after: u64| {
+            let saved = before.checked_sub(after)?;
+            (saved >= before.div_ceil(5).max(5_000)).then_some(saved)
+        };
+        let total_saved = gain(base.total_ms, candidate.total_ms)?;
+        let cost_saved = gain(cost(base)?, cost(candidate)?)?;
+        Some(total_saved.min(cost_saved))
     }
 }
 

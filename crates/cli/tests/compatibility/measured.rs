@@ -71,6 +71,15 @@ fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
             2
         );
         assert!(ordinary["pick_details"].get("measured").is_none());
+        // Worker history alone cannot supply client-side timing measurements.
+        // It must neither replace the standard selection nor leak task metadata.
+        assert_eq!(
+            ordinary["forecast"],
+            json!({
+                "workers":[{"host":"w1","estimate":null},{"host":"w2","estimate":null}],
+                "recommended":null,"savings_ms":null
+            })
+        );
         assert!(
             !ordinary["pick_reason"]
                 .as_str()
@@ -100,6 +109,7 @@ fn opt_in_agrees_across_preview_foreground_and_background_without_an_agent() {
         assert_eq!(launch["pick_reason"], reason);
         assert_eq!(launch["measured"], details["measured"]);
         assert!(launch.get("pick_details").is_none());
+        assert!(launch.get("forecast").is_none());
         if mode == "--bg" {
             p.ok(&["wait", "w2", launch["job_id"].as_str().unwrap()]);
         } else {
