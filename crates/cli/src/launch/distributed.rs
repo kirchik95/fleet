@@ -135,7 +135,7 @@ async fn workers(c: &Client<'_>, plans: &[Plan]) -> Result<Vec<Assignment>> {
     );
     // Targets share a source and profile. Observe cache availability in the
     // same snapshot as the admission checks, before any target starts syncing.
-    let (probe, query) = cache_query(plans);
+    let (probe, query) = cache_query(plans).await;
     let readings = c
         .monitor
         .snapshot_for_launch(

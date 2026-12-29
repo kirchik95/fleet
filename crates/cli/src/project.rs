@@ -28,10 +28,9 @@ fn default_dockerfile() -> String {
     "Dockerfile".into()
 }
 impl Image {
-    /// The file name the worker writes after it builds or reuses this image on `arch`.
-    /// Mirrors the hash in `worker/image.sh`. `None` means the inputs cannot be read here.
-    fn stamp(&self, dir: &Path, arch: &str) -> Option<String> {
-        use sha2::{Digest, Sha256};
+    /// Match the regular files seen by find in worker/image.sh. For a Git
+    /// copy enumerate the selected paths directly, never the ignored subtrees.
+    fn files(&self, dir: &Path, selected: Option<&[String]>) -> Option<Vec<PathBuf>> {
         use std::os::unix::ffi::OsStrExt;
         const MAX_FILES: usize = 4096;
         let mut files = Vec::new();
@@ -41,7 +40,33 @@ impl Image {
             .collect();
         while let Some(path) = pending.pop() {
             let kind = std::fs::symlink_metadata(dir.join(&path)).ok()?.file_type();
-            if kind.is_file() {
+            if let Some(selected) = selected {
+                if kind.is_symlink() || (path == Path::new(&self.dockerfile) && !kind.is_file()) {
+                    return None;
+                }
+                let root = path.strip_prefix(".").unwrap_or(&path);
+                let mut present = false;
+                for file in selected {
+                    let Ok(relative) = Path::new(file).strip_prefix(root) else {
+                        continue;
+                    };
+                    let input = if relative.as_os_str().is_empty() {
+                        path.clone()
+                    } else {
+                        path.join(relative)
+                    };
+                    present = true;
+                    if dir.join(&input).symlink_metadata().ok()?.is_file() {
+                        files.push(input);
+                        if files.len() > MAX_FILES {
+                            return None;
+                        }
+                    }
+                }
+                if !present {
+                    return None;
+                }
+            } else if kind.is_file() {
                 files.push(path);
             } else if kind.is_dir() {
                 for entry in std::fs::read_dir(dir.join(&path)).ok()? {
@@ -54,16 +79,44 @@ impl Image {
         }
         files.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
         files.dedup();
-        let mut all = Sha256::new();
-        all.update(format!("{arch}\n"));
+        Some(files)
+    }
+
+    /// Hash each input once and reuse the digest for all worker architectures.
+    fn stamps(
+        &self,
+        dir: &Path,
+        selected: Option<&[String]>,
+        architectures: &[&str],
+    ) -> Option<Vec<String>> {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::ffi::OsStrExt;
+        let files = self.files(dir, selected)?;
+        let mut hashes: Vec<_> = architectures
+            .iter()
+            .map(|arch| Sha256::new().chain_update(format!("{arch}\n")))
+            .collect();
         for path in files {
-            all.update(path.as_os_str().as_bytes());
-            all.update(b"\n");
+            if selected.is_some()
+                && (path.as_os_str().as_bytes().contains(&b'\n')
+                    || path.ancestors().skip(1).any(|p| dir.join(p).is_symlink()))
+            {
+                return None;
+            }
             let body = std::fs::read(dir.join(&path)).ok()?;
-            all.update(format!("{}  -\n", hex(Sha256::digest(&body))));
+            let checksum = format!("{}  -\n", hex(Sha256::digest(&body)));
+            for hash in &mut hashes {
+                hash.update(path.as_os_str().as_bytes());
+                hash.update(b"\n");
+                hash.update(checksum.as_bytes());
+            }
         }
-        let hash = hex(all.finalize());
-        Some(format!("{}_fleet-{}", self.name, &hash[..16]))
+        Some(
+            hashes
+                .into_iter()
+                .map(|hash| format!("{}_fleet-{}", self.name, &hex(hash.finalize())[..16]))
+                .collect(),
+        )
     }
 
     /// The command reads the built tag from this variable.
@@ -208,14 +261,21 @@ impl Profile {
 
     /// Stamp names of every image, one set per CPU architecture a worker can report.
     /// Empty when the profile has no images or the inputs differ from a plain local copy.
-    pub fn image_sets(&self, dir: &Path) -> Vec<Vec<String>> {
+    pub fn image_sets(&self, dir: &Path, selected: Option<&[String]>) -> Vec<Vec<String>> {
         if self.images.is_empty() {
             return Vec::new();
         }
-        ["x86_64", "arm64", "aarch64"]
-            .iter()
-            .filter_map(|arch| self.images.iter().map(|i| i.stamp(dir, arch)).collect())
-            .collect()
+        let arches = ["x86_64", "arm64", "aarch64"];
+        let mut sets = vec![vec![]; arches.len()];
+        for image in &self.images {
+            let Some(stamps) = image.stamps(dir, selected, &arches) else {
+                return Vec::new();
+            };
+            for (set, stamp) in sets.iter_mut().zip(stamps) {
+                set.push(stamp);
+            }
+        }
+        sets
     }
 
     fn validate_images(&self) -> Result<()> {
@@ -475,20 +535,23 @@ mod tests {
         let tag = String::from_utf8(out.stdout).unwrap();
         let arch = Shell::new("uname").arg("-m").output().unwrap().stdout;
         let arch = String::from_utf8(arch).unwrap();
-        let stamp = image.stamp(work.path(), arch.trim()).unwrap();
-        assert_eq!(stamp, tag.trim().replace(':', "_"));
+        let stamps = image
+            .stamps(work.path(), None, &[arch.trim(), "other-arch"])
+            .unwrap();
+        let stamp = &stamps[0];
+        assert_eq!(stamp, &tag.trim().replace(':', "_"));
         // The worker leaves exactly this file for the probe to find.
         assert!(
             home.path()
                 .join(".local/state/fleet/images")
-                .join(&stamp)
+                .join(stamp)
                 .is_file()
         );
-        assert_ne!(stamp, image.stamp(work.path(), "other-arch").unwrap());
+        assert_ne!(stamp, &stamps[1]);
         let missing = Image {
             inputs: vec!["absent".into()],
             ..image
         };
-        assert!(missing.stamp(work.path(), arch.trim()).is_none());
+        assert!(missing.stamps(work.path(), None, &[arch.trim()]).is_none());
     }
 }

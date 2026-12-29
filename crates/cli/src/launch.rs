@@ -102,7 +102,7 @@ struct Plan {
     profile: Profile,
     meta: Value,
     cwd: String,
-    image_sets: Vec<Vec<String>>,
+    cache_probe: tokio::sync::OnceCell<forecast::CacheProbe>,
     custom_env: bool,
     keep: bool,
 }
@@ -169,12 +169,6 @@ impl Plan {
             "--cpus requires an integer from 1 to {}",
             project::MAX_CPUS
         );
-        // With --ref the worker hashes the committed files, which can differ from this tree.
-        let image_sets = if value(a, "ref").is_empty() {
-            profile.image_sets(&local)
-        } else {
-            Vec::new()
-        };
         let mut req = args::requirements(a).map_err(anyhow::Error::msg)?;
         req.project_dir = sync.then(|| local.clone());
         req.locks.append(&mut profile.locks);
@@ -268,7 +262,7 @@ impl Plan {
             meta,
             cwd,
             command,
-            image_sets,
+            cache_probe: Default::default(),
             custom_env,
             keep: a.get_flag("keep"),
         })
@@ -562,18 +556,26 @@ struct Assignment {
     cache: forecast::Observation,
 }
 
-fn cache_query<'a>(plans: impl IntoIterator<Item = &'a Plan>) -> (forecast::CacheProbe, Query) {
+async fn cache_query<'a>(
+    plans: impl IntoIterator<Item = &'a Plan>,
+) -> (forecast::CacheProbe, Query) {
     let mut plans = plans.into_iter().peekable();
     let Some(&first) = plans.peek() else {
         return Default::default();
     };
-    let probe = forecast::CacheProbe::new(first);
+    // Targets share their inputs. Reuse local stamps while waiting, but
+    // always request a fresh cache observation from each candidate.
+    let probe = first
+        .cache_probe
+        .get_or_init(|| forecast::CacheProbe::new(first))
+        .await
+        .clone();
     // Targets share a profile, but only some command lengths may fit in history.
     let history =
         probe.cargo_project.is_some() && plans.any(|p| p.meta.get("comparison_settings").is_some());
     let query = Query {
         cargo_project: probe.cargo_project.clone(),
-        image_sets: first.image_sets.clone(),
+        image_sets: probe.image_sets.clone(),
         history: if history { measured::HISTORY } else { 0 },
         ..Default::default()
     };
@@ -591,7 +593,7 @@ async fn choose(
 ) -> Result<(HostConfig, String, Option<PickChange>)> {
     let report = &mut output.details;
     let target = value(c.a, "host");
-    let (probe, mut cache_query) = cache_query(plan);
+    let (probe, mut cache_query) = cache_query(plan).await;
     cache_query.project_dir = req.project_dir.clone();
     cache_query.groups = req.groups.clone();
     if target != "auto" {
@@ -1119,8 +1121,9 @@ async fn run_tracked(
             // A missing database on the first launch must not prevent learning.
             // A retry can carry costs from a different host. Keep its identity
             // so a failed run interrupts the streak, but don't score its timing.
-            let cache = observed.state;
-            let estimate = if obs.timing.pressure.is_none()
+            let cache = observed.cache_for(&meta);
+            let estimate = if cache.known()
+                && obs.timing.pressure.is_none()
                 && observed.allows_estimate(&plan, &meta, &h.name)
             {
                 ep.forecast_with_cache(

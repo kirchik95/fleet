@@ -10,7 +10,7 @@ fn plan() -> Plan {
         profile: Profile::default(),
         meta: json!({"project":"demo", "branch":"main", "worktree":"", "cmd":"cargo test", "exclusive":false}),
         copy: None,
-        image_sets: vec![],
+        cache_probe: Default::default(),
         custom_env: false,
         keep: false,
     }
@@ -49,8 +49,8 @@ async fn key_matches_actual_launch_and_ignores_labels_and_sessions() {
     assert!(key(&p).await.is_none());
 }
 
-#[test]
-fn cache_probe_only_requests_applicable_non_private_project_slugs() {
+#[tokio::test]
+async fn cache_probe_only_requests_applicable_non_private_project_slugs() {
     let mut p = plan();
     p.profile.cache = true;
     let dir = tempfile::tempdir().unwrap();
@@ -60,24 +60,117 @@ fn cache_probe_only_requests_applicable_non_private_project_slugs() {
         isolated: true,
         ..Default::default()
     });
-    let observe = |p: &Plan| CacheProbe::new(p).observed(None);
-    assert_eq!(observe(&p), CacheState::default());
+    crate::project::git(dir.path(), &["init", "-q"])
+        .await
+        .unwrap();
+    assert_eq!(
+        CacheProbe::new(&p).await.observed(None),
+        CacheState::default()
+    );
     std::fs::write(dir.path().join("Cargo.lock"), "").unwrap();
+    crate::project::git(dir.path(), &["add", "-f", "Cargo.lock"])
+        .await
+        .unwrap();
     p.meta["project"] = json!("two words");
     assert_eq!(
-        CacheProbe::new(&p).cargo_project.as_deref(),
+        CacheProbe::new(&p).await.cargo_project.as_deref(),
         Some("two-words")
     );
-    assert_eq!(observe(&p).cargo, CacheSignal::Unknown);
+    assert_eq!(
+        CacheProbe::new(&p).await.observed(None).cargo,
+        CacheSignal::Unknown
+    );
     p.meta["project"] = json!("--token private");
-    assert!(CacheProbe::new(&p).cargo_project.is_none());
+    assert!(CacheProbe::new(&p).await.cargo_project.is_none());
     p.keep = true;
-    assert_eq!(observe(&p), CacheState::default());
+    assert_eq!(
+        CacheProbe::new(&p).await.observed(None),
+        CacheState::default()
+    );
     p.keep = false;
     p.copy.as_mut().unwrap().isolated = false;
-    assert_eq!(observe(&p), CacheState::default());
+    assert_eq!(
+        CacheProbe::new(&p).await.observed(None),
+        CacheState::default()
+    );
     p.profile.images = serde_json::from_value(json!([{"name":"tests"}])).unwrap();
-    assert_eq!(observe(&p).images, CacheSignal::Unknown);
+    assert_eq!(
+        CacheProbe::new(&p).await.observed(None).images,
+        CacheSignal::Unknown
+    );
+}
+
+#[tokio::test]
+async fn cache_probe_isolates_hidden_locks_and_nested_image_repositories() {
+    use crate::project::git;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]).await.unwrap();
+    std::fs::create_dir(root.join("lib")).unwrap();
+    std::fs::write(root.join("Dockerfile"), "FROM scratch\n").unwrap();
+    std::fs::write(root.join("lib/source"), "source").unwrap();
+    std::fs::write(root.join("Cargo.lock"), "lock").unwrap();
+    git(root, &["add", "-f", "."]).await.unwrap();
+    let mut p = plan();
+    p.profile.cache = true;
+    p.profile.images = serde_json::from_value(json!([{"name":"tests","inputs":["lib"]}])).unwrap();
+    p.copy = Some(CopyPlan {
+        local: root.to_owned(),
+        git: true,
+        isolated: true,
+        ..Default::default()
+    });
+    let ordinary = CacheProbe::new(&p).await;
+    assert!(!ordinary.image_sets.is_empty());
+    assert_eq!(ordinary.cargo_project.as_deref(), Some("demo"));
+    git(root, &["update-index", "--skip-worktree", "Cargo.lock"])
+        .await
+        .unwrap();
+    let hidden = CacheProbe::new(&p).await;
+    assert_eq!(hidden.image_sets, ordinary.image_sets);
+    assert!(hidden.cargo_project.is_none());
+    assert_eq!(hidden.observed(None).cargo, CacheSignal::Unknown);
+
+    git(root, &["update-index", "--no-skip-worktree", "Cargo.lock"])
+        .await
+        .unwrap();
+    let nested = root.join("lib/embedded");
+    std::fs::create_dir(&nested).unwrap();
+    git(&nested, &["init", "-q"]).await.unwrap();
+    std::fs::write(nested.join("file"), "nested").unwrap();
+    let ambiguous = CacheProbe::new(&p).await;
+    assert!(ambiguous.image_sets.is_empty());
+    assert_eq!(ambiguous.observed(None).images, CacheSignal::Unknown);
+    assert_eq!(ambiguous.cargo_project.as_deref(), Some("demo"));
+
+    std::fs::remove_file(root.join("Cargo.lock")).unwrap();
+    let missing = CacheProbe::new(&p).await;
+    assert!(missing.cargo_project.is_none());
+    assert_eq!(missing.observed(None).cargo, CacheSignal::NotApplicable);
+    assert_eq!(missing.observed(None).images, CacheSignal::Unknown);
+}
+
+#[tokio::test]
+async fn cache_query_reuses_stamps_for_waits_and_keeps_failed_git_probes_unknown() {
+    let mut p = plan();
+    let dir = tempfile::tempdir().unwrap();
+    let dockerfile = dir.path().join("Dockerfile");
+    std::fs::write(&dockerfile, "FROM scratch").unwrap();
+    p.profile.images = serde_json::from_value(json!([{"name":"tests"}])).unwrap();
+    p.copy = Some(CopyPlan {
+        local: dir.path().to_owned(),
+        ..Default::default()
+    });
+    let (_, first) = super::super::cache_query([&p]).await;
+    assert!(!first.image_sets.is_empty());
+    std::fs::write(&dockerfile, "FROM scratch\n# changed").unwrap();
+    let (_, repeat) = super::super::cache_query([&p]).await;
+    assert_eq!(first.image_sets, repeat.image_sets);
+    assert_ne!(first.image_sets, CacheProbe::new(&p).await.image_sets);
+    p.copy.as_mut().unwrap().git = true;
+    let failed = CacheProbe::new(&p).await;
+    assert!(failed.image_sets.is_empty());
+    assert_eq!(failed.observed(None).images, CacheSignal::Unknown);
 }
 
 #[tokio::test]

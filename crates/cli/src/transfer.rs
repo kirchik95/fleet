@@ -577,6 +577,71 @@ async fn read_head_commit(dir: &Path) -> String {
     }
 }
 
+const GIT_COPY_LIST: &[&str] = &[
+    "ls-files",
+    "-v",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+];
+
+#[derive(Default)]
+struct GitFiles {
+    files: Vec<String>,
+    unwatched: Vec<String>,
+    skipped: Vec<String>,
+    partial_index: bool,
+    uncertain: bool,
+}
+
+// Both rsync's --files-from and the cache probe must see the same exclusions,
+// index tags, file types and paths relative to the selected source directory.
+fn git_files(dir: &Path, exclude: &GlobSet, raw: &[u8]) -> Result<GitFiles> {
+    let mut list = GitFiles::default();
+    for entry in std::str::from_utf8(raw)?
+        .split_terminator('\0')
+        .filter(|s| !s.is_empty())
+    {
+        let (tag, s) = entry.split_once(' ').context("Missing git index tag")?;
+        // Git diff omits skip-worktree and assume-unchanged paths. Only ordinary
+        // tracked (H) and untracked (?) entries can safely seed or reuse a base.
+        let hidden = !matches!(tag, "H" | "?");
+        list.partial_index |= hidden;
+        let path = Path::new(s);
+        if excluded(path, exclude) {
+            continue;
+        }
+        ensure!(
+            path.components()
+                .all(|p| matches!(p, std::path::Component::Normal(_))),
+            "Unsafe git path"
+        );
+        let copied = match dir.join(path).symlink_metadata() {
+            Ok(meta) if meta.is_file() || meta.is_symlink() => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            _ => {
+                // A submodule, nested repository or unreadable path cannot
+                // establish a cache marker. Preserve the normal sync policy.
+                list.uncertain = true;
+                false
+            }
+        };
+        if copied {
+            list.files.push(s.to_owned());
+        }
+        if hidden {
+            let paths = if copied {
+                &mut list.unwatched
+            } else {
+                &mut list.skipped
+            };
+            paths.push(s.to_owned());
+        }
+    }
+    Ok(list)
+}
+
 async fn git_scan_worktree(
     dir: &Path,
     exclude: &GlobSet,
@@ -591,17 +656,7 @@ async fn git_scan_worktree(
         }
     };
     let (raw, status, prefix) = tokio::join!(
-        git_output(
-            dir,
-            &[
-                "ls-files",
-                "-v",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ],
-        ),
+        git_output(dir, GIT_COPY_LIST),
         git_output(
             dir,
             &[
@@ -618,36 +673,7 @@ async fn git_scan_worktree(
     );
     let raw = raw?;
     ensure!(raw.status.success(), "--git requires a repository");
-    let mut files = vec![];
-    let (mut unwatched, mut skipped) = (vec![], vec![]);
-    let mut complete_index = true;
-    for entry in std::str::from_utf8(&raw.stdout)?
-        .split('\0')
-        .filter(|s| !s.is_empty())
-    {
-        let (tag, s) = entry.split_once(' ').context("Missing git index tag")?;
-        // Git diff omits skip-worktree and assume-unchanged paths. Only ordinary
-        // tracked (H) and untracked (?) entries can safely seed or reuse a base.
-        complete_index &= matches!(tag, "H" | "?");
-        let path = Path::new(s);
-        if excluded(path, exclude) {
-            continue;
-        }
-        ensure!(
-            path.components()
-                .all(|p| matches!(p, std::path::Component::Normal(_))),
-            "Unsafe git path"
-        );
-        let meta = dir.join(path).symlink_metadata();
-        let copied = meta.is_ok_and(|m| m.is_file() || m.is_symlink());
-        if copied {
-            files.push(s.to_owned());
-        }
-        if !matches!(tag, "H" | "?") {
-            let list = if copied { &mut unwatched } else { &mut skipped };
-            list.push(s.to_owned());
-        }
-    }
+    let list = git_files(dir, exclude, &raw.stdout)?;
     let status = status?;
     ensure!(status.status.success(), "Cannot read repository status");
     let prefix = prefix?;
@@ -681,16 +707,16 @@ async fn git_scan_worktree(
         }
     }
     Ok(GitSnapshot {
-        files,
+        files: list.files,
         dirty,
         dirty_tracked,
         dirty_removed_or_replaced,
         untracked,
-        unwatched,
-        skipped,
+        unwatched: list.unwatched,
+        skipped: list.skipped,
         commit: commit_before,
         prefix,
-        base_scope: common_dir.filter(|_| complete_index),
+        base_scope: common_dir.filter(|_| !list.partial_index),
     })
 }
 
@@ -1043,6 +1069,82 @@ const FINGERPRINT_READ_MAX: u64 = 1024 * 1024;
 const FINGERPRINT_MAX_PATHS: usize = 4096;
 
 impl CopyPlan {
+    /// Only clean cache inputs can be tied to a revision. A local edit can be
+    /// reverted while waiting for a worker, leaving the same HEAD at transfer.
+    pub(crate) async fn cache_revision(&self, roots: &[&str]) -> Option<String> {
+        if !self.git || !self.reference.is_empty() || roots.is_empty() {
+            return None;
+        }
+        let mut args = vec![
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--no-ahead-behind",
+            "--untracked-files=all",
+            "--no-renames",
+            "-z",
+            "--",
+        ];
+        args.extend_from_slice(roots);
+        let out = git_output(&self.local, &args).await.ok()?;
+        if !out.status.success() || !out.stderr.is_empty() {
+            return None;
+        }
+        let mut head = None;
+        let mut scope = None;
+        for record in out.stdout.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+            if let Some(header) = record.strip_prefix(b"# ") {
+                if let Some(oid) = header.strip_prefix(b"branch.oid ") {
+                    let sha = std::str::from_utf8(oid).ok()?;
+                    head = valid_commit(sha).then(|| sha.to_owned());
+                }
+                continue;
+            }
+            // Porcelain v2 reports root-relative paths. Only changes inside
+            // the actual copy matter. Avoid a prefix lookup for a clean tree.
+            let entry = std::str::from_utf8(record).ok()?;
+            let path = if let Some(path) = entry.strip_prefix("? ") {
+                path
+            } else if entry.starts_with("1 ") {
+                entry.splitn(9, ' ').nth(8)?
+            } else {
+                return None;
+            };
+            if scope.is_none() {
+                scope = Some((
+                    git_prefix(&self.local).await.ok()?,
+                    patterns(&self.exclusions()).ok()?,
+                ));
+            }
+            let (prefix, exclude) = scope.as_ref()?;
+            if !excluded(Path::new(path.strip_prefix(prefix)?), exclude) {
+                return None;
+            }
+        }
+        head
+    }
+
+    /// Ask only for declared inputs. A failed probe must not block a real sync
+    /// or let local files excluded by Git contribute to a worker's cache key.
+    pub(crate) async fn cache_files(&self, roots: &[&str]) -> Option<Vec<String>> {
+        if !self.git || !self.reference.is_empty() || roots.is_empty() {
+            return None;
+        }
+        let exclude = patterns(&self.exclusions()).ok()?;
+        let mut args = vec!["--literal-pathspecs"];
+        args.extend_from_slice(GIT_COPY_LIST);
+        args.push("--");
+        args.extend_from_slice(roots);
+        let raw = git_output(&self.local, &args).await.ok()?;
+        if !raw.status.success() || !raw.stderr.is_empty() {
+            return None;
+        }
+        let list = git_files(&self.local, &exclude, &raw.stdout).ok()?;
+        (!list.uncertain && !list.partial_index).then_some(list.files)
+    }
+
     /// Advisory only. A preview of the current revision must not pin a moving
     /// branch while the launch is still waiting for a worker.
     pub(crate) async fn comparison_commit(&self) -> Option<String> {
@@ -1979,6 +2081,65 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cache_files_are_scoped_literal_and_match_the_git_transfer() {
+        let work = tempfile::tempdir().unwrap();
+        let local = work.path().join("with spaces");
+        std::fs::create_dir_all(local.join("lib")).unwrap();
+        project::git(work.path(), &["init", "-q"]).await.unwrap();
+        for file in [
+            "lib/archive",
+            "lib/skip",
+            "lib/.env",
+            "lib/p.pem",
+            "[file]",
+            "f",
+        ] {
+            std::fs::write(local.join(file), "data").unwrap();
+        }
+        project::git(&local, &["add", "-f", "."]).await.unwrap();
+        let mut copy = CopyPlan {
+            git: true,
+            local,
+            excludes: vec!["lib/skip".into()],
+            ..Default::default()
+        };
+        let selected = copy.cache_files(&["lib", "[file]"]).await.unwrap();
+        assert_eq!(selected, ["[file]", "lib/archive"]);
+        let exclude = patterns(&copy.exclusions()).unwrap();
+        let snap = git_snapshot(&copy.local, &exclude).await.unwrap();
+        assert_eq!(snap.files, ["[file]", "f", "lib/archive"]);
+        project::git(
+            &copy.local,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-qm",
+                "inputs",
+            ],
+        )
+        .await
+        .unwrap();
+        let head = project::resolve(&copy.local, "HEAD").await.unwrap();
+        for path in ["lib/.env", "lib/skip", "lib/untracked key.pem"] {
+            std::fs::write(copy.local.join(path), "excluded test data").unwrap();
+        }
+        assert_eq!(copy.cache_revision(&["lib"]).await, Some(head));
+        std::fs::write(copy.local.join("lib/archive"), "changed").unwrap();
+        assert!(copy.cache_revision(&["lib"]).await.is_none());
+        let nested = copy.local.join("lib/embedded");
+        std::fs::create_dir(&nested).unwrap();
+        project::git(&nested, &["init", "-q"]).await.unwrap();
+        std::fs::write(nested.join("file"), "nested").unwrap();
+        assert!(copy.cache_files(&["lib"]).await.is_none());
+        assert_eq!(copy.cache_files(&["[file]"]).await.unwrap(), ["[file]"]);
+        copy.reference = "HEAD".into();
+        assert!(copy.cache_files(&["[file]"]).await.is_none());
+    }
 
     #[test]
     fn sync_payload_uses_transferred_file_bytes_and_preserves_unknowns() {
