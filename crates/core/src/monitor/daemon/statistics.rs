@@ -1,5 +1,6 @@
 //! Local samples, never commands, logs or process lists. One private DB per daemon scope.
 mod analytics;
+mod delay;
 mod events;
 mod offload;
 #[cfg(test)]
@@ -13,6 +14,7 @@ pub use analytics::{
     WorkerSubmissions,
 };
 use anyhow::{Context, Result, ensure};
+pub use delay::{LaunchDelay, LaunchStage, RecentLaunches};
 pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
 pub use offload::{LocalComparison, Offload};
 use rusqlite::{Connection, OpenFlags, params};
