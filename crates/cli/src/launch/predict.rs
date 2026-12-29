@@ -145,19 +145,26 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
     let Some(forecast) = forecast.filter(|f| {
         f.workers
             .iter()
-            .any(|w| w.estimate.is_some() || w.statistics_unavailable)
+            .any(|w| w.estimate.is_some() || w.statistics_unavailable || w.cache_state.is_some())
     }) else {
         writeln!(out, "No comparable run times available.")?;
         return Ok(());
     };
     for worker in &forecast.workers {
+        let cache = worker.cache_hint(fleet_core::Language::En);
         let Some(t) = &worker.estimate else {
             let reason = if worker.statistics_unavailable {
                 "local statistics unavailable"
+            } else if worker.cache_state.is_some_and(|s| !s.known()) {
+                "forecast unavailable"
             } else {
                 "insufficient history"
             };
-            writeln!(out, "  {}  {reason}", worker.host)?;
+            write!(out, "  {}  {reason}", worker.host)?;
+            if let Some(hint) = cache {
+                write!(out, " · {hint}")?;
+            }
+            writeln!(out)?;
             continue;
         };
         let confidence = match t.confidence() {
@@ -192,6 +199,9 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
         if let Some(setup) = t.setup_ms {
             write!(out, " (includes {} setup)", time(setup))?;
         }
+        if let Some(hint) = cache {
+            write!(out, " · {hint}")?;
+        }
         writeln!(out)?;
     }
     if forecast.workers.iter().any(|w| w.estimate.is_some()) {
@@ -213,6 +223,36 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cache_observation_is_useful_even_before_the_first_estimate() {
+        let report: Forecast = serde_json::from_value(json!({"workers":[
+            {"host":"one", "cache_state":{"cargo":"present","images":"missing"}},
+            {"host":"two", "cache_state":{"cargo":"unknown","images":"not_applicable"}},
+            {"host":"three"}
+        ]}))
+        .unwrap();
+        let mut output = Vec::new();
+        render(&mut output, "one", Some(&report)).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains(
+            "one  insufficient history · Cargo cache available · Some image markers missing"
+        ));
+        assert!(text.contains("two  forecast unavailable · Cargo cache status unknown"));
+        assert!(text.contains("three  insufficient history\n"));
+        assert!(!text.contains("confidence"));
+        assert_eq!(
+            report.workers[0]
+                .cache_hint(fleet_core::Language::Ru)
+                .as_deref(),
+            Some("Кеш Cargo доступен · Не хватает меток образов")
+        );
+        assert!(
+            report.workers[2]
+                .cache_hint(fleet_core::Language::Ru)
+                .is_none()
+        );
+    }
 
     #[test]
     fn a_partial_read_keeps_estimates_and_explains_each_missing_worker() {

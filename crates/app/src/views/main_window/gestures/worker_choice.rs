@@ -198,7 +198,7 @@ fn forecast_read_errors_preserve_other_estimates_and_map_choices(cx: &mut TestAp
     };
     let failed = |host| json!({"host":host,"estimate":null,"statistics_unavailable":true});
     let estimate = |host, seconds: u64| {
-        json!({"host":host,"estimate":{
+        json!({"host":host,"cache_state":{"cargo":"not_applicable","images":"present"},"estimate":{
             "samples":6,"total_ms":seconds*1000,"select_ms":400,"wait_ms":0,"sync_ms":null,
             "submit_ms":600,"worker_ms":(seconds-1)*1000,"setup_ms":null,
             "low_ms":(seconds-2)*1000,"high_ms":(seconds+2)*1000
@@ -252,6 +252,9 @@ fn forecast_read_errors_preserve_other_estimates_and_map_choices(cx: &mut TestAp
         assert!(cx.debug_bounds("forecast-confidence-0").is_some());
         assert!(cx.debug_bounds("forecast-confidence-1").is_some());
         assert!(cx.debug_bounds("forecast-confidence-2").is_none());
+        assert!(cx.debug_bounds("forecast-cache-0").is_some());
+        assert!(cx.debug_bounds("forecast-cache-1").is_some());
+        assert!(cx.debug_bounds("forecast-cache-2").is_none());
         click(cx, "forecast-map");
         assert!(cx.debug_bounds("forecast-map-recommended").is_some());
         click(cx, "forecast-map-back");

@@ -149,6 +149,43 @@ fn serialize_estimate<S: serde::Serializer>(
 }
 
 impl WorkerForecast {
+    /// State observed during selection. This does not predict a cache hit.
+    pub fn cache_hint(&self, language: Language) -> Option<String> {
+        use crate::monitor::daemon::statistics::CacheSignal::*;
+
+        let state = self.cache_state?;
+        let text = |ru, en| L10n::pick(language, ru, en);
+        let cargo = match state.cargo {
+            NotApplicable => None,
+            Present => Some(text("Кеш Cargo доступен", "Cargo cache available")),
+            Missing => Some(text(
+                "Нет свободного кеша Cargo",
+                "No available Cargo cache",
+            )),
+            Unknown => Some(text(
+                "Не удалось проверить кеш Cargo",
+                "Cargo cache status unknown",
+            )),
+        };
+        let images = match state.images {
+            NotApplicable => None,
+            Present => Some(text("Есть метки всех образов", "All image markers present")),
+            Missing => Some(text(
+                "Не хватает меток образов",
+                "Some image markers missing",
+            )),
+            Unknown => Some(text(
+                "Не удалось проверить метки образов",
+                "Image marker status unknown",
+            )),
+        };
+        match (cargo, images) {
+            (None, None) => None,
+            (Some(one), None) | (None, Some(one)) => Some(one.into()),
+            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+        }
+    }
+
     /// Only the timing comparison. Callers must also check live capacity and group priority.
     pub fn savings_over(&self, selected: &Self) -> Option<u64> {
         if [self, selected]

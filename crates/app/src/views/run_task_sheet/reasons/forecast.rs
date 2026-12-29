@@ -103,6 +103,7 @@ impl Panel {
             );
         }
         if !has_estimates
+            && !forecast.workers.iter().any(|w| w.cache_state.is_some())
             && !forecast
                 .workers
                 .iter()
@@ -141,6 +142,19 @@ impl Panel {
                 Language::Ru => format!("Рекомендуем {host} · на {delta} быстрее"),
                 Language::En => format!("Recommended · {host} · {delta} faster"),
             }
+        } else if !has_estimates
+            && forecast
+                .workers
+                .iter()
+                .any(|w| w.cache_state.is_some_and(|s| !s.known()))
+        {
+            text("Прогноз пока недоступен", "Forecast unavailable").into()
+        } else if !has_estimates {
+            text(
+                "Для прогноза нужны три похожих успешных запуска",
+                "A forecast needs three similar successful runs",
+            )
+            .into()
         } else {
             text("Прогноз до завершения", "Estimated time to completion").into()
         };
@@ -182,12 +196,12 @@ impl Panel {
                     "Use past run times requires Auto mode. Fleet will use an isolated copy of the project.",
                 ), t).debug_selector(|| "forecast-auto-only".into()))
             })
-            .child(row().text_color(t.text_secondary)
+            .when(has_estimates, |panel| panel.child(row().text_color(t.text_secondary)
                 .child(name_cell(text("Машина", "Worker")))
                 .child(cell(88., text("Прогноз", "Estimate")))
                 .child(cell(164., text("Диапазон", "Range")))
                 .child(cell(66., text("Запуски", "Runs")))
-                .child(cell(94., text("Надёжность", "Confidence"))))
+                .child(cell(94., text("Надёжность", "Confidence")))))
             .children(forecast.workers.iter().enumerate().map(|(index, worker)| {
                 let name = ctrl.title(&worker.host);
                 let label = if worker.host == selected {
@@ -198,14 +212,29 @@ impl Panel {
                 let line = row()
                     .when(Some(&worker.host) == forecast.recommended.as_ref(), |r| r.text_color(t.green.fg))
                     .child(name_cell(label));
+                let with_cache = |line: Div| {
+                    if let Some(hint) = worker.cache_hint(l) {
+                        div().flex().flex_col().child(line).child(
+                            design::hint(hint, t).text_size(px(11.))
+                                .debug_selector(move || format!("forecast-cache-{index}"))
+                        )
+                    } else {
+                        line
+                    }
+                };
                 let Some(e) = &worker.estimate else {
                     if worker.statistics_unavailable {
-                        return line.child(design::hint(text(
+                        return with_cache(line.child(design::hint(text(
                             "Локальная статистика недоступна", "Local statistics unavailable",
                         ), t).text_color(t.amber.fg).w(px(430.))
-                            .debug_selector(move || format!("forecast-unavailable-{index}")));
+                            .debug_selector(move || format!("forecast-unavailable-{index}"))));
                     }
-                    return line.child(design::hint(text("Мало данных", "Too few runs"), t).w(px(430.)));
+                    let reason = if worker.cache_state.is_some_and(|s| !s.known()) {
+                        text("Нет прогноза", "No forecast")
+                    } else {
+                        text("Мало данных", "Too few runs")
+                    };
+                    return with_cache(line.child(design::hint(reason, t).w(px(430.))));
                 };
                 let confidence = e.confidence();
                 let ink = match confidence {
@@ -213,12 +242,12 @@ impl Panel {
                     ForecastConfidence::Medium => t.text,
                     ForecastConfidence::Low => t.amber.fg,
                 };
-                line.child(cell(88., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
+                with_cache(line.child(cell(88., duration(e.total_ms, l)).font_weight(FontWeight::SEMIBOLD))
                     .child(cell(164., format!("{} – {}", duration(e.low_ms, l), duration(e.high_ms, l))))
                     .child(cell(66., e.samples.to_string()))
                     .child(cell(94., confidence_label(confidence, l))
                         .text_color(ink)
-                        .debug_selector(move || format!("forecast-confidence-{index}")))
+                        .debug_selector(move || format!("forecast-confidence-{index}"))))
             }))
             .when(has_estimates, |panel| panel.child(design::hint(text(
                 "Средняя — от 5 запусков, высокая — от 8. Большой разброс снижает оценку. Шаг замера на машине — 1 с.",
@@ -364,10 +393,20 @@ fn stages(forecast: &Forecast, ctrl: &FleetController, t: &FleetTheme) -> Div {
 
 #[cfg(feature = "screenshots")]
 pub(super) fn example() -> Forecast {
-    use fleet_core::{cli::WorkerForecast, monitor::daemon::statistics::TimeEstimate};
+    use fleet_core::{
+        cli::WorkerForecast,
+        monitor::daemon::statistics::{CacheSignal, CacheState, TimeEstimate},
+    };
     let worker = |host: &str, samples, seconds: u64, low, high| WorkerForecast {
         host: host.into(),
-        cache_state: None,
+        cache_state: Some(CacheState {
+            cargo: if host == "mini" {
+                CacheSignal::Missing
+            } else {
+                CacheSignal::Present
+            },
+            images: CacheSignal::NotApplicable,
+        }),
         statistics_unavailable: false,
         estimate: Some(TimeEstimate {
             samples,
