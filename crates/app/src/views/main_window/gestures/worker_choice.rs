@@ -148,6 +148,101 @@ cat reply
     );
 }
 
+#[gpui_kit::test]
+fn forecast_read_errors_preserve_other_estimates_and_map_choices(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (b, cx) = Bench::new("forecast-unavailable", cx);
+    let script = b.dir.join("fleet");
+    fs::write(&script, "#!/bin/sh\ncat \"$HOME/reply\"\n").unwrap();
+    queue::configure(&b, cx, script);
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts.truncate(3);
+        for host in &mut c.hosts {
+            host.state = HostState::Idle;
+        }
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .cmd_input
+            .update(cx, |input, cx| input.set_value("cargo test", w, cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let write = |workers, recommended, savings| {
+        let rows = ["a", "b", "c"].map(|host| {
+            json!({"host":host,"outcome":{"eligible":{
+                "score":1.0,"group":0,"used":0,"max":2,"load":0.2,"cores":4,
+                "affinity":false,"images_ready":false
+            }}})
+        });
+        let reply = json!({
+            "ok":true,"dry_run":true,"host":"a",
+            "pick_details":{"candidates":rows},
+            "forecast":{"workers":workers,"recommended":recommended,"savings_ms":savings}
+        });
+        fs::write(b.dir.join("reply"), reply.to_string()).unwrap();
+    };
+    let failed = |host| json!({"host":host,"estimate":null,"statistics_unavailable":true});
+    let estimate = |host, seconds: u64| {
+        json!({"host":host,"estimate":{
+            "samples":6,"total_ms":seconds*1000,"select_ms":400,"wait_ms":0,"sync_ms":null,
+            "submit_ms":600,"worker_ms":(seconds-1)*1000,"setup_ms":null,
+            "low_ms":(seconds-2)*1000,"high_ms":(seconds+2)*1000
+        }})
+    };
+    write([failed("a"), failed("b"), failed("c")], None, None);
+    click(cx, "toggle-worker-reasons");
+    wait_for(cx, "forecast-unavailable");
+    for language in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Dark, ThemePreference::Light] {
+            b.ctrl.update(cx, |c, cx| {
+                c.language = language;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let hint = cx.debug_bounds("forecast-unavailable").unwrap();
+            assert!(hint.right() <= px(1160.) && hint.bottom() <= px(800.));
+            assert!(cx.debug_bounds("forecast-empty").is_none());
+            assert!(cx.debug_bounds("forecast-map").is_none());
+        }
+    }
+    write(
+        [
+            failed("a"),
+            json!({"host":"b","estimate":null}),
+            failed("c"),
+        ],
+        None,
+        None,
+    );
+    click(cx, "check-worker-again");
+    wait_for(cx, "forecast-unavailable-0");
+    assert!(cx.debug_bounds("forecast-toggle").is_none());
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    write(
+        [estimate("a", 75), estimate("b", 50), failed("c")],
+        Some("b"),
+        Some(25_000),
+    );
+    click(cx, "check-worker-again");
+    wait_for(cx, "forecast-choose");
+    for language in [Language::En, Language::Ru] {
+        b.ctrl.update(cx, |c, cx| {
+            c.language = language;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("forecast-unavailable-2").is_some());
+        click(cx, "forecast-map");
+        assert!(cx.debug_bounds("forecast-map-recommended").is_some());
+        click(cx, "forecast-map-back");
+        assert_eq!(checked(&b, cx).as_deref(), Some("a"));
+    }
+}
+
 fn map_bench<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
     let (b, cx) = Bench::new(tag, cx);
     cx.update(|_, cx| crate::register_keybindings(cx));

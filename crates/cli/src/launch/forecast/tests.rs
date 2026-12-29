@@ -113,6 +113,7 @@ fn host(name: &str) -> HostStatus {
 fn estimate(name: &str, total: u64) -> WorkerForecast {
     WorkerForecast {
         host: name.into(),
+        statistics_unavailable: false,
         estimate: Some(TimeEstimate {
             samples: 3,
             total_ms: total,
@@ -243,7 +244,7 @@ fn ranking_only_advises_on_stable_and_material_savings_for_peers() {
             &other,
             WorkerForecast {
                 host: "b".into(),
-                estimate: None
+                ..Default::default()
             }
         )
         .recommended

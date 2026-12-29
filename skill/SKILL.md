@@ -132,6 +132,8 @@ fleet run --host auto --need linux --sync --isolated --dry-run --json -- cargo t
 
 `host` gives the ordinary choice. `forecast.recommended` is optional advice. A missing forecast or a null worker estimate means the time is unknown. A successful prediction says nothing about the outcome of the job.
 
+If `forecast.workers[].statistics_unavailable` is `true`, Fleet could not read local statistics for that worker. Keep the estimates for other workers. You can retry the preview later. Older versions can omit this field even on a read error.
+
 `fleet predict` accepts only automatic selection. It rejects `--prefer-measured`. To preview a request with that option, use `fleet run --dry-run` with the requested flags. Keep the requested selection mode at launch. Never replace `--host auto` with a recommendation on your own. A named worker can bypass project requirements.
 
 Each worker’s `estimate.total_ms` is the median total of at least three comparable successful runs. It includes selection, past waiting time, sync when used, submission and worker time. Downloads are excluded. Report the sample count and full range from minimum to maximum. The forecast applies to available workers and cannot predict future queue delays. Treat `savings_ms` as a possible gain because cache contents and load can change.

@@ -142,13 +142,22 @@ fn time(ms: u64) -> String {
 
 fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()> {
     writeln!(out, "Auto would choose {host}. No job started.")?;
-    let Some(forecast) = forecast.filter(|f| f.workers.iter().any(|w| w.estimate.is_some())) else {
+    let Some(forecast) = forecast.filter(|f| {
+        f.workers
+            .iter()
+            .any(|w| w.estimate.is_some() || w.statistics_unavailable)
+    }) else {
         writeln!(out, "No comparable run times available.")?;
         return Ok(());
     };
     for worker in &forecast.workers {
         let Some(t) = &worker.estimate else {
-            writeln!(out, "  {}  insufficient history", worker.host)?;
+            let reason = if worker.statistics_unavailable {
+                "local statistics unavailable"
+            } else {
+                "insufficient history"
+            };
+            writeln!(out, "  {}  {reason}", worker.host)?;
             continue;
         };
         writeln!(
@@ -188,4 +197,31 @@ fn render(out: Writer<'_>, host: &str, forecast: Option<&Forecast>) -> Result<()
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_partial_read_keeps_estimates_and_explains_each_missing_worker() {
+        let report = serde_json::from_value(json!({
+            "workers":[
+                {"host":"one","estimate":null,"statistics_unavailable":true},
+                {"host":"two","estimate":null},
+                {"host":"three","estimate":{
+                    "samples":4,"total_ms":1042,"select_ms":0,"wait_ms":0,
+                    "sync_ms":null,"submit_ms":42,"worker_ms":1000,
+                    "setup_ms":null,"low_ms":1040,"high_ms":1047
+                }}
+            ]
+        }))
+        .unwrap();
+        let mut output = Vec::new();
+        render(&mut output, "one", Some(&report)).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains("one  local statistics unavailable"));
+        assert!(text.contains("two  insufficient history"));
+        assert!(text.contains("three  1.0 s total"));
+    }
 }
