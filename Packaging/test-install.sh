@@ -15,15 +15,21 @@ config="$HOME/.config/fleet/hosts.json"
 mkdir -p "$skill" "$FLEET_HOMEBREW_BIN" "$HOME"/{.claude,.codex,.cursor,.gemini,.grok,.zcode,.omp/agent}
 echo "Local instructions" > "$skill/SKILL.md"
 
-# A CLI-only install still creates starter machines, unless the user chose another file.
+# A CLI-only install writes no made-up machines and names the command for the first real one.
 (
   export HOME="$temp/cli user"
   export CFFIXED_USER_HOME="$HOME" FLEET_HOMEBREW_BIN=""
-  FLEET_CONFIG="$temp/alternate.json" ./install.sh --from-dist
+  FLEET_CONFIG="$temp/alternate.json" ./install.sh --from-dist > "$temp/log"
   test ! -e "$temp/alternate.json"
+  test ! -e "$HOME/.config/fleet"
+  if grep -Fq 'fleet hosts add' "$temp/log"; then exit 1; fi
+  ./install.sh --from-dist > "$temp/log"
+  grep -Fq 'fleet hosts add' "$temp/log"
   test ! -e "$HOME/.config/fleet/hosts.json"
-  ./install.sh --from-dist
+  "$HOME/.local/bin/fleet" init
   cmp hosts.example.json "$HOME/.config/fleet/hosts.json"
+  ./install.sh --from-dist > "$temp/log"
+  if grep -Fq 'fleet hosts add' "$temp/log"; then exit 1; fi
 )
 
 # The app must reject linked destinations even before the first worker exists.

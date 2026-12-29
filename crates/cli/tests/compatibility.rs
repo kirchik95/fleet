@@ -4745,6 +4745,157 @@ fn an_unknown_ssh_name_is_not_reported_as_a_sandbox() {
     assert!(error.contains("sandbox blocks ssh"), "{error}");
 }
 
+const REFUSED: [(&str, &str); 4] = [
+    ("Host key verification failed.", "Run `ssh w1` once"),
+    (
+        "dev@w1: Permission denied (publickey,password).",
+        "ssh-copy-id w1",
+    ),
+    (
+        "ssh: connect to host w1 port 22: Connection refused",
+        "w1 does not answer",
+    ),
+    (
+        "ssh: Could not resolve hostname w1: Name or service not known",
+        "does not know the address w1",
+    ),
+];
+
+#[test]
+fn a_launch_that_never_reached_the_worker_is_not_unconfirmed() {
+    let p = Pool::new();
+    let ssh = |message: &str| {
+        let script = format!("#!/bin/sh\necho '{message}' >&2\nexit 255\n");
+        executable(&p.root().join("ssh"), &script);
+    };
+    let source = p.root().join("project");
+    fs::create_dir(&source).unwrap();
+    for (message, advice) in REFUSED {
+        ssh(message);
+        let reply = p.get(&["run", "--host", "w1", "--", "true"], 1);
+        let error = reply["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("The job did not start on w1: "),
+            "{error}"
+        );
+        assert!(
+            error.contains(advice) && error.ends_with(message),
+            "{error}"
+        );
+        assert_eq!(
+            (&reply["host"], &reply["stage"]),
+            (&json!("w1"), &json!("launch"))
+        );
+        for key in ["unconfirmed", "job_id", "diagnostic"] {
+            assert!(reply.get(key).is_none(), "{reply}");
+        }
+        // A copy of the project fails earlier, with the same advice.
+        let source = source.to_str().unwrap();
+        let reply = p.get(&["run", "--host", "w1", "--sync", source, "--", "true"], 1);
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.starts_with("w1: offline. "), "{error}");
+        assert!(error.contains(advice), "{error}");
+    }
+    // The first attempt used a shared connection. The worker can have received the command.
+    ssh(
+        "mux_client_request_session: read from master failed: Broken pipe\nssh: connect to host w1 port 22: Connection refused",
+    );
+    let reply = p.get(&["run", "--host", "w1", "--", "true"], 1);
+    assert_eq!(reply["unconfirmed"], true, "{reply}");
+    assert!(reply["job_id"].is_string(), "{reply}");
+}
+
+#[test]
+fn automatic_selection_says_why_the_only_worker_is_offline() {
+    let p = Pool::new();
+    let ssh = |message: &str| {
+        let script = format!("#!/bin/sh\necho '{message}' >&2\nexit 255\n");
+        executable(&p.root().join("ssh"), &script);
+        let error = p.get(&["run", "--", "true"], 1)["error"].clone();
+        error.as_str().unwrap().to_owned()
+    };
+    let error = ssh("Host key verification failed.");
+    assert!(
+        error.starts_with("w1: offline (SSH key not confirmed yet). "),
+        "{error}"
+    );
+    assert!(error.contains("Run `ssh w1` once"), "{error}");
+    assert_eq!(ssh("Connection closed"), "w1: offline");
+    // A list stays short.
+    p.catalog(json!([{"name":"w1"},{"name":"w2"}]));
+    assert_eq!(
+        ssh("dev@w: Permission denied (publickey)."),
+        "w1: offline (SSH login refused); w2: offline (SSH login refused)"
+    );
+}
+
+#[test]
+fn hosts_add_checks_a_worker_and_writes_the_first_catalog() {
+    let p = Pool::new();
+    let path = p.root().join("hosts.json");
+    fs::remove_file(&path).unwrap();
+    let error = p.get(&["run", "--", "true"], 1)["error"].clone();
+    assert!(
+        error.as_str().unwrap().contains("fleet hosts add"),
+        "{error}"
+    );
+    // A failed check leaves no catalog behind.
+    let error = p.get(&["hosts", "add", "gone"], 1)["error"].clone();
+    let error = error.as_str().unwrap();
+    assert!(error.contains("does not know the address gone"), "{error}");
+    assert!(!path.exists());
+
+    let added = p.ok(&["hosts", "add", "w1"]);
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    };
+    assert_eq!(added["host"]["name"], "w1");
+    assert_eq!(added["host"]["os"], os);
+    assert!(added["host"]["max_jobs"].as_u64().unwrap() >= 2, "{added}");
+    let labels = added["host"]["capabilities"].as_array().unwrap();
+    assert!(labels.contains(&json!(os)), "{added}");
+    assert_eq!(p.ok(&["run", "--", "true"])["exit_code"], 0);
+
+    let error = p.get(&["hosts", "add", "w1"], 1)["error"].clone();
+    assert!(
+        error.as_str().unwrap().contains("already exists"),
+        "{error}"
+    );
+    p.get(&["hosts", "add", "w2", "--name", "bad name"], 1);
+    p.raw(&["hosts", "add", "w2", "--max-jobs", "0"], 2);
+    p.ok(&["hosts", "add", "w2", "--name", "second", "--max-jobs", "1"]);
+    let hosts = p.ok(&["hosts"])["hosts"].clone();
+    assert_eq!(hosts.as_array().unwrap().len(), 2);
+    assert_eq!(
+        (&hosts[1]["name"], &hosts[1]["ssh"], &hosts[1]["max_jobs"]),
+        (&json!("second"), &json!("w2"), &json!(1))
+    );
+    // The simulator has no such command.
+    let demo = p.cmd(DEMO).args(["hosts", "add", "w1"]).output().unwrap();
+    assert_eq!(demo.status.code(), Some(2), "{demo:?}");
+}
+
+#[test]
+fn the_example_catalog_is_named_instead_of_the_network() {
+    let p = Pool::new();
+    fs::remove_file(p.root().join("hosts.json")).unwrap();
+    p.ok(&["init"]);
+    for command in [&["run", "--", "true"][..], &["pick"]] {
+        let error = p.get(command, 1)["error"].clone();
+        let error = error.as_str().unwrap();
+        assert!(error.contains("only the example workers"), "{error}");
+        assert!(!error.contains("check the network"), "{error}");
+    }
+    // Someone can use the example with real machines of these names.
+    fs::create_dir(p.root().join("workers/linux-box")).unwrap();
+    let error = p.get(&["run", "--need", "gpu", "--", "true"], 1)["error"].clone();
+    assert!(!error.as_str().unwrap().contains("example"), "{error}");
+    let error = p.get(&["pick", "--min-ram-gb", "900000"], 1)["error"].clone();
+    assert!(!error.as_str().unwrap().contains("example"), "{error}");
+}
+
 #[test]
 fn git_sync_reports_dirty_files_and_preserves_the_requested_revision() {
     let p = Pool::new();

@@ -29,7 +29,7 @@ fn only_a_missing_or_empty_catalog_can_start_first_worker_setup() {
     assert_eq!(
         missing.to_string(),
         format!(
-            "Config {} must be a non-empty JSON array of host objects.",
+            "No workers in {} yet. Add your first one: fleet hosts add SSH_ADDRESS",
             path.display()
         )
     );

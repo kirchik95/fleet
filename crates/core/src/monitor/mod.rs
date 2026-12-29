@@ -34,7 +34,7 @@ impl std::fmt::Display for EmptyCatalog {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Config {} must be a non-empty JSON array of host objects.",
+            "No workers in {} yet. Add your first one: fleet hosts add SSH_ADDRESS",
             self.0.display()
         )
     }

@@ -3,6 +3,7 @@ use fleet_core::HostProbeInfo;
 use fleet_core::{
     HostConfig, L10n, Language, add_host_config_to, load_host_configs_from,
     remove_host_config_from, rename_host_config_to, reorder_host_configs_to,
+    ssh_failure::NotConnected,
 };
 use gpui_kit::Context;
 
@@ -316,7 +317,11 @@ impl FleetController {
                     cx.emit(AppEvent::HostProbeFinished(info));
                 }
                 Err(err) => {
-                    ctrl.editor.probe_result = Some(Err(err.to_string()));
+                    let text = match err.downcast_ref::<NotConnected>() {
+                        Some(failure) => failure.message(ctrl.language),
+                        None => err.to_string(),
+                    };
+                    ctrl.editor.probe_result = Some(Err(text));
                 }
             }
             cx.notify();

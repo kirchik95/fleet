@@ -20,6 +20,7 @@ use fleet_core::{
     HostConfig,
     cli::{MeasuredPick, PickCandidate, PickDetails, PickOutcome},
     monitor::{PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason},
+    ssh_failure::NotConnected,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -662,7 +663,9 @@ async fn choose(
         if let Some(turn) = queue {
             turn.observe(req, skipped, available);
         }
-        if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
+        if let Some(hint) = crate::hosts::example_hint(c.monitor, &rows) {
+            anyhow::Error::msg(hint)
+        } else if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
             anyhow::Error::msg(why)
         } else {
             let mut combined = static_rejected;
@@ -1116,6 +1119,17 @@ async fn run_tracked(
         let interrupted =
             plan.req.exclusive && matches!(result.status.code(), Some(124 | 129 | 130 | 143));
         let Some(home) = home.filter(|_| !interrupted) else {
+            // SSH reports its own failures with this code.
+            if result.status.code() == Some(255)
+                && let Some(failure) = NotConnected::new(&h.ssh, &stderr)
+            {
+                let known = unconfirmed.as_object_mut().unwrap();
+                known.remove("unconfirmed");
+                known.remove("job_id");
+                c.extra = unconfirmed;
+                return Err(anyhow::Error::new(failure)
+                    .context(format!("The job did not start on {}", h.name)));
+            }
             c.extra = unconfirmed;
             bail!("Launch unconfirmed for {id} on {}: {stderr}", h.name)
         };

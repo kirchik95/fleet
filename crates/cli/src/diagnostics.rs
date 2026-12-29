@@ -2,7 +2,7 @@
 use crate::client::{Client, Writer, capture, checked, value};
 use anyhow::{Result, bail, ensure};
 use clap::{Arg, Command};
-use fleet_core::{HostConfig, cli::Diagnostics};
+use fleet_core::{HostConfig, Language, cli::Diagnostics, ssh_failure::SshFailure};
 use std::time::Instant;
 
 pub fn command() -> Command {
@@ -152,6 +152,9 @@ pub async fn show(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut text = format!("{} · {}\n", h.name, h.ssh);
     if let Some(e) = &d.ssh_error {
         text.push_str(&format!("SSH failed: {e}"));
+        if let Some(failure) = SshFailure::find(e) {
+            text.push_str(&format!("\n{}", failure.advice(&h.ssh, Language::En)));
+        }
     } else {
         let space = d
             .free_gb

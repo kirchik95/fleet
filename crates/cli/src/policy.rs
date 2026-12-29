@@ -5,6 +5,7 @@ use fleet_core::{
     HostConfig,
     monitor::{PickRejection, Query, Requirements, timestamp},
     policy::{Mode, Settings, cleanup_below_gb},
+    ssh_failure::NotConnected,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -215,12 +216,17 @@ pub async fn check_admission(
             // Keep the previous targets on catalog or probe errors. A fresh refusal
             // unrelated to contention leaves this worker open to other requests.
             turn.targets = Some(Vec::new());
-            ensure!(row.reachable, "{}: offline", h.name);
-            ensure!(row.name == h.name, "Worker changed during selection");
+        }
+        if !row.reachable {
+            let error = row.error.as_deref().unwrap_or_default();
+            match NotConnected::new(&h.ssh, error) {
+                Some(failure) => anyhow::bail!("{}: offline. {failure}", h.name),
+                None => anyhow::bail!("{}: offline", h.name),
+            }
         }
         ensure!(
-            row.reachable && row.ssh == h.ssh,
-            "Worker unavailable or changed"
+            row.name == h.name && row.ssh == h.ssh,
+            "Worker changed during selection"
         );
         if check_limits && let Some(reason) = h.admission(&row) {
             anyhow::bail!("{}: policy: {reason}", h.name)

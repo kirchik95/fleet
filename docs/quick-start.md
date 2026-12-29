@@ -11,10 +11,26 @@ An AI agent can do these steps for you. Copy [the instructions](https://kirchik9
 Replace `linux-box` with the SSH alias or `user@host` of the worker.
 
 ```sh
+ssh linux-box uname -s
+```
+
+On the first connection, SSH shows the key of the worker and asks whether to continue. Compare the key and answer `yes`. Fleet cannot answer this question for you. On a Mac worker, first turn on **System Settings → General → Sharing → Remote Login**.
+
+Now check that SSH needs no answers from you.
+
+```sh
 ssh -o BatchMode=yes linux-box uname -s
 ```
 
-The command must print `Linux` or `Darwin` without asking for a password. If it fails with `Permission denied`, run `ssh-copy-id linux-box` once. On a Mac worker, first turn on **System Settings → General → Sharing → Remote Login**.
+The command must print `Linux` or `Darwin`. If it fails, find the message in the table.
+
+| Message | What to do |
+| --- | --- |
+| `Host key verification failed` | Run the first command and confirm the key. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | The worker has another key than before. Find out why before you connect. |
+| `Permission denied` | Check the user name. Run `ssh-copy-id linux-box` once. |
+| `Could not resolve hostname` | Check the address and `~/.ssh/config`. |
+| `Connection refused`, `Operation timed out` | Check that the machine is on and that SSH runs there. |
 
 Both computers need rsync. The worker also needs Bash and either `sha256sum` or `shasum`. macOS includes all of them. On Debian or Ubuntu, install rsync with `sudo apt install rsync`.
 
@@ -85,7 +101,15 @@ The installer preserves your existing worker catalog. You can run your first job
 
 **With the Mac app.** On a fresh install with `--app`, Fleet prompts you to connect a worker. Click **Add machine**, enter the address from step 1 and click **Check SSH**. Review the details and save the worker. To add more workers, open **Settings → Machines**.
 
-**CLI only.** On a fresh install, the installer creates `~/.config/fleet/hosts.json` with two sample machines. Replace them with your own workers. For example, use the following catalog for one Linux worker.
+**CLI only, Fleet 0.33.0 or later.** Give the address from step 1. Fleet checks the machine over SSH and adds it to `~/.config/fleet/hosts.json`.
+
+```sh
+fleet hosts add linux-box --name builder
+```
+
+Fleet finds the system, the CPU, the memory and Docker by itself. `--name` is the name for Fleet commands. `--max-jobs` changes the number of jobs that may run at the same time.
+
+**By hand.** You can also edit the file. For example, use the following catalog for one Linux worker. Fleet 0.32.0 and earlier create the file with two sample machines. Replace them with your own.
 
 ```json
 [

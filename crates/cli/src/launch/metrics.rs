@@ -1,7 +1,10 @@
 use super::*;
-use fleet_core::monitor::daemon::{
-    Event, Events,
-    statistics::{Launch, Outcome, Pressure},
+use fleet_core::{
+    monitor::daemon::{
+        Event, Events,
+        statistics::{Launch, Outcome, Pressure},
+    },
+    ssh_failure::NotConnected,
 };
 
 const BACKOFF_MS: [u64; 3] = [1_000, 2_000, 4_000];
@@ -248,6 +251,7 @@ impl Observation {
             "select" | "queue" if c.code == 75 => Outcome::Rejected,
             "select" => Outcome::NoWorker,
             "sync" => Outcome::SyncFailed,
+            "launch" if error.is::<NotConnected>() => Outcome::NoWorker,
             "launch" if self.timing.submit.is_some() && c.code != 75 => Outcome::Unconfirmed,
             "launch" => {
                 if c.code != 75 {
