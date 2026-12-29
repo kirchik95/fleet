@@ -3,7 +3,10 @@
 use super::{FleetClient, RunTaskRequest};
 use crate::{
     HostStatus, L10n, Language,
-    monitor::{PickRejection, Requirements, daemon::statistics::TimeEstimate},
+    monitor::{
+        PickRejection, Requirements,
+        daemon::statistics::{ForecastConfidence, TimeEstimate},
+    },
 };
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -114,10 +117,33 @@ pub struct Forecast {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WorkerForecast {
     pub host: String,
+    #[serde(default, serialize_with = "serialize_estimate")]
     pub estimate: Option<TimeEstimate>,
     /// Do not forward the underlying SQLite error, which may contain a private path.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub statistics_unavailable: bool,
+}
+
+// Only add confidence to the public preview. Stored estimates keep their original
+// format. On input the worker's timings suffice, including for older CLI versions.
+fn serialize_estimate<S: serde::Serializer>(
+    estimate: &Option<TimeEstimate>,
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct PreviewEstimate<'a> {
+        #[serde(flatten)]
+        estimate: &'a TimeEstimate,
+        confidence: ForecastConfidence,
+    }
+
+    estimate
+        .as_ref()
+        .map(|estimate| PreviewEstimate {
+            estimate,
+            confidence: estimate.confidence(),
+        })
+        .serialize(serializer)
 }
 
 impl WorkerForecast {
@@ -320,6 +346,37 @@ mod tests {
     use super::*;
     use crate::monitor::Monitor;
     use serde_json::json;
+
+    #[test]
+    fn confidence_is_derived_only_for_present_estimates_and_never_used_for_ranking() {
+        let legacy = json!({"host":"one","estimate":{
+            "samples":3,"total_ms":75000,"select_ms":400,"wait_ms":0,"sync_ms":null,
+            "submit_ms":600,"worker_ms":74000,"setup_ms":null,
+            "low_ms":73000,"high_ms":77000
+        }});
+        let original: WorkerForecast = serde_json::from_value(legacy.clone()).unwrap();
+        let mut report = json!(original);
+        assert_eq!(report["estimate"]["confidence"], "low");
+        report["estimate"]["confidence"] = json!("high");
+        let decoded: WorkerForecast = serde_json::from_value(report).unwrap();
+        assert_eq!(json!(decoded), json!(original));
+        assert_eq!(json!(decoded.estimate), legacy["estimate"]);
+        let missing: WorkerForecast = serde_json::from_value(json!({"host":"one"})).unwrap();
+        assert_eq!(json!(missing), json!({"host":"one","estimate":null}));
+
+        let mut faster = original.clone();
+        faster.host = "two".into();
+        let e = faster.estimate.as_mut().unwrap();
+        e.total_ms = 50_000;
+        e.low_ms = 48_000;
+        e.high_ms = 52_000;
+        e.worker_ms = 49_000;
+        for (samples, confidence) in [(3, "low"), (5, "medium"), (8, "high")] {
+            faster.estimate.as_mut().unwrap().samples = samples;
+            assert_eq!(json!(faster)["estimate"]["confidence"], confidence);
+            assert_eq!(faster.savings_over(&original), Some(25_000));
+        }
+    }
 
     #[test]
     fn only_a_consistent_forecast_can_suggest_an_eligible_worker() {

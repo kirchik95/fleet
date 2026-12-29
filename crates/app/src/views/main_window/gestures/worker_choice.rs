@@ -79,6 +79,7 @@ cat reply
     cx.run_until_parked();
     click(cx, "toggle-worker-reasons");
     wait_for(cx, "forecast-empty");
+    assert!(cx.debug_bounds("forecast-confidence-note").is_none());
     assert!(cx.debug_bounds("forecast-choose").is_none());
     assert!(cx.debug_bounds("forecast-map").is_none());
     let estimate = |host, seconds: u64| {
@@ -90,6 +91,10 @@ cat reply
     };
     reply["forecast"] = json!({"workers":[estimate("a",75),estimate("b",50)],
         "recommended":"b","savings_ms":25000});
+    // Older CLIs send just the measurements. The confidence column must be
+    // computed locally, without changing the existing recommendation.
+    reply["forecast"]["workers"][0]["estimate"]["samples"] = json!(3);
+    reply["forecast"]["workers"][1]["estimate"]["samples"] = json!(8);
     fs::write(b.dir.join("reply"), reply.to_string()).unwrap();
     click(cx, "check-worker-again");
     wait_for(cx, "forecast-choose");
@@ -110,6 +115,13 @@ cat reply
             cx.run_until_parked();
             let bounds = cx.debug_bounds("forecast-stages").unwrap();
             assert!(bounds.right() < px(1160.) && bounds.bottom() < px(800.));
+            let note = cx.debug_bounds("forecast-confidence-note").unwrap();
+            for id in ["forecast-confidence-0", "forecast-confidence-1"] {
+                let cell = cx.debug_bounds(id).unwrap();
+                assert!(cell.size.width >= px(80.));
+                assert!(cell.right() <= note.right() && cell.bottom() <= note.top());
+            }
+            assert!(note.bottom() <= bounds.top());
             assert_eq!(checked(&b, cx).as_deref(), Some("a"));
         }
     }
@@ -206,6 +218,7 @@ fn forecast_read_errors_preserve_other_estimates_and_map_choices(cx: &mut TestAp
             let hint = cx.debug_bounds("forecast-unavailable").unwrap();
             assert!(hint.right() <= px(1160.) && hint.bottom() <= px(800.));
             assert!(cx.debug_bounds("forecast-empty").is_none());
+            assert!(cx.debug_bounds("forecast-confidence-note").is_none());
             assert!(cx.debug_bounds("forecast-map").is_none());
         }
     }
@@ -236,6 +249,9 @@ fn forecast_read_errors_preserve_other_estimates_and_map_choices(cx: &mut TestAp
         });
         cx.run_until_parked();
         assert!(cx.debug_bounds("forecast-unavailable-2").is_some());
+        assert!(cx.debug_bounds("forecast-confidence-0").is_some());
+        assert!(cx.debug_bounds("forecast-confidence-1").is_some());
+        assert!(cx.debug_bounds("forecast-confidence-2").is_none());
         click(cx, "forecast-map");
         assert!(cx.debug_bounds("forecast-map-recommended").is_some());
         click(cx, "forecast-map-back");
