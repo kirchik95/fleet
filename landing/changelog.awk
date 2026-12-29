@@ -34,6 +34,7 @@ function render(i,   v,prev,base,k) {
     for (k=1; k<=size["ru",i]; k++)
         print "<li>" translated(note["ru",i,k],note["en",i,k]) "</li>"
     print "</ul><div class=\"more\"><a class=\"line\" href=\"" base "/releases/tag/" v "\">" translated("Выпуск на GitHub ↗","GitHub release ↗") "</a>"
+    if (v=="v0.34.0") print "<a class=\"line\" data-home href=\"../#forecast\">" translated("Прогноз в галерее","See forecast screenshots") "</a>"
     if (prev) print "<a class=\"line\" href=\"" base "/compare/" prev "..." v "\">" translated("Сравнить с " prev,"Compare with " prev) "</a>"
     print "</div></div>"
     if (v=="v0.10.0") {

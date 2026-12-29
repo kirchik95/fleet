@@ -124,7 +124,7 @@ for (const page of groups.flatMap(group => group.pages)) {
 }
 // The gallery also shows settings screens that have no dark link in the guides.
 for (const dir of ['', 'ru/']) {
-  for (const section of ['workers', 'statistics', 'statistics-analytics', 'statistics-savings', 'statistics-workers', 'statistics-submission', 'worker-performance', 'launch-delay', 'why-worker', 'measured-pick', 'task-template-edit', 'history-filters', 'queue-drafts', 'appearance', 'notifications', 'integrations', 'updates', 'command-palette', 'parallel-tests', 'task-templates', 'priority', 'queue', 'history', 'forecast', 'onboarding']) {
+  for (const section of ['workers', 'statistics', 'statistics-analytics', 'statistics-savings', 'statistics-workers', 'statistics-submission', 'worker-performance', 'launch-delay', 'why-worker', 'worker-forecast', 'map-forecast', 'forecast-result', 'measured-pick', 'task-template-edit', 'history-filters', 'queue-drafts', 'appearance', 'notifications', 'integrations', 'updates', 'command-palette', 'parallel-tests', 'task-templates', 'priority', 'queue', 'history', 'forecast', 'onboarding']) {
     for (const theme of ['', '-dark']) await screenshot('docs/fleet-settings.md', `screenshots/${dir}${section}${theme}.png`);
   }
 }

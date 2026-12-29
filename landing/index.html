@@ -218,6 +218,20 @@
       </div>
     </section>
     <section class="wrap gallery" id="app" aria-labelledby="gallery-title">
+      <div id="forecast">
+        <div>
+          <a class="kicker" href="changelog/" data-changes="latest" data-ru="Что нового в Fleet ↗">What’s new in Fleet ↗</a>
+          <h2 id="forecast-title" data-ru="Сколько займёт задача?">How long will this job take?</h2>
+        </div>
+        <div>
+          <p><span data-ru="Сравните прогнозы для разных машин в приложении или командой">Compare estimates across workers in the app or with</span> <a class="line" href="docs/commands/#fleet-predict" data-doc="commands/#fleet-predict"><code>fleet predict</code></a><span data-ru=". Для прогноза нужны хотя бы три похожих успешных запуска на машине. После завершения задачи проверьте, какой этап занял больше времени, чем ожидалось.">. Fleet needs at least three similar successful runs per worker. After the job, see which stages took longer than expected.</span></p>
+          <div class="forecast-links" role="group" aria-labelledby="forecast-title">
+            <button type="button" aria-controls="gallery-frame" data-forecast="worker-forecast" data-ru="Новая задача">New task</button>
+            <button type="button" aria-controls="gallery-frame" data-forecast="map-forecast" data-ru="Прогноз на схеме">Forecast on map</button>
+            <button type="button" aria-controls="gallery-frame" data-forecast="forecast-result" data-ru="Прогноз и результат">Forecast and result</button>
+          </div>
+        </div>
+      </div>
       <div class="toolbar">
         <h2 class="smalltitle" id="gallery-title" data-ru="Fleet для macOS">Fleet for macOS</h2>
         <div class="tabs" role="group" aria-labelledby="gallery-title">
@@ -319,6 +333,8 @@
             <select id="task-screen">
               <option value="run-task" data-ru="Новая задача">New task</option>
               <option value="why-worker" data-ru="Выбор машины">Worker selection</option>
+              <option value="worker-forecast" data-ru="Прогноз по машинам">Worker forecast</option>
+              <option value="map-forecast" data-ru="Прогноз на схеме">Forecast on map</option>
               <option value="measured-pick" data-ru="Учёт истории">Recent timings</option>
               <option value="command-palette" data-ru="Палитра команд">Command palette</option>
               <option value="parallel-tests" data-ru="Параллельные тесты">Parallel tests</option>
@@ -329,11 +345,12 @@
               <option value="queue-drafts" data-ru="Черновики очереди">Queue drafts</option>
               <option value="history" data-ru="История">History</option>
               <option value="history-filters" data-ru="Фильтры истории">History filters</option>
-              <option value="forecast" data-ru="Прогноз времени">Time estimate</option>
+              <option value="forecast" data-ru="Оставшееся время">Time remaining</option>
               <option value="onboarding" data-ru="Первый запуск">First launch</option>
             </select>
           </label>
         </span>
+        <a class="line" id="forecast-guide" hidden data-ru="Справка">Guide</a>
         <span id="caption" aria-live="polite">Worker load and test logs. This screenshot uses demo data.</span>
         <a id="native-shot" href="docs/screenshots/main-light.webp?v=0.33.0" target="_blank" rel="noopener" data-ru="Снимок приложения ↗">App screenshot ↗</a>
       </div>
