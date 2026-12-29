@@ -1,4 +1,5 @@
-//! A check is explicit, short-lived and advisory. The normal launch still uses Auto.
+//! A check is explicit, short-lived and advisory. Only the user can change the target.
+mod forecast;
 use super::*;
 use crate::views::number;
 use fleet_core::{
@@ -14,7 +15,11 @@ pub(super) struct Panel {
     request: Rc<RunTaskRequest>,
     workers: Vec<(String, String, bool)>,
     state: State,
+    show_stages: bool,
+    expiry: Option<Task<()>>,
 }
+
+const CHECK_TTL: Duration = Duration::from_secs(60);
 
 enum State {
     Estimate,
@@ -105,6 +110,11 @@ impl MainWindowView {
                     {
                         panel.state = match result {
                             Some(Ok(data)) if panel.known_workers(&data) => {
+                                // Even when polling is paused, retire the checked choice.
+                                panel.expiry = Some(cx.spawn(async move |this, cx| {
+                                    cx.background_executor().timer(CHECK_TTL).await;
+                                    let _ = this.update(cx, |_, cx| cx.notify());
+                                }));
                                 State::Checked(data, Instant::now())
                             }
                             Some(Err(error)) => State::Failed(Some(error)),
@@ -124,7 +134,12 @@ impl MainWindowView {
     }
 
     #[cfg(feature = "screenshots")]
-    pub(crate) fn fill_choice_example(&mut self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn fill_choice_example(
+        &mut self,
+        forecast: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
         self.fill_example(window, cx);
         let form = &mut self.run_form;
         for input in [&form.cwd_input, &form.locks_input] {
@@ -141,13 +156,16 @@ impl MainWindowView {
                     .collect(),
                 measured: None,
             }),
+            forecast: forecast.then(forecast::example),
         };
-        form.reasons = Some(Panel::new(
+        let mut panel = Panel::new(
             Rc::new(form.build_request(cx)),
             State::Checked(preview, Instant::now()),
             hosts,
             &form.project,
-        ));
+        );
+        panel.show_stages = forecast;
+        form.reasons = Some(panel);
     }
 }
 
@@ -166,11 +184,13 @@ impl Panel {
             request,
             state,
             workers,
+            show_stages: false,
+            expiry: None,
         }
     }
 
     fn expired(&self) -> bool {
-        matches!(&self.state, State::Checked(_, at) if at.elapsed() >= Duration::from_secs(60))
+        matches!(&self.state, State::Checked(_, at) if at.elapsed() >= CHECK_TTL)
     }
 
     // A worker name may have been removed or replaced since the last dashboard poll.
@@ -203,6 +223,7 @@ impl Panel {
 
     pub(super) fn render(
         &self,
+        form: &RunTaskFormState,
         ctrl: &FleetController,
         theme: &FleetTheme,
         cx: &Context<MainWindowView>,
@@ -322,6 +343,7 @@ impl Panel {
         };
         Some(
             panel
+                .children(self.forecast_panel(form, ctrl, theme, cx))
                 .children(winner.into_iter().chain(alternatives).map(|row| {
                     let selected = Some(&row.host) == preview.host.as_ref();
                     let name = row.host.clone();

@@ -422,7 +422,13 @@ impl Plan {
                 .get_flag("capture-changes")
                 .then(|| self.copy.as_ref().unwrap().excludes.clone()),
             force: a.get_flag("force"),
-            max_jobs: h.max_jobs,
+            // A job can start during sync. Recheck for an empty worker under
+            // its admission lock without reserving it for the entire run.
+            max_jobs: if a.get_flag("forecast-choice") {
+                1
+            } else {
+                h.max_jobs
+            },
             detach: !rex::requested(c, h),
             work: copy["remote"].as_str().unwrap_or_default().into(),
             remove: copy["isolated"] == true && !a.get_flag("keep"),
@@ -580,13 +586,24 @@ async fn choose(
         if !req.allows_group(&host.capabilities) {
             return Err(Unsatisfiable(format!("{}: outside selected groups", host.name)).into());
         }
+        let forecast_choice = plan.is_some() && c.a.get_flag("forecast-choice");
+        if forecast_choice {
+            let missing = req.missing_capabilities(&host.capabilities);
+            if !missing.is_empty() {
+                return Err(
+                    Unsatisfiable(format!("{}: missing {}", host.name, missing.join(","))).into(),
+                );
+            }
+        }
         if skip.contains(&host.name)
             && let Some(turn) = queue
         {
             turn.local_only = true;
             bail!("Another local launch has priority on {}", host.name);
         }
-        crate::policy::check_admission(c, &host, check_pinned_busy.then_some(req), queue).await?;
+        // A forecast can be stale on any attempt, even without sync or after a retry.
+        let pre_sync = (check_pinned_busy || forecast_choice).then_some(req);
+        crate::policy::check_admission(c, &host, pre_sync, queue).await?;
         return Ok((host, "explicit".into(), None));
     }
     // Advisory only. Never let a cached GUI preview affect worker selection.

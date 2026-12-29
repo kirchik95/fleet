@@ -197,6 +197,7 @@ mod tests {
             capture_changes: true,
             queue_priority: Some("high".into()),
             prefer_measured: true,
+            forecast_choice: true,
         }
     }
 
@@ -221,6 +222,7 @@ mod tests {
             "capture_changes",
             "queue_priority",
             "prefer_measured",
+            "forecast_choice",
         ] {
             assert!(!text.contains(field));
         }

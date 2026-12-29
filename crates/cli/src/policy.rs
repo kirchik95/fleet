@@ -2,7 +2,7 @@ use crate::client::{Client, Writer, value};
 use anyhow::{Context, Result, ensure};
 use clap::{Arg, Command, value_parser};
 use fleet_core::{
-    HostConfig,
+    HostConfig, HostState,
     monitor::{PickRejection, Query, Requirements, timestamp},
     policy::{Mode, Settings, cleanup_below_gb},
     ssh_failure::NotConnected,
@@ -203,10 +203,13 @@ pub async fn check_admission(
     }
     let check_limits = p.enforce_limits || p.cpu_limit.is_some();
     if check_limits || pre_sync.is_some() {
+        let forecast = pre_sync.filter(|_| c.a.get_flag("forecast-choice"));
         let mut rows = c
             .monitor
             .snapshot(Query {
                 names: vec![h.name.clone()],
+                project_dir: forecast.and_then(|req| req.project_dir.clone()),
+                groups: forecast.map(|req| req.groups.clone()).unwrap_or_default(),
                 skip_docker: true,
                 ..Default::default()
             })
@@ -230,6 +233,32 @@ pub async fn check_admission(
         );
         if check_limits && let Some(reason) = h.admission(&row) {
             anyhow::bail!("{}: policy: {reason}", h.name)
+        }
+        if let Some(req) = forecast {
+            // Recheck the merged profile on every queue turn. As in auto mode,
+            // a RAM or disk refusal leaves the worker open to other requests.
+            if let Err(reason) = req.evaluate(&row) {
+                if let Some(turn) = queue {
+                    turn.observe(req, Vec::new(), std::iter::once(&row));
+                }
+                anyhow::bail!("{}: {reason}", h.name);
+            }
+            let active = row.occupied_slots();
+            if active > 0 {
+                if let Some(turn) = queue {
+                    turn.hold_named(&h.name, None);
+                }
+                anyhow::bail!(
+                    "{}: {active} active job(s), cannot use forecast choice",
+                    h.name
+                );
+            }
+            ensure!(
+                matches!(row.state, HostState::Idle | HostState::Light),
+                "{}: worker too busy for forecast choice",
+                h.name
+            );
+            return Ok(());
         }
         if let Some(req) = pre_sync {
             // Only an explicit queue requirement overrides the pinned worker's

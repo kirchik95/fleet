@@ -5,22 +5,13 @@ mod workers;
 use super::*;
 use crate::{
     controller::comparison::{Mode, Side, State},
-    views::{controls::render_input_field, design, number},
+    views::{controls::render_input_field, design, duration},
 };
 use fleet_core::{
     HistoryJob,
     monitor::{daemon::statistics::JobTiming, timestamp},
 };
 use gpui_kit::component::input::Enter;
-
-fn duration(ms: u64, l: Language) -> String {
-    if (1..1000).contains(&ms) {
-        return format!("{ms} {}", L10n::pick(l, "мс", "ms"));
-    }
-    let value = format!("{}.{:03}", ms / 1000, ms % 1000);
-    let value = value.trim_end_matches('0').trim_end_matches('.');
-    format!("{} {}", number(l, value), L10n::pick(l, "с", "s"))
-}
 
 fn fields(owner: &Owner, form: &ComparisonForm, mode: Mode, l: Language, t: &FleetTheme) -> Div {
     let choice = |target, id: &'static str, label: &'static str| {

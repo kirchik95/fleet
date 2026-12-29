@@ -81,7 +81,7 @@ fn saved_template_refills_a_new_draft_and_requires_confirmation_to_delete(cx: &m
     );
     click(cx, "template-back");
     bench.view.update_in(cx, |v, w, cx| {
-        v.run_form.target_host = "a".into();
+        v.run_form.set_target("a".into(), true);
         v.run_form
             .cmd_input
             .update(cx, |i, cx| i.set_value("other command", w, cx));
@@ -96,6 +96,7 @@ fn saved_template_refills_a_new_draft_and_requires_confirmation_to_delete(cx: &m
         let request = v.run_form.build_request(cx);
         assert_eq!(request.cmd, "cargo test");
         assert_eq!(request.host, "b");
+        assert!(!request.forecast_choice);
         assert!(request.queue_priority.is_none() && !v.run_form.capture_changes);
         assert!(request.groups.is_empty());
         assert!(!v.controller.read(cx).busy_action);

@@ -167,6 +167,7 @@ pub struct PickDetails {
 pub struct PickPreview {
     pub host: Option<String>,
     pub details: Option<PickDetails>,
+    pub forecast: Option<Forecast>,
 }
 
 // Existing catalogs may use spaces or non-ASCII names. Reject paths and control
@@ -179,9 +180,56 @@ fn valid_preview_name(name: &str) -> bool {
         && !name.chars().any(char::is_control)
 }
 
+// A forecast can offer a button that changes the target. Only accept estimates
+// for eligible candidates from this dry run, never an arbitrary name from JSON.
+fn consistent_forecast(
+    forecast: &Forecast,
+    selected: &str,
+    details: &PickDetails,
+    synced: bool,
+) -> bool {
+    let eligible: std::collections::HashMap<_, _> = details
+        .candidates
+        .iter()
+        .filter_map(|row| match row.outcome {
+            PickOutcome::Eligible { group, .. } => Some((row.host.as_str(), group)),
+            _ => None,
+        })
+        .collect();
+    let Some(choice) = forecast.workers.iter().find(|row| row.host == selected) else {
+        return false;
+    };
+    let mut names = std::collections::HashSet::new();
+    if !forecast.workers.iter().all(|row| {
+        names.insert(&row.host)
+            && eligible.contains_key(row.host.as_str())
+            && !row.host.eq_ignore_ascii_case("auto")
+            && row
+                .estimate
+                .as_ref()
+                .is_none_or(|e| e.is_valid() && e.sync_ms.is_some() == synced)
+    }) {
+        return false;
+    }
+
+    match (&forecast.recommended, forecast.savings_ms) {
+        (None, None) => true,
+        (Some(name), Some(savings)) => {
+            let group = eligible[selected];
+            eligible.values().all(|g| *g >= group)
+                && eligible.get(name.as_str()) == Some(&group)
+                && forecast
+                    .workers
+                    .iter()
+                    .any(|row| row.host == *name && row.savings_over(choice) == Some(savings))
+        }
+        _ => false,
+    }
+}
+
 impl PickPreview {
-    fn decode(bytes: &[u8], success: bool, demo: bool) -> Result<Self> {
-        let data: serde_json::Value = serde_json::from_slice(bytes)?;
+    fn decode(bytes: &[u8], success: bool, demo: bool, synced: bool) -> Result<Self> {
+        let mut data: serde_json::Value = serde_json::from_slice(bytes)?;
         ensure!(
             data["dry_run"] == true && data["ok"] == success,
             "Invalid dry run"
@@ -197,7 +245,7 @@ impl PickPreview {
         };
         // Older versions only supply host. Unknown fields in a newer explanation
         // must never turn a valid worker choice into an error.
-        let details = serde_json::from_value::<PickDetails>(data["pick_details"].clone())
+        let details = serde_json::from_value::<PickDetails>(data["pick_details"].take())
             .ok()
             .filter(|details| {
                 let mut names = std::collections::HashSet::new();
@@ -223,7 +271,19 @@ impl PickPreview {
                     }
             });
         ensure!(success || details.is_some(), "No selection report");
-        Ok(Self { host, details })
+        let forecast = host
+            .as_deref()
+            .zip(details.as_ref())
+            .and_then(|(name, details)| {
+                serde_json::from_value::<Forecast>(data["forecast"].take())
+                    .ok()
+                    .filter(|f| consistent_forecast(f, name, details, synced))
+            });
+        Ok(Self {
+            host,
+            details,
+            forecast,
+        })
     }
 }
 
@@ -238,7 +298,16 @@ impl FleetClient {
             self.fleet_cmd().kill_on_drop(true).args(args).output(),
         )
         .await??;
-        PickPreview::decode(&output.stdout, output.status.success(), self.is_demo())
+        let synced = req
+            .sync_local_dir
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        PickPreview::decode(
+            &output.stdout,
+            output.status.success(),
+            self.is_demo(),
+            synced,
+        )
     }
 }
 
@@ -247,6 +316,75 @@ mod tests {
     use super::*;
     use crate::monitor::Monitor;
     use serde_json::json;
+
+    #[test]
+    fn only_a_consistent_forecast_can_suggest_an_eligible_worker() {
+        let worker = |host, seconds: u64| {
+            json!({"host":host,"estimate":{
+                "samples":6,"total_ms":seconds*1000,"select_ms":400,"wait_ms":0,"sync_ms":1600,
+                "submit_ms":1000,"worker_ms":(seconds-3)*1000,"setup_ms":1000,
+                "low_ms":(seconds-2)*1000,"high_ms":(seconds+2)*1000
+            }})
+        };
+        let candidate = |host| {
+            json!({"host":host,"outcome":{"eligible":{
+                "score":1.0,"group":0,"used":0,"max":2,"load":0.5,
+                "cores":8,"affinity":false,"images_ready":false
+            }}})
+        };
+        let data = json!({
+            "ok":true, "dry_run":true, "host":"one",
+            "pick_details":{"candidates":[candidate("one"),candidate("two"),
+                {"host":"three","outcome":{"rejected":"reserved"}}]},
+            "forecast":{"workers":[worker("one",75),worker("two",50)],
+                "recommended":"two","savings_ms":25000,"cmd":"private"}
+        });
+        let decode = |row: &serde_json::Value| {
+            PickPreview::decode(row.to_string().as_bytes(), true, false, true).unwrap()
+        };
+        let preview = decode(&data);
+        assert!(!format!("{preview:?}").contains("private"));
+        assert_eq!(
+            preview.forecast.unwrap().recommended.as_deref(),
+            Some("two")
+        );
+        assert!(
+            PickPreview::decode(data.to_string().as_bytes(), true, false, false)
+                .unwrap()
+                .forecast
+                .is_none()
+        );
+        for (path, bad) in [
+            ("/forecast", json!(null)),
+            ("/forecast", json!("unsupported")),
+            ("/forecast/workers/0/host", json!("two")),
+            ("/forecast/workers/1/host", json!("three")),
+            ("/forecast/workers/1/host", json!("/private")),
+            ("/forecast/recommended", json!("one")),
+            ("/forecast/recommended", json!("unknown")),
+            ("/forecast/savings_ms", json!(20)),
+            ("/forecast/savings_ms", json!(null)),
+            ("/forecast/workers/0/estimate", json!(null)),
+            ("/forecast/workers/0/estimate/samples", json!(2)),
+            ("/forecast/workers/1/estimate/low_ms", json!(90_000)),
+            ("/forecast/workers/1/estimate/high_ms", json!(80_000)),
+            (
+                "/pick_details/candidates/1/outcome/eligible/group",
+                json!(1),
+            ),
+        ] {
+            let mut changed = data.clone();
+            *changed.pointer_mut(path).unwrap() = bad;
+            let preview = decode(&changed);
+            assert!(preview.forecast.is_none(), "{path}");
+            assert_eq!(preview.host.as_deref(), Some("one"));
+            assert!(preview.details.is_some());
+        }
+        let mut no_history = data;
+        no_history["forecast"] = json!({"workers":[{"host":"one","estimate":null}],
+            "recommended":null,"savings_ms":null});
+        assert!(decode(&no_history).forecast.is_some());
+    }
 
     #[test]
     fn standard_choice_does_not_claim_a_comparison_was_possible() {
@@ -271,8 +409,9 @@ mod tests {
                 {"host":"Сборка 2","outcome":{"rejected":"reserved"}}
             ]}
         });
-        let decode =
-            |row: &serde_json::Value| PickPreview::decode(row.to_string().as_bytes(), true, false);
+        let decode = |row: &serde_json::Value| {
+            PickPreview::decode(row.to_string().as_bytes(), true, false, false)
+        };
         let preview = decode(&data).unwrap();
         assert_eq!(preview.host.as_deref(), Some("Mac mini"));
         let details = preview.details.unwrap();
@@ -326,6 +465,7 @@ mod tests {
             sync_local_dir: Some("/project".into()),
             capture_changes: true,
             prefer_measured: false,
+            forecast_choice: false,
             queue_priority: Some("high".into()),
         };
         let args = client.dry_run_args(&req).unwrap();
@@ -376,8 +516,9 @@ mod tests {
             "ok":true, "dry_run":true, "host":"one", "cmd":"secret", "cwd":"/private",
             "pick_reason":"opaque private message", "setup":"secret", "error":"secret"
         });
-        let decode =
-            |row: &serde_json::Value| PickPreview::decode(row.to_string().as_bytes(), true, false);
+        let decode = |row: &serde_json::Value| {
+            PickPreview::decode(row.to_string().as_bytes(), true, false, false)
+        };
         for details in [
             serde_json::Value::Null,
             json!({"candidates":[{"host":"one", "outcome":"unknown"}]}),
@@ -404,11 +545,11 @@ mod tests {
         ];
         let mut data = json!({"ok":false, "dry_run":true, "stage":"select", "error":"private",
             "pick_details":{"candidates":rows}});
-        let result = PickPreview::decode(data.to_string().as_bytes(), false, false).unwrap();
+        let result = PickPreview::decode(data.to_string().as_bytes(), false, false, false).unwrap();
         assert!(result.host.is_none());
         assert_eq!(result.details.as_ref().unwrap().candidates.len(), 2);
         assert!(!format!("{result:?}").contains("private"));
         data["stage"] = "sync".into();
-        assert!(PickPreview::decode(data.to_string().as_bytes(), false, false).is_err());
+        assert!(PickPreview::decode(data.to_string().as_bytes(), false, false, false).is_err());
     }
 }

@@ -290,6 +290,7 @@ fn queue_request() -> RunTaskRequest {
         capture_changes: false,
         queue_priority: Some("high".into()),
         prefer_measured: false,
+        forecast_choice: false,
     }
 }
 
@@ -490,7 +491,9 @@ esac
     )
     .unwrap();
     configure(&b, cx, script);
-    let mut draft = QueueDraft::pending(&queue_request()).unwrap();
+    let mut request = queue_request();
+    request.forecast_choice = true;
+    let mut draft = QueueDraft::pending(&request).unwrap();
     draft.id = "q-aabbccdd00112233".into();
     draft.expires_at = fleet_core::monitor::timestamp() as u64 + 240;
     let catalog = b.dir.join("hosts.json");
@@ -525,6 +528,7 @@ esac
                 let req = v.run_form.build_request(cx);
                 assert!(req.cmd.is_empty());
                 assert_eq!(req.host, "a");
+                assert!(req.forecast_choice);
                 assert_eq!(req.queue_priority.as_deref(), Some("high"));
                 assert!(!v.run_form.can_submit(v.controller.read(cx), cx));
                 v.submit_run_form(w, cx);
@@ -549,6 +553,7 @@ esac
     });
     settle(&b, cx, |c| c.queue_state.pending == 0);
     let text = fs::read_to_string(b.dir.join("request")).unwrap();
+    assert!(text.lines().any(|arg| arg == "--forecast-choice"));
     assert!(text.contains("--queue\n--priority\nhigh\n") && text.ends_with("--\ncargo test\n"));
     let wait = text
         .split_once("--wait-lock\n")

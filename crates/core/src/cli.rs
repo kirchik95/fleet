@@ -24,6 +24,8 @@ pub struct RunTaskRequest {
     pub capture_changes: bool,
     pub queue_priority: Option<String>,
     pub prefer_measured: bool,
+    /// The user selected this worker from a forecast. Recheck it before launch.
+    pub forecast_choice: bool,
 }
 
 mod agent;
@@ -529,6 +531,7 @@ mod tests {
             capture_changes: false,
             queue_priority: None,
             prefer_measured: false,
+            forecast_choice: false,
         }
     }
 
@@ -566,6 +569,56 @@ mod tests {
         req.capture_changes = false;
         let manual = req.cli_preview();
         assert!(!manual.contains("--prefer-measured") && !manual.contains("--isolated"));
+        req.forecast_choice = true;
+        let accepted = req.cli_preview();
+        assert!(accepted.contains("--isolated") && !accepted.contains("--prefer-measured"));
+    }
+
+    fn preview_client() -> FleetClient {
+        FleetClient::configured(
+            Monitor::read_only("hosts.json".into(), "unused-ssh".into(), None),
+            "unused-fleet".into(),
+            String::new(),
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn only_a_named_forecast_choice_requests_a_recheck_even_in_the_queue() {
+        let client = preview_client();
+        let mut req = request("", Some("/project"));
+        req.forecast_choice = true;
+        assert!(!req.cli_preview().contains("--forecast-choice"));
+        req.cwd = "~/work".into();
+        assert!(!req.cli_preview().contains("--forecast-choice"));
+        req.cwd.clear();
+        req.host = "studio".into();
+        req.groups = vec!["home".into(), "reserve".into()];
+        req.locks = vec!["db".into()];
+        let accepted = req.cli_preview();
+        assert!(accepted.contains("run --host studio --sync /project"));
+        assert!(accepted.contains("--forecast-choice") && !accepted.contains("--isolated"));
+        req.queue_priority = Some("high".into());
+        let queued = client.preview_with_wait(&req, Some(90));
+        assert!(queued.contains("--queue --priority high --wait-lock 90"));
+        assert_eq!(queued.matches("--forecast-choice").count(), 1);
+        req.forecast_choice = false;
+        assert_eq!(
+            queued.replace(" --forecast-choice", ""),
+            client.preview_with_wait(&req, Some(90))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_forecast_choice_cannot_sync_before_the_worker_is_rechecked() {
+        let mut req = request("~/work", Some("/project"));
+        req.host = "studio".into();
+        req.forecast_choice = true;
+        let error = preview_client()
+            .run_task_observed(&req, None, |_| panic!("unexpected launch step"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("empty worker folder"));
     }
 
     #[test]

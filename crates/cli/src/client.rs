@@ -194,6 +194,13 @@ pub async fn dispatch(
         code: 1,
         extra: json!({}),
     };
+    // Prediction shares the run parser. Only a named launch can accept a recommendation.
+    if matches!(name, "run" | "predict")
+        && a.get_flag("forecast-choice")
+        && (name != "run" || matches!(value(a, "host"), "" | "auto"))
+    {
+        return crate::error(out, c.json, "--forecast-choice requires run --host NAME", 2);
+    }
     let changes = match name {
         "run" | "sync" => !a.get_flag("dry-run"),
         "kill" | "container" | "exec" => true,

@@ -90,7 +90,7 @@ impl RunTaskFormState {
 
     fn apply_template(&mut self, item: TaskTemplate, window: &mut Window, cx: &mut App) {
         self.close_templates();
-        self.target_host = item.host;
+        self.set_target(item.host, false);
         self.groups = item.group.into_iter().collect();
         self.bg_in_rex = item.bg;
         self.exclusive = item.exclusive;

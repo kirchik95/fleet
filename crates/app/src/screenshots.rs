@@ -251,6 +251,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ("run-task", ThemePreference::Dark, ActiveModal::RunTask),
                     ("why-worker", ThemePreference::Light, ActiveModal::RunTask),
                     ("why-worker-dark", ThemePreference::Dark, ActiveModal::RunTask),
+                    ("worker-forecast", ThemePreference::Light, ActiveModal::RunTask),
+                    ("worker-forecast-dark", ThemePreference::Dark, ActiveModal::RunTask),
                     (
                         "add-worker",
                         ThemePreference::Light,
@@ -353,6 +355,9 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                         ctrl.log.key =
                             Some((ctrl.hosts[0].name.clone(), ctrl.hosts[0].jobs[0].id.clone()));
                         ctrl.log.text = include_str!("screenshots/output.txt").into();
+                        if file.starts_with("worker-forecast") {
+                            forecast_workers(&mut ctrl);
+                        }
                         if file.starts_with("test-results") {
                             let host = &mut ctrl.hosts[2];
                             ctrl.selected_host = host.name.clone();
@@ -568,6 +573,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                                     exclusive: false,
                                     capture_changes: false,
                                     prefer_measured: false,
+                                    forecast_choice: false,
                                 });
                             }
                         }
@@ -688,9 +694,11 @@ fn capture(
                 view.update(cx, |v, cx| v.fill_example(window, cx))
             })?;
         }
-        if file.starts_with("why-worker") {
+        if file.starts_with("why-worker") || file.starts_with("worker-forecast") {
             handle.update(cx, |_, window, cx| {
-                view.update(cx, |v, cx| v.fill_choice_example(window, cx))
+                view.update(cx, |v, cx| {
+                    v.fill_choice_example(file.starts_with("worker-forecast"), window, cx)
+                })
             })?;
         }
         if file.starts_with("task-template") {
@@ -740,6 +748,22 @@ fn capture(
         }
         save_canvas(handle, canvas, path, cx)
     }
+}
+
+/// Two idle Macs with the same current load. Auto prefers the primary Mac,
+/// while previous runs favour the newer one. Only studio is running a job.
+pub(crate) fn forecast_workers(ctrl: &mut FleetController) {
+    ctrl.hosts[0] = fleet_core::HostStatus {
+        name: "forge".into(),
+        short_name: "M3".into(),
+        cpu_model: "Apple M3".into(),
+        history: ctrl.hosts[0].history.clone(),
+        ..ctrl.hosts[2].clone()
+    };
+    ctrl.hosts[2].primary = true;
+    ctrl.selected_host = ctrl.hosts[2].name.clone();
+    ctrl.log.key = None;
+    ctrl.log.text.clear();
 }
 
 fn history_filters_example(hosts: &mut [fleet_core::HostStatus], lang: Language) {

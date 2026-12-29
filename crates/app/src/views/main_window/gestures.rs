@@ -19,7 +19,7 @@ use gpui_kit::{
     ScrollEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 struct Bench {
@@ -51,13 +51,19 @@ impl Bench {
             String::new(),
             vec![],
         );
-        let runtime = Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(1)
-                .enable_all()
-                .build()
-                .unwrap(),
-        );
+        // A GPUI test window can outlive its bench. A reactor per window
+        // exhausts the macOS file descriptor limit across the gesture suite.
+        // Share only the executor. Controllers, catalogs and homes stay separate.
+        static RUNTIME: LazyLock<Arc<tokio::runtime::Runtime>> = LazyLock::new(|| {
+            Arc::new(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .unwrap(),
+            )
+        });
+        let runtime = Arc::clone(&RUNTIME);
         cx.update(gpui_kit::init);
         let ctrl = cx.new(|_| {
             let mut ctrl = FleetController::new(runtime, None, client);
@@ -787,6 +793,7 @@ fn a_finished_launch_closes_only_its_own_sheet(cx: &mut TestAppContext) {
                 capture_changes: false,
                 queue_priority: None,
                 prefer_measured: false,
+                forecast_choice: false,
             };
             c.submit_run_task(req, None, cx);
             assert!(c.busy_action);
@@ -1077,6 +1084,7 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         capture_changes: false,
         queue_priority: None,
         prefer_measured: false,
+        forecast_choice: false,
     };
     let original_worker = bench.ctrl.read_with(cx, |c, _| c.hosts[1].clone());
     bench

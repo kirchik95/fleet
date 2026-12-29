@@ -93,7 +93,8 @@ impl LaunchPlan {
             args
         });
         let mut run = vec!["run".into(), "--host".into(), host.to_owned()];
-        let measured = req.prefer_measured && host == "auto";
+        let forecast_choice = req.uses_forecast_choice();
+        let measured = req.prefer_measured && (host == "auto" || forecast_choice);
         if let Some(dir) = local.filter(|_| cwd.is_empty()) {
             run.extend(["--sync".into(), dir.into()]);
             // Only isolated copies can match previous runs of the same Git inputs.
@@ -125,6 +126,8 @@ impl LaunchPlan {
             if measured {
                 run.push("--prefer-measured".into());
             }
+        } else if forecast_choice {
+            run.push("--forecast-choice".into());
         }
         if !req.label.trim().is_empty() {
             run.extend(["--label".into(), req.label.trim().into()]);
@@ -149,6 +152,10 @@ pub(super) fn display_arg(value: &str) -> String {
 }
 
 impl RunTaskRequest {
+    pub(crate) fn uses_forecast_choice(&self) -> bool {
+        self.forecast_choice && !matches!(self.host.trim(), "" | "auto")
+    }
+
     pub fn cli_preview(&self) -> String {
         self.preview_with("fleet-next", None)
     }
@@ -314,7 +321,13 @@ impl FleetClient {
             crate::monitor::valid_groups(&req.groups),
             "Invalid worker groups"
         );
-        Ok(LaunchPlan::build(req, None, wait))
+        let plan = LaunchPlan::build(req, None, wait);
+        // A standalone sync would write to the worker before run rechecks it.
+        anyhow::ensure!(
+            !req.uses_forecast_choice() || plan.sync.is_none(),
+            "Sync to a recommended worker requires an empty worker folder"
+        );
+        Ok(plan)
     }
 
     pub(super) fn dry_run_args(&self, req: &RunTaskRequest) -> Result<Vec<String>> {

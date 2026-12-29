@@ -1,5 +1,5 @@
 use super::*;
-use fleet_core::{Language, ThemePreference};
+use fleet_core::{HostState, Language, ThemePreference};
 use std::fs;
 
 fn click(cx: &mut VisualTestContext, id: &'static str) {
@@ -15,8 +15,269 @@ fn checked(bench: &Bench, cx: &mut VisualTestContext) -> Option<String> {
     bench.view.read_with(cx, |view, cx| {
         let request = view.run_form.build_request(cx);
         assert_eq!(request.host, "auto");
+        assert!(!request.forecast_choice);
         view.run_form.checked_host(&request).map(str::to_owned)
     })
+}
+
+fn wait_for(cx: &mut VisualTestContext, id: &'static str) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while cx.debug_bounds(id).is_none() {
+        assert!(Instant::now() < end, "missing {id}");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
+fn worker_forecast_is_optional_and_choosing_only_edits_the_form(cx: &mut TestAppContext) {
+    use serde_json::json;
+    let (b, cx) = Bench::new("forecast", cx);
+    let script = b.dir.join("fleet");
+    fs::write(
+        &script,
+        r#"#!/bin/sh
+cd "$HOME" || exit 1
+echo "$1 $2" >> calls
+[ "$1" = run ] && [ "$2" = --dry-run ] || exit 1
+cat reply
+"#,
+    )
+    .unwrap();
+    queue::configure(&b, cx, script);
+    let row = |host| {
+        json!({"host":host,"outcome":{"eligible":{
+            "score":1.0,"group":0,"used":0,"max":2,"load":0.2,"cores":4,
+            "affinity":false,"images_ready":false
+        }}})
+    };
+    let mut reply = json!({
+        "ok":true,"dry_run":true,"host":"a",
+        "pick_details":{"candidates":[row("a"),row("b")]},
+        "forecast":{"workers":[{"host":"a","estimate":null},{"host":"b","estimate":null}],
+            "recommended":null,"savings_ms":null}
+    });
+    fs::write(b.dir.join("reply"), reply.to_string()).unwrap();
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts.truncate(2);
+        for host in &mut c.hosts {
+            host.state = HostState::Idle;
+        }
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .cmd_input
+            .update(cx, |input, cx| input.set_value("cargo test", w, cx));
+        v.run_form
+            .locks_input
+            .update(cx, |input, cx| input.set_value("test-db", w, cx));
+        v.run_form.queue_priority = Some("normal");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, "toggle-worker-reasons");
+    wait_for(cx, "forecast-empty");
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    let estimate = |host, seconds: u64| {
+        json!({"host":host,"estimate":{
+            "samples":6,"total_ms":seconds*1000,"select_ms":400,"wait_ms":0,"sync_ms":null,
+            "submit_ms":600,"worker_ms":(seconds-1)*1000,"setup_ms":null,
+            "low_ms":(seconds-2)*1000,"high_ms":(seconds+2)*1000
+        }})
+    };
+    reply["forecast"] = json!({"workers":[estimate("a",75),estimate("b",50)],
+        "recommended":"b","savings_ms":25000});
+    fs::write(b.dir.join("reply"), reply.to_string()).unwrap();
+    click(cx, "check-worker-again");
+    wait_for(cx, "forecast-choose");
+    assert_eq!(checked(&b, cx).as_deref(), Some("a"));
+    assert!(cx.debug_bounds("forecast-stages").is_none());
+    click(cx, "forecast-toggle");
+    for language in [Language::En, Language::Ru] {
+        for theme in [ThemePreference::Dark, ThemePreference::Light] {
+            b.ctrl.update(cx, |c, cx| {
+                c.language = language;
+                c.theme_preference = theme;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let bounds = cx.debug_bounds("forecast-stages").unwrap();
+            assert!(bounds.right() < px(1160.) && bounds.bottom() < px(800.));
+            assert_eq!(checked(&b, cx).as_deref(), Some("a"));
+        }
+    }
+    click(cx, "forecast-toggle");
+    assert!(cx.debug_bounds("forecast-stages").is_none());
+    click(cx, "forecast-choose");
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    assert!(cx.debug_bounds("forecast-selected").is_some());
+    b.view.read_with(cx, |v, cx| {
+        let req = v.run_form.build_request(cx);
+        assert_eq!(req.host, "b");
+        assert!(req.forecast_choice);
+        assert!(
+            fleet_core::settings::drafts::QueueDraft::pending(&req)
+                .unwrap()
+                .forecast_choice
+        );
+        assert_eq!(req.cmd, "cargo test");
+        assert_eq!(req.locks, ["test-db"]);
+        assert_eq!(req.queue_priority.as_deref(), Some("normal"));
+        assert!(!req.prefer_measured);
+        assert_eq!(v.controller.read(cx).active_modal, ActiveModal::RunTask);
+        assert!(!v.controller.read(cx).busy_action);
+    });
+    // Choosing the same worker by hand is an explicit switch to a manual target.
+    click(cx, "run-host-chip-1");
+    assert!(cx.debug_bounds("forecast-selected").is_none());
+    b.view.read_with(cx, |v, cx| {
+        let req = v.run_form.build_request(cx);
+        assert_eq!(req.host, "b");
+        assert!(!req.forecast_choice);
+    });
+    assert_eq!(
+        fs::read_to_string(b.dir.join("calls")).unwrap(),
+        "run --dry-run\nrun --dry-run\n"
+    );
+}
+
+#[gpui_kit::test]
+fn forecast_needs_two_free_workers_even_if_one_has_spare_slots(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("forecast-load", cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts = serde_json::from_str(include_str!("../../../screenshots/workers.json")).unwrap();
+        crate::screenshots::forecast_workers(c);
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    b.view.update_in(cx, |v, w, cx| {
+        v.fill_choice_example(true, w, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(checked(&b, cx).as_deref(), Some("mini"));
+    assert!(cx.debug_bounds("forecast-choose").is_some());
+    for index in [0, 2] {
+        for state in [HostState::Light, HostState::Busy] {
+            b.ctrl.update(cx, |c, cx| {
+                let host = &mut c.hosts[index];
+                assert_eq!(host.effective_max_jobs(), 2);
+                host.state = state;
+                if state == HostState::Light {
+                    host.jobs.push(Default::default());
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("forecast-stale").is_some());
+            assert!(cx.debug_bounds("forecast-choose").is_none());
+            b.ctrl.update(cx, |c, cx| {
+                c.hosts[index].jobs.clear();
+                c.hosts[index].state = HostState::Light;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("forecast-choose").is_some());
+        }
+    }
+
+    click(cx, "forecast-choose");
+    b.view.update_in(cx, |v, w, cx| {
+        let form = &v.run_form;
+        let req = form.build_request(cx);
+        assert!(req.forecast_choice);
+        assert_eq!(req.host, "forge");
+        assert!(form.can_submit(v.controller.read(cx), cx));
+        form.cwd_input
+            .update(cx, |i, cx| i.set_value("~/shared", w, cx));
+        assert!(!form.can_submit(v.controller.read(cx), cx));
+        form.cwd_input.update(cx, |i, cx| i.set_value("", w, cx));
+    });
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts[0].starting_jobs = 1;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    b.view.update(cx, |v, cx| {
+        assert!(!v.run_form.can_submit(v.controller.read(cx), cx));
+        v.run_form.queue_priority = Some("normal");
+        assert!(v.run_form.can_submit(v.controller.read(cx), cx));
+        assert!(v.run_form.build_request(cx).forecast_choice);
+    });
+    b.ctrl.update(cx, |c, cx| c.close_modal(cx));
+    cx.run_until_parked();
+    b.ctrl
+        .update(cx, |c, cx| c.open_run_task_modal(Some("forge".into()), cx));
+    cx.run_until_parked();
+    b.view.read_with(cx, |v, cx| {
+        let req = v.run_form.build_request(cx);
+        assert_eq!(req.host, "forge");
+        assert!(!req.forecast_choice);
+        assert!(v.run_form.can_submit(v.controller.read(cx), cx));
+    });
+}
+
+#[gpui_kit::test]
+fn worker_forecast_does_not_override_isolation_or_stale_inputs(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("forecast-stale", cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts = serde_json::from_str(include_str!("../../../screenshots/workers.json")).unwrap();
+        crate::screenshots::forecast_workers(c);
+        c.open_run_task_modal(None, cx);
+    });
+    cx.run_until_parked();
+    let show = |cx: &mut VisualTestContext, measured| {
+        b.view.update_in(cx, |view, w, cx| {
+            view.run_form.prefer_measured = measured;
+            view.fill_choice_example(true, w, cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    show(cx, true);
+    assert!(cx.debug_bounds("forecast-auto-only").is_some());
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    show(cx, false);
+    assert!(cx.debug_bounds("forecast-choose").is_some());
+    assert_eq!(checked(&b, cx).as_deref(), Some("mini"));
+    b.view.read_with(cx, |v, cx| {
+        let request = v.run_form.build_request(cx);
+        assert_eq!(
+            request.sync_local_dir.as_deref(),
+            Some("~/Projects/catalog")
+        );
+        assert!(request.cwd.is_empty());
+    });
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts[0].reachable = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("forecast-stale").is_some());
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    b.ctrl.update(cx, |c, cx| {
+        c.hosts[0].reachable = true;
+        cx.notify();
+    });
+    show(cx, false);
+    b.view.update_in(cx, |v, w, cx| {
+        v.run_form
+            .sync_dir_input
+            .update(cx, |i, cx| i.set_value("~/Projects/other", w, cx));
+    });
+    cx.run_until_parked();
+    assert!(checked(&b, cx).is_none());
+    assert!(cx.debug_bounds("forecast-choose").is_none());
+    show(cx, false);
+    b.view.update(cx, |v, cx| {
+        v.run_form.capture_changes = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(checked(&b, cx).is_none());
+    assert!(cx.debug_bounds("forecast-choose").is_none());
 }
 
 #[gpui_kit::test]
