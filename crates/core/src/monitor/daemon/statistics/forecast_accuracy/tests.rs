@@ -59,7 +59,7 @@ fn save(
         id: id.into(),
         finished_at: finished,
         duration_s: seconds,
-        setup_s: Some(1),
+        setup_s: (seconds > 0).then_some(1),
         ..Default::default()
     };
     ResultRow::from(&job).store(db, &hash, seen).unwrap();
@@ -101,6 +101,48 @@ fn forecast_accuracy_combines_selected_workers_without_identifiers_or_downloads(
         })
     );
     assert!(!json.to_string().contains("private"));
+}
+
+#[test]
+fn forecast_accuracy_matches_single_job_for_zero_second_results() {
+    let (_dir, ep, db, h) = fixture();
+    let now = timestamp();
+    save(&db, &h, "instant", now, now, now, 0);
+    let job = ep.job_timing(&h, "instant", 1).unwrap().unwrap();
+    let result = job.forecast_result.unwrap();
+    assert_eq!(job.duration_s, Some(0));
+    assert_eq!((result.actual_ms, result.delta_ms), (1_000, -9_000));
+
+    let accuracy = || {
+        ep.report_at(std::slice::from_ref(&h), 1, now)
+            .unwrap()
+            .analytics
+            .forecast_accuracy
+            .unwrap()
+    };
+    assert_eq!(
+        accuracy(),
+        ForecastAccuracy {
+            samples: 1,
+            median_abs_error_ms: result.delta_ms.unsigned_abs(),
+            within_range: 0,
+            large_errors: 1,
+        }
+    );
+
+    // A recorded zero-second setup is also valid. A second, exact forecast
+    // must count alongside the short job in both the median and the totals.
+    db.execute("UPDATE job_facts SET setup_s=0", []).unwrap();
+    save(&db, &h, "exact", now - 30, now, now - 10, 9);
+    assert_eq!(
+        accuracy(),
+        ForecastAccuracy {
+            samples: 2,
+            median_abs_error_ms: 4_500,
+            within_range: 1,
+            large_errors: 1,
+        }
+    );
 }
 
 #[test]
@@ -148,7 +190,8 @@ fn forecast_accuracy_excludes_ambiguous_failed_and_incomplete_pairs_before_aggre
         "UPDATE job_facts SET setup_s=12",
         "UPDATE job_facts SET setup_s=-1",
         "UPDATE completed SET code=1",
-        "UPDATE completed SET duration=0",
+        "UPDATE completed SET duration=0", // The recorded one-second setup would exceed duration.
+        "UPDATE completed SET duration=-1",
         "UPDATE completed SET duration=9223372036854775807",
     ] {
         let (_dir, ep, db, h) = fixture();
