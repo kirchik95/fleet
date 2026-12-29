@@ -502,5 +502,5 @@ footer .brand { margin-right: auto; font-size: 1.35rem }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto }
-  *, *::before { transition: none !important; animation: none !important }
+  *, *::before, *::after { transition: none !important; animation: none !important }
 }

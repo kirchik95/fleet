@@ -23,7 +23,9 @@
   <link rel="preload" href="fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="fleet.css?v=0.32.0">
   <link rel="stylesheet" href="gallery.css?v=0.32.0">
+  <link rel="stylesheet" href="motion.css?v=0.32.0">
   <script defer src="gallery.js?v=0.32.0"></script>
+  <script defer src="motion.js?v=0.32.0"></script>
   <script defer src="fleet.js?v=0.32.0"></script>
 </head>
 <body id="top">
@@ -34,6 +36,7 @@
     <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></symbol>
     <symbol id="repeat" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6"/></symbol>
     <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
     <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></symbol>
     <symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></symbol>
     <symbol id="moon" viewBox="0 0 24 24"><path d="M20.7 14.2A9 9 0 0 1 9.8 3.3 9 9 0 1 0 20.7 14.2Z"/></symbol>
@@ -45,6 +48,7 @@
       <a class="brand" href="#top"><img src="fleet.svg" alt="" width="30" height="30">Fleet</a>
       <nav id="links">
         <a class="mobile" href="#quick-start" data-ru="Быстрый старт">Quick start</a>
+        <a class="mobile" href="#film" data-ru="Видео">Video</a>
         <a href="#how" data-ru="Как это работает">How it works</a>
         <a class="mobile" href="#demo" data-ru="Демо">Demo</a>
         <a href="#app" data-ru="Приложение">App</a>
@@ -77,18 +81,61 @@
           <button type="button" class="copy" data-copy="get"><svg aria-hidden="true"><use href="#copy"/></svg></button>
         </div>
         <div class="actions">
-          <a class="button primary" href="#demo" id="start-demo"><svg aria-hidden="true"><use href="#play"/></svg><span data-ru="Запустить демо">Run demo</span></a>
-          <a class="desktop jump" href="#quick-start"><span data-ru="Быстрый старт">Quick start</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
+          <a class="button primary" href="#film" id="start-film"><svg aria-hidden="true"><use href="#play"/></svg><span data-ru="Видео · 1 мин">Watch video · 1 min</span></a>
+          <a class="desktop jump" href="#demo" id="start-demo"><span data-ru="Запустить демо">Run demo</span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4v16m-7-7 7 7 7-7"/></svg></a>
           <a class="button secondary mobile" href="#install"><svg aria-hidden="true"><use href="#download"/></svg><span data-ru="Скачать">Download</span></a>
         </div>
       </div>
-      <figure class="network">
+      <figure class="network" id="network">
         <img src="machines.svg" width="700" height="576" fetchpriority="high" alt="A laptop uses SSH to start a build on a Linux PC and tests on a Mac mini.">
+        <svg class="live" viewBox="0 0 700 576" aria-hidden="true">
+          <defs>
+            <g id="crate"><path d="M0-9 12-3 0 3-12-3z"/><path d="M-12-3 0 3V15L-12 9z"/><path d="M12-3 0 3V15L12 9z"/></g>
+          </defs>
+          <g transform="matrix(1 .5 .18 1 96 138)">
+            <path class="glass" d="M7 24H167V113Q167 115 165 115H9Q7 115 7 113z"/>
+            <path class="prompt" d="M21 37 29 44 21 51"/>
+            <path class="typed" d="M37 44H121"/>
+            <path class="sent" d="M22 66H79M87 66H125"/>
+            <path class="passed" d="M22 83 26 87 33 78M43 83H108"/>
+            <path class="passed" d="M22 100 26 104 33 95M43 100H92"/>
+            <rect class="asleep" x="6" y="7" width="162" height="109" rx="3"/>
+          </g>
+          <g class="busy on-pc" transform="translate(420 89) scale(1.4)">
+            <g transform="matrix(1 .5 0 1 4 44)">
+              <path class="meter" d="M9 80h32M9 68h32M9 56h32M9 44h32M9 32h32"/>
+              <path class="meter" d="M9 76h32M9 64h32M9 52h32M9 40h32"/>
+              <path class="meter" d="M9 72h32M9 60h32M9 48h32M9 36h32"/>
+              <circle class="fan" cx="36" cy="15" r="5"/>
+            </g>
+            <g transform="matrix(1 -.5 0 1 54 69)">
+              <rect class="tile" x="41" y="26" width="10" height="10" rx="1.4"/>
+              <rect class="lit" x="41" y="26" width="10" height="10" rx="1.4"/>
+            </g>
+          </g>
+          <g class="busy on-mini">
+            <g transform="translate(523 402)">
+              <path class="side" d="M-72-3-10-34Q0-39 10-34L72-3Q78 0 78 5V29Q78 34 71 38L11 68Q0 73-11 68L-71 38Q-78 35-78 29V5Q-78 0-72-3Z"/>
+              <path class="top" d="M-72-3-10-34Q0-39 10-34L72-3Q83 3 72 8L10 39Q0 44-10 39L-72 8Q-84 3-72-3Z"/>
+              <path class="slot" d="M-60 29-53 32.5M-48 35-41 38.5M15 52 69 25"/>
+              <circle class="lamp" cx="-22" cy="47" r="3"/>
+            </g>
+            <g transform="matrix(1 .5 -1 .5 523 363)">
+              <path class="tile" d="M27 27h10v10H27zM40 27h10v10H40zM27 40h10v10H27zM40 40h10v10H40z"/>
+              <rect class="lit" x="40" y="27" width="10" height="10" rx="2"/>
+            </g>
+          </g>
+          <use href="#crate" class="crate to-mini"/>
+          <use href="#crate" class="crate to-pc"/>
+          <use href="#crate" class="crate from-mini"/>
+          <use href="#crate" class="crate from-pc"/>
+        </svg>
         <figcaption aria-hidden="true">
-          <span class="laptop" data-ru="Ваш ноутбук">Your laptop</span>
+          <span class="laptop"><span data-ru="Ваш ноутбук">Your laptop</span><small><svg><use href="#moon"/></svg><span data-ru="спит">asleep</span></small></span>
           <span class="job pc" data-ru="Сборка на Linux">Build on Linux</span>
           <span class="job mini" data-ru="Тесты на Mac mini">Tests on Mac mini</span>
         </figcaption>
+        <button type="button" class="hold" id="network-toggle" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14"/></svg></button>
       </figure>
     </div>
     <section class="wrap quick" id="quick-start" aria-labelledby="quick-title" hidden>
@@ -111,6 +158,71 @@
         <a class="line" href="#install" data-ru="Установить вручную">Install manually</a>
       </div>
     </section>
+    <section class="film" id="film" aria-labelledby="film-title">
+      <div class="wrap">
+        <div class="player">
+          <video id="film-video" src="film/fleet.mp4" poster="film/poster.webp" width="1920" height="1080" preload="none" playsinline controls aria-labelledby="film-title"></video>
+          <button type="button" id="film-cover" hidden><span><svg aria-hidden="true"><use href="#play"/></svg></span></button>
+        </div>
+        <div class="scenes">
+          <h2 id="film-title" data-ru="Fleet за одну минуту">Fleet in one minute</h2>
+          <ol role="list" id="chapters">
+            <li><button type="button" data-at="0"><time>0:00</time><strong data-ru="Три агента, один ноутбук">Three agents, one laptop</strong><span><span data-ru="Агенты перегрузили ноутбук. Fleet находит каждому свободную машину.">Agents overload the laptop. Fleet finds a free machine for each of them.</span></span></button></li>
+            <li><button type="button" data-at="9.6"><time>0:09</time><strong data-ru="Фронтенд">Frontend</strong><span><span data-ru="Тесты в браузере идут на другом компьютере. Снимки экрана возвращаются к вам.">Browser tests run on another computer. The screenshots come back to you.</span></span></button></li>
+            <li><button type="button" data-at="16.8"><time>0:16</time><strong data-ru="Бэкенд">Backend</strong><span><span data-ru="Каждый набор тестов получает свою машину. Результаты приходят вместе.">Every test suite gets its own machine. The results come back together.</span></span></button></li>
+            <li><button type="button" data-at="24"><time>0:24</time><strong data-ru="Видео">Video</strong><span><span data-ru="Агент монтирует, свободная машина рендерит. Так сделан и этот ролик.">An agent edits, a free machine renders. This video was made that way.</span></span></button></li>
+            <li><button type="button" data-at="31.2"><time>0:31</time><strong data-ru="Сборки для Mac">Mac builds</strong><span><span data-ru="Укажите, что нужен Mac. Fleet найдёт свободный и соберёт проект на нём.">Ask for a Mac. Fleet finds a free one and runs the build there.</span></span></button></li>
+            <li><button type="button" data-at="38.4"><time>0:38</time><strong data-ru="Фоновые задачи">Background jobs</strong><span><span data-ru="Закройте ноутбук. Задача продолжит работу.">Close the laptop. The job keeps running.</span></span></button></li>
+            <li><button type="button" data-at="45.6"><time>0:45</time><strong data-ru="Приложение для Mac">Mac app</strong><span><span data-ru="Все машины на одной схеме, журналы обновляются на ходу.">Every machine is on one map, and every log is live.</span></span></button></li>
+            <li><button type="button" data-at="52.8"><time>0:52</time><strong data-ru="Скачать Fleet">Get Fleet</strong><span><span data-ru="Бесплатно, с открытым кодом, для Linux и macOS.">Free and open source, for Linux and macOS.</span></span></button></li>
+          </ol>
+          <p class="russian" data-ru="Озвучка и титры на английском."></p>
+        </div>
+      </div>
+    </section>
+    <section class="wrap how" id="how" aria-labelledby="how-title">
+      <h2 id="how-title" data-ru="Как это работает">How it works</h2>
+      <ol role="list" id="steps">
+        <li>
+          <span aria-hidden="true">01</span>
+          <div class="scene" aria-hidden="true">
+            <p><b></b>forge <span>Linux</span><i>SSH ✓</i></p>
+            <p><b></b>mini <span>macOS</span><i>SSH ✓</i></p>
+          </div>
+          <h3 data-ru="Подключите машины">Connect your machines</h3>
+          <p data-ru="При первом запуске на Mac нажмите «Добавить машину». Укажите адрес и нажмите «Проверить SSH».">On your first launch on Mac, click Add machine. Enter the address and click Check SSH.</p>
+        </li>
+        <li>
+          <span aria-hidden="true">02</span>
+          <div class="scene typing" aria-hidden="true">
+            <code>fleet run --sync \</code>
+            <code>  --need linux \</code>
+            <code>  -- cargo build</code>
+          </div>
+          <h3 data-ru="Задайте команду">Enter a command</h3>
+          <p><span data-ru="Укажите команду сборки, например">Enter a build command like</span> <code>cargo build</code><span data-ru=". Для запуска на Linux добавьте">. To run it on Linux, add</span> <code>--need linux</code>.</p>
+        </li>
+        <li>
+          <span aria-hidden="true">03</span>
+          <div class="scene sending" aria-hidden="true">
+            <p><span data-ru="ноутбук">laptop</span><i>forge</i></p>
+            <div><s></s><s></s><s></s><u></u></div>
+            <p><span data-ru="128 файлов">128 files</span><i data-ru="готово ✓">synced ✓</i></p>
+          </div>
+          <h3 data-ru="Передайте проект">Send your project</h3>
+          <p><span data-ru="Флаг">Use</span> <code>--sync</code> <span data-ru="включает копирование проекта. Если все машины заняты, добавьте">to copy the project. If all workers are busy, add</span> <code>--queue</code><span data-ru=", чтобы дождаться свободной машины."> to wait for a free one.</span></p>
+        </li>
+        <li>
+          <span aria-hidden="true">04</span>
+          <div class="scene result" aria-hidden="true">
+            <p><span data-ru="Сборка на forge">Build on forge</span><i data-ru="готово ✓">done ✓</i></p>
+            <p class="file"><svg><use href="#download"/></svg>release.tar.gz</p>
+          </div>
+          <h3 data-ru="Заберите результат">Get the results</h3>
+          <p><span data-ru="Следите за сборкой в журнале. Команда">Follow the build log. Use</span> <code>fleet pull</code> <span data-ru="скачает файлы из">to download files saved in</span> <code>$FLEET_OUT</code>.</p>
+        </li>
+      </ol>
+    </section>
     <section class="wrap examples" aria-labelledby="sample-title">
       <div class="sample-heading">
         <h2 id="sample-title"><svg aria-hidden="true"><use href="#prompt"/></svg><span data-ru="Команда для терминала">Terminal command</span></h2>
@@ -124,31 +236,6 @@
         <code id="sample-command" aria-live="polite">fleet run <span>--sync --</span> <b>cargo test</b></code>
         <button type="button" class="copy" data-copy="sample-command"><svg aria-hidden="true"><use href="#copy"/></svg><span data-ru="Скопировать">Copy</span></button>
       </div>
-    </section>
-    <section class="wrap how" id="how" aria-labelledby="how-title">
-      <h2 id="how-title" data-ru="Как это работает">How it works</h2>
-      <ol role="list">
-        <li>
-          <span aria-hidden="true">01</span>
-          <h3 data-ru="Подключите машины">Connect your machines</h3>
-          <p data-ru="При первом запуске на Mac нажмите «Добавить машину». Укажите адрес и нажмите «Проверить SSH».">On your first launch on Mac, click Add machine. Enter the address and click Check SSH.</p>
-        </li>
-        <li>
-          <span aria-hidden="true">02</span>
-          <h3 data-ru="Задайте команду">Enter a command</h3>
-          <p><span data-ru="Укажите команду сборки, например">Enter a build command like</span> <code>cargo build</code><span data-ru=". Для запуска на Linux добавьте">. To run it on Linux, add</span> <code>--need linux</code>.</p>
-        </li>
-        <li>
-          <span aria-hidden="true">03</span>
-          <h3 data-ru="Передайте проект">Send your project</h3>
-          <p><span data-ru="Флаг">Use</span> <code>--sync</code> <span data-ru="включает копирование проекта. Если все машины заняты, добавьте">to copy the project. If all workers are busy, add</span> <code>--queue</code><span data-ru=", чтобы дождаться свободной машины."> to wait for a free one.</span></p>
-        </li>
-        <li>
-          <span aria-hidden="true">04</span>
-          <h3 data-ru="Заберите результат">Get the results</h3>
-          <p><span data-ru="Следите за сборкой в журнале. Команда">Follow the build log. Use</span> <code>fleet pull</code> <span data-ru="скачает файлы из">to download files saved in</span> <code>$FLEET_OUT</code>.</p>
-        </li>
-      </ol>
     </section>
     <section class="band" id="demo" aria-labelledby="demo-title">
       <div class="wrap split" id="terminal">

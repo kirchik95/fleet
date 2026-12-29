@@ -21,6 +21,7 @@ function pressed(group, value) {
 }
 
 const updateGallery = createGallery({ $, $$, t, pressed, version });
+const updateMotion = createMotion({ $, $$, t });
 
 // These workers match the app screenshots. All stages run locally in the page.
 const workers = {
@@ -123,6 +124,7 @@ function updateSteps(host, progress, output) {
   $$('#job-steps li').forEach((row, i) => {
     row.classList.toggle('complete', progress > i);
     row.classList.toggle('active', progress === i);
+    row.style.setProperty('--time', durations[stages[i]] + 'ms');
     const pending = i === 0 && stage === 'stopped' ? t('Демо остановлено', 'Demo stopped') : '—';
     const status = progress > i ? results[i] : progress === i ? active[i] : pending;
     const field = row.querySelector('samp');
@@ -242,18 +244,13 @@ $('run-demo').onclick = () => {
   updateExample();
 };
 
-$('start-demo').onclick = event => {
+$('start-demo').onclick = () => {
   clearTimeout(timer);
   task = sampleTask;
   document.querySelector('#workers [value="auto"]').checked = true;
   $('commit-only').checked = false;
   $('feedback').textContent = '';
   playDemo();
-  if (compact.matches) {
-    event.preventDefault();
-    if (location.hash !== '#demo') history.pushState(null, '', '#demo');
-    $('job-steps').scrollIntoView({ block: 'end' });
-  }
 };
 
 $('workers').onchange = $('commit-only').onchange = () => {
@@ -336,6 +333,7 @@ function updateLanguage() {
   document.querySelector('.network img').alt = t('Ноутбук по SSH запускает сборку на ПК с Linux и тесты на Mac mini.',
     'A laptop uses SSH to start a build on a Linux PC and tests on a Mac mini.');
   updateGallery();
+  updateMotion();
   updateSnippet();
   updateExample();
   updateInstaller();
@@ -346,6 +344,12 @@ function clearFeedback() {
   clearTimeout(resetFeedback);
   $('prompt-feedback').textContent = '';
   $('feedback').textContent = '';
+}
+
+function markCopied(button) {
+  const icon = button.querySelector('use');
+  icon.setAttribute('href', '#check');
+  setTimeout(() => icon.setAttribute('href', '#copy'), 2500);
 }
 
 async function copyText(button) {
@@ -367,6 +371,7 @@ async function copyText(button) {
     if (copied) selection.removeAllRanges();
   }
   clearFeedback();
+  if (copied) markCopied(button);
   if (copied && prompt) {
     $('prompt-feedback').textContent = t('Задание скопировано', 'Instructions copied');
   } else {

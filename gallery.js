@@ -159,6 +159,9 @@ function createGallery({ $, $$, t, pressed, version }) {
     if (el.dataset.open === 'run-task') $('task-screen').value = 'run-task';
     showView(el.dataset.view || el.dataset.open);
   };
+  $('screen').onload = () => {
+    if (!reduced.matches) $('screen').animate({ opacity: [.3, 1] }, { duration: 260, easing: 'ease-out' });
+  };
   $('task-screen').onchange = update;
   $('setting').onchange = update;
   $('appearance').onclick = () => { dark = !dark; update(); };

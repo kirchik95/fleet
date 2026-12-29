@@ -1,0 +1,319 @@
+/* The drawing at the top. One loop of 11 seconds tells the whole story: the laptop sends two jobs,
+   falls asleep, the machines finish, and the results come back. Every part shares --loop. */
+.network { --loop: 11s; --go: var(--loop) linear infinite; --done: #0a7d50 }
+.live { position: absolute; inset: 0; width: 100%; height: 100%; stroke-width: 3 }
+.live .glass { fill: #171d26; stroke: none }
+.live .prompt { stroke: #ffb43c; stroke-width: 3.3 }
+.live .typed { stroke: #ffb43c; stroke-linecap: butt; stroke-dasharray: 84; animation: typed var(--go) }
+.live .sent { stroke: #cdd5df; animation: sent var(--go) }
+.live .passed { stroke: #4fd69c; animation: passed var(--go) }
+.live .asleep { fill: #0a0d12; stroke: none; animation: asleep var(--go) }
+@keyframes typed {
+  0%, 1% { stroke-dashoffset: 84; opacity: 1; animation-timing-function: steps(12) }
+  8%, 97% { stroke-dashoffset: 0; opacity: 1 }
+  99%, 100% { stroke-dashoffset: 0; opacity: 0 }
+}
+@keyframes sent { 0%, 12% { opacity: 0 } 13%, 97% { opacity: 1 } 99%, 100% { opacity: 0 } }
+@keyframes passed { 0%, 87.5% { opacity: 0 } 88.5%, 97% { opacity: 1 } 99%, 100% { opacity: 0 } }
+@keyframes asleep { 0%, 27% { opacity: 0 } 30%, 72% { opacity: .93 } 74%, 100% { opacity: 0 } }
+
+.crate { stroke: #6b400f; stroke-width: 1.1; opacity: 0; --top: #ffd98a; --left: #ffba44; --right: #f09a1d }
+#crate path { fill: var(--top) }
+#crate path:nth-child(2) { fill: var(--left) }
+#crate path:nth-child(3) { fill: var(--right) }
+.from-pc, .from-mini { stroke: #0c5a39; --top: #b9f0d3; --left: #63cc99; --right: #35a873 }
+.to-pc { animation: to-pc var(--go) }
+.to-mini { animation: to-mini var(--go) }
+.from-pc { animation: from-pc var(--go) }
+.from-mini { animation: from-mini var(--go) }
+/* The stops follow the lines of machines.svg at an even speed. */
+@keyframes to-pc {
+  0%, 9% { transform: translate(244px, 372px); opacity: 0 }
+  10% { transform: translate(268px, 360px); opacity: 1 }
+  13% { transform: translate(340px, 324px) }
+  14.7% { transform: translate(301px, 304px) }
+  20% { transform: translate(425px, 242px); opacity: 1 }
+  21%, 100% { transform: translate(442px, 233px); opacity: 0 }
+}
+@keyframes to-mini {
+  0%, 9% { transform: translate(244px, 372px); opacity: 0 }
+  10% { transform: translate(268px, 360px); opacity: 1 }
+  13% { transform: translate(340px, 324px) }
+  18.4% { transform: translate(468px, 388px); opacity: 1 }
+  19.2%, 100% { transform: translate(488px, 398px); opacity: 0 }
+}
+@keyframes from-pc {
+  0%, 76% { transform: translate(442px, 233px); opacity: 0 }
+  77% { transform: translate(425px, 242px); opacity: 1 }
+  82.3% { transform: translate(301px, 304px) }
+  84% { transform: translate(340px, 324px) }
+  87% { transform: translate(268px, 360px); opacity: 1 }
+  88%, 100% { transform: translate(244px, 372px); opacity: 0 }
+}
+@keyframes from-mini {
+  0%, 77.8% { transform: translate(488px, 398px); opacity: 0 }
+  78.6% { transform: translate(468px, 388px); opacity: 1 }
+  84% { transform: translate(340px, 324px) }
+  87% { transform: translate(268px, 360px); opacity: 1 }
+  88%, 100% { transform: translate(244px, 372px); opacity: 0 }
+}
+
+.busy { opacity: 0; stroke: none }
+.on-pc { animation: busy-pc var(--go) }
+.on-mini { animation: busy-mini var(--go) }
+@keyframes busy-pc { 0%, 20.4% { opacity: 0 } 21.4%, 69% { opacity: 1 } 70%, 100% { opacity: 0 } }
+@keyframes busy-mini { 0%, 18.6% { opacity: 0 } 19.6%, 55% { opacity: 1 } 56%, 100% { opacity: 0 } }
+.meter { stroke: #ffb43c; stroke-width: 1.5; stroke-dasharray: 32; animation: meter .9s ease-in-out infinite alternate }
+.meter:nth-child(2) { animation-duration: .7s; animation-delay: -.4s }
+.meter:nth-child(3) { animation-duration: 1.3s; animation-delay: -.8s }
+@keyframes meter { from { stroke-dashoffset: 29 } to { stroke-dashoffset: 5 } }
+.fan { stroke: #fff3d6; stroke-width: 2.4; stroke-dasharray: 9 22.4; transform-origin: 36px 15px; animation: fan .8s linear infinite }
+@keyframes fan { to { transform: rotate(1turn) } }
+.tile { fill: #493118 }
+.lit { fill: white; animation: lit 1.2s step-end infinite }
+@keyframes lit {
+  0% { transform: none }
+  25% { transform: translate(0, 13px) }
+  50% { transform: translate(-13px, 13px) }
+  75% { transform: translate(-13px, 0) }
+}
+.side, .top { fill: #ffba44; stroke: #6b400f; stroke-width: 1.3 }
+.top { fill: #ffd98a }
+.slot { stroke: #854a0a; stroke-width: 2.7 }
+.lamp { fill: #fff3d6; stroke: #854a0a; stroke-width: 1; animation: pulse .45s ease-in-out infinite alternate }
+
+.network .job::before { animation: job-dot var(--go) }
+.network .job::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -7px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--signal);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+.network .pc { animation: job-pc var(--go) }
+.network .pc::after { animation: bar-pc var(--go) }
+.network .mini { animation: job-mini var(--go) }
+.network .mini::after { animation: bar-mini var(--go) }
+.network .mini::before { animation-name: job-dot-mini }
+@keyframes job-pc { 0%, 69% { color: var(--accent) } 70%, 97% { color: var(--done) } 99%, 100% { color: var(--accent) } }
+@keyframes job-mini { 0%, 55% { color: var(--accent) } 56%, 97% { color: var(--done) } 99%, 100% { color: var(--accent) } }
+@keyframes job-dot { 0%, 69% { background: #ed8f00 } 70%, 97% { background: #16a36b; box-shadow: 0 0 9px #16a36b4d } 99%, 100% { background: #ed8f00 } }
+@keyframes job-dot-mini { 0%, 55% { background: #ed8f00 } 56%, 97% { background: #16a36b; box-shadow: 0 0 9px #16a36b4d } 99%, 100% { background: #ed8f00 } }
+@keyframes bar-pc {
+  0%, 21% { transform: scaleX(0) }
+  69% { transform: none; background: var(--signal); opacity: 1 }
+  70%, 97% { transform: none; background: #16a36b; opacity: 1 }
+  99%, 100% { transform: none; opacity: 0 }
+}
+@keyframes bar-mini {
+  0%, 19% { transform: scaleX(0) }
+  55% { transform: none; background: var(--signal); opacity: 1 }
+  56%, 97% { transform: none; background: #16a36b; opacity: 1 }
+  99%, 100% { transform: none; opacity: 0 }
+}
+.network .laptop > span { color: inherit; font-size: inherit; font-weight: inherit }
+.network small {
+  position: absolute;
+  top: calc(100% + 3px);
+  left: 0;
+  right: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: .4em;
+  opacity: 0;
+  font-size: .94em;
+  font-weight: 500;
+  animation: nap var(--go);
+}
+.network small svg { width: .95em; height: .95em; stroke: #545e6a }
+@keyframes nap { 0%, 28% { opacity: 0 } 30%, 72% { opacity: 1 } 74%, 100% { opacity: 0 } }
+.hold {
+  position: absolute;
+  left: 3.4%;
+  bottom: 2.6%;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border-radius: 7px;
+  background: white;
+  color: #6a7481;
+}
+.hold:not([hidden]) { display: grid }
+.hold:hover { background: #e9edf1; color: var(--ink) }
+.hold svg { width: 16px; height: 16px }
+.network:is(.paused, .away) :is(.live *, .job, .job::before, .job::after, small) { animation-play-state: paused }
+.network:is(.paused, .away) .job::before, .network:is(.paused, .away) .job::after { animation-play-state: paused }
+
+/* The film. The white picture needs a dark band around it. */
+.film { background: #14171c; color: #edf0f5; scroll-margin-top: -8px }
+.film > .wrap { display: grid; gap: 28px; padding-block: clamp(44px, 5vw, 76px) }
+.player { position: relative; border-radius: clamp(8px, 1vw, 14px); overflow: hidden; background: #fdfdfd; box-shadow: 0 0 0 1px #ffffff1f, 0 30px 70px -30px #000 }
+.player video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9 }
+#film-cover { position: absolute; inset: 0; width: 100%; display: grid; place-items: center }
+#film-cover[hidden] { display: none }
+#film-cover:focus-visible { outline-offset: -6px }
+#film-cover span {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(58px, 7vw, 92px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--signal);
+  color: #14171c;
+  box-shadow: 0 12px 30px -8px #7a48008c;
+  transition: transform .2s, background-color .2s;
+}
+#film-cover span::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--signal);
+  animation: ring 2.4s ease-out infinite;
+}
+@keyframes ring { 0% { transform: none; opacity: .8 } 70%, 100% { transform: scale(1.55); opacity: 0 } }
+#film-cover:hover span { transform: scale(1.06); background: #ffa719 }
+#film-cover svg { width: 36%; height: 36%; margin-left: 7% }
+.scenes h2 { font-size: clamp(1.7rem, 2.3vw, 2.2rem); font-weight: 585; line-height: 1.12; letter-spacing: -.035em }
+.scenes ol { list-style: none; margin: 1.1rem 0 0; padding: 0 }
+.scenes button {
+  position: relative;
+  display: grid;
+  grid-template-columns: 3.1rem 1fr;
+  align-content: center;
+  width: 100%;
+  min-height: 44px;
+  padding: .55rem 0;
+  text-align: left;
+  line-height: 1.4;
+  color: #aab3c0;
+  border-top: 1px solid #2a3038;
+}
+.scenes button:hover { color: white }
+.scenes button:focus-visible { outline-offset: -2px }
+.scenes time { font: 500 .8125rem/1.7 var(--mono); letter-spacing: 0; color: #8d97a5 }
+.scenes strong { font-weight: 530 }
+.scenes button > span { grid-column: 2; display: grid; grid-template-rows: 0fr; font-size: .91rem; color: #aab3c0; transition: grid-template-rows .3s }
+.scenes button > span > span { overflow: hidden; text-wrap: pretty }
+.scenes button::after {
+  content: "";
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  background: var(--signal);
+  transform: scaleX(var(--p, 0));
+  transform-origin: left;
+  transition: transform .26s linear;
+}
+.scenes [aria-current] { color: white }
+.scenes [aria-current] time { color: var(--signal) }
+.scenes [aria-current] > span { grid-template-rows: 1fr }
+.russian { margin-top: .9rem; font-size: .88rem; color: #8d97a5 }
+.russian:empty { display: none }
+@media (min-width: 1180px) {
+  .film > .wrap { grid-template-columns: minmax(0, 1fr) 330px; gap: 46px }
+}
+@media (min-width: 640px) and (max-width: 1179px) {
+  .scenes ol { display: grid; grid-template-columns: 1fr 1fr; column-gap: 32px }
+  .scenes button { height: 100%; align-content: start }
+  .scenes button > span { grid-template-rows: 1fr }
+}
+
+/* Four small scenes. They play once, one after another, when the steps come into view. */
+.film + .how { padding-top: clamp(52px, 6vw, 96px); padding-bottom: clamp(40px, 4vw, 64px) }
+.scene {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: .5rem;
+  height: 112px;
+  margin-top: 1.2rem;
+  padding: 0 1rem;
+  overflow: hidden;
+  border: 1px solid #e0e4e9;
+  border-radius: 9px;
+  background: var(--paper);
+  font: 500 .8125rem/1.5 var(--mono);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.how .scene p { display: flex; align-items: center; gap: .5rem; font: inherit; color: var(--ink) }
+.scene span { color: #5a6471 }
+.scene i { margin-left: auto; font-style: normal; color: #087448 }
+.scene b { width: 8px; height: 8px; border-radius: 50%; background: #16a36b }
+.how .scene code { font-size: inherit; white-space: pre; color: var(--ink) }
+.typing { gap: .2rem }
+.typing code:first-child::before { content: "$ "; color: var(--accent) }
+.typing code:not(:first-child)::before { content: "  " }
+.how .sending p:first-child i { color: #5a6471 }
+.sending div { position: relative; height: 12px; border-radius: 4px; background: #dfe4ea; overflow: hidden }
+.sending s { position: absolute; z-index: 1; top: 4px; left: -8px; width: 5px; height: 4px; border-radius: 1px; background: #7a4a08 }
+.sending u { display: block; height: 100%; background: var(--signal) }
+.how .result .file { width: fit-content; padding: .42rem .7rem; border: 1px solid #cfd5dc; border-radius: 6px; background: white }
+.file svg { width: 15px; height: 15px; color: var(--accent) }
+@media (min-width: 1031px) {
+  .how li:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 19px 0 auto 58px;
+    border-top: 1px solid #ed9a1a;
+    transform-origin: left;
+  }
+}
+@media (max-width: 805px) {
+  .scene { height: 98px; margin: .2rem 0 .9rem }
+}
+#steps.ready li { --at: 0s }
+@media (min-width: 1031px) {
+  #steps.ready li:nth-child(2) { --at: 1s }
+  #steps.ready li:nth-child(3) { --at: 2.3s }
+  #steps.ready li:nth-child(4) { --at: 3.9s }
+}
+#steps.ready li:not(.play) :is(.scene i, .scene b, .scene u, .typing code, .file), #steps.ready li:not(.play)::before { opacity: 0 }
+.play { --in: .35s ease-out both }
+.play > span { animation: number .5s var(--at) ease-out both }
+.play::before { animation: grow .9s calc(var(--at) + .4s) ease-in-out both }
+.play .scene i { animation: rise var(--in) calc(var(--at) + .5s) }
+.play .scene b { animation: rise var(--in) calc(var(--at) + .3s) }
+.play .scene p:nth-child(2) :is(i, b) { animation-delay: calc(var(--at) + .8s) }
+.play .typing code { animation: type .45s calc(var(--at) + .2s) steps(16) both }
+.play .typing code:nth-child(2) { animation-delay: calc(var(--at) + .65s) }
+.play .typing code:nth-child(3) { animation-delay: calc(var(--at) + 1.05s) }
+.play .sending u { transform-origin: left; animation: grow 1.4s calc(var(--at) + .2s) linear both }
+.play .sending s { animation: file .7s calc(var(--at) + .2s) linear 2 both }
+.play .sending s:nth-child(2) { animation-delay: calc(var(--at) + .4s) }
+.play .sending s:nth-child(3) { animation-delay: calc(var(--at) + .6s) }
+.play .sending p:first-child i { animation-delay: calc(var(--at) + .1s) }
+.play .sending p:last-child i { animation-delay: calc(var(--at) + 1.6s) }
+.play .result .file { animation: drop .5s calc(var(--at) + .9s) cubic-bezier(.3, 1.4, .5, 1) both }
+@keyframes number { from { background: #e4e8ed } 45% { transform: scale(1.12) } to { transform: none } }
+@keyframes grow { from { transform: scaleX(0); opacity: 1 } to { transform: none; opacity: 1 } }
+@keyframes rise { from { opacity: 0; transform: translateY(5px) } to { opacity: 1; transform: none } }
+@keyframes type { from { clip-path: inset(0 100% 0 0) } to { clip-path: inset(0) } }
+@keyframes file { from { left: -8px } to { left: 100% } }
+@keyframes drop { from { opacity: 0; transform: translateY(-14px) } to { opacity: 1; transform: none } }
+
+/* The browser demo: a line under the current stage fills while the stage lasts. */
+#job-steps li { position: relative }
+#job-steps .active::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 1.6rem;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--signal);
+  transform-origin: left;
+  animation: grow var(--time, 1s) linear both;
+}
+.steps .complete::before { animation: tick .3s ease-out }
+@keyframes tick { from { opacity: 0; transform: rotate(45deg) scale(.4) } }
+
+@media (prefers-reduced-motion: reduce) {
+  .live, .network small, .network .job::after, #job-steps .active::after { display: none }
+}
