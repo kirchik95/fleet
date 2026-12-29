@@ -23,6 +23,8 @@ const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
 mod mcp;
 #[path = "compatibility/queue.rs"]
 mod queue;
+#[path = "compatibility/restored.rs"]
+mod restored;
 #[path = "compatibility/skill_distributed.rs"]
 mod skill_distributed;
 #[path = "compatibility/stage.rs"]

@@ -31,6 +31,8 @@ const BASE_MIN_FILES: usize = 256;
 // scratch files must still get a base, or every launch copies the whole project.
 const BASE_MAX_SEED_DIRTY: usize = 4096;
 const BASE_REFRESH_DELTA: usize = 32;
+// Keep the optional supplement small. Larger deltas still use ordinary rsync.
+const BASE_MAX_RESTORED_FILES: usize = 16;
 const BASE_INLINE_PREPARE_TIMEOUT_S: u64 = 120;
 const DIRECTORY_NO_PACK_MARKER: &str = "FLEET_NO_PACK";
 const GNU_SKIP_COMPRESS: &str =
@@ -275,12 +277,59 @@ struct RemoteBase {
     generation: String,
     commit: String,
     omits: Vec<String>,
+    restored: Option<String>,
+    can_restore: bool,
+}
+
+impl RemoteBase {
+    // Compare the files in the newly built copy to current local bytes, not just
+    // to the worker's cached metadata or Git's path, size and timestamp checks.
+    async fn matches_restored_files(&self, dir: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let Some(expected) = &self.restored else {
+            return false;
+        };
+        let mut args = vec!["hash-object", "--no-filters", "--"];
+        let mut modes = String::new();
+        for path in &self.omits {
+            let file = dir.join(path);
+            for parent in file.ancestors().skip(1).take_while(|p| *p != dir) {
+                let Ok(meta) = parent.symlink_metadata() else {
+                    return false;
+                };
+                if !meta.is_dir() {
+                    return false;
+                }
+                modes.push_str(&format!("{:o}/", meta.permissions().mode() & 0o7777));
+            }
+            let Ok(meta) = file.symlink_metadata() else {
+                return false;
+            };
+            if !meta.is_file() {
+                return false;
+            }
+            modes.push_str(&format!("{:o}:", meta.permissions().mode() & 0o7777));
+            args.push(path.as_str());
+        }
+        let Ok(out) = git_output(dir, &args).await else {
+            return false;
+        };
+        out.status.success()
+            && out.stderr.is_empty()
+            && std::str::from_utf8(&out.stdout).is_ok_and(|s| {
+                let ids: Vec<_> = s.lines().collect();
+                ids.len() == self.omits.len()
+                    && ids.iter().all(|oid| valid_commit(oid))
+                    && *expected == format!("{modes} {}", ids.join(" "))
+            })
+    }
 }
 
 struct InlineBaseApply<'a> {
     commit: &'a str,
     max_omits: usize,
     delete: &'a [String],
+    clean: bool,
 }
 
 struct BaseRequest<'a> {
@@ -909,6 +958,36 @@ async fn base_seed(
     Ok(())
 }
 
+// A base seeded from a dirty tree lacks its modified tracked files. Once the tree
+// is clean, identify just those regular files by committed blob and mode. Never
+// trust the bytes that happened to be on disk during rsync as a future cache key.
+async fn restored_files(dir: &Path, base: &RemoteBase) -> Option<String> {
+    let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", &base.commit, "--"];
+    args.extend(base.omits.iter().map(String::as_str));
+    let out = git_output(dir, &args).await.ok()?;
+    if !out.status.success() || !out.stderr.is_empty() {
+        return None;
+    }
+    let mut entries = HashMap::new();
+    for row in std::str::from_utf8(&out.stdout)
+        .ok()?
+        .split_terminator('\0')
+    {
+        let (entry, path) = row.split_once('\t')?;
+        let (mode, oid) = entry.split_once(" blob ")?;
+        if !matches!(mode, "100644" | "100755") || !valid_commit(oid) {
+            return None;
+        }
+        entries.insert(path, (mode, oid));
+    }
+    let mut input = String::new();
+    for path in &base.omits {
+        let (mode, oid) = entries.remove(path.as_str())?;
+        input.push_str(&format!("{mode} {oid}\t{path}\n"));
+    }
+    Some(input)
+}
+
 pub async fn cleanup_isolated(c: &Client<'_>, h: &HostConfig, remote: &str) -> Result<()> {
     destination(remote)?;
     let script = format!(
@@ -1069,6 +1148,10 @@ impl CopyPlan {
             );
         }
         self.check_destination(c, h)?;
+        let clean = base
+            .as_ref()
+            .and_then(|b| b.inline.as_ref())
+            .is_some_and(|i| i.clean);
         let (bkey, bcommit, bmax_omits, input) = match base {
             Some(BaseRequest {
                 key,
@@ -1082,7 +1165,7 @@ impl CopyPlan {
             Some(BaseRequest { key, inline: None }) => (key, "", String::new(), None),
             None => ("", "", String::new(), None),
         };
-        let header = format!(
+        let mut header = format!(
             "RDIR={}\nISOLATED={}\nDRY={}\nCACHE={}\nMKEY={}\nBKEY={}\nBCOMMIT={}\nBMAX_OMITS={}\n",
             quote(remote),
             u8::from(self.isolated),
@@ -1093,6 +1176,11 @@ impl CopyPlan {
             quote(bcommit),
             quote(&bmax_omits),
         );
+        header.push_str(if clean {
+            "export BCLEAN=1\n"
+        } else {
+            "export BCLEAN=0\n"
+        });
         let timeout = if bcommit.is_empty() {
             10
         } else {
@@ -1132,6 +1220,8 @@ impl CopyPlan {
                         generation: generation.into(),
                         commit: commit.into(),
                         omits,
+                        restored: field("FLEET_BASE_RESTORED=").map(str::to_owned),
+                        can_restore: field("FLEET_BASE_CAN_RESTORE=") == Some("1"),
                     })
             }
             _ => None,
@@ -1334,6 +1424,7 @@ impl CopyPlan {
                 commit: &commit,
                 max_omits: delta.max_omits,
                 delete: &delta.delete,
+                clean: !dirty,
             })
         } else {
             None
@@ -1494,7 +1585,7 @@ impl CopyPlan {
                 && after.dirty_tracked == dirty_tracked
                 && after.dirty_removed_or_replaced == dirty_removed_or_replaced
                 && after.untracked == untracked;
-            let delta_transfer = if unchanged {
+            let mut delta_transfer = if unchanged {
                 local.merge_omits(&base.omits, &paths)
             } else {
                 let reconciled = if after.base_scope == base_scope
@@ -1525,12 +1616,45 @@ impl CopyPlan {
             };
             used_base = true;
             used_inline_base = true;
+            let can_restore = unchanged
+                && !dirty
+                && !delta_transfer.is_empty()
+                && base.omits.len() == delta_transfer.len()
+                && base.omits.len() <= BASE_MAX_RESTORED_FILES;
+            if can_restore && base.matches_restored_files(&self.local).await {
+                delta_transfer.clear();
+            }
             delta_count = delta_transfer.len() + local.delete.len();
             base_commit_matched = true;
             if !delta_transfer.is_empty() {
                 stdout = self
                     .push_delta(c, h, &source, &dest, &delta_transfer)
                     .await?;
+                // Only repair a stable, clean hit whose entire delta is the original
+                // omission list. A failed repair must never fail the completed sync.
+                if can_restore
+                    && base.can_restore
+                    && base.restored.is_none()
+                    && let Some(key) = bkey.as_deref()
+                    && let Ok(check) = git_snapshot(&self.local, set).await
+                    && !check.dirty
+                    && check.commit == commit
+                    && check.base_scope == base_scope
+                    && check.files == paths
+                    && cacheable_paths(&self.local, &paths).await
+                    && let Some(input) = restored_files(&self.local, base).await
+                {
+                    let script = format!(
+                        "RDIR={}\nBKEY={}\nBGEN={}\nBCOMMIT={}\n{}",
+                        quote(&absolute),
+                        quote(key),
+                        quote(&base.generation),
+                        quote(&commit),
+                        include_str!("worker/base_restore.sh")
+                    );
+                    self.check_destination(c, h)?;
+                    let _ = capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await;
+                }
             }
         } else if let (Some(key), Some(base)) = (bkey.as_deref(), base.as_ref()) {
             let mut base_usable = true;

@@ -1,4 +1,6 @@
 set -eu
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+directory() { [ -d "$1" ] && [ ! -L "$1" ]; }
 case "$RDIR" in
   "~/"*) RDIR="$HOME/${RDIR#"~/"}" ;;
   /*) ;;
@@ -30,8 +32,7 @@ fi
 printf 'FLEET_RDIR=%s\n' "$RDIR"
 if [ -n "$MKEY" ]; then
   index="$HOME/.local/state/fleet/sync/$MKEY.list"
-  if [ -f "$index" ] && [ ! -L "$index" ]; then
-    # Older workers without a hash utility still use the full prune pass.
+  if regular "$index"; then
     if digest=$(sha256sum 2>/dev/null < "$index" || shasum -a 256 2>/dev/null < "$index"); then
       printf 'FLEET_INDEX=%s\n' "${digest%% *}"
     fi
@@ -58,8 +59,7 @@ if [ -n "${BKEY:-}" ]; then
   if [ ! -L "$HOME/.local/state/fleet" ] \
      && [ ! -L "$HOME/.local/state/fleet/sync" ] \
      && [ ! -L "$bases" ] \
-     && [ -f "$bmeta" ] && [ ! -L "$bmeta" ] \
-     && [ -d "$broot" ] && [ ! -L "$broot" ]; then
+     && regular "$bmeta" && directory "$broot"; then
     bdir=""
     bcommit=""
     bomits=""
@@ -67,6 +67,7 @@ if [ -n "${BKEY:-}" ]; then
     bvalid_omits=1
     TAB="$(printf '\t')"
     CR="$(printf '\r')"
+    set --
     while IFS= read -r line; do
       case "$line" in
         DIR=*) bdir="${line#DIR=}" ;;
@@ -79,6 +80,7 @@ if [ -n "${BKEY:-}" ]; then
           bomits="${bomits}FLEET_BASE_OMIT=${omit}
 "
           bomit_count=$((bomit_count + 1))
+          if [ "$bomit_count" -le 16 ]; then set -- "$@" "$omit"; fi
           ;;
       esac
     done < "$bmeta"
@@ -87,32 +89,93 @@ if [ -n "${BKEY:-}" ]; then
       g-?*) ;;
       *) bdir="" ;;
     esac
-    if [ -n "$bdir" ] && [ -n "$bcommit" ] && [ -d "$broot/$bdir" ] && [ ! -L "$broot/$bdir" ]; then
+    if [ -n "$bdir" ] && [ -n "$bcommit" ] && directory "$broot/$bdir"; then
       if [ "$ISOLATED" = 1 ] && [ "$DRY" = 0 ] \
          && [ -n "$BCOMMIT" ] && [ -n "$BMAX_OMITS" ] \
          && [ "$bvalid_omits" = 1 ] \
          && [ "$bcommit" = "$BCOMMIT" ] \
          && [ "$bomit_count" -le "$BMAX_OMITS" ]; then
+        fix="$broot/.restored-$bdir"
+        restore=no
+        if [ "${BCLEAN:-0}" = 1 ] && [ "$bomit_count" -gt 0 ] && [ "$#" = "$bomit_count" ] \
+           && command -v git >/dev/null && command -v cmp >/dev/null \
+           && command -v stat >/dev/null && [ ! -L "$fix" ]; then
+          if [ ! -e "$fix" ]; then
+            if oid=$(git hash-object --no-filters -- "$bmeta" 2>/dev/null) && [ "${#oid}" = "${#bcommit}" ]; then
+              restore=offer
+            fi
+          elif directory "$fix" && regular "$fix/dirs" && regular "$fix/ready" && cmp -s "$fix/ready" "$bmeta"; then
+            restore=use
+          fi
+        fi
         if (
           src="$broot/$bdir"
-          [ ! -L "$RDIR" ] || exit 1
-          [ -d "$RDIR" ] || exit 1
-          [ -d "$src" ] || exit 1
-          [ ! -L "$src" ] || exit 1
+          directory "$RDIR" && directory "$src" || exit 1
           tmp="$RDIR.base.$$"
           mkdir "$tmp" || exit 1
           cleanup() { rm -rf -- "$tmp" 2>/dev/null || true; }
           trap cleanup EXIT
           trap 'cleanup; trap - EXIT; exit 1' HUP INT TERM
           case "$(uname -s)" in
-            Darwin) cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1 ;;
-            *) cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null || cp -a "$src/." "$tmp/" || exit 1 ;;
+            Darwin)
+              mode() { stat -f %Lp "$1"; }
+              cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1 ;;
+            *)
+              mode() { stat -c %a "$1"; }
+              cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null || cp -a "$src/." "$tmp/" || exit 1 ;;
           esac
-          # Cleanup can retire this generation while cp is walking it.
-          [ -d "$src" ] || exit 1
-          [ ! -L "$src" ] || exit 1
-          [ -f "$bmeta" ] || exit 1
-          [ ! -L "$bmeta" ] || exit 1
+          check_parents() {
+            p="$1"
+            while [ "$p" != "$tmp" ]; do
+              p="${p%/*}"
+              [ ! -L "$p" ] || exit 1
+            done
+          }
+          if [ "$restore" != no ]; then
+            if [ "$restore" = use ]; then exec 3< "$fix/dirs"; fi
+            n=0
+            modes=""
+            for rel in "$@"; do
+              dst="$tmp/$rel"
+              [ ! -e "$dst" ] && [ ! -L "$dst" ] || exit 1
+              check_parents "$dst"
+              parent="${dst%/*}"
+              while [ "$parent" != "$tmp" ]; do
+                [ -d "$parent" ] || { restore=no; break 2; }
+                if [ "$restore" = use ]; then
+                  read -r want <&3 || exit 1
+                  perm=$(mode "$parent") || exit 1
+                  case "$perm:$want" in
+                    7??:7[0-7][0-7])
+                      if [ "$want" != "$perm" ] && [ "$((0$want & 0$perm))" = "$((0$want))" ]; then
+                        chmod "$want" "$parent" || exit 1
+                        perm=$(mode "$parent") || exit 1
+                      fi ;;
+                  esac
+                  modes="$modes$perm/"
+                fi
+                parent="${parent%/*}"
+              done
+              [ "$restore" = use ] || continue
+              n=$((n + 1))
+              file="$fix/$n"
+              regular "$file" || exit 1
+              cp -Pp "$file" "$dst" || exit 1
+              regular "$dst" || exit 1
+              perm=$(mode "$dst") || exit 1
+              modes="$modes$perm:"
+              shift
+              set -- "$@" "$dst"
+            done
+          fi
+          if [ "$restore" = offer ]; then
+            printf 'FLEET_BASE_CAN_RESTORE=1\n'
+          elif [ "$restore" = use ]; then
+            ids=$(git hash-object --no-filters -- "$@") || exit 1
+            set -- $ids
+            printf 'FLEET_BASE_RESTORED=%s %s\n' "$modes" "$*"
+          fi
+          directory "$src" && regular "$bmeta" || exit 1
           IFS= read -r current < "$bmeta" || exit 1
           [ "$current" = "DIR=$bdir" ] || exit 1
           while IFS= read -r rel; do
@@ -120,11 +183,7 @@ if [ -n "${BKEY:-}" ]; then
             case "$rel" in
               /*|.|./*|*/.|*/./*|..|../*|*/..|*/../*) exit 1 ;;
             esac
-            parent="$tmp/$rel"
-            while [ "$parent" != "$tmp" ]; do
-              parent="${parent%/*}"
-              [ ! -L "$parent" ] || exit 1
-            done
+            check_parents "$tmp/$rel"
             rm -rf -- "$tmp/$rel" || exit 1
             dir="${tmp}/${rel}"
             dir="${dir%/*}"
@@ -135,7 +194,6 @@ if [ -n "${BKEY:-}" ]; then
           done
           rmdir "$RDIR" || exit 1
           mv "$tmp" "$RDIR" || exit 1
-          # The copy took the time of the base. `fleet gc` needs the age of the copy.
           touch "$RDIR" 2>/dev/null || true
           touch "$bmeta" 2>/dev/null || true
         ); then
