@@ -31,6 +31,38 @@ use std::time::Duration;
 const DAY: i64 = 86400;
 const RETENTION_SECONDS: i64 = 30 * DAY;
 
+const CLOCK_SKEW_SECONDS: i64 = 5;
+
+/// Accept a small clock difference only for a result already returned by a
+/// worker. Never use this as a look-ahead window for local report periods.
+pub fn latest_worker_finish(now: i64) -> i64 {
+    now.saturating_add(CLOCK_SKEW_SECONDS)
+}
+
+/// All result readers bind the worker, exclusive start and inclusive end
+/// to ?1, ?2 and ?3. Keep the original finish for joins and comparisons on
+/// the worker clock, and use the first local receipt for period membership.
+fn completed_in_period(db: &Connection) -> Result<String> {
+    let receipts: bool = db.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='result_receipts')",
+    )?.query_row([], |r| r.get(0))?;
+    if !receipts {
+        return Ok("(SELECT *, finished AS local_end FROM completed
+                    WHERE worker=?1 AND finished>?2 AND finished<=?3)"
+            .into());
+    }
+    // The raw bounds keep the (worker,finished,id) index useful. A future
+    // timestamp alone never makes a result visible before its receipt.
+    Ok(format!(
+        "(SELECT c.*, coalesce(r.received,c.finished) AS local_end
+          FROM completed c LEFT JOIN result_receipts r
+            ON r.worker=c.worker AND r.finished=c.finished AND r.id=c.id
+           AND r.received BETWEEN c.finished-{CLOCK_SKEW_SECONDS} AND c.finished-1
+          WHERE c.worker=?1 AND c.finished>?2 AND c.finished<=?3+{CLOCK_SKEW_SECONDS}
+            AND coalesce(r.received,c.finished)>?2 AND coalesce(r.received,c.finished)<=?3)"
+    ))
+}
+
 fn prune_submit_details(db: &Connection, oldest: i64) -> Result<()> {
     db.execute("DELETE FROM submit_details WHERE at<?", [oldest])?;
     Ok(())
@@ -237,6 +269,7 @@ impl Endpoint {
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM job_facts WHERE finished<?", [oldest])?;
+            tx.execute("DELETE FROM result_receipts WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM completed WHERE finished<?", [oldest])?;
             tx.execute("DELETE FROM usage WHERE at<?", [oldest])?;
             let cutoff = hour - 2 * DAY;

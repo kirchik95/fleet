@@ -294,6 +294,137 @@ fn reservations_count_jobs_once_by_caller_without_storing_lock_names() {
 }
 
 #[test]
+fn a_fast_worker_is_counted_once_at_first_receipt_across_adjacent_periods() {
+    let (_dir, ep, h) = fixture();
+    let hosts = std::slice::from_ref(&h);
+    let at = 100 * DAY;
+    let host = HostStatus {
+        name: h.name.clone(),
+        ssh: h.ssh.clone(),
+        history: vec![history("early", at + 2, 8)],
+        ..Default::default()
+    };
+    let report = |end| ep.report_at(hosts, 1, end).unwrap().analytics;
+    for seen in [at, at + 1, at + 30] {
+        ep.record_at(vec![Sample::from_host(&host, 0)], seen)
+            .unwrap();
+        assert_eq!(report(at - 1).completed, 0);
+        let immediate = report(at);
+        assert_eq!((immediate.completed, immediate.busy_seconds), (1, 8));
+        assert_eq!(report(at + 30).completed, 1);
+        let (before, after) = ep.compare_at(hosts, 1, at + DAY, false).unwrap();
+        assert_eq!(
+            (before.analytics.completed, after.analytics.completed),
+            (1, 0)
+        );
+    }
+    let db = ep.stats_db(false).unwrap().unwrap();
+    let pair: (i64, i64) = db.query_row(
+        "SELECT finished,received FROM completed JOIN result_receipts USING(worker,finished,id)",
+        [], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).unwrap();
+    assert_eq!(pair, (at + 2, at));
+    ep.record_at(vec![], at + 31 * DAY).unwrap();
+    let count: usize = db
+        .query_row("SELECT count(*) FROM result_receipts", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn only_confirmed_small_clock_offsets_can_move_a_result_into_a_report() {
+    let (_dir, ep, h) = fixture();
+    let hosts = std::slice::from_ref(&h);
+    let at = 100 * DAY;
+    let worker = key(&h.name, &h.ssh);
+    let count = |end| ep.report_at(hosts, 1, end).unwrap().analytics.completed;
+    ep.write_statistics(at, |db| {
+        for (id, end) in [
+            ("within", at + 5),
+            ("later", at + 6),
+            ("invalid", i64::MAX),
+            ("missing", 0),
+        ] {
+            ResultRow::from(&history(id, end, 2)).store(db, &worker, at)?;
+        }
+        // A second observation falls within the skew allowance. The first
+        // one did not, so the date must remain the worker timestamp.
+        ResultRow::from(&history("later", at + 6, 2)).store(db, &worker, at + 2)?;
+        // A legacy writer has no observation time to support an early result.
+        db.execute(
+            "INSERT INTO completed VALUES(?, 'legacy', ?, 'test', 2, 0)",
+            params![worker, at + 2],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!([count(at), count(at + 2), count(at + 6)], [1, 2, 3]);
+    let db = ep.stats_db(true).unwrap().unwrap();
+    let stored: usize = db
+        .query_row("SELECT count(*) FROM completed", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(stored, 3);
+    db.execute_batch("DROP TABLE result_receipts").unwrap();
+    assert_eq!([count(at), count(at + 2), count(at + 6)], [0, 1, 3]);
+    assert!(db.prepare("SELECT * FROM result_receipts").is_err());
+}
+
+#[test]
+fn comparison_and_forecast_do_not_require_synchronized_launch_and_worker_clocks() {
+    for skew in [-2, 2] {
+        let (_dir, ep, h) = fixture();
+        let mut launch = Launch {
+            sync: Some(Duration::from_millis(100)),
+            submit: Some(Duration::from_millis(200)),
+            ..Default::default()
+        };
+        let key = [7; 32];
+        let predict = || ep.forecast(&h, &key, &[], true).unwrap().unwrap();
+        launch.submission.set_forecast(key, None);
+        for (id, ago) in [("a", 60), ("b", 40), ("c", 20)] {
+            ep.record_launch(Some(&h), Some(id), "codex", Outcome::Accepted, &launch)
+                .unwrap();
+            ep.record_result(&h, &history(id, timestamp() - ago, 4), None)
+                .unwrap();
+        }
+        let original = predict();
+        launch.submission.set_forecast(key, Some(original.clone()));
+        ep.record_launch(
+            Some(&h),
+            Some("current"),
+            "codex",
+            Outcome::Accepted,
+            &launch,
+        )
+        .unwrap();
+        let job = history("current", timestamp() + skew, 4);
+        for download in [
+            None,
+            None,
+            Some((Duration::from_millis(10), 8)),
+            Some((Duration::from_millis(50), 90)),
+        ] {
+            ep.record_result(&h, &job, download).unwrap();
+            let timing = ep.job_timing(&h, "current", 1).unwrap().unwrap();
+            assert_eq!(timing.result.as_deref(), Some("success"));
+            assert_eq!(
+                timing.observed_total_ms,
+                Some(if download.is_some() { 4310 } else { 4300 })
+            );
+            let comparison = timing.forecast_result.unwrap();
+            assert_eq!(comparison.estimate, original);
+            assert_eq!(comparison.actual_ms, 4300);
+            assert_eq!(predict().samples, 4);
+        }
+        let a = ep.statistics(&[h], 1).unwrap().analytics;
+        assert_eq!(
+            (a.completed, a.offload.unwrap().jobs, a.downloaded_bytes),
+            (4, 4, 8)
+        );
+    }
+}
+
+#[test]
 fn comparison_periods_count_shared_boundary_exactly_once() {
     let (_dir, ep, h) = fixture();
     let hosts = std::slice::from_ref(&h);

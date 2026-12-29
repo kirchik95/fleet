@@ -52,6 +52,13 @@ fn only_three_recent_distinct_complete_successes_count() {
     let sample = |rows: &[Value]| task.sample("a", rows, now);
     assert_eq!(sample(&valid).unwrap().median, 50);
     assert!(sample(&valid[..2]).is_none());
+    let mut ahead = valid.clone();
+    ahead[2] = job("three", now + 2);
+    assert_eq!(sample(&ahead).unwrap().median, 50);
+    assert_eq!(task.history_ids("a", &ahead, now).unwrap().len(), 3);
+    ahead[2] = job("three", now + 6);
+    assert!(sample(&ahead).is_none());
+    assert!(task.history_ids("a", &ahead, now).is_none());
     // A different project can distort even one of the three most recent runs.
     // Ending exactly at a start, or starting at an end, does not overlap.
     let alongside = |start: i64, end: i64| {
@@ -67,6 +74,7 @@ fn only_three_recent_distinct_complete_successes_count() {
     assert!(alongside(now - 300, now - 249).is_none());
     assert!(alongside(now - 240, now - 210).is_none());
     assert!(alongside(now - 400, now).is_none());
+    assert!(alongside(now - 110, now + 60).is_none());
     for (field, invalid) in [
         ("id", json!("three")),
         ("host", json!("other")),

@@ -50,16 +50,18 @@ impl ForecastResult {
         at: i64,
         now: i64,
         job: &JobTiming,
+        completed: &str,
     ) -> Option<Self> {
         let json: String = db
             .query_row(
-                "SELECT estimate FROM job_forecasts
-                 WHERE worker=?1 AND id=?2 AND at=?3 AND estimate IS NOT NULL
-                   AND (SELECT count(*) FROM launches WHERE worker=?1 AND id=?2
-                        AND at>?4 AND at<=?5)=1
-                   AND (SELECT count(*) FROM completed WHERE worker=?1 AND id=?2
-                        AND finished>?4 AND finished<=?5)=1",
-                params![worker, job.job_id, at, now - RETENTION_SECONDS, now],
+                &format!(
+                    "SELECT estimate FROM job_forecasts
+                 WHERE worker=?1 AND id=?4 AND at=?5 AND estimate IS NOT NULL
+                   AND (SELECT count(*) FROM launches WHERE worker=?1 AND id=?4
+                        AND at>?2 AND at<=?3)=1
+                   AND (SELECT count(*) FROM {completed} WHERE id=?4)=1"
+                ),
+                params![worker, now - RETENTION_SECONDS, now, job.job_id, at],
                 |row| row.get(0),
             )
             .ok()?;

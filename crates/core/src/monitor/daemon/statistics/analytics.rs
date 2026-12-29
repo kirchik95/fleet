@@ -199,20 +199,20 @@ impl Schema {
     }
 
     // Older databases must remain readable without a write or migration.
-    fn history(self) -> &'static str {
+    fn history(self, completed: &str) -> String {
         match self {
-            Self::Base => {
-                "SELECT finished,duration,code,NULL,NULL,NULL,project,NULL FROM completed"
-            }
-            Self::Facts => {
-                "SELECT finished,duration,code,caller,kind,setup_s,project,NULL
-                 FROM completed LEFT JOIN job_facts USING(worker,finished,id)"
-            }
-            Self::Reservations => {
-                "SELECT finished,duration,code,caller,kind,setup_s,project,reservation
-                 FROM completed LEFT JOIN job_facts USING(worker,finished,id)
+            Self::Base => format!(
+                "SELECT local_end,duration,code,NULL,NULL,NULL,project,NULL FROM {completed}"
+            ),
+            Self::Facts => format!(
+                "SELECT local_end,duration,code,caller,kind,setup_s,project,NULL
+                 FROM {completed} LEFT JOIN job_facts USING(worker,finished,id)"
+            ),
+            Self::Reservations => format!(
+                "SELECT local_end,duration,code,caller,kind,setup_s,project,reservation
+                 FROM {completed} LEFT JOIN job_facts USING(worker,finished,id)
                  LEFT JOIN job_reservations USING(worker,finished,id)"
-            }
+            ),
         }
     }
 }
@@ -366,10 +366,8 @@ impl Accumulator {
         w: &mut Worker,
         projects: &mut BTreeMap<String, Project>,
     ) -> Result<()> {
-        let query = format!(
-            "{} WHERE worker=? AND finished>? AND finished<=?",
-            self.schema.history()
-        );
+        let completed = completed_in_period(db)?;
+        let query = self.schema.history(&completed);
         let mut stmt = db.prepare_cached(&query)?;
         let mut rows = stmt.query(params![hash, from, now])?;
         let mut errors = BTreeMap::<i32, u64>::new();
@@ -446,7 +444,7 @@ impl Accumulator {
         self.launches(db, hash, from, now, Some(&w.name))?;
         self.host_choice(db, hash, from, now, &w.name)?;
         self.report.joined_requests += offload::joined_requests(db, hash, from, now, None)?;
-        self.offload.worker(db, hash, from, now)?;
+        self.offload.worker(db, hash, from, now, &completed)?;
         let mut stmt = db.prepare_cached(
             "SELECT elapsed_ms,bytes FROM downloads WHERE worker=? AND at>? AND at<=?",
         )?;
@@ -654,12 +652,13 @@ impl Endpoint {
                 job.bytes = row.get(1)?;
             }
         }
+        let completed = completed_in_period(&db)?;
         let sql = format!(
-            "{} WHERE worker=? AND id=? AND finished>? AND finished<=? ORDER BY finished DESC LIMIT 2",
-            schema.history()
+            "{} WHERE id=?4 ORDER BY finished DESC LIMIT 2",
+            schema.history(&completed)
         );
         let mut stmt = db.prepare(&sql)?;
-        let mut rows = stmt.query(params![hash, id, from, now])?;
+        let mut rows = stmt.query(params![hash, from, now, id])?;
         if let Some(row) = rows.next()? {
             job.duration_s = row.get(1)?;
             job.exit_code = row.get(2)?;
@@ -674,7 +673,8 @@ impl Endpoint {
             {
                 job.observed_total_ms = job.phase_sum();
                 if unconstrained {
-                    job.forecast_result = ForecastResult::read(&db, &hash, at, now, &job);
+                    job.forecast_result =
+                        ForecastResult::read(&db, &hash, at, now, &job, &completed);
                 }
             }
             // Worker phases are available even if a different client launched

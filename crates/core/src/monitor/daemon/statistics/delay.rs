@@ -177,6 +177,7 @@ impl RecentLaunches {
             "SELECT NULL AS id, NULL AS at, NULL AS mode, NULL AS request_bytes,
                     NULL AS after_sync_ms, NULL AS ssh_ms WHERE 0"
         };
+        let completed = completed_in_period(db)?;
         // Group before filtering failures so reused IDs cannot look unique.
         let mut stmt = db.prepare(&format!(
             "WITH candidates AS (SELECT value AS id FROM json_each(?4)),
@@ -186,8 +187,8 @@ impl RecentLaunches {
                 WHERE worker=?1 AND at>?2 AND at<=?3 AND id IN (SELECT id FROM candidates)
                 GROUP BY id
              ), results AS (
-                SELECT id, finished, duration, setup_s FROM completed LEFT JOIN job_facts USING(worker,finished,id)
-                WHERE worker=?1 AND finished>?2 AND finished<=?3 AND id IN (SELECT id FROM candidates)
+                SELECT id, finished, duration, setup_s FROM {completed} LEFT JOIN job_facts USING(worker,finished,id)
+                WHERE id IN (SELECT id FROM candidates)
                 GROUP BY id HAVING count(*)=1 AND code=0 AND kind='success'
              ), picks AS ({picks}), details AS ({details})
              SELECT results.id, starts.at, choice, mode, request_bytes, select_ms, wait_ms, sync_ms,

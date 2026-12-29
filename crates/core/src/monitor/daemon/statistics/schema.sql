@@ -84,3 +84,12 @@ CREATE TABLE IF NOT EXISTS job_forecasts (
 );
 CREATE INDEX IF NOT EXISTS forecast_time ON job_forecasts(at);
 CREATE INDEX IF NOT EXISTS forecast_workload ON job_forecasts(worker,workload,at);
+
+-- Only a result already seen on this client can precede its worker timestamp.
+-- Preserve the raw completion key for older writers and repeated wait/pull.
+CREATE TABLE IF NOT EXISTS result_receipts (
+    worker BLOB NOT NULL, finished INTEGER NOT NULL, id TEXT NOT NULL,
+    received INTEGER NOT NULL CHECK(received < finished),
+    PRIMARY KEY (worker,finished,id)
+);
+CREATE INDEX IF NOT EXISTS receipt_time ON result_receipts(finished);

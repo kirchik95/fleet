@@ -65,25 +65,25 @@ impl Samples {
         hash: &[u8],
         from: i64,
         now: i64,
+        completed: &str,
     ) -> Result<()> {
         // Match only one accepted launch to one completion per worker and ID.
         // Apply the period to both sides. Do not invent a zero for absent syncs.
-        let mut stmt = db.prepare_cached(
+        let mut stmt = db.prepare_cached(&format!(
             "WITH starts AS (
                 SELECT id, wait_ms, sync_ms, submit_ms FROM launches
                 WHERE worker=?1 AND at>?2 AND at<=?3 AND outcome='accepted'
                 GROUP BY id HAVING count(*)=1
              ), results AS (
-                SELECT id, duration, code, kind FROM completed
+                SELECT id, duration, code, kind FROM {completed}
                 LEFT JOIN job_facts USING(worker,finished,id)
-                WHERE worker=?1 AND finished>?2 AND finished<=?3
                 GROUP BY id HAVING count(*)=1
              )
              SELECT count(*), total(wait_ms), total(sync_ms), total(duration)
              FROM starts JOIN results USING(id)
              WHERE code=0 AND (kind IS NULL OR kind='success')
                AND sync_ms IS NOT NULL AND submit_ms IS NOT NULL",
-        )?;
+        ))?;
         let (jobs, wait, sync, seconds): (u64, f64, f64, f64) = stmt
             .query_row(params![hash, from, now], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
