@@ -7,6 +7,7 @@ This reference covers Fleet 0.33.0. Run `fleet COMMAND --help` for every option 
 | Task | Command |
 | --- | --- |
 | Run tests on a free machine | `fleet run --sync -- cargo test` |
+| Estimate time by worker without starting tests (preview builds after 0.33.0) | `fleet predict --sync --isolated -- cargo test` |
 | List local [task template](#use-a-task-template) names | `fleet templates [--json]` |
 | Start a job and return at once | `fleet run --sync --bg --json -- cargo test` |
 | Wait for the result | `fleet wait HOST JOB_ID` |

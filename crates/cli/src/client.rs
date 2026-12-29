@@ -223,6 +223,7 @@ pub async fn dispatch(
         "toolchain" => crate::toolchain::run(&mut c, out).await,
         "forward" => crate::forward::run(&mut c, out).await,
         "test" => launch::distributed::run(&mut c, out).await,
+        "predict" => launch::predict::run(&mut c, out).await,
         "jobs" => jobs::list(&c, out).await,
         "queue" => crate::queue::dispatch(&c, out),
         "wait" | "logs" | "kill" | "pull" => jobs::action(&mut c, name, out).await,
