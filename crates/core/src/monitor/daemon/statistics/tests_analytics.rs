@@ -57,6 +57,110 @@ fn old_database_is_read_only_until_first_write_and_gains_known_callers() {
 }
 
 #[test]
+fn submission_breakdown_coexists_with_legacy_launch_writers() {
+    let (_dir, ep, h) = fixture();
+    let db = ep.stats_db(true).unwrap().unwrap();
+    db.execute_batch(include_str!("schema.sql")).unwrap();
+    db.execute_batch("DROP TABLE submit_details").unwrap();
+    let legacy = |host: &HostConfig, id: &str| {
+        db.execute(
+            "INSERT INTO launches VALUES(?, ?, ?, 'user', 'accepted', NULL, 5, 0, NULL, 42)",
+            params![key(&host.name, &host.ssh), timestamp(), id],
+        )
+        .unwrap();
+        let job = ep.job_timing(host, id, 1).unwrap().unwrap();
+        assert_eq!(job.submit_ms, Some(42));
+        assert!(
+            serde_json::to_value(job)
+                .unwrap()
+                .get("submit_details")
+                .is_none()
+        );
+    };
+    legacy(&h, "old");
+    assert!(db.prepare("SELECT * FROM submit_details").is_err());
+
+    let mut launch = Launch {
+        sync: Some(Duration::from_millis(21)),
+        submit: Some(Duration::from_millis(90)),
+        ..Default::default()
+    };
+    launch.submission.after_sync = Some(Duration::from_millis(8));
+    launch
+        .submission
+        .record(SubmitMode::Agent, 123, Duration::from_millis(20));
+    launch
+        .submission
+        .record(SubmitMode::Script, 750, Duration::from_millis(60));
+    ep.record_launch(Some(&h), Some("new"), "user", Outcome::Accepted, &launch)
+        .unwrap();
+    let other = HostConfig {
+        ssh: "replacement".into(),
+        ..h.clone()
+    };
+    legacy(&other, "new");
+    let job = ep.job_timing(&h, "new", 1).unwrap().unwrap();
+    assert_eq!(job.submit_ms, Some(90));
+    assert_eq!(
+        serde_json::to_value(job.submit_details).unwrap(),
+        serde_json::json!({
+            "mode": "mixed", "prepare_ms": 10, "ssh_ms": 80, "request_bytes": 873, "after_sync_ms": 8
+        })
+    );
+    // Two accepted launches with the same worker and ID cannot be attributed safely.
+    ep.record_launch(Some(&h), Some("new"), "user", Outcome::Accepted, &launch)
+        .unwrap();
+    assert!(
+        ep.job_timing(&h, "new", 1)
+            .unwrap()
+            .unwrap()
+            .submit_details
+            .is_none()
+    );
+    ep.record_at(vec![], timestamp() + 31 * DAY).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM submit_details", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn submission_prunes_expired_rows_when_a_legacy_daemon_claimed_the_hour() {
+    let (_dir, ep, h) = fixture();
+    let db = ep.stats_db(true).unwrap().unwrap();
+    db.execute_batch(include_str!("schema.sql")).unwrap();
+    let now = timestamp();
+    // Cover a possible hour boundary between the simulated daemon and CLI writes.
+    db.execute(
+        "INSERT INTO retention VALUES (?1), (?1+3600)",
+        [now / 3600 * 3600],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO submit_details VALUES (?, 'expired', ?, 'script', 8, 320, NULL)",
+        params![key(&h.name, &h.ssh), now - 31 * DAY],
+    )
+    .unwrap();
+    let mut launch = Launch {
+        submit: Some(Duration::from_millis(10)),
+        ..Default::default()
+    };
+    launch
+        .submission
+        .record(SubmitMode::Agent, 90, Duration::from_millis(8));
+    ep.record_launch(Some(&h), Some("fresh"), "user", Outcome::Accepted, &launch)
+        .unwrap();
+    let remaining: String = db
+        .query_row("SELECT group_concat(id) FROM submit_details", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(remaining, "fresh");
+}
+
+#[test]
 fn mixed_version_database_keeps_old_pressure_and_missing_reservations_distinct() {
     let (_dir, ep, h) = fixture();
     let db = ep.stats_db(true).unwrap().unwrap();

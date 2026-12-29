@@ -5252,6 +5252,10 @@ fn compact_submission_preserves_environment_busy_status_and_failure() {
     let result = p.get(&["run", "--host", "w1", "--", r#"test -n "$TEST_DB" && test "$TEST_DB" = "$FLEET_RESOURCE_ID" && echo "$CHECK"; exit 7"#], 7);
     assert_eq!(result["tail"], "a'b @@q_cmd@@ $HOME");
     assert_eq!(result["stage"], "run");
+    let job = p.ok(&["stats", "w1", "--job", result["job_id"].as_str().unwrap()]);
+    check_submit_details(&job, "agent", false);
+    assert!(!job.to_string().contains("@@q_cmd@@"));
+    assert!(!job.to_string().contains("TEST_DB"));
     let id = p.launch("sleep 8");
     p.started(&id);
     let blocked = p.get(
@@ -5680,6 +5684,70 @@ fn oversized_log_uses_direct_ssh_without_losing_bytes() {
     assert_eq!(p.ok(&["status", "w1"])["hosts"][0]["transport"], "daemon");
 }
 
+fn check_submit_details(job: &Value, mode: &str, synced: bool) {
+    let details = &job["submit_details"];
+    assert_eq!(details["mode"], mode, "{job}");
+    assert_eq!(
+        details.as_object().unwrap().len(),
+        if synced { 5 } else { 4 }
+    );
+    assert_eq!(details["after_sync_ms"].is_u64(), synced);
+    let prepare = details["prepare_ms"].as_u64().unwrap();
+    let ssh = details["ssh_ms"].as_u64().unwrap();
+    assert_eq!(job["submit_ms"], prepare + ssh);
+    assert!(details["request_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn stats_include_the_bytes_and_ssh_wait_of_a_refused_submission() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1", "primary":true}, {"name":"w2"}]));
+    p.fixed_worker_metrics();
+    let transport = p.root().join("ssh");
+    // Count stdin without saving it. The first worker refuses, the second acknowledges.
+    let ssh = fs::read_to_string(&transport).unwrap().replace(
+        "exec /bin/sh -c \"$*\"",
+        r#"case "$*" in
+    *"exec sh -s"*)
+        wc -c >> "$FLEET_FAKE_ROOT/sizes"
+        if [ "$host" = w1 ]; then
+            sleep 0.05
+            echo 'FLEET_BUSY: slots full' >&2
+            exit 75
+        fi
+        echo "__FLEET__ STAGED $HOME" >&2
+        exit 0 ;;
+esac
+exec /bin/sh -c "$*""#,
+    );
+    executable(&transport, &ssh);
+    let launch = p.ok(&[
+        "run",
+        "--host",
+        "auto",
+        "--bg",
+        "--no-rex",
+        "--",
+        "echo private-argument",
+    ]);
+    assert_eq!(launch["host"], "w2");
+    let job = p.ok(&["stats", "w2", "--job", launch["job_id"].as_str().unwrap()]);
+    check_submit_details(&job, "script", false);
+    let sizes = fs::read_to_string(p.root().join("workers/sizes")).unwrap();
+    let sizes: Vec<u64> = sizes
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
+    assert_eq!(sizes.len(), 2);
+    assert_eq!(job["submit_details"]["request_bytes"], sizes[0] + sizes[1]);
+    assert!(job["submit_details"]["ssh_ms"].as_u64().unwrap() >= 40);
+    assert!(
+        !job["submit_details"]
+            .to_string()
+            .contains("private-argument")
+    );
+}
+
 #[test]
 fn stats_track_one_real_launch_with_setup_wait_and_download() {
     let p = Pool::new();
@@ -5708,6 +5776,7 @@ fn stats_track_one_real_launch_with_setup_wait_and_download() {
         p.ok(&["pull", "w1", id]);
     }
     let job = p.ok(&["stats", "w1", "--job", id, "--local-seconds", "120"]);
+    check_submit_details(&job, "script", true);
     assert_eq!(job["caller"], "omp");
     assert_eq!(job["result"], "success");
     let total = job["duration_s"].as_i64().unwrap() * 1000

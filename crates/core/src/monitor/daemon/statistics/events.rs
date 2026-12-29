@@ -51,7 +51,7 @@ impl From<&HistoryJob> for ResultRow {
 
 impl ResultRow {
     pub(super) fn store(&self, db: &Connection, worker: &[u8], now: i64) -> Result<()> {
-        if self.id.is_empty() || !(now - 30 * DAY..=now + 300).contains(&self.finished) {
+        if self.id.is_empty() || !(now - RETENTION_SECONDS..=now + 300).contains(&self.finished) {
             return Ok(());
         }
         db.prepare_cached("INSERT OR IGNORE INTO completed VALUES(?,?,?,?,?,?)")?
@@ -160,12 +160,51 @@ impl Choice {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SubmitMode {
+    Agent,
+    Script,
+    Mixed,
+}
+
+impl SubmitMode {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Script => "script",
+            Self::Mixed => "mixed",
+        }
+    }
+}
+
+/// Accumulate the same attempts as submit_ms, including explicit refusals.
+/// Never retain a payload, a command line or the worker's response.
+#[derive(Default)]
+pub struct Submission {
+    mode: Option<SubmitMode>,
+    ssh: Duration,
+    request_bytes: u64,
+    pub after_sync: Option<Duration>,
+}
+
+impl Submission {
+    pub fn record(&mut self, mode: SubmitMode, bytes: usize, ssh: Duration) {
+        self.mode = Some(match self.mode {
+            Some(previous) if previous != mode => SubmitMode::Mixed,
+            _ => mode,
+        });
+        self.ssh += ssh;
+        self.request_bytes = self.request_bytes.saturating_add(bytes as u64);
+    }
+}
+
 #[derive(Default)]
 pub struct Launch {
     pub select: Duration,
     pub wait: Duration,
     pub sync: Option<Duration>,
     pub submit: Option<Duration>,
+    pub submission: Submission,
     pub pressure: Option<Pressure>,
     /// Unknown until the request names a worker or asks for automatic selection.
     pub choice: Option<Choice>,
@@ -210,6 +249,23 @@ impl Endpoint {
                         now,
                         choice.key(),
                         matches!(outcome, Outcome::Accepted)
+                    ],
+                )?;
+            }
+            let submission = &event.submission;
+            if let (Outcome::Accepted, Some(id), Some(mode)) = (outcome, id, submission.mode) {
+                // An older daemon may have claimed this hour's cleanup without pruning this table.
+                prune_submit_details(db, now - RETENTION_SECONDS)?;
+                db.execute(
+                    "INSERT OR IGNORE INTO submit_details VALUES(?,?,?,?,?,?,?)",
+                    params![
+                        worker,
+                        id,
+                        now,
+                        mode.key(),
+                        ms(submission.ssh),
+                        submission.request_bytes,
+                        submission.after_sync.map(ms),
                     ],
                 )?;
             }

@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS launch_choices (
 );
 CREATE INDEX IF NOT EXISTS choice_worker ON launch_choices(worker,at);
 
+-- Keep the positional INSERT into launches compatible with older clients.
+-- Only accepted jobs have an ID. The total submit time is still in launches.
+CREATE TABLE IF NOT EXISTS submit_details (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('agent','script','mixed')),
+    ssh_ms INTEGER NOT NULL, request_bytes INTEGER NOT NULL, after_sync_ms INTEGER,
+    PRIMARY KEY (worker,id,at)
+);
+CREATE INDEX IF NOT EXISTS submit_time ON submit_details(at);
+
 CREATE TABLE IF NOT EXISTS downloads (
     worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
     elapsed_ms INTEGER NOT NULL, bytes INTEGER NOT NULL,
