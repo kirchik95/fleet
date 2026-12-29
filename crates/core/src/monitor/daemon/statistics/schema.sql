@@ -74,3 +74,13 @@ CREATE TABLE IF NOT EXISTS joined_requests (
     worker BLOB NOT NULL, at INTEGER NOT NULL, id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS joined_worker ON joined_requests(worker,at);
+
+-- No command, arguments or project path. The estimate is the original JSON
+-- snapshot; a NULL estimate still links this launch to the workload.
+CREATE TABLE IF NOT EXISTS job_forecasts (
+    worker BLOB NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL,
+    workload BLOB NOT NULL CHECK(length(workload)=32), estimate TEXT,
+    PRIMARY KEY (worker,id)
+);
+CREATE INDEX IF NOT EXISTS forecast_time ON job_forecasts(at);
+CREATE INDEX IF NOT EXISTS forecast_workload ON job_forecasts(worker,workload,at);

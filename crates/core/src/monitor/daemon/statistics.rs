@@ -2,6 +2,7 @@
 mod analytics;
 mod delay;
 mod events;
+mod forecast;
 mod offload;
 #[cfg(test)]
 mod tests_analytics;
@@ -16,6 +17,7 @@ pub use analytics::{
 use anyhow::{Context, Result, ensure};
 pub use delay::{LaunchDelay, LaunchStage, RecentLaunches};
 pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
+pub use forecast::TimeEstimate;
 pub use offload::{LocalComparison, Offload};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -228,6 +230,7 @@ impl Endpoint {
             tx.execute("DELETE FROM launches WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM launch_choices WHERE at<?", [oldest])?;
             prune_submit_details(&tx, oldest)?;
+            forecast::prune(&tx, oldest)?;
             tx.execute("DELETE FROM joined_requests WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM downloads WHERE at<?", [oldest])?;
             tx.execute("DELETE FROM job_reservations WHERE finished<?", [oldest])?;
