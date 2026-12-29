@@ -80,6 +80,11 @@ pub(crate) fn render_hosts_sheet<V: 'static>(
         HostsTab::Monitoring => "fleet daemon status",
         HostsTab::Diagnostics => "fleet diagnose <host>",
         HostsTab::Infrastructure => "fleet policy <host>",
+        HostsTab::Statistics if ctrl.stats.tab == StatsTab::Performance => L10n::pick(
+            lang,
+            "График доступен только в приложении.",
+            "This chart is available only in the app.",
+        ),
         HostsTab::Statistics if ctrl.stats.tab == StatsTab::Compare => {
             match (ctrl.stats.comparison.mode, ctrl.stats.days) {
                 (Mode::Local, 1) => "fleet stats HOST --job ID --local-seconds N --days 1",

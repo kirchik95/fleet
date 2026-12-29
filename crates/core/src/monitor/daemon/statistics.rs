@@ -8,7 +8,10 @@ mod tests_analytics;
 use super::Endpoint;
 use crate::monitor::timestamp;
 use crate::{HistoryJob, HostConfig, HostStatus};
-pub use analytics::{Agent, Analytics, HostChoice, JobTiming, Phase, Reservation, SubmitDetails};
+pub use analytics::{
+    Agent, Analytics, HostChoice, JobTiming, Phase, Reservation, SubmissionSamples, SubmitDetails,
+    WorkerSubmissions,
+};
 use anyhow::{Context, Result, ensure};
 pub use events::{Choice, Launch, Outcome, Pressure, Submission, SubmitMode};
 pub use offload::{LocalComparison, Offload};

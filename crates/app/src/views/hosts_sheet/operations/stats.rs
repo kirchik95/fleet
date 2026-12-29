@@ -1,4 +1,5 @@
 mod analytics;
+mod performance;
 mod savings;
 use super::*;
 use crate::controller::comparison::StatsTab;
@@ -246,7 +247,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
 ) -> Div {
     let l = ctrl.language;
     let s = &ctrl.stats;
-    let mut top = row();
+    let mut top = row().gap(px(5.)).flex_wrap();
     for (tab, id, label) in [
         (
             StatsTab::Load,
@@ -257,6 +258,11 @@ pub(in crate::views::hosts_sheet) fn statistics(
             StatsTab::Analytics,
             "stats-analytics",
             L10n::pick(l, "Аналитика", "Analytics"),
+        ),
+        (
+            StatsTab::Performance,
+            "stats-performance",
+            L10n::pick(l, "Отправка", "Submission"),
         ),
         (
             StatsTab::Compare,
@@ -272,6 +278,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
                     cx.notify();
                 }
             })
+            .px(px(7.))
             .debug_selector(move || id.into()),
         );
     }
@@ -285,6 +292,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
             action(owner, t, id, label, days == s.days, move |c, cx| {
                 c.load_stats(days, cx)
             })
+            .px(px(7.))
             .debug_selector(move || id.into()),
         );
     }
@@ -298,6 +306,7 @@ pub(in crate::views::hosts_sheet) fn statistics(
                 false,
                 |c, cx| c.load_stats(c.stats.days, cx),
             )
+            .px(px(7.))
             .debug_selector(|| "stats-refresh".into()),
         )
     }));
@@ -306,6 +315,11 @@ pub(in crate::views::hosts_sheet) fn statistics(
     }
     if let Some(msg) = &s.error {
         return page.child(warning(t, msg));
+    }
+    if s.tab == StatsTab::Performance
+        && let Some(report) = &s.report
+    {
+        return page.child(performance::render(owner, ctrl, report, t));
     }
     let Some(report) = s.report.as_ref().filter(|r| {
         !r.workers.is_empty()

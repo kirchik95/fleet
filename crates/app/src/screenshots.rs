@@ -130,6 +130,8 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                     ),
                     ("statistics-analytics", ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-analytics-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
+                    ("worker-performance",ThemePreference::Light,ActiveModal::ManageHosts),
+                    ("worker-performance-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("statistics-savings",ThemePreference::Light,ActiveModal::ManageHosts),
                     ("statistics-savings-dark",ThemePreference::Dark,ActiveModal::ManageHosts),
                     ("statistics-workers",ThemePreference::Light,ActiveModal::ManageHosts),
@@ -428,6 +430,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                             }
                         } else if file.starts_with("diagnostics")
                             || file.starts_with("statistics")
+                            || file.starts_with("worker-performance")
                             || file.starts_with("updates")
                         {
                             operations(&mut ctrl, file);
@@ -790,7 +793,8 @@ fn comparison_screen(file: &str) -> bool {
 fn operations(c: &mut FleetController, file: &str) {
     use fleet_core::cli::{Diagnostics, UpdatePlan, WorkerUpdate};
     use fleet_core::monitor::daemon::statistics::{
-        Agent, Analytics, Offload, Phase, Project, Report, Reservation, Worker,
+        Agent, Analytics, Offload, Phase, Project, Report, Reservation, SubmissionSamples, Worker,
+        WorkerSubmissions,
     };
     let current = env!("CARGO_PKG_VERSION");
     if file.starts_with("diagnostics") {
@@ -850,7 +854,9 @@ fn operations(c: &mut FleetController, file: &str) {
     } else {
         c.editor.tab = HostsTab::Statistics;
         use crate::controller::comparison::{Mode, State, StatsTab};
-        if file.starts_with("statistics-analytics") {
+        if file.starts_with("worker-performance") {
+            c.stats.tab = StatsTab::Performance;
+        } else if file.starts_with("statistics-analytics") {
             c.stats.tab = StatsTab::Analytics;
         } else if comparison_screen(file) {
             c.stats.tab = StatsTab::Compare;
@@ -939,6 +945,39 @@ fn operations(c: &mut FleetController, file: &str) {
         c.stats.report = Some(Report {
             days: 7,
             analytics: Analytics {
+                worker_submissions: [
+                    ("forge", 52, 180., Some(240), 14, 4, 4, 1),
+                    ("studio", 32, 150., Some(600), 6, 2, 3, 0),
+                    ("mini", 8, 220., None, 4, 4, 2, 0),
+                ]
+                .into_iter()
+                .map(
+                    |(name, count, median, p95_ms, script, unknown, excluded, missing)| {
+                        WorkerSubmissions {
+                            name: name.into(),
+                            accepted: count + script + unknown + excluded + missing,
+                            unconfirmed: if name == "studio" { 2 } else { 0 },
+                            excluded,
+                            missing,
+                            agent: SubmissionSamples {
+                                count,
+                                median_ms: Some(median),
+                                p95_ms,
+                            },
+                            script: SubmissionSamples {
+                                count: script,
+                                median_ms: (script >= SubmissionSamples::MIN_MEDIAN_COUNT)
+                                    .then_some(1120.),
+                                p95_ms: None,
+                            },
+                            unknown: SubmissionSamples {
+                                count: unknown,
+                                ..Default::default()
+                            },
+                        }
+                    },
+                )
+                .collect(),
                 completed: 136,
                 failed: 3,
                 compute_seconds: 15458,

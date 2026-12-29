@@ -63,8 +63,62 @@ pub struct HostChoice {
     pub named: u64,
 }
 
+/// Submissions per worker. Only accepted launches contribute timings.
+#[derive(Debug, Default)]
+pub struct WorkerSubmissions {
+    pub name: String,
+    pub accepted: usize,
+    /// The client could not confirm acceptance. These are separate from accepted launches.
+    pub unconfirmed: usize,
+    pub excluded: usize,
+    pub missing: usize,
+    pub agent: SubmissionSamples,
+    pub script: SubmissionSamples,
+    pub unknown: SubmissionSamples,
+}
+
+#[derive(Debug, Default)]
+pub struct SubmissionSamples {
+    pub count: usize,
+    pub median_ms: Option<f64>,
+    pub p95_ms: Option<u64>,
+}
+
+impl SubmissionSamples {
+    pub const MIN_MEDIAN_COUNT: usize = 5;
+    // Below 20 observations the nearest-rank P95 is just the sample maximum.
+    pub const MIN_P95_COUNT: usize = 20;
+
+    fn new(mut times: Vec<u64>) -> Self {
+        let count = times.len();
+        let mut result = Self {
+            count,
+            ..Default::default()
+        };
+        if count < Self::MIN_MEDIAN_COUNT {
+            return result;
+        }
+        let (left, mid, _) = times.select_nth_unstable(count / 2);
+        let median = if count.is_multiple_of(2) {
+            let lower = *left.iter().max().expect("nonempty lower half");
+            (lower as f64 + *mid as f64) / 2.
+        } else {
+            *mid as f64
+        };
+        result.median_ms = Some(median);
+        if count >= Self::MIN_P95_COUNT {
+            let rank = (95 * count).div_ceil(100);
+            result.p95_ms = Some(*times.select_nth_unstable(rank - 1).1);
+        }
+        result
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Analytics {
+    /// The app reads this report directly. Keep the existing CLI JSON contract.
+    #[serde(skip)]
+    pub worker_submissions: Vec<WorkerSubmissions>,
     pub agents: Vec<Agent>,
     pub completed: u64,
     pub failed: u64,
@@ -104,6 +158,7 @@ pub struct Analytics {
 pub(super) struct Accumulator {
     schema: Schema,
     choices: bool,
+    submit_details: bool,
     report: Analytics,
     agents: BTreeMap<String, Agent>,
     reservations: BTreeMap<(String, String), Reservation>,
@@ -168,15 +223,17 @@ fn pressure(reason: Option<String>, wait: u64) -> Option<String> {
 
 impl Accumulator {
     pub(super) fn new(db: &Connection) -> Result<Self> {
+        // A database written only by older clients can lack either table.
+        let (choices, submit_details) = db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='launch_choices'),
+                    EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='submit_details')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         Ok(Self {
             schema: Schema::read(db)?,
-            // A database written only by older clients has no such table.
-            choices: db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_master
-                 WHERE type='table' AND name='launch_choices')",
-                [],
-                |r| r.get(0),
-            )?,
+            choices,
+            submit_details,
             ..Self::default()
         })
     }
@@ -216,15 +273,37 @@ impl Accumulator {
         Ok(())
     }
 
-    fn launches(&mut self, db: &Connection, hash: &[u8], from: i64, now: i64) -> Result<()> {
-        let mut stmt = db.prepare_cached(
-            "SELECT caller,outcome,pressure,select_ms,wait_ms,sync_ms,submit_ms
-            FROM launches WHERE worker=? AND at>? AND at<=?",
-        )?;
+    fn launches(
+        &mut self,
+        db: &Connection,
+        hash: &[u8],
+        from: i64,
+        now: i64,
+        worker: Option<&str>,
+    ) -> Result<()> {
+        let mut summary = WorkerSubmissions::default();
+        let (mut agent_times, mut script_times, mut unknown_times) =
+            (Vec::new(), Vec::new(), Vec::new());
+        // The details table has one row per (worker, id, at). An ID reused by
+        // this worker in the period cannot reliably identify a single launch.
+        let source = if self.submit_details {
+            "d.mode FROM launches l LEFT JOIN submit_details d USING(worker, id, at)"
+        } else {
+            "NULL FROM launches l"
+        };
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT caller,outcome,pressure,select_ms,wait_ms,sync_ms,submit_ms,
+                    l.id IS NOT NULL AND l.id != '' AND
+                    count(*) FILTER (WHERE outcome='accepted') OVER (PARTITION BY l.id) > 1,
+                    {source} WHERE l.worker=? AND l.at>? AND l.at<=?"
+        ))?;
         let mut rows = stmt.query(params![hash, from, now])?;
         while let Some(row) = rows.next()? {
             let outcome: String = row.get(1)?;
             let accepted = u64::from(outcome == "accepted");
+            if outcome == "unconfirmed" {
+                summary.unconfirmed += 1;
+            }
             let agent = self.agent(row.get(0)?);
             agent.attempts += 1;
             agent.accepted += accepted;
@@ -232,7 +311,9 @@ impl Accumulator {
             self.report.accepted += accepted;
             *self.report.outcomes.entry(outcome).or_default() += 1;
             let wait: u64 = row.get(4)?;
-            if let Some(reason) = pressure(row.get(2)?, wait) {
+            let obstacle: Option<String> = row.get(2)?;
+            let blocked = obstacle.is_some();
+            if let Some(reason) = pressure(obstacle, wait) {
                 let total = self
                     .report
                     .pressure_wait_ms
@@ -245,7 +326,33 @@ impl Accumulator {
             self.select.push(row.get(3)?);
             self.wait.push(Some(wait));
             self.sync.push(row.get(5)?);
-            self.submit.push(row.get(6)?);
+            let submit_ms = row.get(6)?;
+            self.submit.push(submit_ms);
+            if accepted != 0 && worker.is_some() {
+                summary.accepted += 1;
+                let duplicate: bool = row.get(7)?;
+                let mode: Option<String> = row.get(8)?;
+                // Pressure can reflect a selection constraint or a refusal on
+                // another worker. submit_ms can include both SSH attempts.
+                if blocked || duplicate || mode.as_deref() == Some("mixed") {
+                    summary.excluded += 1;
+                } else if let Some(ms) = submit_ms {
+                    match mode.as_deref() {
+                        Some("agent") => agent_times.push(ms),
+                        Some("script") => script_times.push(ms),
+                        _ => unknown_times.push(ms),
+                    }
+                } else {
+                    summary.missing += 1;
+                }
+            }
+        }
+        if let Some(worker) = worker {
+            summary.name = worker.into();
+            summary.agent = SubmissionSamples::new(agent_times);
+            summary.script = SubmissionSamples::new(script_times);
+            summary.unknown = SubmissionSamples::new(unknown_times);
+            self.report.worker_submissions.push(summary);
         }
         Ok(())
     }
@@ -336,7 +443,7 @@ impl Accumulator {
         if matches!(self.schema, Schema::Base) {
             return Ok(());
         }
-        self.launches(db, hash, from, now)?;
+        self.launches(db, hash, from, now, Some(&w.name))?;
         self.host_choice(db, hash, from, now, &w.name)?;
         self.report.joined_requests += offload::joined_requests(db, hash, from, now, None)?;
         self.offload.worker(db, hash, from, now)?;
@@ -378,7 +485,7 @@ impl Accumulator {
         all: bool,
     ) -> Result<Analytics> {
         if all && !matches!(self.schema, Schema::Base) {
-            self.launches(db, &[], from, now)?;
+            self.launches(db, &[], from, now, None)?;
         }
         let r = &mut self.report;
         let mut last = from;

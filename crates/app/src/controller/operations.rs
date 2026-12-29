@@ -19,6 +19,7 @@ pub(crate) struct Health {
 #[derive(Default)]
 pub(crate) struct Statistics {
     pub tab: super::comparison::StatsTab,
+    pub submission_filter: Option<super::comparison::SubmissionFilter>,
     pub comparison: super::comparison::Comparison,
     pub days: u32,
     pub report: Option<Report>,
@@ -193,6 +194,7 @@ impl FleetController {
     pub(crate) fn load_stats(&mut self, days: u32, cx: &mut Context<Self>) {
         self.stats.comparison.clear();
         if self.stats.days != days {
+            self.stats.submission_filter = None;
             self.stats.report = None;
         }
         self.stats.days = days;
