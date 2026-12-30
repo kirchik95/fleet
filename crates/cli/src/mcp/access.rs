@@ -4,7 +4,7 @@ use crate::{
     jobs, watch,
 };
 use anyhow::{Context, Result, bail, ensure};
-use fleet_core::{HostConfig, monitor::Query};
+use fleet_core::{HostConfig, HostStatus, monitor::Query, ssh_failure::SshFailure};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs::File;
@@ -109,12 +109,22 @@ async fn status(c: &Client<'_>, project: &Path, hosts: &[&HostConfig]) -> Result
     for (row, host) in rows.iter().zip(hosts) {
         let h = &row.host;
         ensure!(h.name == host.name && h.ssh == host.ssh, "Worker changed");
-        data.push(
-            json!({"host":h.name,"reachable":h.reachable,"state":h.state,
-            "max_jobs":h.max_jobs,"occupied_slots":h.occupied_slots(),"cpu_pct":h.cpu_pct}),
-        );
+        let mut row = json!({"host":h.name,"reachable":h.reachable,"state":h.state,
+            "max_jobs":h.max_jobs,"occupied_slots":h.occupied_slots(),"cpu_pct":h.cpu_pct});
+        add_last_try(&mut row, h);
+        data.push(row);
     }
     Ok(json!({"hosts":data,"truncated":hosts.len()>LIMIT}))
+}
+
+/// The daemon can report an attempt of a minute ago. The words of SSH stay out: they can contain
+/// an address and a user name.
+fn add_last_try(row: &mut Value, h: &HostStatus) {
+    if let Some(seconds) = h.last_try_s {
+        let failure = h.error.as_deref().and_then(SshFailure::find);
+        row["error"] = failure.map_or("no answer", SshFailure::reason).into();
+        row["last_try_s"] = seconds.into();
+    }
 }
 
 async fn list(
@@ -148,7 +158,9 @@ async fn list(
     let history = worker.history.iter().filter(|j| ids.contains(&j.id))
         .map(|j| json!({"job_id":j.id,"status":"finished","duration_s":j.duration_s,"exit_code":j.exit_code}));
     let jobs = active.chain(history).take(100).collect::<Vec<_>>();
-    Ok(json!({"host":h.name,"reachable":worker.reachable,"jobs":jobs}))
+    let mut row = json!({"host":h.name,"reachable":worker.reachable,"jobs":jobs});
+    add_last_try(&mut row, &worker);
+    Ok(row)
 }
 
 /// Bound the local scan. A legacy record, an incomplete append or a different catalog

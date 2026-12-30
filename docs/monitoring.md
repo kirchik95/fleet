@@ -70,7 +70,7 @@ Use `fleet agent status HOST --json` to see the running version, process ID and 
 
 ### When a worker does not answer
 
-`status`, `top`, `jobs`, the app and the MCP server do not repeat a connection that the daemon has just tried. They show the worker as unreachable at once, with the error from SSH and the age of the last attempt. In JSON the row has `"reachable":false`, `error` and `last_try_s`. `fleet daemon status --json` shows the same age as `last_try_ms`.
+`status`, `top`, `jobs`, the app and the MCP server do not repeat a connection that the daemon has just tried. They show the worker as unreachable at once, with the error from SSH and the age of the last attempt. In JSON the row has `"reachable":false`, `error` and `last_try_s`. `fleet daemon status --json` shows the same age as `last_try_ms`. MCP gives the age and a short reason without the text from SSH.
 
 - Such a request also wakes the daemon. It tries the worker again at once, but at most every 2 seconds however many clients ask. The first worker that returns wakes the others. After an outage the first command can still show a worker as unreachable, and the next one shows it online.
 - The daemon says "unreachable" only if SSH could not open a connection, or if a silent worker did not answer a separate SSH check within 9 seconds. At most 8 of these checks run at the same time. Fleet uses direct SSH as before if the daemon has just started, has not reached any worker yet, or made its last attempt more than 90 seconds ago. The same applies if the agent is missing or stopped and if SSH refused the login.

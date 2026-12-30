@@ -325,7 +325,7 @@ Run `fleet stats --days 7 --json` on the submitting computer. In Fleet 0.35.0+, 
 
 1. Turn on **Settings → Integrations → MCP**. Without the app, set `"mcp": true` in `settings.json` next to `hosts.json`. Preserve the other keys. Turning it off blocks subsequent reads.
 2. Set the client's stdio command to `fleet` and its arguments to `["mcp", "--project", "/absolute/path/to/app"]`. Use the same directory as `fleet run --sync`. The client cannot change it in a tool call.
-3. Use `fleet_status` for up to 32 permitted machines. Pass an exact `host` to `fleet_jobs`. Pass both `host` and `job_id` to `fleet_tests`. Missing test counts mean the result is unknown.
+3. Use `fleet_status` for up to 32 permitted machines. Pass an exact `host` to `fleet_jobs`. Pass both `host` and `job_id` to `fleet_tests`. Missing test counts mean the result is unknown. If the daemon could not reach a machine, the row has `last_try_s`, the age of that attempt in seconds, and a short reason in `error`.
 
 **Enable MCP before launching the job.** Fleet records the full local sync path in its private job index only while MCP is on. Jobs launched with MCP off remain unavailable to MCP even after you turn it on.
 

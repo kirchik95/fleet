@@ -46,7 +46,7 @@ esac
 exec "$dir/ssh-real" "$@"
 "#;
 
-fn broken_pool() -> Pool {
+pub(super) fn broken_pool() -> Pool {
     let p = Pool::new();
     p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"w2","ssh":"w2"}]));
     fs::rename(p.root().join("ssh"), p.root().join("ssh-real")).unwrap();
@@ -55,12 +55,12 @@ fn broken_pool() -> Pool {
     p
 }
 
-fn agent(p: &Pool, host: &str) {
+pub(super) fn agent(p: &Pool, host: &str) {
     p.ok(&["agent", "install", host, "--binary", AGENT]);
     p.ok(&["agent", "start", host]);
 }
 
-fn off(p: &Pool, host: &str, how: &str) {
+pub(super) fn off(p: &Pool, host: &str, how: &str) {
     let file = p.root().join("new");
     fs::write(&file, how).unwrap();
     fs::rename(file, p.root().join("off").join(host)).unwrap();
@@ -82,7 +82,7 @@ fn count(calls: &[String], call: &str) -> usize {
     calls.iter().filter(|c| *c == call).count()
 }
 
-fn feed(p: &Pool, i: usize) -> Value {
+pub(super) fn feed(p: &Pool, i: usize) -> Value {
     p.ok(&["daemon", "status"])["workers"][i].clone()
 }
 
