@@ -51,7 +51,8 @@ fl_contents() (
   found=$({
     n=0
     while [ "$n" -lt "$BREADERS" ]; do
-      printf '%s\n' "$files" | awk "NR % $BREADERS == $n" | fl_hash --stdin-paths | fl_hash --stdin | sed "s/^/$n /" &
+      printf '%s\n' "$files" | awk "/./ && NR % $BREADERS == $n" |
+        { fl_hash --stdin-paths || echo failed; } | fl_hash --stdin | sed "s/^/$n /" &
       n=$((n + 1))
     done | sort
     find . -type l | sort | tr '\n' '\0' | xargs -0 readlink 2>/dev/null

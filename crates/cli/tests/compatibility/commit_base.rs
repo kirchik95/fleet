@@ -172,8 +172,18 @@ impl Repo {
             let _ = fs::remove_file(self.pool.root().join(name));
         }
         let root = self.pool.root().display();
-        let hold =
-            format!("touch '{root}/held'; while [ ! -e '{root}/release' ]; do sleep 0.01; done");
+        // If the test fails before `finish_save`, these processes must not wait for ever.
+        let wait = |files: &str| {
+            format!(
+                "n=0; while [ $n -lt 6000 ] && [ -d '{root}' ] && {files}; \
+                 do sleep 0.01; n=$((n + 1)); done"
+            )
+        };
+        let hold = format!(
+            "touch '{root}/held'; {}; [ -e '{root}/release' ] || exit 1",
+            wait(&format!("[ ! -e '{root}/release' ]"))
+        );
+        let started = wait(&format!("[ ! -e '{root}/held' ] && [ ! -e '{root}/done' ]"));
         let (first, last) = if before { (&*hold, ":") } else { (":", &*hold) };
         let cp = format!(
             r#"for a; do dst=$a; done
@@ -186,7 +196,7 @@ case "$dst" in */sync/bases/*.tmp.*) ;; *) exec /bin/cp "$@" ;; esac
             r#"case "$*" in *'mv -f "$META"'*)
   exec 3<&0
   {{ /bin/sh -c "$*" <&3 > '{root}/answer' 2>&1; touch '{root}/done'; }} > /dev/null 2>&1 &
-  while [ ! -e '{root}/held' ] && [ ! -e '{root}/done' ]; do sleep 0.01; done
+  {started}
   cat '{root}/answer'
   exit 255 ;;
 esac
@@ -1297,6 +1307,44 @@ fn a_ref_copy_creates_no_directory_behind_a_link_of_its_base() {
                 assert!(hit(&r.copy(commit)), "{link} {target:?}");
             }
         }
+    }
+}
+
+/// The processes that read a copy never fail for a good one, and a failure is no proof.
+#[test]
+fn a_ref_copy_counts_the_errors_of_its_readers() {
+    let mut r = Repo::new();
+    let links = (0..270).map(|i| (format!("l{i:03}"), Node::Link(format!("to/{i}"))));
+    let links = r.commit(&links.collect());
+    let files = r.commit(&plain(270));
+    let log = r.pool.root().join("errors");
+    let real = r.pool.cmd("sh").args(["-c", "command -v git"]).output();
+    let real = String::from_utf8(real.unwrap().stdout).unwrap();
+    let git = |end: &str| {
+        format!(
+            r#"{} "$@"; code=$?
+[ $code = 0 ] || echo "$code $*" >> '{}'
+case "$*" in *--stdin-paths*) {end} ;; esac
+exit $code"#,
+            real.trim(),
+            log.display()
+        )
+    };
+    for commit in [&links, &files] {
+        r.copy(commit);
+        r.fault("", &[("git", &git(":"))]);
+        let reply = r.copy(commit);
+        r.no_fault();
+        assert!(hit(&reply), "{reply}");
+        assert_eq!(fs::read_to_string(&log).unwrap_or_default(), "");
+        assert_eq!(remote(&reply), remote(&r.whole(commit)));
+
+        r.fault("", &[("git", &git("exit 17"))]);
+        let reply = r.copy(commit);
+        r.no_fault();
+        assert!(!hit(&reply), "{reply}");
+        assert_eq!(remote(&reply), remote(&r.whole(commit)));
+        assert!(hit(&r.copy(commit)));
     }
 }
 
