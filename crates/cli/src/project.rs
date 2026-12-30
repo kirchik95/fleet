@@ -438,9 +438,14 @@ pub async fn resolve(dir: &Path, reference: &str) -> Result<String> {
 pub async fn unpack(dir: &Path, commit: &str, paths: &[&str], dest: &Path) -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["--literal-pathspecs", "archive", "--format=tar", "--output"])
+    cmd.arg("-C").arg(dir);
+    if !paths.is_empty() {
+        cmd.arg("--literal-pathspecs");
+        for kind in ["GLOB", "NOGLOB", "ICASE"] {
+            cmd.env_remove(format!("GIT_{kind}_PATHSPECS"));
+        }
+    }
+    cmd.args(["archive", "--format=tar", "--output"])
         .arg(file.path())
         .args([commit, "--"])
         .args(if paths.is_empty() { &["."] } else { paths });

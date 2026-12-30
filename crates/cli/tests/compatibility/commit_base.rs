@@ -1223,6 +1223,38 @@ exec /bin/{program} "$@""#,
     }
 }
 
+/// These settings of the shell change how Git reads paths.
+#[test]
+fn a_ref_copy_works_with_the_path_settings_of_git() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let small = r.commit(&plain(20));
+    let first = r.commit(&files);
+    files.insert("d0/F*".into(), file("star\n"));
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    for name in ["GLOB", "NOGLOB", "ICASE", "LITERAL"] {
+        let _ = fs::remove_dir_all(r.bases());
+        for (commit, reuse) in [
+            (&small, false),
+            (&first, false),
+            (&first, true),
+            (&second, true),
+        ] {
+            let args = ["w1:~/fleet-work/repo", "--isolated", "--ref", commit];
+            let mut cmd = r.command(&args);
+            let out = cmd
+                .env(format!("GIT_{name}_PATHSPECS"), "1")
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{name}: {out:?}");
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(hit(&reply), reuse, "{name}: {reply}");
+            assert_eq!(remote(&reply), remote(&r.whole(commit)), "{name}");
+        }
+    }
+}
+
 /// What a job or a person can do to a tree of files.
 fn edit_copy(root: &Path, random: &mut impl FnMut(usize) -> usize) {
     let files: Vec<_> = listing(root).into_iter().collect();
