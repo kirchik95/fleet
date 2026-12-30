@@ -9,6 +9,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+#[path = "compatibility/clone_base.rs"]
+mod clone_base;
 #[path = "compatibility/copies.rs"]
 mod copies;
 #[path = "compatibility/distributed.rs"]
@@ -7646,6 +7649,195 @@ fn base_scripts_preserve_existing_temp_directory_when_mkdir_fails() {
     assert!(dest2.is_dir() && fs::read_dir(&dest2).unwrap().next().is_none());
     let dir_sentinel = PathBuf::from(fs::read_to_string(&sentinel2).unwrap());
     assert_eq!(fs::read_to_string(&dir_sentinel).unwrap(), "keep\n");
+}
+
+/// On macOS the installed agent copies a base with a few calls. `cp` stays for every other case.
+#[test]
+fn base_scripts_clone_with_the_agent_and_fall_back_to_cp() {
+    let mac = cfg!(target_os = "macos");
+    let real = format!("#!/bin/sh\necho \"$1\" >> \"$HOME/agent.log\"\nexec '{AGENT}' \"$@\"\n");
+    let log = "#!/bin/sh\necho \"$1\" >> \"$HOME/agent.log\"\n";
+    let agents = [
+        ("none", String::new(), 1),
+        ("current", real, usize::from(!mac)),
+        // Agents before this command print the usage and return 1.
+        ("old", format!("{log}echo Usage >&2\nexit 1\n"), 1),
+        ("reads input", format!("{log}cat >/dev/null\nexit 1\n"), 1),
+        (
+            "killed halfway",
+            format!(
+                "{log}mkdir -p \"$3/sub\"; echo bad > \"$3/sub/extra\"; echo bad > \"$3/kept\"\nkill -9 $$\n"
+            ),
+            1,
+        ),
+        (
+            "killed without a directory",
+            format!("{log}rmdir \"$3\"\nkill -9 $$\n"),
+            1,
+        ),
+    ];
+    for (name, agent, copies) in agents {
+        let p = Pool::new();
+        let home = p.worker();
+        fs::create_dir_all(&home).unwrap();
+        executable(
+            &p.root().join("bin/cp"),
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/cp.log\"\nexec /bin/cp \"$@\"\n",
+        );
+        if !agent.is_empty() {
+            let bin = home.join(".local/share/fleet/agent");
+            fs::create_dir_all(&bin).unwrap();
+            executable(&bin.join("fleet-agent"), &agent);
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let bases = p.state().join("sync/bases");
+        let source = bases.join("base-a/g-1");
+        fs::create_dir_all(source.join("sub/deep")).unwrap();
+        for file in ["kept", "gone", "sub/deep/kept", "sub/gone"] {
+            fs::write(source.join(file), file).unwrap();
+        }
+        symlink("kept", source.join("link")).unwrap();
+        let meta = bases.join("base-a.meta");
+        fs::write(&meta, format!("DIR=g-1\nCOMMIT={commit}\n")).unwrap();
+        let run = |script: &str, dest: &Path, extra: &[(&str, &str)], input: &str| {
+            let mut child = p
+                .cmd("sh")
+                .env("HOME", &home)
+                .env("RDIR", dest)
+                .env("BKEY", "base-a")
+                .env("BCOMMIT", commit)
+                .envs(extra.iter().copied())
+                .args(["-c", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            stdin.write_all(input.as_bytes()).unwrap();
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{name}: {out:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let check = |dir: &Path| {
+            let list = p
+                .cmd("sh")
+                .current_dir(dir)
+                .args(["-c", "find . | LC_ALL=C sort"])
+                .output()
+                .unwrap();
+            assert_eq!(
+                String::from_utf8(list.stdout).unwrap(),
+                ".\n./kept\n./link\n./sub\n./sub/deep\n./sub/deep/kept\n",
+                "{name}: {}",
+                dir.display()
+            );
+            assert_eq!(fs::read(dir.join("kept")).unwrap(), b"kept", "{name}");
+            let parent = fs::read_dir(dir.parent().unwrap()).unwrap().flatten();
+            let left: Vec<_> = parent
+                .map(|e| e.file_name().into_string().unwrap())
+                .filter(|s| s.contains(".base.") || s.starts_with('.'))
+                .collect();
+            assert!(left.is_empty(), "{name}: {left:?}");
+        };
+        let work = home.join("fleet-work");
+        let inline = [
+            ("ISOLATED", "1"),
+            ("DRY", "0"),
+            ("CACHE", "0"),
+            ("MKEY", ""),
+            ("BMAX_OMITS", "10"),
+        ];
+        let first = work.join("first-010203-abcd");
+        let script = include_str!("../src/worker/directory.sh");
+        let out = run(script, &first, &inline, "gone\nsub/gone\n");
+        assert!(out.contains("FLEET_BASE_APPLIED=1"), "{name}: {out}");
+        check(&first);
+
+        let second = work.join("second-010203-abcd");
+        fs::create_dir(&second).unwrap();
+        let script = include_str!("../src/worker/base_apply.sh");
+        run(script, &second, &[("BGEN", "g-1")], "gone\nsub/gone\n/\n");
+        check(&second);
+
+        fs::write(second.join("gone"), "").unwrap();
+        let script = include_str!("../src/worker/base_seed.sh");
+        run(script, &second, &[("BGEN", "g-2")], "S\tgone\n/\n");
+        check(&bases.join("base-a/g-2"));
+        assert!(second.join("gone").is_file(), "{name}");
+
+        let lines =
+            |file: &str| fs::read_to_string(home.join(file)).map_or(0, |text| text.lines().count());
+        assert_eq!(lines("cp.log"), 3 * copies, "{name}");
+        // Linux workers never start the agent for this.
+        let calls = if mac && !agent.is_empty() { 3 } else { 0 };
+        assert_eq!(lines("agent.log"), calls, "{name}");
+    }
+}
+
+/// The agent can return success after cleanup has removed a part of the base.
+#[cfg(target_os = "macos")]
+#[test]
+fn base_scripts_refuse_a_clone_of_a_retired_generation() {
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    // `fleet gc` removes the metadata first. A new base replaces them before it removes old ones.
+    for retire in [
+        "rm \"$2/../../base-a.meta\"; rm -r \"$2/sub\"",
+        "echo DIR=g-2 > \"$2/../../base-a.meta\"; rm -r \"$2/sub\"",
+        "rm -r \"$2\"",
+    ] {
+        let p = Pool::new();
+        let home = p.worker();
+        let bin = home.join(".local/share/fleet/agent");
+        fs::create_dir_all(&bin).unwrap();
+        let agent = format!("#!/bin/sh\n{retire}\nmkdir -p \"$3\"\nexit 0\n");
+        executable(&bin.join("fleet-agent"), &agent);
+        let bases = p.state().join("sync/bases");
+        let reset = || {
+            fs::create_dir_all(bases.join("base-a/g-1/sub")).unwrap();
+            fs::write(bases.join("base-a/g-1/sub/file"), "x").unwrap();
+            let meta = format!("DIR=g-1\nCOMMIT={commit}\n");
+            fs::write(bases.join("base-a.meta"), meta).unwrap();
+        };
+        let dest = home.join("fleet-work/x-010203-abcd");
+        let run = |script: &str| {
+            p.cmd("sh")
+                .env("HOME", &home)
+                .env("RDIR", &dest)
+                .env("BKEY", "base-a")
+                .env("BGEN", "g-1")
+                .env("BCOMMIT", commit)
+                .env("BMAX_OMITS", "10")
+                .env("ISOLATED", "1")
+                .env("DRY", "0")
+                .env("CACHE", "0")
+                .env("MKEY", "")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        };
+        let empty = || {
+            let left: Vec<_> = fs::read_dir(dest.parent().unwrap())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            assert_eq!(left, [dest.as_path()], "{retire}");
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 0, "{retire}");
+        };
+        reset();
+        let out = run(include_str!("../src/worker/directory.sh"));
+        assert!(out.status.success(), "{retire}: {out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FLEET_BASE"), "{retire}: {text}");
+        empty();
+        reset();
+        let out = run(include_str!("../src/worker/base_apply.sh"));
+        assert!(!out.status.success(), "{retire}: {out:?}");
+        empty();
+    }
 }
 
 #[test]
