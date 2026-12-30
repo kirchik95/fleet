@@ -7553,18 +7553,13 @@ exec '{}' "$@"
         PathBuf::from("f001.txt")
     );
 
-    // 5. --ref stays isolated from working-tree edits. It starts from the same base, and the
-    // worker checks the finished copy.
+    // 5. --ref stays isolated from working-tree edits and does not use the warm base path.
     fs::write(repo.join("edit.txt"), "uncommitted\n").unwrap();
     let (by_ref, by_ref_calls) = run_sync(&["--ref", "HEAD"]);
     assert_eq!(by_ref["mode"], "ref", "{by_ref}");
-    assert_eq!(by_ref["base_hit"], true, "{by_ref}");
+    assert!(by_ref.get("base_hit").is_none(), "{by_ref}");
     assert!(by_ref.get("base_applied_in_prepare").is_none(), "{by_ref}");
-    assert_eq!(
-        by_ref_calls,
-        vec!["ssh", "ssh", "rsync", "ssh"],
-        "{by_ref_calls:?}"
-    );
+    assert_eq!(by_ref_calls, vec!["ssh", "rsync"], "{by_ref_calls:?}");
     let ref_dir = PathBuf::from(by_ref["remote"].as_str().unwrap());
     assert_eq!(
         fs::read_to_string(ref_dir.join("edit.txt")).unwrap(),

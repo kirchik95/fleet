@@ -5,7 +5,7 @@
 //! the base, the files that were sent and the names of the finished copy with the commit.
 //! In doubt the caller sends the whole archive.
 use super::*;
-use std::{collections::BTreeMap, process::Output};
+use std::{collections::BTreeMap, process::Output, time::Duration};
 
 const ATTRIBUTES: &[&str] = &[
     "filter",
@@ -22,6 +22,11 @@ const ENV_PATTERN: &str = ".env[!.]*";
 const MAX_HOLLOW_BYTES: usize = 16 * 1024;
 // `git archive` has no list file. Longer lists go in several calls.
 const MAX_PATHSPEC_BYTES: usize = 64 * 1024;
+
+// A copy from a base of another commit needs two more SSH calls than the whole archive.
+const EXTRA_CALLS: u32 = 2;
+// A good local connection. A slower one only makes the base more useful.
+const BYTES_PER_MS: u128 = 20_000;
 
 /// rsync decides which files the whole archive sends. Know its rules for simple patterns only.
 pub(super) struct Filter(Vec<Pattern>);
@@ -364,6 +369,26 @@ impl Tree {
             .then_some((send, delete))
     }
 
+    /// Does it take longer to send the files that a base already has than to make more SSH
+    /// calls? `send` lists the other files, `call` is the time of one call.
+    async fn outweighs(&self, dir: &Path, send: &[String], call: Duration) -> bool {
+        let limit = (call * EXTRA_CALLS).as_millis() * BYTES_PER_MS;
+        if limit == 0 {
+            return true;
+        }
+        let send: HashSet<_> = send.iter().collect();
+        let kept = self.files.iter().filter(|(path, _)| !send.contains(path));
+        let ids: String = kept.map(|(_, e)| format!("{}\n", e.oid)).collect();
+        let args = ["cat-file", "--batch-check=%(objectsize)"];
+        let Some(sizes) = plumbing(dir, None, &args, Some(ids.as_bytes())).await else {
+            return false;
+        };
+        // A partial clone does not know the size of a missing file.
+        let sizes = text(&sizes);
+        let sizes = sizes.lines().filter_map(|s| s.parse::<u128>().ok());
+        sizes.sum::<u128>() > limit
+    }
+
     /// The files that rsync sends, and what the worker must read from them.
     fn sent(&self, paths: &[String]) -> Option<(String, String)> {
         let (mut list, mut ids, mut targets) = (String::new(), String::new(), String::new());
@@ -419,6 +444,14 @@ fn archive_modes() -> Option<[u32; 3]> {
         _ => 0o775 & meta.permissions().mode(),
     };
     (mask & 0o700 == 0o700).then_some([0o664 & mask, mask, mask])
+}
+
+/// Tests set the time of a call: it must not depend on the load of the computer.
+fn call_time(measured: Duration) -> Duration {
+    std::env::var("FLEET_REF_CALL_MS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(measured, Duration::from_millis)
 }
 
 /// Every name in `dir` except directories. A Mac can merge two names of the archive.
@@ -593,8 +626,9 @@ enum Applied {
     Yes(Option<String>),
     /// The base does not fit. The directory is still empty.
     No,
-    /// The same, but the base holds a newer commit and must stay.
-    Older,
+    /// The same, but the base must stay: it holds a newer commit, or the project is so small
+    /// that the archive is faster.
+    Keep,
     /// Another launch replaced the base after this one read its commit.
     Moved,
     /// The state of the directory is unknown or wrong.
@@ -652,11 +686,17 @@ impl CopyPlan {
         let Some((send, delete)) = tree.changes(&old, &base.omits) else {
             // Do not let one launch of an old commit take the base from the current ones.
             return Ok(if own && tree.time < old.time {
-                Applied::Older
+                Applied::Keep
             } else {
                 Applied::No
             });
         };
+        if !tree
+            .outweighs(&self.local, &send, prepared.reference.call)
+            .await
+        {
+            return Ok(Applied::Keep);
+        }
         let prepared = async {
             let (list, expected) = tree.sent(&send)?;
             let contents = old.contents(&base.omits)?;
@@ -765,7 +805,8 @@ impl CopyPlan {
                 previous_remote: remote.clone(),
             })
         };
-        let prepared = match self
+        let started = Instant::now();
+        let mut prepared = match self
             .prepare(c, h, &remote, false, None, Some(reuse.request()))
             .await
         {
@@ -773,6 +814,7 @@ impl CopyPlan {
             Err(err) if is_timeout(&err) => return retry(BaseMode::Disabled),
             Err(err) => return Err(err),
         };
+        prepared.reference.call = call_time(started.elapsed());
         let absolute = &prepared.absolute;
         let verdict = prepared.reference.verdict.as_deref();
         let own = prepared.reference.key == reuse.check.own;
@@ -798,7 +840,7 @@ impl CopyPlan {
                     used_base = true;
                 }
                 Applied::No => {}
-                Applied::Older => seed = false,
+                Applied::Keep => seed = false,
                 Applied::Moved if first => {
                     let _ = cleanup_isolated(c, h, absolute).await;
                     return retry(BaseMode::Inline);

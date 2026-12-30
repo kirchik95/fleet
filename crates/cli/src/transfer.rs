@@ -426,6 +426,8 @@ struct ReferenceReply {
     /// The generation of the base that only `--ref` copies use.
     seen: String,
     verdict: Option<String>,
+    /// How long the first SSH call took.
+    call: std::time::Duration,
 }
 
 struct Prepared {
@@ -1431,6 +1433,7 @@ impl CopyPlan {
                     .unwrap_or_default()
                     .to_owned(),
                 verdict: field("FLEET_REF=").map(str::to_owned),
+                ..Default::default()
             },
         })
     }

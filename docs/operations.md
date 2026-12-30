@@ -187,6 +187,7 @@ Fleet sends the whole commit in these cases:
 - An exclusion pattern uses `?`, `[`, `**` or `\`.
 - You use `--include-env`, `--delete` or a destination outside `~/fleet-work`.
 - The worker has no `git`, or more than half of the files differ from the base.
+- The base has another commit, and the unchanged files are so small that sending them takes less time than two more SSH calls.
 
 Fleet 0.35.0 and earlier always send the whole commit with `--ref`.
 

@@ -101,7 +101,8 @@ impl Repo {
     fn command(&self, args: &[&str]) -> Command {
         let _ = fs::remove_file(self.pool.root().join("calls"));
         let mut cmd = self.pool.cmd(CLI);
-        cmd.args(["--json", "sync", self.dir.to_str().unwrap()])
+        cmd.env("FLEET_REF_CALL_MS", "0")
+            .args(["--json", "sync", self.dir.to_str().unwrap()])
             .args(args);
         cmd
     }
@@ -737,8 +738,13 @@ fn a_lost_connection_never_leaves_a_partial_ref_copy() {
         for step in 1..=steps {
             for (name, end) in [
                 ("before", "exit 255"),
-                // The worker finishes, but its answer is lost.
-                ("after", "/bin/sh -c \"$*\" > /dev/null; exit 255"),
+                // The worker finishes, but its answer is lost. Both ends of rsync talk all the
+                // time, so there only the result can get lost.
+                (
+                    "after",
+                    "case \"$*\" in *'rsync --server'*) /bin/sh -c \"$*\" ;; \
+                     *) /bin/sh -c \"$*\" > /dev/null ;; esac; exit 255",
+                ),
                 (
                     "during",
                     "/bin/sh -c \"$*\" & sleep 0.03; kill -9 $!; wait; exit 255",
@@ -815,6 +821,7 @@ esac
         ),
     );
     let mut cmd = r.pool.cmd(CLI);
+    cmd.env("FLEET_REF_CALL_MS", "0");
     let dir = r.dir.to_str().unwrap();
     cmd.args(["run", "--json", "--no-rex", "--keep", "--sync", dir])
         .args([
@@ -844,6 +851,39 @@ esac
         .map(|e| listing(&e.unwrap().path()))
         .collect();
     assert_eq!(copies, [whole], "{reply}");
+}
+
+/// Two more SSH calls take longer than a few small files. So a small project never gets slower
+/// than without a base, also on a slow connection.
+#[test]
+fn a_ref_copy_of_a_small_project_avoids_more_calls() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    files.insert("big".into(), file(&"0123456789abcde\n".repeat(16 * 1024)));
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    r.copy(&first);
+    let base = r.seeded();
+    // 256 KB take 13 ms at 20 MB/s.
+    for (call, reuse) in [("7", false), ("6", true)] {
+        let args = ["w1:~/fleet-work/repo", "--isolated", "--ref", &second];
+        let out = r.command(&args).env("FLEET_REF_CALL_MS", call).output();
+        let reply: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+        assert_eq!(hit(&reply), reuse, "{call}: {reply}");
+        let calls: &[&str] = match reuse {
+            true => &["ssh", "ssh", "rsync", "ssh"],
+            false => &["ssh", "rsync"],
+        };
+        assert_eq!(r.calls(), calls);
+        assert_eq!(r.seeded(), base);
+        assert_eq!(remote(&reply), remote(&r.whole(&second)));
+    }
+    // The commit of the base needs one call at any speed.
+    let args = ["w1:~/fleet-work/repo", "--isolated", "--ref", &first];
+    let out = r.command(&args).env("FLEET_REF_CALL_MS", "60000").output();
+    let reply: Value = serde_json::from_slice(&out.unwrap().stdout).unwrap();
+    assert_eq!(reply["base_applied_in_prepare"], true, "{reply}");
 }
 
 /// Another launch can save a new base after this one has read the commit of the old one.
@@ -988,7 +1028,7 @@ fn random_ref_copies_equal_the_archive() {
             });
         }
         while files.len() < 300 {
-            files.insert(format!("more/{:04}", random(10_000)), file("more"));
+            files.insert(format!("00/{:04}", random(10_000)), file("more"));
         }
         let commit = r.commit(&files);
         known.push((files.clone(), commit));
@@ -1062,5 +1102,5 @@ fn random_ref_copies_equal_the_archive() {
     }
     eprintln!("{rounds} random copies, {hits} from a base, {inline} of them in one call");
     // The rest are whole archives on purpose: merged names or too many changes.
-    assert!(hits * 6 > rounds as usize, "{hits} of {rounds} used a base");
+    assert!(hits * 3 > rounds as usize, "{hits} of {rounds} used a base");
 }
