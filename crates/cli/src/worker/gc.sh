@@ -51,6 +51,10 @@ is_active_dir() {
     exit 1
   }
 }
+TAB="$(printf '\t')"
+NL="
+"
+# Arguments: type, path and the size in KB if it is known.
 gc_item() {
   [ ! -L "$2" ] || return 0
   case "$1" in
@@ -60,7 +64,8 @@ gc_item() {
     RESULT) [ "${2%/*}" = "$STATE/results" ] && [ -f "$2" ] || return 0 ;;
     *) return 0 ;;
   esac
-  KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
+  KB="${3:-}"
+  [ -n "$KB" ] || KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
   if [ "$GC_APPLY" = "1" ]; then
     case "$2" in
       "$STATE/logs/"?*|"$STATE/results/"?*) rm -f -- "$2" ;;
@@ -74,25 +79,57 @@ gc_item() {
   fi
   printf '%s\t%s\t%s\n' "$1" "${KB:-0}" "$2"
 }
-if [ -d "$STATE/logs" ]; then
-  find "$STATE/logs" -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
-    b="$(basename "$p")"; id="${b%.log}"; id="${id%.rc}"; id="${id%.run.sh}"
+# Pass the items in $LIST to `gc_item`, which still checks each one right before its removal.
+gc_items() {
+  set -- $LIST
+  SIZES=""
+  MEASURED=""
+  # One `du` measures all items, because a worker keeps thousands of small ones. It counts
+  # a file with several names only once, so such a file rules it out.
+  if [ $# -gt 1 ] && [ -z "$(find "$@" ! -type d -links +1 2>/dev/null | head -n 1)" ]; then
+    SIZES="$(du -sk "$@" 2>/dev/null)"
+    for line in $SIZES; do MEASURED="$MEASURED${line#*"$TAB"}$NL"; done
+  fi
+  if [ "$MEASURED" = "$LIST" ]; then
+    for line in $SIZES; do gc_item "$KIND" "${line#*"$TAB"}" "${line%%"$TAB"*}"; done
+  else
+    # `du` can also leave out an unreadable directory or print another name for an item.
+    for item; do gc_item "$KIND" "$item"; done
+  fi
+}
+# Read the paths in directory $2 from stdin and leave out the files of active jobs.
+gc_list() (
+  # Split lists only at line breaks, and do not expand patterns in names.
+  set -f
+  IFS="$NL"
+  KIND="$1"
+  LIST=""
+  COUNT=0
+  while IFS= read -r p; do
+    # A name with a line break gives several lines. Skip a line that is not a path of an
+    # item, because `find` and `du` could take it for an option or for the whole directory.
+    case "$p" in "$2"/?*) ;; *) continue ;; esac
+    id="${p##*/}"
+    case "$KIND" in
+      LOG) id="${id%.log}"; id="${id%.rc}"; id="${id%.run.sh}" ;;
+      RESULT) id="${id%.json}" ;;
+    esac
     is_active_id "$id" && continue
-    gc_item LOG "$p"
+    LIST="$LIST$p$NL"
+    COUNT=$((COUNT + 1))
+    [ "$COUNT" -lt 100 ] || { gc_items; LIST=""; COUNT=0; }
   done
+  [ "$COUNT" = 0 ] || gc_items
+)
+if [ -d "$STATE/logs" ]; then
+  find "$STATE/logs" -maxdepth 1 -type f $AGE 2>/dev/null | gc_list LOG "$STATE/logs"
 fi
 if [ -d "$STATE/results" ]; then
-  find "$STATE/results" -maxdepth 1 -type f -name '*.json' $AGE 2>/dev/null | while IFS= read -r p; do
-    b="$(basename "$p")"
-    is_active_id "${b%.json}" && continue
-    gc_item RESULT "$p"
-  done
+  find "$STATE/results" -maxdepth 1 -type f -name '*.json' $AGE 2>/dev/null \
+    | gc_list RESULT "$STATE/results"
 fi
 if [ -d "$STATE/out" ]; then
-  find "$STATE/out" -mindepth 1 -maxdepth 1 -type d $AGE 2>/dev/null | while IFS= read -r p; do
-    is_active_id "$(basename "$p")" && continue
-    gc_item OUT "$p"
-  done
+  find "$STATE/out" -mindepth 1 -maxdepth 1 -type d $AGE 2>/dev/null | gc_list OUT "$STATE/out"
 fi
 if [ -d "$WORK" ] && [ "$STARTING" = 0 ]; then
   find "$WORK" -mindepth 1 -maxdepth 1 -type d \
