@@ -414,7 +414,7 @@ fn a_failed_clone_is_removed_before_cp_starts() {
         ("unreadable", "chmod 0 \"$3/sub/shut\" \"$3/sub\"; exit 1"),
         (
             "links",
-            "ln -s ../../outside \"$3/sub/shut/link\"; ln -s ../../outside/file \"$3/sub/file\"; chmod 555 \"$3/sub/shut\"; exit 1",
+            "ln -s \"$HOME/outside\" \"$3/sub/shut/link\"; ln -s \"$HOME/outside/file\" \"$3/sub/file\"; cat \"$3/sub/shut/link/file\" \"$3/sub/file\" > \"$HOME/seen\"; chmod 555 \"$3/sub/shut\"; exit 1",
         ),
     ];
     for (case, end) in ends {
@@ -448,6 +448,12 @@ fn a_failed_clone_is_removed_before_cp_starts() {
             same_tree(&copy, &base, case);
             assert_eq!(leftovers(&w.base()), [""; 0], "{case}");
             assert_eq!(leftovers(&w.home.join("fleet-work")), [""; 0], "{case}");
+            if case == "links" {
+                // Both links led to the file outside.
+                let seen = w.home.join("seen");
+                assert_eq!(fs::read(&seen).unwrap(), b"x\nx\n");
+                fs::remove_file(seen).unwrap();
+            }
         }
         assert_eq!(state(), before, "{case}");
     }
