@@ -4507,6 +4507,152 @@ fn clean_names_the_workers_it_could_not_check() {
     p.get(&["clean", "--mutagen-only"], 1);
 }
 
+/// `fleet clean` runs one `du` per directory side by side. The report must stay the same
+/// as from one `du` after another.
+#[test]
+fn clean_reports_what_du_finds() {
+    let p = Pool::new();
+    let work = p.worker().join("fleet-work");
+    let state = p.state();
+    let fill = |dir: &Path, kb: usize| {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("data"), vec![1; kb * 1024]).unwrap();
+    };
+    // The names of equal copies decide their order.
+    for (name, kb) in [
+        ("tie-010203-aaaa", 640),
+        ("tie-010203-bbbb", 640),
+        ("tie-010203-cccc", 640),
+        ("two words", 900),
+        ("it's \"$HOME\" `id` *", 1000),
+        ("-rf", 1100),
+        ("back\\slash\\t", 1200),
+        ("\u{43a}\u{43e}\u{43f}\u{438}\u{44f}", 1300),
+        ("two\nlines", 1400),
+        (".hidden", 5000),
+        ("small-1", 64),
+        ("small-2", 64),
+    ] {
+        fill(&work.join(name), kb);
+    }
+    // Each copy counts a shared file, and only once.
+    let first = work.join("linked-1");
+    let second = work.join("linked-2");
+    fill(&first, 700);
+    fs::create_dir(&second).unwrap();
+    for link in [first.join("again"), second.join("one"), second.join("two")] {
+        fs::hard_link(first.join("data"), link).unwrap();
+    }
+    fill(&work.join("sparse"), 800);
+    let hole = fs::File::create(work.join("sparse/hole")).unwrap();
+    hole.set_len(1 << 30).unwrap();
+    std::os::unix::fs::symlink(&first, work.join("link")).unwrap();
+    std::os::unix::fs::symlink("nowhere", work.join("dangling")).unwrap();
+    fs::write(work.join("plain-file"), vec![1; 750 * 1024]).unwrap();
+    let locked = work.join("locked");
+    fill(&locked, 850);
+    fill(&locked.join("closed"), 300);
+    fill(&state.join("logs"), 200);
+    fill(&state.join("out/job"), 300);
+    fill(&state.join("sync"), 400);
+    fs::hard_link(state.join("logs/data"), state.join("out/log")).unwrap();
+    let mode = |bits| {
+        let mode = fs::Permissions::from_mode(bits);
+        fs::set_permissions(locked.join("closed"), mode).unwrap();
+    };
+    mode(0);
+    let du = |script: &str| {
+        let mut c = p.cmd("/bin/sh");
+        let out = c.env("HOME", p.worker()).args(["-c", script]).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let mb = |kb: &str| (kb.parse::<f64>().unwrap() / 102.4).round() / 10.0;
+    let copies = du(r#"for d in "$HOME"/fleet-work/*; do
+        [ -e "$d" ] && du -sk "$d" 2>/dev/null
+    done | sort -rn | head -n 10"#);
+    let copies: Vec<_> = copies
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(kb, path)| {
+            let name = path.rsplit('/').next().unwrap();
+            json!({"host":"w1","path":format!("~/fleet-work/{name}"),"size_mb":mb(kb)})
+        })
+        .collect();
+    let total = du(r#"cd "$HOME/.local/state/fleet"; for d in . logs out; do du -sk $d; done"#);
+    let total: Vec<_> = total
+        .lines()
+        .map(|line| mb(line.split_once('\t').unwrap().0))
+        .collect();
+    let audit = p.ok(&["clean"]);
+    mode(0o755);
+    assert_eq!(copies.len(), 10);
+    assert_eq!(audit["work_dirs"], json!(copies));
+    assert_eq!(
+        audit["state_usage"],
+        json!([{"host":"w1","total_mb":total[0],"logs_mb":total[1],"out_mb":total[2]}])
+    );
+    assert_eq!(audit["unchecked"], json!([]));
+}
+
+#[test]
+fn clean_measures_directories_side_by_side() {
+    let p = Pool::new();
+    for dir in ["one", "two"] {
+        fs::create_dir_all(p.worker().join("fleet-work").join(dir)).unwrap();
+    }
+    fs::create_dir(p.worker().join("active")).unwrap();
+    executable(&p.root().join("bin/getconf"), "#!/bin/sh\necho 2\n");
+    // Each `du` answers only while another one runs.
+    executable(
+        &p.root().join("bin/du"),
+        r#"#!/bin/sh
+for path; do :; done
+name=$(basename "$path")
+case "$path" in */fleet-work/*) ;; *) exit 1 ;; esac
+: > "$HOME/active/$name"
+i=0
+while [ "$(ls "$HOME/active" | wc -l)" -lt 2 ]; do
+  i=$((i + 1))
+  [ "$i" -lt 100 ] || { rm "$HOME/active/$name"; exit 1; }
+  sleep 0.05
+done
+printf '2048\t%s\n' "$path"
+"#,
+    );
+    let audit = p.ok(&["clean"]);
+    assert_eq!(audit["work_dirs"].as_array().unwrap().len(), 2, "{audit}");
+}
+
+#[test]
+fn clean_does_not_present_a_part_of_the_scan_as_a_result() {
+    let p = Pool::new();
+    for dir in ["a", "b", "c"] {
+        fs::create_dir_all(p.worker().join("fleet-work").join(dir)).unwrap();
+    }
+    fs::create_dir_all(p.state()).unwrap();
+    executable(
+        &p.root().join("bin/du"),
+        r#"#!/bin/sh
+for path; do :; done
+case "$path" in */b) kill -9 $$ ;; esac
+printf '2048\t%s\n' "$path"
+"#,
+    );
+    let audit = p.ok(&["clean"]);
+    let row = &audit["unchecked"][0];
+    assert_eq!(
+        (&row["host"], &row["scope"]),
+        (&json!("w1"), &json!("storage")),
+        "{audit}"
+    );
+    let error = row["error"].as_str().unwrap();
+    assert!(error.contains("disk scan stopped"), "{audit}");
+    assert_eq!(
+        (&audit["work_dirs"], &audit["state_usage"]),
+        (&json!([]), &json!([]))
+    );
+}
+
 #[test]
 fn a_dry_run_lists_deletions_apart_from_copies() {
     let p = Pool::new();

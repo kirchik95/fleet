@@ -291,15 +291,9 @@ async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut work = vec![];
     let mut docker = vec![];
     if !live.is_empty() && !c.monitor.is_demo() {
-        let script = concat!(
-            include_str!("worker/storage.sh"),
-            r#"
-echo "===DF==="
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null || true
-"#
-        );
-        for (h, result) in batch(c, &live, script, timeout.max(20)).await? {
+        let script = include_str!("worker/storage.sh");
+        // Next to other jobs a scan takes several times longer. A part of it has no value.
+        for (h, result) in batch(c, &live, script, timeout.max(40)).await? {
             let text = match result {
                 Ok(text) => text,
                 Err(e) => {
