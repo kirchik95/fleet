@@ -4,7 +4,6 @@ use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -12,17 +11,18 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::{Semaphore, broadcast, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc};
 use tokio::time::{interval, sleep, timeout};
 
 /// Short requests answered at the same time. The others wait for a turn.
 const TURNS: usize = 64;
 /// Subscriptions and job reads can last long. They never take a turn from a short request.
 const LONG_CALLS: usize = 512;
-/// Descriptors that long calls leave to short requests and new SSH processes.
-const SPARE_FILES: u64 = 32;
-/// Database, locks, signals and the listener.
-const OWN_FILES: u64 = 16;
+/// Descriptors that neither clients nor worker connections take: the database, locks, signals and
+/// the listener use a half, the catalog and new SSH processes the other half.
+const OWN_FILES: u64 = 32;
+/// How long a silent client keeps its place when all places are taken.
+const SILENCE: Duration = Duration::from_millis(20);
 /// Pipes of one SSH process. Linux adds a process descriptor.
 const FILES_PER_WORKER: u64 = if cfg!(target_os = "linux") { 3 } else { 2 };
 /// Enough for thousands of workers. macOS refuses a higher soft limit on some versions.
@@ -98,16 +98,25 @@ impl Drop for SocketGuard {
 
 struct Limits {
     files: u64,
+    /// One place per local connection.
+    clients: Arc<Semaphore>,
+    /// All places are taken. Clients without a request leave.
+    crowded: Notify,
     turns: Semaphore,
     long_calls: Semaphore,
 }
 
 impl Limits {
     fn new(files: u64) -> Self {
+        // Fixed shares: clients get a quarter, `OWN_FILES` stay free and workers get the rest.
+        let clients = files.min(FILES) as usize / 4;
         Self {
             files,
+            clients: Arc::new(Semaphore::new(clients)),
+            crowded: Notify::new(),
             turns: Semaphore::new(TURNS),
-            long_calls: Semaphore::new(LONG_CALLS),
+            // Long calls leave at least a half of the places to short requests.
+            long_calls: Semaphore::new(LONG_CALLS.min(clients / 2)),
         }
     }
 
@@ -115,14 +124,20 @@ impl Limits {
     /// descriptors, and then no worker could use the daemon. Workers that are off need none.
     fn observed(&self, mut machines: Vec<Machine>) -> Vec<Machine> {
         machines.retain(|m| m.config.fleet_policy.current_mode() != crate::policy::Mode::Off);
-        let most = self.files.saturating_sub(OWN_FILES + SPARE_FILES) / FILES_PER_WORKER;
+        let most = (self.files - self.files / 4).saturating_sub(OWN_FILES) / FILES_PER_WORKER;
         machines.truncate(most.try_into().unwrap_or(usize::MAX));
         machines
     }
 
-    /// The system hands out the lowest free descriptor. A high number means a full table.
-    fn has_spare_files(&self, socket: &UnixStream) -> bool {
-        socket.as_raw_fd() as u64 + SPARE_FILES < self.files
+    /// Nothing is accepted during this wait, so every silent client had `SILENCE` to send its line.
+    async fn place(&self) -> OwnedSemaphorePermit {
+        loop {
+            let place = self.clients.clone().acquire_owned();
+            match timeout(SILENCE, place).await {
+                Ok(place) => return place.expect("never closed"),
+                Err(_) => self.crowded.notify_waiters(),
+            }
+        }
     }
 }
 
@@ -151,7 +166,7 @@ pub(super) fn raise_file_limit() -> u64 {
     old.rlim_cur
 }
 
-/// A full descriptor table or a client that left early. The next attempt can succeed.
+/// A full descriptor table or a client that left early. The next client can succeed.
 fn transient(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
@@ -166,10 +181,19 @@ fn transient(error: &io::Error) -> bool {
     )
 }
 
-async fn accept(listener: &UnixListener, reported: &mut bool) -> io::Result<UnixStream> {
+fn shortage(error: &anyhow::Error) -> bool {
+    error.downcast_ref().is_some_and(transient)
+}
+
+async fn accept(
+    listener: &UnixListener,
+    limits: &Limits,
+    reported: &mut bool,
+) -> io::Result<(UnixStream, OwnedSemaphorePermit)> {
+    let place = limits.place().await;
     loop {
         match listener.accept().await {
-            Ok((socket, _)) => return Ok(socket),
+            Ok((socket, _)) => return Ok((socket, place)),
             Err(error) if transient(&error) => {
                 if !std::mem::replace(reported, true) {
                     eprintln!("Fleet daemon cannot accept a client: {error}. It tries again");
@@ -243,18 +267,18 @@ impl Endpoint {
                 _ = reload.tick() => {
                     let hosts = monitor.hosts().map(|all| limits.observed(all));
                     // A full descriptor table is not a broken catalog. Keep the connections.
-                    let full = |e: &anyhow::Error| e.downcast_ref().is_some_and(transient);
-                    if !hosts.as_ref().is_err_and(full) {
+                    if !hosts.as_ref().is_err_and(shortage) {
                         registry.lock().unwrap().reload(hosts, ssh, &updates,&recorder);
                     }
                 },
-                incoming = accept(&listener, &mut reported) => {
-                    let socket = incoming?;
+                incoming = accept(&listener, &limits, &mut reported) => {
+                    let (socket, place) = incoming?;
                     let limits = limits.clone();
                     let state = registry.clone();
                     let stop = shutdown.clone();
                     let events = updates.subscribe();
                     tokio::spawn(async move {
+                        let _place = place;
                         let _ = admit(socket, state, events, stop, &limits).await;
                     });
                 }
@@ -273,15 +297,18 @@ async fn admit(
     stop: mpsc::Sender<()>,
     limits: &Limits,
 ) -> Result<()> {
-    let line = timeout(
-        Duration::from_secs(2),
-        read_line(&mut BufReader::new(&mut socket), 16384),
-    )
-    .await??;
+    let line = {
+        let mut input = BufReader::new(&mut socket);
+        tokio::select! {
+            // A request that has already arrived wins.
+            biased;
+            line = timeout(Duration::from_secs(2), read_line(&mut input, 16384)) => line??,
+            _ = limits.crowded.notified() => return Ok(()),
+        }
+    };
     let request = serde_json::from_slice(&line)?;
     match request {
         Request::Subscribe | Request::Read { .. } => {
-            ensure!(limits.has_spare_files(&socket), "Too many open files");
             let _call = limits.long_calls.try_acquire()?;
             respond(socket, request, registry, events, stop).await
         }
@@ -454,6 +481,87 @@ mod tests {
             }
             assert!(reply(&mut client(limits, STATUS).await).await.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn a_crowd_of_silent_clients_makes_room_for_requests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        let limits = Arc::new(Limits::new(64));
+        let places = limits.clients.available_permits();
+        // All turns are taken, so a request keeps its place until the end of the test.
+        let turns = limits.turns.acquire_many(TURNS as u32).await.unwrap();
+        let shared = limits.clone();
+        let server = tokio::spawn(async move {
+            let (updates, _) = broadcast::channel(8);
+            loop {
+                let (socket, place) = accept(&listener, &shared, &mut false).await.unwrap();
+                let (limits, events) = (shared.clone(), updates.subscribe());
+                tokio::spawn(async move {
+                    let _place = place;
+                    let (stop, _) = mpsc::channel(1);
+                    let _ = admit(socket, Arc::default(), events, stop, &limits).await;
+                });
+            }
+        });
+        let connect = async |message: &str| {
+            let mut client = UnixStream::connect(&path).await.unwrap();
+            client.write_all(message.as_bytes()).await.unwrap();
+            client
+        };
+        let mut request = connect(STATUS).await;
+        let mut silent = Vec::new();
+        for _ in 0..3 * places {
+            silent.push(connect("{\"op\":").await);
+        }
+        let mut late = connect("{\"op\":\"stop\",\"pid\":0}\n").await;
+        assert_eq!(reply(&mut late).await.unwrap(), "false");
+        // The first silent client left before its own deadline of two seconds.
+        assert_eq!(silent[0].try_read(&mut [0]).unwrap(), 0);
+        drop(turns);
+        assert!(reply(&mut request).await.unwrap().contains("workers"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_full_descriptor_table_ends_neither_the_loop_nor_the_catalog() {
+        const FULL: u64 = 64;
+        if file_limit().rlim_cur != FULL {
+            // The limit belongs to the process. Run this test again in its own one.
+            let name = "monitor::daemon::server::tests::a_full_descriptor_table_ends_neither_the_loop_nor_the_catalog";
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", "ulimit -n 64; exec \"$0\" --exact \"$1\""])
+                .arg(std::env::current_exe().unwrap())
+                .arg(name)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        fs::write(&catalog, r#"[{"name":"w","ssh":"w"}]"#).unwrap();
+        let monitor = Monitor::read_only(catalog, "false".into(), None);
+        let path = tmp.path().join("s");
+        let listener = UnixListener::bind(&path).unwrap();
+        // macOS closes a client that it cannot accept. Linux keeps it waiting.
+        let _first = UnixStream::connect(&path).await.unwrap();
+        let limits = Limits::new(FULL);
+        let mut table = Vec::new();
+        while let Ok(file) = File::open("/dev/null") {
+            table.push(file);
+        }
+        let mut reported = false;
+        let wait = Duration::from_millis(100);
+        let early = timeout(wait, accept(&listener, &limits, &mut reported)).await;
+        assert!(early.is_err() && reported);
+        assert!(shortage(&monitor.hosts().unwrap_err()));
+        drop(table);
+        let _second = UnixStream::connect(&path).await.unwrap();
+        assert!(accept(&listener, &limits, &mut reported).await.is_ok());
+        assert!(monitor.hosts().is_ok());
     }
 
     #[test]

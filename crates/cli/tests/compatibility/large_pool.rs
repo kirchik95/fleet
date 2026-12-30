@@ -60,6 +60,17 @@ fn status(p: &Pool) -> Option<Value> {
     (status["running"] == true).then_some(status)
 }
 
+/// Other tests share this process. Leave them their descriptors.
+fn raise_file_limit() {
+    let mut files = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) };
+    files.rlim_cur = files.rlim_cur.max(files.rlim_max.min(4096));
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &files) }, 0);
+}
+
 #[test]
 fn large_pools_never_fall_back_to_ssh() {
     let p = Pool::new();
@@ -94,14 +105,7 @@ fn large_pools_never_fall_back_to_ssh() {
 
 #[test]
 fn the_daemon_survives_a_full_descriptor_table() {
-    // Other tests share this process. Leave them their descriptors.
-    let mut files = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut files) };
-    files.rlim_cur = files.rlim_cur.max(files.rlim_max.min(4096));
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &files) }, 0);
+    raise_file_limit();
     let p = Pool::new();
     let (mut daemon, socket) = serve(&p, "-n 64");
     let log = p.root().join("daemon.log");
@@ -129,8 +133,8 @@ fn the_daemon_survives_a_full_descriptor_table() {
         assert!(ended.is_none(), "{}", fs::read_to_string(&log).unwrap());
         thread::sleep(Duration::from_millis(200));
     }
-    let text = fs::read_to_string(&log).unwrap();
-    assert_eq!(text.matches("cannot accept a client").count(), 1, "{text}");
+    // Silent clients leave their places, so the table never gets full.
+    assert_eq!(fs::read_to_string(&log).unwrap(), "");
     drop(silent);
     eventually(answers);
     // Subscribers leave descriptors to short requests, even when they stay for hours.
@@ -147,4 +151,72 @@ fn the_daemon_survives_a_full_descriptor_table() {
     let status = eventually(|| daemon.0.try_wait().unwrap());
     assert!(status.success(), "{status}");
     assert!(!socket.exists());
+}
+
+/// Keeps silent connections open. The daemon closes them, and new ones take their places at once.
+struct Silence(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl Silence {
+    fn start(socket: &Path, count: usize) -> Self {
+        let end = Self(Default::default());
+        let (stop, socket) = (end.0.clone(), socket.to_owned());
+        let open = move || {
+            let client = UnixStream::connect(&socket).ok()?;
+            client.set_nonblocking(true).unwrap();
+            Some(client)
+        };
+        let mut clients: Vec<_> = (0..count).map(|_| open()).collect();
+        thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                for client in &mut clients {
+                    // `Ok` means that the daemon closed this connection.
+                    if client.as_mut().is_none_or(|c| c.read(&mut [0]).is_ok()) {
+                        *client = open();
+                    }
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        });
+        end
+    }
+}
+impl Drop for Silence {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn silent_clients_block_neither_the_catalog_nor_the_stop_command() {
+    raise_file_limit();
+    let p = Pool::new();
+    let catalog = |mode: &str| {
+        p.catalog(json!([
+            {"name":"w1","ssh":"w1","fleet_policy":{"mode":mode}},
+            {"name":"w2","ssh":"w2"},
+        ]));
+    };
+    catalog("active");
+    let (mut daemon, socket) = serve(&p, "-n 64");
+    let names = || {
+        let status = status(&p)?;
+        let workers = status["workers"].as_array().unwrap();
+        Some(
+            workers
+                .iter()
+                .map(|w| w["name"].clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    eventually(|| (names()? == ["w1", "w2"]).then_some(()));
+    let _silence = Silence::start(&socket, 60);
+    catalog("off");
+    eventually(|| (names()? == ["w2"]).then_some(()));
+    eventually(|| {
+        let out = p.cmd(CLI).args(["daemon", "stop"]).output().unwrap();
+        out.status.success().then_some(())
+    });
+    assert!(eventually(|| daemon.0.try_wait().unwrap()).success());
+    // Descriptors for the catalog and for SSH stayed free all the time.
+    let log = fs::read_to_string(p.root().join("daemon.log")).unwrap();
+    assert_eq!(log, "");
 }
