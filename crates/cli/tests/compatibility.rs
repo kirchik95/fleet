@@ -4735,7 +4735,7 @@ fn clean_names_a_worker_whose_answer_lost_a_part() {
     }
 }
 
-/// Starts the scan of `fleet clean` on 12 directories. Every `du` takes minutes.
+/// Starts the scan of `fleet clean` on 12 directories. Every `du` takes a minute.
 fn slow_scan(p: &Pool) -> Command {
     for i in 0..12 {
         fs::create_dir_all(p.worker().join(format!("fleet-work/{i}"))).unwrap();
@@ -4743,7 +4743,7 @@ fn slow_scan(p: &Pool) -> Command {
     fs::create_dir(p.worker().join("du")).unwrap();
     executable(
         &p.root().join("bin/du"),
-        "#!/bin/sh\n: > \"$HOME/du/$$\"\nexec sleep 300\n",
+        "#!/bin/sh\n: > \"$HOME/du/$$\"\nexec sleep 60\n",
     );
     p.cmd(CLI)
 }
@@ -4808,21 +4808,27 @@ fn the_disk_scan_ends_at_its_time_limit() {
     let script = include_str!("../src/worker/storage.sh");
     let mut scan = p.cmd("bash");
     scan.env("HOME", p.worker()).env("SCAN_MAX", "2");
-    let begin = Instant::now();
-    let scan = scan
+    let mut scan = scan
         .args(["-c", script])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     check_the_end_of_a_scan(&p, || {
+        let begin = Instant::now();
+        while scan.try_wait().unwrap().is_none() && begin.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(100));
+        }
+        if scan.try_wait().unwrap().is_none() {
+            // `check_the_end_of_a_scan` reports the processes that go on.
+            return;
+        }
         let out = scan.wait_with_output().unwrap();
         assert!(!out.status.success(), "{out:?}");
         let error = String::from_utf8(out.stderr).unwrap();
         assert_eq!(error.trim(), "The disk scan stopped halfway");
         assert!(!String::from_utf8(out.stdout).unwrap().contains("end"));
     });
-    assert!(begin.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
