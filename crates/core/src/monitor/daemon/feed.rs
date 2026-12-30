@@ -12,7 +12,7 @@ use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -44,18 +44,18 @@ pub(super) struct Network {
     /// Counts new connections. While it is zero, SSH of this daemon may be broken by itself, for
     /// example in a sandbox. Then its failures say nothing about the workers.
     connected: watch::Sender<u64>,
-    next_retry: Mutex<Option<Instant>>,
+    /// The start of the last early attempt. The next one holds the lock.
+    line: tokio::sync::Mutex<Option<Instant>>,
 }
 
 impl Network {
+    /// A cancelled caller leaves the line and does not delay the others.
     async fn turn(&self) {
-        let start = {
-            let mut next = self.next_retry.lock().unwrap();
-            let start = next.map_or_else(Instant::now, |at| at.max(Instant::now()));
-            *next = Some(start + RETRY_SPACING);
-            start
-        };
-        sleep_until(start.into()).await;
+        let mut last = self.line.lock().await;
+        if let Some(at) = *last {
+            sleep_until((at + RETRY_SPACING).into()).await;
+        }
+        *last = Some(Instant::now());
     }
 }
 
@@ -686,6 +686,30 @@ mod tests {
             network.turn().await;
         }
         assert!(begun.elapsed() >= RETRY_SPACING * 4);
+    }
+
+    #[tokio::test]
+    async fn cancelled_attempts_leave_the_line() {
+        let network = Arc::new(Network::default());
+        let (started, mut waiting) = mpsc::channel(500);
+        let mut line = JoinSet::new();
+        for _ in 0..500 {
+            let (network, started) = (network.clone(), started.clone());
+            line.spawn(async move {
+                started.send(()).await.unwrap();
+                network.turn().await;
+                std::future::pending::<()>().await;
+            });
+        }
+        for _ in 0..500 {
+            waiting.recv().await.unwrap();
+        }
+        line.shutdown().await;
+        let next = timeout(Duration::from_secs(2), network.turn());
+        assert!(
+            next.await.is_ok(),
+            "one attempt waits for 500 cancelled ones"
+        );
     }
 
     #[test]
