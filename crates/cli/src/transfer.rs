@@ -408,6 +408,8 @@ struct BaseRequest<'a> {
 enum BaseMode {
     Inline,
     Deferred,
+    /// Only for `--ref`: use no base, but save the copy as the next one.
+    Replace,
     Disabled,
 }
 
@@ -1485,7 +1487,10 @@ impl CopyPlan {
         let mut mode = initial_mode;
         let mut previous = None;
         // Only a `--ref` copy tries a base twice, after another launch replaced the first one.
-        for _ in 0..3 {
+        for last in [false, false, true] {
+            if last && mode == BaseMode::Inline {
+                mode = BaseMode::Disabled;
+            }
             match self
                 .send_attempt(c, h, start, mode, previous.as_deref())
                 .await?
@@ -1546,14 +1551,15 @@ impl CopyPlan {
             let reference = self.pinned.get().unwrap_or(&self.reference);
             commit = project::resolve(&self.local, reference).await?;
             let _ = self.pinned.set(commit.clone());
-            if base_mode == BaseMode::Inline
+            if matches!(base_mode, BaseMode::Inline | BaseMode::Replace)
                 && !dry
                 && !self.include_env
                 && !self.delete
                 && let Some(reuse) = reference::Reuse::new(&self.local, &commit, &excludes).await
             {
-                let first = avoid_remote.is_none();
-                return self.send_commit(c, h, start, remote, &reuse, first).await;
+                return self
+                    .send_commit(c, h, start, remote, &reuse, base_mode)
+                    .await;
             }
             let dir = tempfile::tempdir()?;
             project::unpack(&self.local, &commit, &[], dir.path()).await?;

@@ -583,10 +583,10 @@ impl<'a> Reuse<'a> {
         })
     }
 
-    pub(super) fn request(&self) -> BaseRequest<'_> {
+    fn request(&self, apply: bool) -> BaseRequest<'_> {
         BaseRequest {
             key: &self.check.own,
-            inline: Some(InlineBaseApply {
+            inline: apply.then_some(InlineBaseApply {
                 commit: &self.tree.commit,
                 max_omits: 0,
                 delete: &[],
@@ -608,7 +608,10 @@ printf 'FLEET_BASE_KEY=%s\nFLEET_BASE_SEEN=%s\n' "$BKEY" "$(fl_current "$BOWN")"
             include_str!("../worker/directory.sh"),
             r#"
 if [ "$bapplied" = 1 ]; then
-  if fl_finish; then echo FLEET_REF=exact; else fl_reject || true; fi
+  if fl_finish; then echo FLEET_REF=exact; else echo FLEET_REF=differs; fi
+elif [ -L "$RDIR" ] || [ -n "$(ls -A "$RDIR")" ]; then
+  # Somebody else uses the directory, so the base could not take its place.
+  echo FLEET_REF=differs
 fi
 "#,
         );
@@ -640,21 +643,24 @@ fi
 
 enum Applied {
     Yes(Option<String>),
-    /// The base does not fit. The directory is empty.
+    /// The base does not fit. The directory is as it was.
     No,
     /// The same, but the base must stay: it holds a newer commit, or the project is so small
     /// that the archive is faster.
     Keep,
     /// Another launch replaced the base after this one read its commit.
     Moved,
-    /// The state of the directory is unknown or wrong.
+    /// The copy is wrong. Something else can still write to it, or the directory belongs to
+    /// somebody else now. So Fleet starts over in a new one and leaves this one to `fleet gc`.
+    Wrong,
+    /// The state of the directory is unknown.
     Broken,
 }
 
 /// What the worker says about the directory of the job.
 enum Answer {
     Exact,
-    /// The copy was wrong and the directory is empty now.
+    /// The copy is wrong, or the directory was not empty.
     Differs,
     /// The files of the base are there.
     Ready,
@@ -748,13 +754,23 @@ impl CopyPlan {
             true => reuse.seed(seen)?,
             false => String::new(),
         };
-        let finish =
-            format!("if fl_finish; then\n{seed}echo FLEET_REF=exact\nelse fl_reject; fi\n");
+        let finish = format!(
+            "if fl_finish; then\n{seed}echo FLEET_REF=exact\nelse echo FLEET_REF=differs; fi\n"
+        );
         let header = reuse.header(absolute, key, &base.generation);
-        // base_apply.sh exits with 2 before it touches the directory of the job.
+        // base_apply.sh exits with 2 before it touches the directory of the job. Remove the
+        // directory only if it is still empty.
         let mut script = format!(
-            "{header}(\n{}\n)\ncase $? in 0) ;; 2) exit 2 ;; *) cat >/dev/null; fl_reject; exit ;; esac\n",
+            "{header}(\n{}\n)\n{}",
             include_str!("../worker/base_apply.sh"),
+            r#"code=$?
+if [ "$code" != 0 ]; then
+  cat >/dev/null
+  rmdir "$RDIR" 2>/dev/null
+  [ "$code" = 2 ] || echo FLEET_REF=differs
+  exit "$code"
+fi
+"#,
         );
         if send.is_empty() {
             script.push_str(&finish);
@@ -765,7 +781,7 @@ impl CopyPlan {
         {
             Answer::Ready if !send.is_empty() => {}
             Answer::Exact => return Ok(Applied::Yes(None)),
-            Answer::Differs => return Ok(Applied::No),
+            Answer::Differs => return Ok(Applied::Wrong),
             Answer::Moved => return Ok(Applied::Moved),
             Answer::Ready | Answer::Unknown => return Ok(Applied::Broken),
         }
@@ -781,7 +797,7 @@ impl CopyPlan {
         let script = format!("{header}{finish}");
         Ok(match self.ask(c, h, &script, None, 240).await? {
             Answer::Exact => Applied::Yes(Some(stdout)),
-            Answer::Differs => Applied::No,
+            Answer::Differs => Applied::Wrong,
             _ => Applied::Broken,
         })
     }
@@ -818,8 +834,9 @@ impl CopyPlan {
         start: Instant,
         remote: String,
         reuse: &Reuse<'_>,
-        first: bool,
+        mode: BaseMode,
     ) -> Result<SendAttempt> {
+        let apply = mode == BaseMode::Inline;
         let retry = |mode| {
             Ok(SendAttempt::Retry {
                 mode,
@@ -828,25 +845,26 @@ impl CopyPlan {
         };
         let started = Instant::now();
         let mut prepared = match self
-            .prepare(c, h, &remote, false, None, Some(reuse.request()))
+            .prepare(c, h, &remote, false, None, Some(reuse.request(apply)))
             .await
         {
             Ok(prepared) => prepared,
-            Err(err) if is_timeout(&err) => return retry(BaseMode::Disabled),
+            Err(err) if apply && is_timeout(&err) => return retry(BaseMode::Disabled),
             Err(err) => return Err(err),
         };
         prepared.reference.call = call_time(started.elapsed());
         let absolute = &prepared.absolute;
         let verdict = prepared.reference.verdict.as_deref();
         let seen = &prepared.reference.seen;
-        let inline = prepared.base_applied && verdict == Some("exact");
+        let inline = verdict == Some("exact");
         let mut stdout = None;
         let mut used_base = inline;
         let mut seed = verdict != Some("unsupported");
-        if prepared.base_applied && !matches!(verdict, Some("exact" | "differs")) {
-            let _ = cleanup_isolated(c, h, absolute).await;
-            return retry(BaseMode::Disabled);
-        } else if !prepared.base_applied {
+        if verdict == Some("differs") {
+            ensure!(apply, "Another program uses the new directory {absolute}");
+            return retry(BaseMode::Replace);
+        }
+        if apply && !inline {
             match self
                 .apply_commit(c, h, reuse, &remote, &prepared, seen)
                 .await?
@@ -857,14 +875,9 @@ impl CopyPlan {
                 }
                 Applied::No => {}
                 Applied::Keep => seed = false,
-                Applied::Moved if first => {
-                    let _ = cleanup_isolated(c, h, absolute).await;
-                    return retry(BaseMode::Inline);
-                }
-                Applied::Moved | Applied::Broken => {
-                    let _ = cleanup_isolated(c, h, absolute).await;
-                    return retry(BaseMode::Disabled);
-                }
+                Applied::Wrong => return retry(BaseMode::Replace),
+                Applied::Moved => return retry(BaseMode::Inline),
+                Applied::Broken => return retry(BaseMode::Disabled),
             }
         }
         if !used_base {

@@ -1113,6 +1113,145 @@ fn a_job_that_starts_during_the_save_of_a_base_never_changes_the_next_copy() {
     }
 }
 
+/// A process that knows the path of a rejected copy can go on writing there. rsync would keep
+/// its file, because the size and the time are right.
+#[test]
+fn a_rejected_ref_copy_never_comes_back() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    let root = r.pool.root().display().to_string();
+    // The copy of the first commit is wrong because of the base, the other one because of the
+    // process.
+    for (commit, after) in [(&first, ":"), (&second, "[ -e \"$root/sent\" ] || spoil")] {
+        let _ = fs::remove_dir_all(r.bases());
+        r.copy(&first);
+        if commit == &first {
+            fs::write(r.base().join("d4/f004"), "damaged").unwrap();
+        }
+        r.tidy();
+        for name in ["path", "sent"] {
+            let _ = fs::remove_file(r.pool.root().join(name));
+        }
+        let time = chrono::DateTime::from_timestamp(time_of(&r, commit), 0).unwrap();
+        r.fault(
+            &format!(
+                r#"root='{root}'
+spoil() {{
+  dir=$(cat "$root/path")
+  [ -d "$dir" ] || return 0
+  mkdir -p "$dir/d0"
+  echo BROKEN > "$dir/d0/f000"
+  TZ=UTC0 touch -t {} "$dir/d0/f000"
+}}
+case "$*" in
+  *'rsync --server'*)
+    spoil
+    /bin/sh -c "$*"; code=$?
+    {after}
+    touch "$root/sent" ;;
+  *)
+    /bin/sh -c "$*"; code=$?
+    [ -e "$root/path" ] || ls -d "$HOME"/fleet-work/repo-* > "$root/path" ;;
+esac
+exit $code
+"#,
+                time.format("%Y%m%d%H%M.%S")
+            ),
+            &[],
+        );
+        let reply = r.copy(commit);
+        r.no_fault();
+        let whole = remote(&r.whole(commit));
+        assert_eq!(remote(&reply), whole, "{reply}");
+        assert!(!hit(&reply), "{reply}");
+        assert_eq!(r.seeded(), [commit.as_str()]);
+        let reply = r.copy(commit);
+        assert!(hit(&reply), "{reply}");
+        assert_eq!(remote(&reply), whole);
+    }
+}
+
+/// Nobody but the launch knows the path of its copy. If something else stands there anyway, it
+/// belongs to somebody else.
+#[test]
+fn a_ref_copy_never_removes_what_replaced_its_directory() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    let root = r.pool.root().to_path_buf();
+    // After rsync has written to the directory of somebody else, at least nothing gets lost.
+    for (commit, moment) in [
+        (&first, "cp"),
+        (&second, "cp"),
+        (&second, "lost cp"),
+        (&first, "mv"),
+        (&second, "rsync"),
+    ] {
+        let case = format!("{moment}, first commit: {}", commit == &first);
+        let _ = fs::remove_dir_all(r.bases());
+        r.copy(&first);
+        r.tidy();
+        for name in ["path", "moved"] {
+            let path = root.join(name);
+            let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+        }
+        let swap = format!(
+            r#"root='{}'
+swap() {{
+  [ ! -e "$root/path" ] || return 0
+  dir=$1
+  echo "$dir" > "$root/path"
+  mv "$dir" "$root/moved"
+  mkdir "$dir"
+  echo mine > "$dir/keep"
+}}
+"#,
+            root.display()
+        );
+        // While the worker copies the base, or right after the copy got its name.
+        let cp = format!(
+            "{swap}for a; do dst=$a; done\n/bin/cp \"$@\" || exit\n\
+             case \"$dst\" in */fleet-work/repo-*.base.*) PATH=/bin:/usr/bin; swap \"${{dst%.base.*}}\" ;; esac"
+        );
+        let mv = format!(
+            "{swap}for a; do dst=$a; done\n/bin/mv \"$@\" || exit\n\
+             case \"$dst\" in */fleet-work/repo-*) PATH=/bin:/usr/bin; swap \"$dst\" ;; esac"
+        );
+        let rsync = format!(
+            "{swap}case \"$*\" in *'rsync --server'*)\n\
+             /bin/sh -c \"$*\"; code=$?; swap \"$HOME\"/fleet-work/repo-*; exit $code ;; esac\n"
+        );
+        match moment {
+            "cp" => r.fault("", &[("cp", &cp)]),
+            "lost cp" => r.fault(&r.cut(2, LOSE_ANSWER), &[("cp", &cp)]),
+            "mv" => r.fault("", &[("mv", &mv)]),
+            _ => r.fault(&rsync, &[]),
+        }
+        let reply = r.copy(commit);
+        r.no_fault();
+        let taken = fs::read_to_string(root.join("path")).unwrap();
+        let taken = Path::new(taken.trim());
+        let whole = remote(&r.whole(commit));
+        let keep = fs::read_to_string(taken.join("keep")).ok();
+        assert_eq!(keep.as_deref(), Some("mine\n"), "{case}: {reply}");
+        if moment.ends_with("cp") {
+            assert_eq!(listing(taken).len(), 1, "{case}");
+        }
+        assert_ne!(Path::new(reply["remote"].as_str().unwrap()), taken);
+        assert_eq!(remote(&reply), whole, "{case}: {reply}");
+        assert!(!hit(&reply), "{case}: {reply}");
+        for _ in 0..2 {
+            assert_eq!(remote(&r.copy(commit)), whole, "{case}");
+        }
+        assert!(hit(&r.copy(commit)), "{case}");
+    }
+}
+
 /// The disk of a Mac also merges names that differ by the composition of a letter. Then the
 /// archive loses a file, although the exclusions see two names.
 #[test]

@@ -69,8 +69,6 @@ fl_finish() (
   TZ=UTC0 find . -mindepth 1 -exec touch -h -t "$BTIME" {} + && touch . || exit 1
   fl_same && fl_contents
 )
-# The client sends the whole archive to the same directory after this answer.
-fl_reject() { rm -rf -- "$RDIR" && mkdir "$RDIR" && echo FLEET_REF=differs; }
 # One of several simultaneous launches is enough. $BSEEN is the generation that this launch saw.
 # Nobody removes the pointer to a base, also not to a wrong one: the next base replaces it.
 fl_claim() {
