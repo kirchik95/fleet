@@ -531,13 +531,16 @@ mod tests {
             // The limit belongs to the process. Run this test again in its own one.
             let name = "monitor::daemon::server::tests::a_full_descriptor_table_ends_neither_the_loop_nor_the_catalog";
             let out = std::process::Command::new("/bin/sh")
-                .args(["-c", "ulimit -n 64; exec \"$0\" --exact \"$1\""])
+                .args(["-c", "ulimit -n 64; exec \"$0\" --nocapture --exact \"$1\""])
                 .arg(std::env::current_exe().unwrap())
                 .arg(name)
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            // Linux repeats the attempt every 20 ms. The daemon reports only the first one.
+            let log = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(log.matches("cannot accept a client").count(), 1, "{log}");
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
