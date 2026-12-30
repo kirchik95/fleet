@@ -86,6 +86,8 @@ struct Sample {
     frame: Option<Frame>,
     error: Option<String>,
     failure: Option<Failure>,
+    /// Clients can have seen a failure, and no event has told them about its end yet.
+    doubted: bool,
     /// Grows with every message and every attempt that SSH itself has ended.
     answers: u64,
     updates: u64,
@@ -151,6 +153,11 @@ impl Sample {
             })
     }
 
+    fn failed(&mut self, error: String) {
+        self.failure = Some(Failure::new(error));
+        self.doubted = true;
+    }
+
     /// `None`: nobody knows, so the client has to try for itself.
     fn unreachable(&self) -> Option<Unreachable> {
         let failure = self.failure.as_ref()?;
@@ -159,6 +166,18 @@ impl Sample {
             error: failure.error.clone(),
             age_ms: age.as_millis() as u64,
         })
+    }
+}
+
+/// A client that saw the worker as unreachable makes a pause before it asks again.
+fn announce(name: &str, tx: &watch::Sender<Sample>, events: &broadcast::Sender<Event>) {
+    let mut back = false;
+    tx.send_if_modified(|s| {
+        back = s.failure.is_none() && std::mem::take(&mut s.doubted);
+        false
+    });
+    if back {
+        let _ = events.send(Event::new("reachable", Some(name)));
     }
 }
 
@@ -214,6 +233,7 @@ impl Feed {
                                         machine.config.clone(),
                                         program.clone(),
                                         tx.clone(),
+                                        events.clone(),
                                         shared.clone(),
                                     ));
                                 }
@@ -248,7 +268,7 @@ impl Feed {
                     s.rpc = None;
                     s.retries += 1;
                     match end {
-                        End::Unreachable(reason) => s.failure = Some(Failure::new(reason)),
+                        End::Unreachable(reason) => s.failed(reason),
                         End::Refused => s.failure = None,
                         // Only the check of a silent stream can tell.
                         End::Lost => {}
@@ -262,6 +282,7 @@ impl Feed {
                 if was_online {
                     let _ = events.send(Event::new("disconnected", Some(&machine.config.name)));
                 }
+                announce(&machine.config.name, &tx, &events);
                 let early = async {
                     sleep_until((begun + RETRY_PAUSE).into()).await;
                     tokio::select! {
@@ -297,10 +318,13 @@ impl Feed {
     /// Somebody waits for this worker. Do not sit out the rest of the pause.
     fn absent<T>(&self, sample: &Sample) -> Answer<T> {
         self.wanted.notify_one();
-        sample
-            .unreachable()
-            .filter(|_| *self.network.connected.borrow() > 0)
+        self.unreachable(sample)
             .map_or(Answer::Unknown, Answer::unreachable)
+    }
+
+    fn unreachable(&self, sample: &Sample) -> Option<Unreachable> {
+        let failure = sample.unreachable()?;
+        (*self.network.connected.borrow() > 0).then_some(failure)
     }
 
     pub fn supports_stage(&self, version: Option<&str>) -> bool {
@@ -334,8 +358,8 @@ impl Feed {
             saved_bytes: s.saved_bytes,
             tx_bytes: s.tx_bytes,
             error: s.error.clone(),
-            last_try_ms: s
-                .unreachable()
+            last_try_ms: self
+                .unreachable(&s)
                 .filter(|_| !s.frame.as_ref().is_some_and(Frame::fresh))
                 .map(|failure| failure.age_ms),
         }
@@ -465,6 +489,7 @@ async fn check(
     config: HostConfig,
     program: PathBuf,
     tx: watch::Sender<Sample>,
+    events: broadcast::Sender<Event>,
     network: Arc<Network>,
 ) {
     let Ok(_place) = network.checks.acquire().await else {
@@ -493,10 +518,16 @@ async fn check(
     tx.send_modify(|s| {
         // Any answer that came in the meantime is the better proof, a refusal too.
         if s.answers == answers {
-            s.error = error.clone().or(s.error.take());
-            s.failure = error.map(Failure::new);
+            match error {
+                Some(error) => {
+                    s.error = Some(error.clone());
+                    s.failed(error);
+                }
+                None => s.failure = None,
+            }
         }
     });
+    announce(&config.name, &tx, &events);
 }
 
 fn observe(machine: &Machine, program: &Path) -> Result<Link> {
@@ -644,7 +675,9 @@ async fn stream(
         }
         previous = Some(signature);
         patience = lifetime(active);
+        let mut back = false;
         tx.send_modify(|s| {
+            back = std::mem::take(&mut s.doubted);
             s.frame = Some(Frame {
                 version: message.version,
                 raw,
@@ -661,6 +694,11 @@ async fn stream(
             link.words.forget();
             network.connected.send_modify(|count| *count += 1);
         }
+        let kind = if back && kind == "metrics" {
+            "reachable"
+        } else {
+            kind
+        };
         let _ = events.send(Event::new(kind, Some(&machine.config.name)));
     }
 }

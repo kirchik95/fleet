@@ -209,6 +209,9 @@ fn only_a_failed_connection_counts_as_unreachable() {
     off(&p, "w2", "timeout");
     p.ok(&["daemon", "start"]);
     eventually(|| (feed(&p, 0)["retries"] != 0 && feed(&p, 1)["retries"] != 0).then_some(()));
+    for i in [0, 1] {
+        assert!(feed(&p, i).get("last_try_ms").is_none());
+    }
     calls(&p);
     let rows = p.ok(&["status"]);
     assert_eq!(rows["hosts"][0]["transport"], "ssh");
@@ -346,6 +349,48 @@ fn running<'a>(p: &'a Pool, host: &'a str) -> Running<'a> {
     Running(p, host, job["job_id"].as_str().unwrap().into())
 }
 
+/// What the app hears.
+struct Events(std::process::Child, std::sync::mpsc::Receiver<Value>);
+
+impl Events {
+    fn new(p: &Pool) -> Self {
+        let mut command = p.cmd(CLI);
+        command.args(["daemon", "events", "--json"]);
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        let events = Self(child, rx);
+        events.wait("ready", Value::Null);
+        events
+    }
+
+    fn wait(&self, kind: &str, host: impl Into<Value>) {
+        let event = json!({"kind":kind,"host":host.into()});
+        let deadline = Instant::now() + Duration::from_secs(14);
+        let mut others = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.1.recv_timeout(left) {
+                Ok(next) if next == event => break,
+                Ok(next) => others.push(next.to_string()),
+                Err(_) => panic!("No {event}, only {others:?}"),
+            }
+        }
+    }
+}
+
+impl Drop for Events {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn record(p: &Pool, host: &str, dir: &str, id: &str, data: Value) -> PathBuf {
     let dir = p
         .root()
@@ -469,6 +514,49 @@ fn only_a_finished_record_ends_a_search_before_the_last_answer() {
     calls(&p);
     assert_eq!(search(done), (4, "w1".into()));
     assert_eq!(count(&calls(&p), "direct w2"), 0);
+}
+
+#[test]
+fn the_app_hears_that_a_worker_without_an_agent_is_back() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    off(&p, "w2", "timeout");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
+    });
+    assert_eq!(p.ok(&["status"])["hosts"][1]["transport"], "daemon");
+    let events = Events::new(&p);
+    on(&p, "w2");
+    p.ok(&["status"]);
+    events.wait("reachable", "w2");
+    let row = &p.ok(&["status"])["hosts"][1];
+    assert_eq!(
+        (&row["reachable"], &row["transport"]),
+        (&json!(true), &json!("ssh"))
+    );
+}
+
+#[test]
+fn the_app_hears_that_a_silent_stream_continues() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    agent(&p, "w2");
+    off(&p, "w2", "plain");
+    let _job = running(&p, "w2");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        let row = p.ok(&["status"])["hosts"][1].clone();
+        (row["transport"] == "daemon" && row["jobs"][0].is_object()).then_some(())
+    });
+    let events = Events::new(&p);
+    let pause = p.root().join("pause");
+    fs::write(&pause, "").unwrap();
+    eventually(|| feed(&p, 1)["last_try_ms"].is_u64().then_some(()));
+    fs::remove_file(pause).unwrap();
+    // The app has a pause for this worker, and it ignores plain readings.
+    events.wait("reachable", "w2");
+    assert_eq!(feed(&p, 1)["retries"], 0);
 }
 
 #[test]

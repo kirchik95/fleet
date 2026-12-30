@@ -99,6 +99,7 @@ The command prints one JSON object per line. A new subscription starts with `{"k
 | Event | Meaning |
 | --- | --- |
 | `connected`, `disconnected` | A worker supplied its first valid reading or lost its stream. |
+| `reachable` | The daemon no longer counts the worker as unreachable. Its agent can still be missing or stopped. |
 | `jobs` | Running job IDs, starting slots or the latest completed job changed. |
 | `metrics` | A new reading arrived with the same job signature. |
 | `catalog` | A worker was added, removed or retargeted. |
