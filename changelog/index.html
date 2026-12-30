@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.35.1">
-  <link rel="stylesheet" href="changelog.css?v=0.35.1">
-  <script defer src="changelog.js?v=0.35.1"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.36.0">
+  <link rel="stylesheet" href="changelog.css?v=0.36.0">
+  <script defer src="changelog.js?v=0.36.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.35.1">v0.35.1</option>
 <option value="v0.35.0">v0.35.0</option>
 <option value="v0.34.0">v0.34.0</option>
 <option value="v0.33.0">v0.33.0</option>
@@ -118,10 +119,24 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.35.1">
+    <div id="entries" data-latest="0.36.0">
+<article id="v0.36.0" class="release" aria-labelledby="title-v0.36.0">
+<div class="stamp"><a href="#v0.36.0">v0.36.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-31">2026-12-31</time></div>
+<div class="notes"><h2 id="title-v0.36.0"><span lang="ru">Быстрые ответы, когда машина недоступна, и быстрое копирование коммитов</span><span lang="en">Quick answers when a worker is down, faster copies of commits</span></h2><ul>
+<li><span lang="ru"><code>fleet status</code>, <code>fleet jobs</code>, приложение и сервер MCP сразу показывают недоступную машину, причину и время последней попытки, если работает локальный демон. Раньше каждая команда ждала такую машину 5 секунд и дольше.</span><span lang="en">With the local daemon running, <code>fleet status</code>, <code>fleet jobs</code>, the app and the MCP server show an unreachable worker at once, with the reason and the time of the last attempt. Before, each command waited 5 seconds or more for it.</span></li>
+<li><span lang="ru">Команды <code>fleet logs JOB_ID</code>, <code>fleet wait JOB_ID</code> и <code>fleet pull JOB_ID</code> быстрее находят завершённую задачу, если другая машина недоступна.</span><span lang="en"><code>fleet logs JOB_ID</code>, <code>fleet wait JOB_ID</code> and <code>fleet pull JOB_ID</code> find a finished job faster when another worker is down.</span></li>
+<li><span lang="ru"><code>fleet kill JOB_ID</code> без имени машины требует ответа от каждой машины, если задачи нет в локальной истории. Если одна из них не ответила, Fleet ничего не останавливает и показывает точную команду. Так он не остановит чужую задачу с тем же номером.</span><span lang="en"><code>fleet kill JOB_ID</code> without a worker needs an answer from every worker if the job is not in the local history. If one stays silent, Fleet stops nothing and prints the exact command. This prevents it from stopping another job with the same ID.</span></li>
+<li><span lang="ru"><code>fleet run --sync --isolated --ref</code> и <code>fleet sync --isolated --ref</code> передают только отличия от базовой копии на машине. В локальной сети это в 3–9 раз быстрее для репозитория с 685 файлами. Машина сверяет готовую копию с коммитом. Если они различаются, Fleet передаёт весь коммит.</span><span lang="en"><code>fleet run --sync --isolated --ref</code> and <code>fleet sync --isolated --ref</code> send only the files that differ from the base copy on the worker. On a local network this is 3 to 9 times faster for a repository with 685 files. The worker compares the finished copy with the commit. If they differ, Fleet sends the whole commit.</span></li>
+<li><span lang="ru">На рабочих машинах с macOS агент 0.36.0 копирует базовую копию проекта быстрее, чем <code>cp</code>. Изолированная синхронизация 12 000 файлов ускорилась в 3–5 раз. Обновите агент на этих машинах.</span><span lang="en">On macOS workers, agent 0.36.0 copies the project base faster than <code>cp</code>. An isolated sync of 12,000 files became 3 to 5 times faster. Update the agent on these workers.</span></li>
+<li><span lang="ru"><code>fleet sync --dry-run --delete</code> на macOS 15 больше не считает удаляемую папку с файлами отдельным файлом.</span><span lang="en"><code>fleet sync --dry-run --delete</code> on macOS 15 no longer counts a deleted folder with files as a file of its own.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.36.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.35.1...v0.36.0"><span lang="ru">Сравнить с v0.35.1</span><span lang="en">Compare with v0.35.1</span></a>
+</div></div>
+</article>
 <article id="v0.35.1" class="release" aria-labelledby="title-v0.35.1">
 <div class="stamp"><a href="#v0.35.1">v0.35.1</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-30">2026-12-30</time></div>
 <div class="notes"><h2 id="title-v0.35.1"><span lang="ru">Исправления копирования файлов и работы с большим числом машин</span><span lang="en">Fixes for file copies and large pools</span></h2><ul>
 <li><span lang="ru"><code>fleet sync DIR HOST --ref</code> сравнивает содержимое файлов, если каталог на машине уже существует. Раньше файл мог остаться старым, если время двух коммитов и размер файла совпадали.</span><span lang="en"><code>fleet sync DIR HOST --ref</code> compares file contents when the directory already exists on the worker. Before, a file could stay old if two commits had the same time and the file kept its size.</span></li>
@@ -555,7 +570,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.35.1" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.36.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
