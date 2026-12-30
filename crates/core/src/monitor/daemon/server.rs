@@ -42,7 +42,7 @@ impl Registry {
         updates: &broadcast::Sender<Event>,
         recorder: &mpsc::Sender<super::statistics::Sample>,
     ) {
-        let mut machines = match hosts {
+        let machines = match hosts {
             Ok(machines) => {
                 self.catalog_error = None;
                 machines
@@ -52,7 +52,6 @@ impl Registry {
                 Vec::new()
             }
         };
-        machines.retain(|m| m.config.fleet_policy.current_mode() != crate::policy::Mode::Off);
         let old_count = self.workers.len();
         self.workers.retain(|name, feed| {
             machines
@@ -113,8 +112,9 @@ impl Limits {
     }
 
     /// Workers above the descriptor limit stay on direct SSH. Otherwise they would take the last
-    /// descriptors, and then no worker could use the daemon.
+    /// descriptors, and then no worker could use the daemon. Workers that are off need none.
     fn observed(&self, mut machines: Vec<Machine>) -> Vec<Machine> {
+        machines.retain(|m| m.config.fleet_policy.current_mode() != crate::policy::Mode::Off);
         let most = self.files.saturating_sub(OWN_FILES + SPARE_FILES) / FILES_PER_WORKER;
         machines.truncate(most.try_into().unwrap_or(usize::MAX));
         machines
@@ -464,6 +464,36 @@ mod tests {
         for code in [libc::EBADF, libc::EINVAL, libc::ENOTSOCK] {
             assert!(!transient(&io::Error::from_raw_os_error(code)));
         }
+    }
+
+    #[tokio::test]
+    async fn workers_that_are_off_take_no_place_in_the_descriptor_limit() {
+        let limits = Limits::new(64);
+        let most = (16 / FILES_PER_WORKER) as usize;
+        let now = crate::monitor::timestamp();
+        let (updates, _events) = broadcast::channel(8);
+        let (recorder, _samples) = mpsc::channel(8);
+        let mut registry = Registry::default();
+        // The first workers fill the limit. The mode of all of them ends at `until`.
+        let mut observed = |until: i64| {
+            let machine = |name: String, policy: serde_json::Value| {
+                let original = serde_json::json!({"name":name,"ssh":name,"fleet_policy":policy});
+                let config = serde_json::from_value(original.clone()).unwrap();
+                Machine { config, original }
+            };
+            let off = serde_json::json!({"mode":"off","until":until});
+            let mut machines: Vec<_> = (0..most)
+                .map(|i| machine(format!("a{i}"), off.clone()))
+                .collect();
+            machines.push(machine("last".into(), serde_json::json!({})));
+            let hosts = Ok(limits.observed(machines));
+            registry.reload(hosts, Path::new("false"), &updates, &recorder);
+            registry.workers.keys().cloned().collect::<Vec<_>>()
+        };
+        let all: Vec<_> = (0..most).map(|i| format!("a{i}")).collect();
+        assert_eq!(observed(now + 3600), ["last"]);
+        assert_eq!(observed(now), all);
+        assert_eq!(observed(now + 3600), ["last"]);
     }
 
     #[tokio::test]
