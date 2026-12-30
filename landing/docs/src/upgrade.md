@@ -4,6 +4,16 @@ On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [t
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 
+## From 0.35.1 to 0.36.0
+
+Update the app and CLI together. You can keep your settings. Running jobs continue on the workers.
+
+To copy large projects faster on macOS workers, [update their agents](../../../docs/worker-agent.md#upgrade-or-stop). With older agents Fleet copies files as before.
+
+Check scripts that call `fleet kill JOB_ID` without a worker. If the job is not in the local history, Fleet needs an answer from every worker. If one stays silent, Fleet stops nothing and prints the command with the worker name. Use `fleet kill HOST JOB_ID` to avoid this.
+
+If a worker is unreachable, `fleet status --json` and `fleet jobs --json` can return the error of the last attempt by the daemon. The field `last_try_s` gives its age in seconds. Run `fleet status --direct` for a new check.
+
 ## From 0.35.0 to 0.35.1
 
 Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers.

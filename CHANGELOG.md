@@ -2,6 +2,19 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.36.0](https://github.com/kirchik95/fleet/releases/tag/v0.36.0) · 2026-12-31
+
+### Quick answers when a worker is down, faster copies of commits
+
+- With the local daemon running, `fleet status`, `fleet jobs`, the app and the MCP server show an unreachable worker at once, with the reason and the time of the last attempt. Before, each command waited 5 seconds or more for it.
+- `fleet logs JOB_ID`, `fleet wait JOB_ID` and `fleet pull JOB_ID` find a finished job faster when another worker is down.
+- `fleet kill JOB_ID` without a worker needs an answer from every worker if the job is not in the local history. If one stays silent, Fleet stops nothing and prints the exact command. This prevents it from stopping another job with the same ID.
+- `fleet run --sync --isolated --ref` and `fleet sync --isolated --ref` send only the files that differ from the base copy on the worker. On a local network this is 3 to 9 times faster for a repository with 685 files. The worker compares the finished copy with the commit. If they differ, Fleet sends the whole commit.
+- On macOS workers, agent 0.36.0 copies the project base faster than `cp`. An isolated sync of 12,000 files became 3 to 5 times faster. Update the agent on these workers.
+- `fleet sync --dry-run --delete` on macOS 15 no longer counts a deleted folder with files as a file of its own.
+
+[Compare with v0.35.1](https://github.com/kirchik95/fleet/compare/v0.35.1...v0.36.0) · [#172](https://github.com/kirchik95/fleet/pull/172) · [#180](https://github.com/kirchik95/fleet/pull/180) · [#186](https://github.com/kirchik95/fleet/pull/186) · [#189](https://github.com/kirchik95/fleet/pull/189)
+
 ## [v0.35.1](https://github.com/kirchik95/fleet/releases/tag/v0.35.1) · 2026-12-30
 
 ### Fixes for file copies and large pools
