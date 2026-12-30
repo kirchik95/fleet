@@ -38,7 +38,11 @@ A network can fail without closing the connection. SSH notices this only after 3
 
 If the worker stays silent for three to four seconds, the CLI opens one more SSH connection. A read that has just started has five to six seconds for its first answer. If the daemon has already waited two seconds in vain, one to two seconds remain. The new connection ignores `ControlMaster` and leaves the shared connection alone. It also reaches the last host in `ProxyJump` over a new connection. The CLI keeps the connection that answers first and continues after the last delivered byte. If the first connection answers after all, the CLI doubles this limit until the end of the command.
 
-The new connection needs a login without a prompt. If the worker refuses the login, the CLI does not try again during this command and waits for SSH to report the loss.
+The new connection gets only the rest of the time that the first one had, so it does not extend `--timeout`. After two replacements without new data the CLI keeps the third connection until its time is over. Before its last answer the worker sends a separate control line, because `tail` can read a long log without a sign of life. From then on the CLI takes the first complete answer from either connection.
+
+The CLI reads the replaced connection to its end and drops the data. After 20 seconds, or when the command ends, it ends that SSH process. It leaves the process alone if other SSH sessions can share its connection. The CLI asks `ssh -O check` about that and does not act on an unclear answer.
+
+The new connection needs a login without a prompt. If the worker refuses the login, the CLI does not try again during this command and waits for SSH to report the loss. It does the same if this computer cannot start one more SSH process.
 
 ## Optional stream compression
 
