@@ -1,96 +1,90 @@
-//! End a selection as soon as no silent worker can still win it.
-use super::{Machine, Monitor, Query, Reading, Requirements, daemon::Endpoint, in_order, parse};
+//! End a selection when the catalog proves that no silent worker can still win it.
+use super::{Machine, Monitor, Poll, Query, Reading, Requirements, in_order, parse};
 use crate::{HostConfig, HostStatus};
 use anyhow::Result;
 use std::sync::Arc;
-use std::time::Duration;
-use tokio::time::sleep;
 
-/// Answers of healthy workers arrive close together. Do not ask the daemon between them.
-const SETTLE: Duration = Duration::from_millis(20);
-/// The daemon gets a new frame when a job starts or ends, and otherwise every few seconds.
-const ASK_AGAIN: Duration = Duration::from_millis(500);
-/// The smallest part of a load average that can be left when a direct probe reads it. The
-/// kernel lowers it by e^(-t/60) in t seconds, in steps of 5 s. A frame is valid for 20 s, an
-/// agent can hand out a sample that is already 15 s old, and a probe ends after 9 s: 49 s, 0.44.
-const LOAD_LEFT: f64 = 0.4;
+/// Group, then score. The smallest one wins. Equal ranks go by the place in the catalog.
+type Rank = (usize, f64);
 
-/// What one selection needs to know besides the direct readings.
-#[derive(Debug)]
-pub struct Contest<'a> {
-    pub requirements: &'a Requirements,
-    /// Its fresh frames can only rule a worker out. The winner always answers directly.
-    pub daemon: Option<Endpoint>,
-    /// The caller reports the reading of this worker even when it loses.
-    pub shown: Option<&'a str>,
-}
-
-/// Selection order: group, score, then the place in the catalog. The smallest one wins.
-type Rank = (usize, f64, usize);
-
-/// A worker without a direct answer, with its place in the catalog.
-type Silent = (usize, Arc<Machine>);
-
-fn rank(req: &Requirements, index: usize, host: &HostStatus) -> Option<Rank> {
+fn rank(req: &Requirements, host: &HostStatus) -> Option<Rank> {
     let score = req.evaluate(host).ok()?;
-    Some((req.group_priority(&host.capabilities)?, score, index))
+    Some((req.group_priority(&host.capabilities)?, score))
 }
 
-/// Whether a direct probe of this silent worker can still beat the best answer. `frame` is
-/// the fresh reading of the daemon. Without one, nothing is known about the worker.
-fn can_win(
-    best: Rank,
-    (index, worker): &Silent,
-    frame: Option<Reading>,
-    query: &Query,
-    req: &Requirements,
-) -> bool {
-    let Some(frame) = frame else { return true };
-    // The jobs of the frame stay, because the agent reports the end of a job at once.
-    // Give the worker the best possible value for everything else.
+/// The best rank of any possible direct answer, or nothing if no answer can qualify.
+///
+/// Only the catalog counts. No earlier reading of the worker is a fact here, also not a fresh
+/// frame of the daemon: before the direct probe reads them, a job can end, a lock can go and
+/// the load can fall. The age of a frame starts at its arrival, so nobody knows how far the
+/// load fell since its sample. On Linux even the number of cores depends on the process.
+fn best_case(worker: &Machine, query: &Query, req: &Requirements) -> Option<Rank> {
+    let config = &worker.config;
+    if !req.allows_project(config) || config.fleet_policy.blocks_without_end() {
+        return None;
+    }
     let mut host = HostStatus {
-        exclusive_lock: None,
-        starting_jobs: 0,
-        active_procs: Vec::new(),
+        reachable: true,
+        // A temporary policy can end before the answer.
+        admission_blocked: None,
         ram_avail_gb: f64::INFINITY,
         disk_free_gb: f64::INFINITY,
-        admission_blocked: None,
         affinity: !query.affinity_dir.is_empty(),
         images_ready: !query.image_sets.is_empty(),
-        // `state` below keeps an old exclusive state, so clear it first.
-        state: Default::default(),
-        ..frame.host
+        ..worker.initial()
     };
-    if let Some(load) = host.load.first_mut() {
-        // Both readings are rounded to two decimals.
-        *load = (*load * LOAD_LEFT - 0.01).max(0.0);
-    }
     host.state = parse::state(&host, worker);
-    rank(req, *index, &host).is_some_and(|rank| rank < best)
+    rank(req, &host)
 }
 
-/// Return once every silent worker has a fresh frame that rules it out.
-async fn decided(best: Rank, silent: &[Silent], query: &Query, contest: &Contest<'_>) {
-    if silent.is_empty() {
-        return;
-    }
-    let shown = silent
-        .iter()
-        .any(|(_, w)| contest.shown == Some(&w.config.name));
-    let Some(daemon) = contest.daemon.as_ref().filter(|_| !shown) else {
-        return std::future::pending().await;
-    };
-    let mut pause = SETTLE;
-    'ask: loop {
-        sleep(pause).await;
-        pause = ASK_AGAIN;
-        for item in silent {
-            let frame = daemon.cached(&item.1, &Query::default()).await;
-            if can_win(best, item, frame, query, contest.requirements) {
-                continue 'ask;
-            }
+/// The workers of one selection, by their place in the catalog.
+struct Race {
+    best_cases: Vec<Option<Rank>>,
+    /// Workers that the selection may leave out while they are silent.
+    optional: Vec<bool>,
+    silent: Vec<bool>,
+    best: Option<Rank>,
+}
+
+impl Race {
+    /// The caller reports the reading of the `shown` worker even when it loses.
+    fn new(
+        workers: &[Arc<Machine>],
+        query: &Query,
+        req: &Requirements,
+        shown: Option<&str>,
+    ) -> Self {
+        let cases = workers.iter().map(|w| best_case(w, query, req));
+        let best_cases: Vec<_> = cases.collect();
+        let optional = workers.iter().zip(&best_cases).map(|(worker, case)| {
+            let ahead = |case: &Rank| best_cases.iter().flatten().any(|other| other < case);
+            shown != Some(&worker.config.name) && case.as_ref().is_none_or(ahead)
+        });
+        Self {
+            optional: optional.collect(),
+            silent: vec![true; workers.len()],
+            best: None,
+            best_cases,
         }
-        return;
+    }
+
+    fn answered(&mut self, index: usize, rank: Option<Rank>) {
+        self.silent[index] = false;
+        if let Some(rank) = rank
+            && self.best.is_none_or(|best| rank < best)
+        {
+            self.best = Some(rank);
+        }
+    }
+
+    /// Whether every silent worker loses to the best answer, whatever it would say.
+    fn over(&self) -> bool {
+        self.best.is_some_and(|best| {
+            (0..self.silent.len()).all(|i| {
+                let loses = self.best_cases[i].is_none_or(|case| best < case);
+                !self.silent[i] || self.optional[i] && loses
+            })
+        })
     }
 }
 
@@ -101,33 +95,18 @@ impl Monitor {
         &self,
         query: Query,
         approved: Option<&[&HostConfig]>,
-        contest: &Contest<'_>,
+        req: &Requirements,
+        shown: Option<&str>,
     ) -> Result<Vec<Reading>> {
-        let mut poll = self.poll(query.clone(), false, approved).await?;
-        let mut silent: Vec<Silent> = std::mem::take(&mut poll.workers)
-            .into_iter()
-            .enumerate()
-            // The catalog alone rules these out.
-            .filter(|(_, w)| contest.requirements.catalog_rejection(&w.config).is_none())
-            .collect();
+        let (workers, source) = self.direct().workers(&query, approved).await?;
+        let mut race = Race::new(&workers, &query, req, shown);
+        let workers = workers.into_iter().map(|w| (w, Arc::clone(&source)));
+        let mut poll = Poll::start(workers, query, false);
         let mut rows = Vec::new();
-        let mut best = None;
-        loop {
-            let row = match best {
-                None => poll.next().await?,
-                Some(best) => tokio::select! {
-                    biased;
-                    row = poll.next() => row?,
-                    () = decided(best, &silent, &query, contest) => None,
-                },
-            };
-            let Some((index, reading)) = row else { break };
-            silent.retain(|(i, _)| *i != index);
-            if let Some(new) = rank(contest.requirements, index, &reading.host)
-                && best.is_none_or(|old| new < old)
-            {
-                best = Some(new);
-            }
+        while !race.over()
+            && let Some((index, reading)) = poll.next().await?
+        {
+            race.answered(index, rank(req, &reading.host));
             rows.push((index, reading));
         }
         Ok(in_order(rows))

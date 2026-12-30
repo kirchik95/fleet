@@ -6,7 +6,6 @@ mod parse;
 mod pick;
 mod transport;
 
-pub use early::Contest;
 pub use pick::{
     PickChange, PickRejection, Requirements, selection_reason, valid_groups, valid_locks,
     worker_groups,
@@ -296,6 +295,17 @@ impl Monitor {
         jobs_only: bool,
         approved: Option<&[&HostConfig]>,
     ) -> Result<Poll> {
+        let (workers, source) = self.workers(&query, approved).await?;
+        let workers = workers.into_iter().map(|w| (w, Arc::clone(&source)));
+        Ok(Poll::start(workers, query, jobs_only))
+    }
+
+    /// The workers of a query in catalog order, and the way to reach them.
+    async fn workers(
+        &self,
+        query: &Query,
+        approved: Option<&[&HostConfig]>,
+    ) -> Result<(Vec<Arc<Machine>>, Arc<Source>)> {
         let monitor = self.clone();
         let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
             let workers = monitor.hosts()?;
@@ -324,18 +334,7 @@ impl Monitor {
                 "No workers in selected groups"
             );
         }
-        let mut tasks = JoinSet::new();
-        let query = Arc::new(query);
-        let workers: Vec<_> = selected.into_iter().map(Arc::new).collect();
-        for (index, worker) in workers.iter().cloned().enumerate() {
-            let source = Arc::clone(&source);
-            let query = Arc::clone(&query);
-            tasks.spawn(async move {
-                let row = probe(&worker, &source, &query, jobs_only).await;
-                (index, row)
-            });
-        }
-        Ok(Poll { tasks, workers })
+        Ok((selected.into_iter().map(Arc::new).collect(), source))
     }
 
     pub async fn snapshot(&self, query: Query) -> Result<Vec<Reading>> {
@@ -472,10 +471,26 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
 /// Dropping a poll aborts every pending worker, including its subprocess.
 pub struct Poll {
     tasks: JoinSet<(usize, Reading)>,
-    workers: Vec<Arc<Machine>>,
 }
 
 impl Poll {
+    fn start(
+        workers: impl IntoIterator<Item = (Arc<Machine>, Arc<Source>)>,
+        query: Query,
+        jobs_only: bool,
+    ) -> Self {
+        let mut tasks = JoinSet::new();
+        let query = Arc::new(query);
+        for (index, (worker, source)) in workers.into_iter().enumerate() {
+            let query = Arc::clone(&query);
+            tasks.spawn(async move {
+                let row = probe(&worker, &source, &query, jobs_only).await;
+                (index, row)
+            });
+        }
+        Self { tasks }
+    }
+
     pub async fn next(&mut self) -> Result<Option<(usize, Reading)>> {
         Ok(self.tasks.join_next().await.transpose()?)
     }

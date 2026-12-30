@@ -44,12 +44,16 @@ fn worker(dice: &mut Dice, index: usize) -> Arc<Machine> {
     if dice.hit(20) {
         original["busy_cpu_pct"] = dice.of(&[0, 100, 300]).into();
     }
-    let policy = dice.below(10);
-    if policy < 3 {
+    let policy = dice.below(12);
+    if policy < 5 {
+        let hour = |add| (chrono::Local::now() + chrono::Duration::hours(add)).format("%H:%M");
         original["fleet_policy"] = [
             json!({"enforce_limits":true}),
             json!({"cpu_limit":70}),
             json!({"mode":"drain"}),
+            // These two can end while a selection waits.
+            json!({"mode":"drain","until":timestamp() + 3600}),
+            json!({"hours":format!("{}-{}", hour(2), hour(3))}),
         ][policy]
             .clone();
     }
@@ -59,39 +63,41 @@ fn worker(dice: &mut Dice, index: usize) -> Arc<Machine> {
     })
 }
 
-/// The part of the worker state that a direct probe can still see after the frame.
-#[derive(Clone)]
-struct Lasting {
-    cores: usize,
-    load: f64,
-    jobs: Vec<Value>,
+/// The worker when a temporary policy has ended.
+fn reopened(worker: &Machine) -> Machine {
+    let mut config = worker.config.clone();
+    if config.fleet_policy.until.is_some() || config.fleet_policy.hours.is_some() {
+        config.fleet_policy = Default::default();
+    }
+    Machine {
+        config,
+        original: worker.original.clone(),
+    }
 }
 
-/// A probe answer that agrees with `lasting` and has random values for everything else.
+/// Any answer that a direct probe of a worker can give.
 /// In a calm pool, equal workers without other load often have equal scores.
-fn answer(dice: &mut Dice, lasting: &Lasting, calm: bool, query: Option<&Query>) -> String {
+fn answer(dice: &mut Dice, calm: bool, query: &Query) -> String {
+    let load = dice.of(&[0.0, 0.01, 0.4, 0.4, 2.0, 9.0][..if calm { 2 } else { 6 }]);
     let mut raw = format!(
-        "===META===\nCORES={}\nLOAD={:.2} 1 1\nMemTotal: 33554432\nMemAvailable: {}\nDISK=99999999 1 {} 50%\n",
-        lasting.cores,
-        lasting.load,
+        "===META===\nCORES={}\nLOAD={load:.2} 1 1\nMemTotal: 33554432\nMemAvailable: {}\nDISK=99999999 1 {} 50%\n",
+        dice.of(&[4, 10, 10, 16]),
         dice.of(&[4 << 20, 16 << 20, 30 << 20]),
         dice.of(&[5 << 20, 40 << 20, 90 << 20, 90 << 20]),
     );
     writeln!(raw, "CPU_SUM={}", dice.of(&[0, 100, 900])).unwrap();
-    if let Some(query) = query {
-        if !query.affinity_dir.is_empty() && dice.hit(50) {
-            raw.push_str("AFFINITY=1\n");
-        }
-        if !query.image_sets.is_empty() && dice.hit(50) {
-            raw.push_str("IMAGES=1\n");
-        }
+    if !query.affinity_dir.is_empty() && dice.hit(50) {
+        raw.push_str("AFFINITY=1\n");
+    }
+    if !query.image_sets.is_empty() && dice.hit(50) {
+        raw.push_str("IMAGES=1\n");
     }
     raw.push_str("===JOBS===\n");
     if !calm && dice.hit(10) {
         raw.push_str("EXCL_LOCK={\"pending\":true}\n");
     }
-    for job in &lasting.jobs {
-        writeln!(raw, "JOB={job}").unwrap();
+    for id in 0..dice.of(&[0, 0, 0, 1, 1, 2][..if calm { 3 } else { 6 }]) {
+        writeln!(raw, "JOB={}", job(dice, id)).unwrap();
     }
     let starting = usize::from(!calm && dice.hit(25));
     writeln!(raw, "STARTING_COUNT={starting}\n===PROCS===").unwrap();
@@ -129,11 +135,11 @@ fn requirements(dice: &mut Dice) -> Requirements {
 }
 
 /// A full wait and an early stop must choose the same worker in every pool, whatever the
-/// silent workers would have answered. Only the jobs of a fresh frame are taken as facts.
+/// silent workers would have answered, also after the end of a temporary policy.
 #[test]
 fn an_early_stop_never_changes_the_winner() {
     const POOLS: usize = 5_000;
-    let (mut chosen, mut early, mut ties) = (0, 0, 0);
+    let (mut chosen, mut early, mut ties, mut reopen) = (0, 0, 0, 0);
     for seed in 0..POOLS {
         let mut dice = Dice(seed as u64);
         let dice = &mut dice;
@@ -156,80 +162,83 @@ fn an_early_stop_never_changes_the_winner() {
                 false => worker(dice, i),
             })
             .collect();
-        // `run` leaves out refused workers and catalog rejections. `pick` probes everybody.
-        let probed: Vec<Silent> = workers.into_iter().enumerate().collect();
-        let mut answers = Vec::new();
-        for (index, machine) in &probed {
-            let parse = |raw: &str| parse::reading(machine.initial(), machine, raw).unwrap();
-            let mut now = Lasting {
-                cores: dice.of(&[4, 10, 10, 16]),
-                load: dice.of(&[0.0, 0.01, 0.4, 0.4, 2.0, 9.0][..if calm { 2 } else { 6 }]),
-                jobs: Vec::new(),
-            };
-            for id in 0..dice.of(&[0, 0, 0, 1, 1, 2][..if calm { 3 } else { 6 }]) {
-                now.jobs.push(job(dice, id));
-            }
-            let frame = dice.hit(80).then(|| parse(&answer(dice, &now, calm, None)));
-            // 49 s without a runnable process leave 44% of the load average.
-            now.load *= dice.of(&[0.442, 0.442, 0.7, 1.0, 2.0]);
-            if !calm && dice.hit(20) {
-                now.jobs.push(job(dice, 9));
-            }
-            let mut direct = parse(&answer(dice, &now, calm, Some(&query)));
-            if dice.hit(10) {
-                direct = Reading::new(machine.initial());
-                direct.host.error = Some("timeout".into());
-            }
-            answers.push((*index, frame, direct));
-        }
-        let hosts = |rows: &[(usize, Reading)]| {
-            let mut rows: Vec<_> = rows.iter().map(|(i, r)| (*i, r.host.clone())).collect();
-            rows.sort_by_key(|(i, _)| *i);
-            rows.into_iter().map(|(_, h)| h).collect::<Vec<_>>()
-        };
+        let mut answers: Vec<_> = (0..count)
+            .map(|index| {
+                let later = reopened(&workers[index]);
+                let machine = if dice.hit(50) {
+                    &later
+                } else {
+                    &*workers[index]
+                };
+                let raw = answer(dice, calm, &query);
+                let mut direct = parse::reading(machine.initial(), machine, &raw).unwrap();
+                if dice.hit(10) {
+                    direct = Reading::new(machine.initial());
+                    direct.host.error = Some("timeout".into());
+                }
+                (index, direct)
+            })
+            .collect();
         let name = |rows: &[HostStatus]| req.pick(rows).ok().map(|h| h.name.clone());
-        let all: Vec<_> = answers.iter().map(|(_, _, d)| d.host.clone()).collect();
+        let all: Vec<_> = answers.iter().map(|(_, r)| r.host.clone()).collect();
         let expected = name(&all);
 
-        let mut silent = probed;
-        silent.retain(|(_, w)| req.catalog_rejection(&w.config).is_none());
-        let (mut rows, mut best) = (Vec::new(), None::<Rank>);
-        while !answers.is_empty() {
-            let (index, _, reading) = answers.swap_remove(dice.below(answers.len()));
-            silent.retain(|(i, _)| *i != index);
-            if let Some(new) = rank(&req, index, &reading.host)
-                && best.is_none_or(|old| new < old)
-            {
-                best = Some(new);
-            }
-            rows.push((index, reading));
-            let frame = |i: usize| {
-                let (_, frame, _) = answers.iter().find(|(index, ..)| *index == i)?;
-                let mut copy = Reading::new(frame.as_ref()?.host.clone());
-                copy.host.transport = "daemon".into();
-                Some(copy)
-            };
-            if let Some(best) = best
-                && silent
-                    .iter()
-                    .all(|w| !can_win(best, w, frame(w.0), &query, &req))
-            {
-                early += usize::from(!answers.is_empty() && !silent.is_empty());
-                break;
-            }
+        let shown = dice
+            .hit(10)
+            .then(|| workers[dice.below(count)].config.name.clone());
+        let mut race = Race::new(&workers, &query, &req, shown.as_deref());
+        // Equal workers can all win. None of them loses its shared SSH connection.
+        if calm && shown.is_none() && race.best_cases[0].is_some() {
+            assert_eq!(race.optional, vec![false; count], "seed {seed}");
         }
-        assert_eq!(name(&hosts(&rows)), expected, "seed {seed}: {req:?}");
+        let mut rows = Vec::new();
+        while !race.over() && !answers.is_empty() {
+            let (index, reading) = answers.swap_remove(dice.below(answers.len()));
+            race.answered(index, rank(&req, &reading.host));
+            rows.push((index, reading));
+        }
+        let rows: Vec<_> = in_order(rows).into_iter().map(|r| r.host).collect();
+        assert_eq!(name(&rows), expected, "seed {seed}: {req:?}");
+        if !answers.is_empty() {
+            early += 1;
+            assert!(
+                shown.is_none_or(|w| rows.iter().any(|h| h.name == w)),
+                "seed {seed}"
+            );
+        }
         if let Some(winner) = &expected {
             chosen += 1;
-            let score = |h: &HostStatus| {
-                Some((req.group_priority(&h.capabilities)?, req.evaluate(h).ok()?))
-            };
-            let best = all.iter().find(|h| h.name == *winner).and_then(score);
-            ties += usize::from(all.iter().filter(|h| score(h) == best).count() > 1);
+            let index = workers
+                .iter()
+                .position(|w| w.config.name == *winner)
+                .unwrap();
+            reopen += usize::from(workers[index].config.fleet_policy.blocked().is_some());
+            let best = rank(&req, &all[index]);
+            ties += usize::from(all.iter().filter(|h| rank(&req, h) == best).count() > 1);
         }
     }
     // The pools must reach the interesting cases, or the comparison above proves nothing.
     assert!(chosen > POOLS / 2, "{chosen}");
     assert!(early > POOLS / 20, "{early}");
     assert!(ties > POOLS / 100, "{ties}");
+    assert!(reopen > POOLS / 100, "{reopen}");
+}
+
+/// Equal scores go by the place in the catalog, so the first worker can still win a tie.
+#[test]
+fn a_possible_tie_with_an_earlier_worker_is_not_over() {
+    let workers = [1, 1, 0].map(|priority| {
+        let original = json!({"name":format!("w{priority}"),"overflow_priority":priority});
+        Arc::new(Machine {
+            config: serde_json::from_value(original.clone()).unwrap(),
+            original,
+        })
+    });
+    let mut race = Race::new(&workers, &Query::default(), &Requirements::default(), None);
+    assert_eq!(race.optional, [true, true, false]);
+    race.answered(2, None);
+    race.answered(1, race.best_cases[1]);
+    assert!(!race.over());
+    race.answered(0, race.best_cases[0]);
+    assert!(race.over());
 }

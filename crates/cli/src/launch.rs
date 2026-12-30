@@ -21,9 +21,7 @@ use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
     cli::{Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome},
-    monitor::{
-        Contest, PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason,
-    },
+    monitor::{PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason},
     ssh_failure::NotConnected,
 };
 use regex::Regex;
@@ -740,13 +738,8 @@ async fn choose(
     let rows = if explain || workload.is_some() {
         c.monitor.snapshot_for_launch(query, &candidates).await?
     } else {
-        let contest = Contest {
-            requirements: req,
-            daemon: c.endpoint(),
-            shown: preview.as_deref(),
-        };
         c.monitor
-            .snapshot_for_pick(query, Some(&candidates), &contest)
+            .snapshot_for_pick(query, Some(&candidates), req, preview.as_deref())
             .await?
     };
     // The catalog can change between filtering and the fresh snapshot.

@@ -104,6 +104,12 @@ impl Policy {
         None
     }
 
+    /// Blocked until somebody changes the policy. An end time or working hours can open the
+    /// worker at any moment, so they do not count.
+    pub fn blocks_without_end(&self) -> bool {
+        self.mode != Mode::Active && self.until.is_none()
+    }
+
     pub fn blocked(&self) -> Option<&'static str> {
         let now = crate::monitor::timestamp();
         let local = if self.hours.is_some() {
