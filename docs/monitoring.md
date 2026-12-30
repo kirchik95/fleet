@@ -16,7 +16,7 @@ Run `fleet daemon stop` to close the monitoring streams. Stopping the daemon doe
 
 ## Add a worker and install the agent
 
-Fleet Next Live 0.35.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
+Fleet Next Live 0.35.1 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use [Settings → Updates](fleet-settings.md#update-fleet) or the [CLI](worker-agent.md#upgrade-or-stop).
 
 1. Open **Settings → Machines → Add machine**. Enter an SSH alias or `user@host`. Turn on **Set up the agent after adding this worker**. This option starts off.
 2. Click **Probe via SSH**. Review the detected settings and click **Add and set up**. Fleet saves the worker and checks its agent status.
@@ -67,6 +67,8 @@ Use `fleet agent status HOST --json` to see the running version, process ID and 
 | Data becomes old | Readings expire after 7 seconds with active slots or 20 seconds when idle. Fleet uses direct SSH for that worker. |
 | The connection drops | The daemon discards that reading and retries after 1, 2, 4 seconds and so on, up to 60 seconds. A client that asks for the worker shortens the pause. |
 | The catalog changes | Every 3 seconds the daemon reconciles names and SSH targets. An invalid catalog suspends streams until corrected. |
+| Many clients ask at once | Short requests wait for a turn. Up to 512 subscriptions and job reads run beside them. Above that limit the client uses direct SSH. When all places are taken, the daemon closes connections that have not sent a request. |
+| The process has few open files left | At startup the daemon raises its soft limit to 10,240 or to the hard limit. If the hard limit is too low for all workers, the last ones in the catalog use direct SSH. Workers in the `off` mode do not count. |
 
 ### When a worker does not answer
 

@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "compatibility/copies.rs"]
+mod copies;
 #[path = "compatibility/distributed.rs"]
 mod distributed;
 #[path = "compatibility/forward.rs"]
@@ -21,6 +23,8 @@ const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");
 const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
 #[path = "compatibility/forecast_learning.rs"]
 mod forecast_learning;
+#[path = "compatibility/large_pool.rs"]
+mod large_pool;
 #[path = "compatibility/mcp.rs"]
 mod mcp;
 #[path = "compatibility/predict.rs"]

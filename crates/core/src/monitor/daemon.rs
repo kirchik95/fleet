@@ -12,19 +12,36 @@ use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
 
 const HISTORY: usize = 12;
 use protocol::{MAX_FRAME, ReadQuery, ReadReply};
 const LOCAL_WAIT: Duration = Duration::from_millis(400);
+/// Connections that one poll opens at once. Daemons up to 0.35.0 close every connection above 64,
+/// and each closed one costs an SSH process.
+const CACHED_AT_ONCE: u64 = 32;
+/// A job read waits for its worker, so more of them run at once. They use at most half of the
+/// descriptors: macOS terminals allow 256.
+const READS_AT_ONCE: u64 = 512;
 
 #[derive(Clone, Debug)]
 pub struct Endpoint {
     directory: PathBuf,
     socket: PathBuf,
+    turns: Option<Arc<Turns>>,
+}
+
+/// Local requests of one poll.
+#[derive(Debug)]
+struct Turns {
+    free: Semaphore,
+    answers: AtomicUsize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -182,7 +199,43 @@ impl Endpoint {
         let digest = hash.finalize();
         let key = u64::from_be_bytes(digest[..8].try_into().unwrap());
         let socket = directory.join(format!("v1-{key:016x}.sock"));
-        Self { directory, socket }
+        Self {
+            directory,
+            socket,
+            turns: None,
+        }
+    }
+
+    /// Limit the connections of one poll. Its workers share the returned endpoint.
+    pub(super) fn for_poll(mut self, jobs_only: bool) -> Self {
+        let limit = if jobs_only {
+            READS_AT_ONCE.min(server::file_limit().rlim_cur / 2)
+        } else {
+            CACHED_AT_ONCE
+        };
+        self.turns = Some(Arc::new(Turns {
+            free: Semaphore::new(limit as usize),
+            answers: AtomicUsize::new(0),
+        }));
+        self
+    }
+
+    /// Run one request in its turn. When a request times out and the whole poll got no answer in
+    /// that time, the daemon is silent. Then the waiting requests give up too.
+    async fn turn<T>(&self, request: impl Future<Output = Result<T>>) -> Result<T> {
+        let Some(turns) = &self.turns else {
+            return request.await;
+        };
+        let _turn = turns.free.acquire().await?;
+        let (start, answers) = (Instant::now(), turns.answers.load(Ordering::Relaxed));
+        let result = request.await;
+        if result.is_ok() {
+            turns.answers.fetch_add(1, Ordering::Relaxed);
+        } else if start.elapsed() >= LOCAL_WAIT && turns.answers.load(Ordering::Relaxed) == answers
+        {
+            turns.free.close();
+        }
+        result
     }
 
     fn check_directory(&self) -> Result<()> {
@@ -208,12 +261,15 @@ impl Endpoint {
     }
 
     async fn ask_line(&self, request: Request) -> Result<Vec<u8>> {
-        timeout(LOCAL_WAIT, async {
-            let mut socket = self.connect(&request).await?;
-            read_line(&mut socket, MAX_FRAME).await
+        self.turn(async {
+            timeout(LOCAL_WAIT, async {
+                let mut socket = self.connect(&request).await?;
+                read_line(&mut socket, MAX_FRAME).await
+            })
+            .await
+            .context("Fleet daemon did not respond")?
         })
         .await
-        .context("Fleet daemon did not respond")?
     }
 
     /// Capability only. Job submissions must travel over a separate SSH invocation.
@@ -251,14 +307,15 @@ impl Endpoint {
             ssh: host.ssh.clone(),
             query,
         };
-        let Ok(Ok(mut socket)) = timeout(LOCAL_WAIT, self.connect(&request)).await else {
-            return Answer::Unknown;
-        };
-        let line = timeout(
-            Duration::from_millis(2500),
-            read_line(&mut socket, MAX_FRAME),
-        );
-        let Ok(Ok(line)) = line.await else {
+        let line = self.turn(async {
+            let mut socket = timeout(LOCAL_WAIT, self.connect(&request)).await??;
+            timeout(
+                Duration::from_millis(2500),
+                read_line(&mut socket, MAX_FRAME),
+            )
+            .await?
+        });
+        let Ok(line) = line.await else {
             return Answer::Unknown;
         };
         match Answer::parse(&line) {
@@ -458,6 +515,76 @@ mod tests {
             assert!(ask(true, reads).await.unwrap().is_none());
             assert_eq!(ask(false, reads).await.unwrap().unwrap().pid, 7);
         }
+    }
+
+    /// Poll `count` workers through a daemon that behaves like 0.35.0: it closes connections above
+    /// 64. Returns the rows from the daemon and the number of connections that it saw.
+    async fn poll_old_daemon(count: usize, reply: Option<&str>) -> (usize, usize) {
+        server::raise_file_limit();
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        let rows: Vec<_> = (0..count)
+            .map(|i| serde_json::json!({"name":format!("n{i}"),"ssh":format!("n{i}")}))
+            .collect();
+        std::fs::write(&catalog, serde_json::to_vec(&rows).unwrap()).unwrap();
+        let monitor = crate::monitor::Monitor::read_only(catalog, "false".into(), None)
+            .with_daemon(tmp.path());
+        let endpoint = monitor.daemon().unwrap();
+        std::fs::create_dir(&endpoint.directory).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&endpoint.directory, private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&endpoint.socket).unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let total = seen.clone();
+        let reply = reply.map(|line| format!("{line}\n"));
+        let server = tokio::spawn(async move {
+            let slots = Arc::new(Semaphore::new(64));
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                total.fetch_add(1, Ordering::Relaxed);
+                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    let _ = read_line(&mut BufReader::new(&mut socket), 16384).await;
+                    let Some(reply) = reply else {
+                        return std::future::pending().await;
+                    };
+                    sleep(Duration::from_millis(2)).await;
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        let rows = monitor.snapshot(Query::default()).await.unwrap();
+        server.abort();
+        assert_eq!(rows.len(), count);
+        let cached = rows.iter().filter(|r| r.host.transport == "daemon").count();
+        (cached, seen.load(Ordering::Relaxed))
+    }
+
+    const READING: &str = r#""===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n""#;
+
+    #[tokio::test]
+    async fn one_poll_stays_below_the_connection_limit_of_older_daemons() {
+        for count in [7, 100, 500] {
+            assert_eq!(poll_old_daemon(count, Some(READING)).await, (count, count));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_daemon_delays_a_large_poll_only_once() {
+        assert_eq!(
+            poll_old_daemon(200, None).await,
+            (0, CACHED_AT_ONCE as usize)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poll_of_unreachable_workers_does_not_take_the_daemon_for_silent() {
+        let dead = r#"{"unreachable":{"error":"lost","age_ms":7}}"#;
+        assert_eq!(poll_old_daemon(200, Some(dead)).await, (200, 200));
     }
 
     #[test]

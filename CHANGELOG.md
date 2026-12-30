@@ -2,6 +2,17 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.35.1](https://github.com/kirchik95/fleet/releases/tag/v0.35.1) · 2026-12-30
+
+### Fixes for file copies and large pools
+
+- `fleet sync DIR HOST --ref` compares file contents when the directory already exists on the worker. Before, a file could stay old if two commits had the same time and the file kept its size.
+- If the SSH connection breaks while Fleet sends a list of files, the worker discards the incomplete list. Your uncommitted files no longer reach the copy of a later job, and a shared copy keeps the files it needs.
+- The local daemon keeps running when it is out of file descriptors. With more than 64 workers, `fleet status` no longer falls back to a separate SSH connection for some of them.
+- Clients that connect to the daemon and send nothing no longer block other commands. Workers that are off take no place in the connection limit.
+
+[Compare with v0.35.0](https://github.com/kirchik95/fleet/compare/v0.35.0...v0.35.1) · [#171](https://github.com/kirchik95/fleet/pull/171) · [#188](https://github.com/kirchik95/fleet/pull/188)
+
 ## [v0.35.0](https://github.com/kirchik95/fleet/releases/tag/v0.35.0) · 2026-12-29
 
 ### Forecast confidence and accuracy
