@@ -222,7 +222,7 @@ impl WorkerRow<'_> {
         let ink = match worker {
             Some(w) if w.connected && w.rpc => theme.green.fg,
             Some(w) if w.connected => theme.blue.fg,
-            Some(w) if w.retries == 0 && w.age_ms.is_none() => theme.text_muted,
+            Some(w) if connecting(w) => theme.text_muted,
             _ => theme.amber.fg,
         };
         let version = worker
@@ -484,12 +484,14 @@ fn mode(lang: Language, worker: Option<&WorkerStatus>) -> &'static str {
     match worker {
         Some(w) if w.connected && w.rpc => L10n::pick(lang, "Общий канал", "Shared channel"),
         Some(w) if w.connected => L10n::pick(lang, "Только опрос", "Monitoring only"),
-        Some(w) if w.retries == 0 && w.age_ms.is_none() => {
-            L10n::pick(lang, "Подключение…", "Connecting…")
-        }
+        Some(w) if connecting(w) => L10n::pick(lang, "Подключение…", "Connecting…"),
         Some(w) if w.last_try_ms.is_some() => L10n::pick(lang, "Нет связи", "Offline"),
         _ => L10n::pick(lang, "Прямой SSH", "Direct SSH"),
     }
+}
+
+fn connecting(w: &WorkerStatus) -> bool {
+    w.retries == 0 && w.age_ms.is_none() && w.last_try_ms.is_none()
 }
 
 /// The time since the last reading, or since the last attempt to reach the worker.
@@ -521,9 +523,16 @@ mod tests {
                 (text, tried)
             );
         }
+        // The first stream can go silent after the greeting of the agent.
+        row["retries"] = 0.into();
+        let w: WorkerStatus = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(mode(Language::En, Some(&w)), "Offline");
         row["last_try_ms"] = serde_json::Value::Null;
-        let w: WorkerStatus = serde_json::from_value(row).unwrap();
-        assert_eq!(mode(Language::En, Some(&w)), "Direct SSH");
-        assert_eq!(age(Language::En, &w), "");
+        for (retries, text) in [(0, "Connecting…"), (2, "Direct SSH")] {
+            row["retries"] = retries.into();
+            let w: WorkerStatus = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(mode(Language::En, Some(&w)), text);
+            assert_eq!(age(Language::En, &w), "");
+        }
     }
 }
