@@ -8,13 +8,11 @@ use crate::monitor::{Machine, parse};
 use crate::ssh_failure::SshFailure;
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
@@ -230,7 +228,7 @@ impl Feed {
                         } else {
                             let code = timeout(Duration::from_secs(1), link.ssh.wait()).await;
                             let code = code.ok().and_then(Result::ok).and_then(|s| s.code());
-                            match unreachable(code, link.log, updates > 0) {
+                            match unreachable(code, &link.words.end().await, updates > 0) {
                                 Some(reason) => End::Unreachable(reason),
                                 None => End::Refused,
                             }
@@ -402,15 +400,47 @@ impl Pending {
 
 struct Link {
     ssh: Child,
-    /// What SSH says until the first snapshot. Then it would only occupy a descriptor.
-    log: Option<File>,
+    words: Words,
 }
 
-/// Unlike a pipe, a file cannot block or end SSH.
-fn capture() -> (Stdio, Option<File>) {
-    let file = tempfile::tempfile().ok();
-    let copy = file.as_ref().and_then(|file| file.try_clone().ok());
-    (copy.map_or_else(Stdio::null, Stdio::from), file)
+/// What SSH says before the first snapshot. Everything after its first words is only read: a full
+/// pipe would block SSH, and a file could fill the disk.
+struct Words {
+    head: Arc<Mutex<Option<Vec<u8>>>>,
+    reader: JoinSet<()>,
+}
+
+impl Words {
+    const LIMIT: usize = 4096;
+
+    fn of(ssh: &mut Child) -> Self {
+        let head = Arc::new(Mutex::new(Some(Vec::new())));
+        let mut reader = JoinSet::new();
+        if let Some(mut pipe) = ssh.stderr.take() {
+            let head = head.clone();
+            reader.spawn(async move {
+                let mut buffer = [0; 1024];
+                while let Ok(size @ 1..) = pipe.read(&mut buffer).await {
+                    if let Some(head) = head.lock().unwrap().as_mut() {
+                        let room = Self::LIMIT - head.len();
+                        head.extend_from_slice(&buffer[..size.min(room)]);
+                    }
+                }
+            });
+        }
+        Self { head, reader }
+    }
+
+    fn forget(&self) {
+        *self.head.lock().unwrap() = None;
+    }
+
+    /// SSH has ended, but a program that it left behind can hold the pipe open.
+    async fn end(mut self) -> String {
+        let _ = timeout(Duration::from_secs(1), self.reader.join_next()).await;
+        let head = self.head.lock().unwrap().take().unwrap_or_default();
+        String::from_utf8_lossy(&head).into_owned()
+    }
 }
 
 /// The words of SSH about a connection that it could not open.
@@ -418,19 +448,14 @@ fn capture() -> (Stdio, Option<File>) {
 /// The exit code comes first: an agent can print the same words about its own socket. A refused
 /// login or an unknown key is no answer either, because this daemon can run without the SSH agent
 /// of the user. `known` means that this daemon has already reached the worker.
-fn unreachable(code: Option<i32>, log: Option<File>, known: bool) -> Option<String> {
-    let mut log = log.filter(|_| code == Some(255))?;
-    let mut text = Vec::new();
-    log.rewind().ok()?;
-    log.take(4096).read_to_end(&mut text).ok()?;
-    let text = String::from_utf8_lossy(&text);
+fn unreachable(code: Option<i32>, text: &str, known: bool) -> Option<String> {
     let failed = matches!(
-        SshFailure::find(&text),
+        SshFailure::find(text),
         Some(SshFailure::NoAnswer | SshFailure::Unresolved)
     ) || text.contains("timed out during banner exchange");
     // macOS gives this answer as well when it denies the local network to a background program.
     let denied = cfg!(target_os = "macos") && !known && text.contains("No route to host");
-    (failed && !denied).then(|| text.trim().chars().take(300).collect())
+    (code == Some(255) && failed && !denied).then(|| text.trim().chars().take(300).collect())
 }
 
 /// A silent stream can mean a lost link or a stuck agent. Ask SSH itself, over the path that a
@@ -450,16 +475,18 @@ async fn check(
     if tx.borrow().answers != answers {
         return;
     }
-    let (stderr, log) = capture();
-    let mut ssh = Command::new(program);
-    ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+    let ssh = Command::new(program)
+        .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
         .args([&config.ssh, "true"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(stderr)
-        .kill_on_drop(true);
-    let error = match timeout(CHECK_LIMIT, ssh.status()).await {
-        Ok(Ok(status)) => unreachable(status.code(), log, true),
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn();
+    let Ok(mut ssh) = ssh else { return };
+    let words = Words::of(&mut ssh);
+    let error = match timeout(CHECK_LIMIT, ssh.wait()).await {
+        Ok(Ok(status)) => unreachable(status.code(), &words.end().await, true),
         Ok(Err(_)) => None,
         Err(_) => Some(format!("no answer within {} s", CHECK_LIMIT.as_secs())),
     };
@@ -474,9 +501,8 @@ async fn check(
 
 fn observe(machine: &Machine, program: &Path) -> Result<Link> {
     validate_ssh_target(&machine.config.ssh)?;
-    let (stderr, log) = capture();
     let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
-    let ssh = Command::new(program)
+    let mut ssh = Command::new(program)
         .args([
             "-T",
             "-o",
@@ -493,11 +519,12 @@ fn observe(machine: &Machine, program: &Path) -> Result<Link> {
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(stderr)
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .context("Start SSH observer")?;
-    Ok(Link { ssh, log })
+    let words = Words::of(&mut ssh);
+    Ok(Link { ssh, words })
 }
 
 async fn stream(
@@ -631,7 +658,7 @@ async fn stream(
             s.updates += 1;
         });
         if kind == "connected" {
-            link.log = None;
+            link.words.forget();
             network.connected.send_modify(|count| *count += 1);
         }
         let _ = events.send(Event::new(kind, Some(&machine.config.name)));
@@ -668,11 +695,7 @@ mod tests {
 
     #[test]
     fn only_ssh_itself_can_call_a_worker_unreachable() {
-        let find = |code: i32, text: &str, known: bool| {
-            let mut log = tempfile::tempfile().unwrap();
-            std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
-            unreachable(Some(code), Some(log), known)
-        };
+        let find = |code: i32, text: &str, known: bool| unreachable(Some(code), text, known);
         let refused = "ssh: connect to host w1 port 22: Connection refused";
         assert_eq!(
             find(255, &format!("{refused}\r\n"), false).unwrap(),
@@ -698,8 +721,7 @@ mod tests {
         let route = "ssh: connect to host w1 port 22: No route to host";
         assert!(find(255, route, true).is_some());
         assert_eq!(find(255, route, false).is_none(), cfg!(target_os = "macos"));
-        assert!(unreachable(None, tempfile::tempfile().ok(), true).is_none());
-        assert!(unreachable(Some(255), None, true).is_none());
+        assert!(unreachable(None, refused, true).is_none());
     }
 
     #[test]

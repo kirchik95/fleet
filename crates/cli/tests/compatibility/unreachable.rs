@@ -543,3 +543,18 @@ fn checks_of_many_silent_workers_share_a_limit() {
     thread::sleep(Duration::from_secs(1));
     assert_eq!(checked(), begun);
 }
+
+#[test]
+fn a_talkative_ssh_program_neither_blocks_nor_fills_the_disk() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    off(&p, "w1", "chatty");
+    p.ok(&["daemon", "start"]);
+    p.online();
+    let noise = || fs::read(p.root().join("noise")).map_or(0, |b| b.len());
+    let before = noise();
+    // One round is more than a pipe holds.
+    eventually(|| (noise() >= before + 5).then_some(()));
+    assert_eq!(feed(&p, 0)["connected"], true);
+    assert!(!p.root().join("on-disk").exists());
+}
