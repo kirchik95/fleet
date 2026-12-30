@@ -2821,6 +2821,74 @@ fn old_job_index_resolves_results_and_does_not_authorize_kill_in_another_session
 }
 
 #[test]
+fn a_lookup_takes_the_newest_record_of_this_catalog() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"w2","ssh":"w2"}]));
+    // Both workers have a job with this ID. Without the index the lookup is ambiguous.
+    for host in ["w1", "w2"] {
+        let state = p
+            .root()
+            .join("workers")
+            .join(host)
+            .join(".local/state/fleet");
+        fs::create_dir_all(state.join("results")).unwrap();
+        fs::create_dir_all(state.join("logs")).unwrap();
+        fs::write(
+            state.join("results/same.json"),
+            r#"{"id":"same","exit_code":0}"#,
+        )
+        .unwrap();
+        fs::write(state.join("logs/same.log"), format!("{host}\n")).unwrap();
+    }
+    fs::create_dir_all(p.root().join("state")).unwrap();
+    let index = p.root().join("state/client-jobs.jsonl");
+    let config = p.root().join("hosts.json");
+    let row = |host: &str, changes: Value| {
+        let mut row = json!({"id":"same","host":host,"ssh":host,"session":"test-one",
+            "caller":"user","label":"a \"quoted\" label","config":config});
+        for (key, value) in changes.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        format!("{row}\n")
+    };
+    let own = |host| row(host, json!({}));
+    let legacy = "{\"id\":\"same\",\"host\":\"w1\",\"session\":\"test-one\"}\n";
+    let filler = row("w1", json!({"id":"filler","session":"filler"})).repeat(10_000);
+    let foreign = row("w1", json!({"config":"/other/hosts.json"}));
+    for (rows, expected) in [
+        ([own("w1"), own("w2")].concat(), "w2\n"),
+        ([own("w1"), own("w2"), foreign].concat(), "w2\n"),
+        ([own("w2"), legacy.into()].concat(), "w1\n"),
+        ([own("w1"), own("w2"), filler].concat(), "w2\n"),
+        // The last row can be half-written, or complete without its line end.
+        ([&own("w2"), &own("w1")[..40]].concat(), "w2\n"),
+        ([&own("w2"), own("w1").trim_end()].concat(), "w1\n"),
+        (own("w2").replace('\n', "\r\n"), "w2\n"),
+    ] {
+        fs::write(&index, &rows).unwrap();
+        for id in ["same", "--last"] {
+            let output = p.raw(&["logs", id], 0);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{id}");
+        }
+    }
+    // The newest record decides, also when its worker has since been replaced.
+    let replaced = row("w1", json!({"ssh":"former"}));
+    fs::write(&index, [own("w2"), replaced].concat()).unwrap();
+    let error = |args: &[&str]| p.get(args, 1)["error"].as_str().unwrap().to_owned();
+    assert!(error(&["logs", "same"]).contains("Multiple workers"));
+    assert!(error(&["logs", "--last"]).contains("alias changed"));
+    fs::write(&index, [own("w2").as_bytes(), b"\xff\n"].concat()).unwrap();
+    for id in ["same", "--last"] {
+        assert!(error(&["logs", id]).contains("valid UTF-8"));
+    }
+    fs::write(&index, row("w2", json!({"session":"other"}))).unwrap();
+    assert!(error(&["logs", "--last"]).contains("No recent job"));
+    fs::remove_file(&index).unwrap();
+    assert!(error(&["logs", "same"]).contains("Multiple workers"));
+    assert!(error(&["logs", "--last"]).contains("No recent job"));
+}
+
+#[test]
 fn sync_filter_includes_only_opted_in_environment_files() {
     let p = Pool::new();
     let src = p.root().join("source");
