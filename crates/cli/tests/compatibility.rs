@@ -6753,6 +6753,81 @@ fn auto_selection_skips_statically_ineligible_hosts_without_ssh() {
     );
 }
 
+/// The daemon can prove that a silent worker loses. It can never prove that one wins.
+#[test]
+fn auto_selection_waits_for_a_silent_worker_only_while_it_can_win() {
+    let p = Pool::new();
+    let catalog = |priority: u32| {
+        p.catalog(json!([
+            {"name":"w1","ssh":"w1","min_free_disk_gb":0.001,"overflow_priority":priority},
+            {"name":"w2","ssh":"w2","max_jobs":1,"min_free_disk_gb":0.001}
+        ]));
+    };
+    catalog(10);
+    for host in ["w1", "w2"] {
+        p.ok(&["agent", "install", host, "--binary", AGENT]);
+        p.ok(&["agent", "start", host]);
+    }
+    let job = p.ok(&["run", "--host", "w2", "--bg", "--no-rex", "--", "sleep 60"]);
+    // From now on a direct probe of w2 takes 1 s with `soon`, and much longer without it.
+    let (answered, soon) = (p.root().join("answered"), p.root().join("soon"));
+    let ssh = include_str!("fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"case "$host $*" in
+  "w2 "*===META===*)
+    sleep 1
+    n=0
+    while [ ! -e "$FLEET_FAKE_ROOT/../soon" ] && [ $n -lt 60 ]; do sleep 0.1; n=$((n + 1)); done
+    touch "$FLEET_FAKE_ROOT/../answered"
+    ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let waited = |args: &[&str]| {
+        let _ = fs::remove_file(&answered);
+        let out = p.raw(args, 0);
+        let out = String::from_utf8(out.stdout).unwrap();
+        (answered.exists(), out)
+    };
+    let connected = |jobs: usize| {
+        eventually(|| {
+            let hosts = p.ok(&["status"])["hosts"].take();
+            let ready = |h: &Value| h["transport"] == "daemon";
+            let w2 = hosts[1]["jobs"].as_array().unwrap().len();
+            (ready(&hosts[0]) && ready(&hosts[1]) && w2 == jobs).then_some(())
+        });
+    };
+    fs::write(&soon, "").unwrap();
+    p.ok(&["daemon", "start"]);
+    connected(1);
+    fs::remove_file(&soon).unwrap();
+    let dry_run = ["run", "--host", "auto", "--dry-run", "--", "true"];
+    for args in [&["pick"][..], &dry_run] {
+        let (waited, out) = waited(args);
+        assert!(!waited && out.contains("w1"), "{out}");
+    }
+    fs::write(&soon, "").unwrap();
+    // An explanation lists every worker, so it needs every answer.
+    let (all, out) = waited(&[&["--json"], &dry_run[..]].concat());
+    let plan: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(plan["host"], "w1");
+    let listed = plan["pick_details"]["candidates"].as_array().unwrap();
+    assert!(all && listed.len() == 2, "{plan}");
+    // A free worker with a better rank wins, however slowly it answers.
+    p.ok(&["kill", "w2", job["job_id"].as_str().unwrap()]);
+    catalog(10_000);
+    connected(0);
+    for args in [&["pick"][..], &dry_run] {
+        let (waited, out) = waited(args);
+        assert!(waited && out.contains("w2"), "{out}");
+    }
+    // Without the daemon nothing rules the silent worker out.
+    p.ok(&["daemon", "stop"]);
+    catalog(0);
+    assert!(waited(&["pick"]).0);
+}
+
 #[test]
 fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
     let p = Pool::new();

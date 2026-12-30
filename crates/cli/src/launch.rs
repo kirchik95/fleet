@@ -21,7 +21,9 @@ use clap::ArgMatches;
 use fleet_core::{
     HostConfig,
     cli::{Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome},
-    monitor::{PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason},
+    monitor::{
+        Contest, PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason,
+    },
     ssh_failure::NotConnected,
 };
 use regex::Regex;
@@ -717,30 +719,36 @@ async fn choose(
         Some(plan) if prefer && candidates.len() > 1 => measured::Workload::new(plan).await,
         _ => None,
     };
-    let rows = c
-        .monitor
-        .snapshot_for_launch(
-            Query {
-                affinity_dir: plan
-                    .and_then(|p| p.copy.as_ref())
-                    .filter(|p| !p.isolated)
-                    .map(|p| p.remote.clone())
-                    .unwrap_or_default(),
-                history: if cache_query.history > 0
-                    || workload.is_some()
-                    || (explain
-                        && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
-                {
-                    measured::HISTORY
-                } else {
-                    0
-                },
-                skip_docker: true,
-                ..cache_query
-            },
-            &candidates,
-        )
-        .await?;
+    let query = Query {
+        affinity_dir: plan
+            .and_then(|p| p.copy.as_ref())
+            .filter(|p| !p.isolated)
+            .map(|p| p.remote.clone())
+            .unwrap_or_default(),
+        history: if cache_query.history > 0
+            || workload.is_some()
+            || (explain && plan.is_some_and(|p| p.meta.get("comparison_settings").is_some()))
+        {
+            measured::HISTORY
+        } else {
+            0
+        },
+        skip_docker: true,
+        ..cache_query
+    };
+    // An explanation, a forecast and a comparison of past runs need every reading.
+    let rows = if explain || workload.is_some() {
+        c.monitor.snapshot_for_launch(query, &candidates).await?
+    } else {
+        let contest = Contest {
+            requirements: req,
+            daemon: c.endpoint(),
+            shown: preview.as_deref(),
+        };
+        c.monitor
+            .snapshot_for_pick(query, Some(&candidates), &contest)
+            .await?
+    };
     // The catalog can change between filtering and the fresh snapshot.
     let candidates = rows.iter().filter(|r| !skip.contains(&r.host.name));
     let available = candidates.clone().map(|r| &r.host);

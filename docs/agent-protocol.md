@@ -50,7 +50,7 @@ Each stream keeps the last eligible raw block and its compressed bytes. The rela
 
 ## Launch and recovery
 
-The CLI asks the local daemon whether the worker supports `stage 1`. A separate SSH invocation carries either a [JSON job specification](../crates/cli/src/stage.rs) up to 1 MiB or a script prepared by the CLI. Both formats use the same admission lock, slot rules and runner. Named locks and source change capture use the script. Automatic selection and cleanup still query workers directly.
+The CLI asks the local daemon whether the worker supports `stage 1`. A separate SSH invocation carries either a [JSON job specification](../crates/cli/src/stage.rs) up to 1 MiB or a script prepared by the CLI. Both formats use the same admission lock, slot rules and runner. Named locks and source change capture use the script. Automatic selection and cleanup still query workers directly. Selection stops waiting for a silent worker if a fresh daemon reading shows that it cannot win.
 
 An exclusive launch (`--exclusive`) can use the compact format without `--force`. The daemon checks the worker name and SSH target. A single fresh observation must confirm `stage 1` and an exact agent version match with the CLI. If the daemon cannot confirm both, including with an older agent, the CLI sends the script.
 

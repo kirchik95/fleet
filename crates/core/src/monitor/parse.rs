@@ -50,7 +50,7 @@ pub(super) fn reading(host: HostStatus, worker: &Machine, data: &str) -> Result<
     Ok(row)
 }
 
-fn state(host: &HostStatus, worker: &Machine) -> HostState {
+pub(super) fn state(host: &HostStatus, worker: &Machine) -> HostState {
     let cores = host.cores.max(1) as f64;
     let busy_cpu = worker
         .original

@@ -1,10 +1,12 @@
 //! Read-only fleet queries. The app and the CLI consume the same status stream.
 pub mod daemon;
 mod demo;
+mod early;
 mod parse;
 mod pick;
 mod transport;
 
+pub use early::Contest;
 pub use pick::{
     PickChange, PickRejection, Requirements, selection_reason, valid_groups, valid_locks,
     worker_groups,
@@ -324,7 +326,8 @@ impl Monitor {
         }
         let mut tasks = JoinSet::new();
         let query = Arc::new(query);
-        for (index, worker) in selected.into_iter().enumerate() {
+        let workers: Vec<_> = selected.into_iter().map(Arc::new).collect();
+        for (index, worker) in workers.iter().cloned().enumerate() {
             let source = Arc::clone(&source);
             let query = Arc::clone(&query);
             tasks.spawn(async move {
@@ -332,7 +335,7 @@ impl Monitor {
                 (index, row)
             });
         }
-        Ok(Poll { tasks })
+        Ok(Poll { tasks, workers })
     }
 
     pub async fn snapshot(&self, query: Query) -> Result<Vec<Reading>> {
@@ -469,6 +472,7 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
 /// Dropping a poll aborts every pending worker, including its subprocess.
 pub struct Poll {
     tasks: JoinSet<(usize, Reading)>,
+    workers: Vec<Arc<Machine>>,
 }
 
 impl Poll {
@@ -481,9 +485,14 @@ impl Poll {
         while let Some(row) = self.next().await? {
             rows.push(row);
         }
-        rows.sort_unstable_by_key(|(index, _)| *index);
-        Ok(rows.into_iter().map(|(_, row)| row).collect())
+        Ok(in_order(rows))
     }
+}
+
+/// Answers arrive in any order. Selection and output follow the catalog.
+fn in_order(mut rows: Vec<(usize, Reading)>) -> Vec<Reading> {
+    rows.sort_unstable_by_key(|(index, _)| *index);
+    rows.into_iter().map(|(_, row)| row).collect()
 }
 
 #[cfg(test)]

@@ -33,7 +33,9 @@ mod watch;
 
 use anyhow::Result;
 use clap::ArgMatches;
-use fleet_core::monitor::{Monitor, Query, Reading, Requirements, selection_reason, timestamp};
+use fleet_core::monitor::{
+    Contest, Monitor, Query, Reading, Requirements, daemon::Endpoint, selection_reason, timestamp,
+};
 use serde_json::{Value, json};
 use std::io::{self, Write};
 use std::process::ExitCode;
@@ -129,7 +131,13 @@ async fn run(mode: Mode, args: &ArgMatches, output: &mut impl Write) -> Result<u
         }
         "status" => status(output, &monitor, cmd, args::query(cmd)).await,
         "pick" => match args::requirements(cmd) {
-            Ok(req) => pick(output, &monitor, as_json, req).await,
+            Ok(req) => {
+                let state = args.get_one::<std::path::PathBuf>("state-dir");
+                let daemon = state
+                    .filter(|_| mode == Mode::Fleet)
+                    .and_then(|dir| monitor.clone().with_daemon(dir).daemon().cloned());
+                pick(output, &monitor, as_json, &req, daemon).await
+            }
             Err(msg) => error(output, as_json, msg, 2),
         },
         _ => client::dispatch(name, cmd, &monitor, mode, output).await,
@@ -198,16 +206,21 @@ async fn pick(
     output: &mut impl Write,
     monitor: &Monitor,
     as_json: bool,
-    needs: Requirements,
+    needs: &Requirements,
+    daemon: Option<Endpoint>,
 ) -> Result<u8> {
-    let rows = monitor
-        .snapshot(Query {
-            // A failed JSON pick includes the full status of every candidate.
-            skip_docker: !as_json,
-            groups: needs.groups.clone(),
-            ..Default::default()
-        })
-        .await?;
+    let query = Query {
+        // A failed JSON pick includes the full status of every candidate.
+        skip_docker: !as_json,
+        groups: needs.groups.clone(),
+        ..Default::default()
+    };
+    let contest = Contest {
+        requirements: needs,
+        daemon,
+        shown: None,
+    };
+    let rows = monitor.snapshot_for_pick(query, None, &contest).await?;
     match needs.pick(rows.iter().map(|r| &r.host)) {
         Ok(winner) => {
             let reason = selection_reason(winner);
