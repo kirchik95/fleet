@@ -4,14 +4,13 @@ use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::process::Child;
 
-/// Every stream repeats its reading before it expires. Every other call is a direct probe.
+/// Every stream repeats its reading before it expires. Every other call is a direct probe. A stream
+/// is one process without a child `sleep`, because small machines allow about 1,000 processes.
 const SSH: &str = r#"#!/bin/sh
 case "$*" in
   *'fleet-agent" stream 1')
-    while read -r _; do
-      printf '%s\n' '{"protocol":"1","version":"test","snapshot":"===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n"}'
-      sleep 8
-    done ;;
+    exec perl -e '$| = 1; while (<STDIN>) { print "$ARGV[0]\n"; sleep 8 }' \
+      '{"protocol":"1","version":"test","snapshot":"===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n"}' ;;
   *) printf '===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n' ;;
 esac
 "#;
