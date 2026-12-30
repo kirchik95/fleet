@@ -1007,8 +1007,18 @@ mod tests {
         let pid = std::fs::read_to_string(root.join("pid")).unwrap();
         let pid = pid.trim().parse::<i32>().unwrap();
         // SAFETY: the fake rsync started this process.
-        let alive = unsafe { libc::kill(pid, 0) } == 0;
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        // The system needs a moment to reap a process that has ended.
+        for _ in 0..30 {
+            if alive() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        let alive = alive();
+        if alive {
+            // SAFETY: as above.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
         assert!(is_timeout(&done.expect("no time limit").unwrap_err()));
         assert!(!alive);
     }
