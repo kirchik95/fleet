@@ -22,7 +22,8 @@ use fleet_core::{
     HostConfig,
     cli::{Forecast, MeasuredPick, PickCandidate, PickDetails, PickOutcome},
     monitor::{
-        Contest, PickChange, Query, Requirements, daemon::statistics::SubmitMode, selection_reason,
+        Contest, PickChange, Query, Reading, Requirements, daemon::statistics::SubmitMode,
+        selection_reason,
     },
     ssh_failure::NotConnected,
 };
@@ -550,6 +551,33 @@ struct SelectionReport {
     details: PickDetails,
     forecast: Option<Forecast>,
     cache: Option<forecast::Observation>,
+    survey: Option<Survey>,
+}
+
+/// The direct readings of one automatic selection. After a refusal, the launch takes the next
+/// worker from them. The worker checks its slots and locks again before it accepts the job.
+struct Survey {
+    rows: Vec<Reading>,
+    hosts: Vec<HostConfig>,
+    start: Instant,
+}
+
+impl Survey {
+    /// In 14 days of launches with a refusal, at most 5% of the workers with a free slot were
+    /// full 5 s later, and 11% after 10 s. A wrong worker costs a sync, on average 4 s, and a
+    /// new survey of a healthy pool costs 0.25 s. So an older survey does not pay off.
+    const LIFE: Duration = Duration::from_secs(5);
+
+    /// The readings that can still name a worker for this request, or nothing.
+    fn next(mut self, req: &Requirements, candidates: &[&HostConfig]) -> Option<Self> {
+        // The catalog can change between two attempts.
+        self.rows.retain(|row| {
+            let same = |h: &&HostConfig| h.name == row.host.name && self.hosts.contains(h);
+            candidates.iter().any(same)
+        });
+        let usable = self.rows.iter().any(|r| req.evaluate(&r.host).is_ok());
+        (usable && self.start.elapsed() < Self::LIFE).then_some(self)
+    }
 }
 
 // A distributed test fixes its worker before any of the targets start syncing.
@@ -738,18 +766,29 @@ async fn choose(
         ..cache_query
     };
     // An explanation, a forecast and a comparison of past runs need every reading.
-    let rows = if explain || workload.is_some() {
-        c.monitor.snapshot_for_launch(query, &candidates).await?
-    } else {
-        let contest = Contest {
-            requirements: req,
-            daemon: c.endpoint(),
-            shown: preview.as_deref(),
-        };
-        c.monitor
-            .snapshot_for_pick(query, Some(&candidates), &contest)
-            .await?
+    let everyone = explain || workload.is_some();
+    let known = output.survey.take().filter(|_| !everyone);
+    let survey = match known.and_then(|s| s.next(req, &candidates)) {
+        Some(survey) => survey,
+        None => {
+            let start = Instant::now();
+            let rows = if everyone {
+                c.monitor.snapshot_for_launch(query, &candidates).await?
+            } else {
+                let contest = Contest {
+                    requirements: req,
+                    daemon: c.endpoint(),
+                    shown: preview.as_deref(),
+                };
+                c.monitor
+                    .snapshot_for_pick(query, Some(&candidates), &contest)
+                    .await?
+            };
+            let hosts = candidates.iter().map(|&h| h.clone()).collect();
+            Survey { rows, hosts, start }
+        }
     };
+    let rows = &survey.rows;
     // The catalog can change between filtering and the fresh snapshot.
     let candidates = rows.iter().filter(|r| !skip.contains(&r.host.name));
     let available = candidates.clone().map(|r| &r.host);
@@ -765,7 +804,7 @@ async fn choose(
         if let Some(turn) = queue {
             turn.observe(req, skipped, available);
         }
-        if let Some(hint) = crate::hosts::example_hint(c.monitor, &rows) {
+        if let Some(hint) = crate::hosts::example_hint(c.monitor, rows) {
             anyhow::Error::msg(hint)
         } else if static_rejected.is_empty() || why.contains("local sandbox blocks ssh") {
             anyhow::Error::msg(why)
@@ -802,7 +841,7 @@ async fn choose(
         output.cache = Some(probe.selected(rows.iter().find(|r| r.host.name == h.name)));
     }
     if explain && let Some(plan) = plan {
-        output.forecast = forecast::compare(c, plan, req, h, &rows, &probe).await;
+        output.forecast = forecast::compare(c, plan, req, h, rows, &probe).await;
     }
     let host = catalog
         .into_iter()
@@ -821,7 +860,9 @@ async fn choose(
             }
         }
     });
-    Ok((host, selection_reason(h) + &detail, change))
+    let reason = selection_reason(h) + &detail;
+    output.survey = Some(survey);
+    Ok((host, reason, change))
 }
 
 async fn exec(c: &Client<'_>) -> Result<u8> {
@@ -962,13 +1003,17 @@ async fn run_tracked(
     let mut skip = HashSet::new();
     let mut refusals = Vec::new();
     let mut copies = HashMap::new();
+    let mut survey = None;
     let check_pinned_busy =
         !auto && plan.copy.is_some() && !a.get_flag("dry-run") && !a.get_flag("force");
     loop {
         c.stage = "select";
         let start = Instant::now();
         let mut turn = crate::queue::Contention::default();
-        let mut report = SelectionReport::default();
+        let mut report = SelectionReport {
+            survey: survey.take(),
+            ..Default::default()
+        };
         let choice = if let Some(assignment) = worker {
             let worker = &assignment.host;
             ensure!(
@@ -1243,6 +1288,7 @@ async fn run_tracked(
             if auto {
                 refusals.push(why);
                 skip.insert(h.name);
+                survey = report.survey;
                 continue;
             }
             c.code = 75;

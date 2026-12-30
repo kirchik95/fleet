@@ -6835,6 +6835,41 @@ export HOME="#,
 }
 
 #[test]
+fn a_refused_automatic_launch_takes_the_next_worker_from_the_same_survey() {
+    let p = Pool::new();
+    let worker = |name: &str, priority: u32| json!({"name":name,"ssh":name,"overflow_priority":priority,"min_free_disk_gb":0.001});
+    p.catalog(json!([worker("w1", 0), worker("w2", 10_000)]));
+    // w1 looks free to a probe and refuses each launch. Log every probe and every launch.
+    let ssh = include_str!("fixtures/ssh.sh").replace(
+        "export HOME=",
+        r#"log="$FLEET_FAKE_ROOT/../calls"
+case "$host $*" in
+  *===META===*) echo "$host probe" >> "$log" ;;
+  "w1 "*"exec sh -s"*)
+    echo "$host launch" >> "$log"
+    cat >/dev/null
+    echo "FLEET_BUSY: slots full (2/2)" >&2
+    exit 75
+    ;;
+esac
+export HOME="#,
+    );
+    executable(&p.root().join("ssh"), &ssh);
+    let done = p.ok(&["run", "--host", "auto", "--", "true"]);
+    assert_eq!(done["host"], "w2");
+    let calls = fs::read_to_string(p.root().join("calls")).unwrap();
+    let mut calls: Vec<_> = calls.lines().collect();
+    calls.sort();
+    assert_eq!(calls, ["w1 launch", "w1 probe", "w2 probe"]);
+
+    // Nobody is left in the survey. Ask again before the launch fails as busy.
+    fs::remove_file(p.root().join("calls")).unwrap();
+    p.catalog(json!([worker("w1", 0)]));
+    let busy = p.get(&["run", "--host", "auto", "--", "true"], 75);
+    assert_eq!(busy["status"], "busy");
+}
+
+#[test]
 fn doctor_advises_gnu_rsync_for_openrsync_while_staying_ok() {
     let p = Pool::new();
     executable(
