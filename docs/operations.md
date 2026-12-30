@@ -155,6 +155,8 @@ Host linux-box mac-worker
   ServerAliveCountMax 2
 ```
 
+While Fleet waits for a job, it can open one more connection if the shared one stops answering. [Lost connections](agent-protocol.md#a-lost-connection-during-a-direct-read)
+
 ## Choose the files to run
 
 | Command | Source and lifetime |

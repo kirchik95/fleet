@@ -28,6 +28,14 @@ Remote procedure calls (RPC) let several clients ask for data at the same time. 
 
 The relay accepts job IDs and fixed operations. It cannot run commands or read arbitrary paths through this protocol. The local daemon checks the catalog entry and SSH target. A request may be up to 4 KiB, a frame up to 2 MiB and a log chunk up to 256 KiB. Each connection supports 16 in-flight requests. A watch waits at most one second per request. A larger tail, a full queue, a missing result that requires history recovery or an expired connection triggers the existing direct SSH path. Filtered streams switch to the line reader at an unfinished line.
 
+## A lost connection during a direct read
+
+A network can fail without closing the connection. SSH notices this only after 30 to 45 seconds. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. The daemon path does not need these lines.
+
+If the worker stays silent for three to four seconds, the CLI opens one more SSH connection. A read that has just started has five to six seconds for its first answer. If the daemon has already waited two seconds in vain, one to two seconds remain. The new connection ignores `ControlMaster` and leaves the shared connection alone. It also reaches the last host in `ProxyJump` over a new connection. The CLI keeps the connection that answers first and continues after the last delivered byte. If the first connection answers after all, the CLI doubles this limit until the end of the command.
+
+The new connection needs a login without a prompt. If the worker refuses the login, the CLI does not try again during this command and waits for SSH to report the loss.
+
 ## Optional stream compression
 
 The daemon requests compression with `FLEET_READ_RPC=1`, `FLEET_WIRE_ZLIB=1` and `FLEET_WIRE_LZ4=1`. A 0.5.0 peer on either end keeps the stream in plain JSON. A development peer that only supports zlib uses the existing `z1:` format for eligible messages. Requests and heartbeats keep their original format.

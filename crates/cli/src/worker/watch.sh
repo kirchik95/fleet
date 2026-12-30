@@ -12,6 +12,7 @@ W_DEAD_SINCE=""
 W_START_SINCE=""
 W_UNK_SINCE=""
 W_ITER=0
+W_BEAT=""
 fl_mark() { printf '__FLEET__ %s\n' "$*" >&2; }
 fl_emit() {
   [ "$W_STREAM" = "1" ] || return 0
@@ -105,6 +106,11 @@ while :; do
     fl_mark "OFF $W_OFF"
     fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
     exit 0
+  fi
+  if [ "$W_NOW" != "$W_BEAT" ]; then
+    # Once a second. Silence tells the client that the connection is lost.
+    W_BEAT="$W_NOW"
+    fl_mark UP
   fi
   W_ITER=$((W_ITER + 1))
   # Poll fast at first (most jobs are short), then back off.

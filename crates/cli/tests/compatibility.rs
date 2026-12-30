@@ -5245,6 +5245,150 @@ fn a_followed_log_continues_after_a_drop_without_repeats() {
     assert_eq!(text.matches("one\n").count(), 1, "{text}");
 }
 
+/// Counts the readers on the shared connection and on their own connections. `shared` and `own`
+/// replace the SSH call of each kind. There `real "$@"` runs the ordinary test transport.
+fn reader_transport(p: &Pool, shared: &str, own: &str) {
+    let root = p.root().display();
+    // `dash` keeps a wrapper process here. Signals must reach the worker script itself.
+    let real = include_str!("fixtures/ssh.sh");
+    let direct = real.replace("/bin/sh -c \"$*\"", "/bin/sh -c \"exec $*\"");
+    assert_ne!(real, direct);
+    executable(&p.root().join("real"), &direct);
+    executable(
+        &p.root().join("ssh"),
+        &format!(
+            "#!/bin/sh\nexport FLEET_FAKE_ROOT='{root}/workers'\nreal() {{ exec '{root}/real' \"$@\"; }}\n\
+            case \"$*\" in\n*W_STREAM=*) ;;\n*) real \"$@\" ;;\nesac\n\
+            case \"$*\" in\n*ControlPath=none*)\necho own >> '{root}/readers'\n{own}\n;;\n\
+            *)\necho shared >> '{root}/readers'\n{shared}\n;;\nesac\n"
+        ),
+    );
+}
+
+fn readers(p: &Pool) -> Vec<String> {
+    let text = fs::read_to_string(p.root().join("readers")).unwrap_or_default();
+    text.lines().map(str::to_owned).collect()
+}
+
+const WAIT_FOR_GO: &str = "while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done";
+
+#[test]
+fn a_silent_connection_is_replaced_without_repeats_or_gaps() {
+    let p = Pool::new();
+    // The shared connection stops in the middle of a line and looks open.
+    let root = p.root().display();
+    let silent = format!(
+        "(real \"$@\") & c=$!; sleep 1.5; kill $c; touch '{root}/workers/w1/go'; exec sleep 60"
+    );
+    reader_transport(&p, &silent, "real \"$@\"");
+    let id = p.launch(&format!(
+        "echo first; printf 'half a '; {WAIT_FOR_GO}; echo line; echo last; exit 3"
+    ));
+    let log = p.raw(&["logs", "w1", &id, "-f"], 0);
+    assert_eq!(
+        String::from_utf8(log.stdout).unwrap(),
+        "first\nhalf a line\nlast\n"
+    );
+    assert_eq!(readers(&p)[..2], ["shared", "own"]);
+
+    fs::remove_file(p.worker().join("go")).unwrap();
+    fs::remove_file(p.root().join("readers")).unwrap();
+    let id = p.launch(&format!("{WAIT_FOR_GO}; echo done; exit 3"));
+    let done = p.get(&["wait", "w1", &id], 3);
+    assert_eq!(done["status"], "finished");
+    assert_eq!(done["tail"], "done");
+    assert_eq!(readers(&p)[..2], ["shared", "own"]);
+}
+
+#[test]
+fn a_slow_connection_keeps_its_reader_and_gets_few_rivals() {
+    let p = Pool::new();
+    // Each pause exceeds the first limit of 3–4 seconds. A false alarm raises it to 6–7 seconds.
+    let root = p.root().display();
+    let slow = format!(
+        "(real \"$@\") & c=$!\nfor i in 1 2 3; do sleep 1.2; kill -STOP $c; sleep 4.5; kill -CONT $c; done\n\
+        touch '{root}/workers/w1/go'; wait $c"
+    );
+    reader_transport(&p, &slow, "exec sleep 60");
+    let id = p.launch(&format!("echo first; {WAIT_FOR_GO}; echo last"));
+    let log = p.raw(&["logs", "w1", &id, "-f"], 0);
+    assert_eq!(log.stdout, b"first\nlast\n");
+    let readers = readers(&p);
+    assert_eq!(readers[..2], ["shared", "own"]);
+    assert!(readers.len() < 4, "{readers:?}");
+}
+
+#[test]
+fn a_refused_login_is_not_repeated_while_the_shared_connection_is_silent() {
+    let p = Pool::new();
+    let refuse = "echo 'dev@w1: Permission denied (publickey,password).' >&2; exit 255";
+    reader_transport(&p, "sleep 10; real \"$@\"", refuse);
+    let id = p.launch("echo done; exit 3");
+    let done = p.get(&["wait", "w1", &id], 3);
+    assert_eq!(done["tail"], "done");
+    assert_eq!(readers(&p), ["shared", "own"]);
+}
+
+#[test]
+fn a_rival_reaches_the_jump_host_without_a_shared_connection() {
+    let p = Pool::new();
+    let root = p.root().display();
+    let own = format!("printf '%s\\n' \"$@\" > '{root}/own'; real \"$@\"");
+    reader_transport(&p, "exec sleep 60", &own);
+    fs::rename(p.root().join("ssh"), p.root().join("readers-ssh")).unwrap();
+    executable(
+        &p.root().join("ssh"),
+        &format!(
+            "#!/bin/sh\nfor a; do\n[ \"$a\" != -G ] || exec echo 'proxyjump first,dev@[192.0.2.1]:2222'\ndone\n\
+            exec '{root}/readers-ssh' \"$@\"\n"
+        ),
+    );
+    let id = p.launch("exit 3");
+    assert_eq!(p.get(&["wait", "w1", &id], 3)["status"], "finished");
+    let own = fs::read_to_string(p.root().join("own")).unwrap();
+    let proxy = own.lines().find(|l| l.contains("ProxyCommand=")).unwrap();
+    assert!(proxy.contains(" -oControlPath=none "), "{proxy}");
+    assert!(proxy.contains(" -oBatchMode=yes "), "{proxy}");
+    assert!(
+        proxy.ends_with(" -J 'first' -W '[%h]:%p' 'ssh://dev@[192.0.2.1]:2222'"),
+        "{proxy}"
+    );
+}
+
+#[test]
+fn a_wait_ends_when_no_connection_reaches_the_worker() {
+    let p = Pool::new();
+    let id = p.launch("exit 0");
+    let fail = "sleep 8; echo 'ssh: connect to host w1 port 22: Operation timed out' >&2; exit 255";
+    reader_transport(&p, fail, fail);
+    let mut wait = p
+        .cmd(CLI)
+        .args(["--json", "wait", "w1", &id, "--timeout", "3"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = eventually(|| wait.try_wait().unwrap());
+    assert_eq!(status.code(), Some(1));
+    let lost: Value = serde_json::from_reader(wait.stdout.take().unwrap()).unwrap();
+    assert_eq!(lost["diagnostic"]["kind"], "connection_lost");
+    assert_eq!(readers(&p), ["shared", "own"]);
+}
+
+#[test]
+fn a_result_that_overtakes_the_output_does_not_cut_it() {
+    let p = Pool::new();
+    // The control lines arrive, and the connection breaks before the rest of the output.
+    let root = p.root().display();
+    let cut = format!(
+        "[ -f '{root}/cut' ] && real \"$@\"\ntouch '{root}/cut'; (real \"$@\") | head -c 3; exit 255"
+    );
+    let id = p.launch("echo first; echo last");
+    p.ok(&["wait", "w1", &id]);
+    reader_transport(&p, &cut, "exit 9");
+    let log = p.raw(&["logs", "w1", &id, "-f"], 0);
+    assert_eq!(log.stdout, b"first\nlast\n");
+}
+
 #[test]
 fn watch_drains_binary_frames_and_recovers_on_a_lost_stream() {
     let p = Pool::new();

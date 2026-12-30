@@ -132,6 +132,46 @@ impl Client<'_> {
         Ok(host.clone())
     }
     pub fn ssh(&self, h: &HostConfig, script: &str) -> Result<Command> {
+        self.ssh_with(h, script, &[])
+    }
+
+    /// A separate connection. It neither uses nor replaces the connection that other SSH
+    /// processes share, and it leaves the ports from the SSH configuration alone.
+    pub async fn own_ssh(&self, h: &HostConfig, script: &str) -> Result<Command> {
+        let mut options = vec![
+            "-oControlMaster=no",
+            "-oControlPath=none",
+            "-oClearAllForwardings=yes",
+            // `SshFailure` needs the reason even if the configuration silences SSH.
+            "-oLogLevel=ERROR",
+        ];
+        let jump = self.own_jump(h).await;
+        options.extend(jump.as_deref());
+        self.ssh_with(h, script, &options)
+    }
+
+    /// SSH passes no options on to a jump host, so the way there could lead through a shared
+    /// connection again.
+    async fn own_jump(&self, h: &HostConfig) -> Option<String> {
+        let config = self.ssh_with(h, "", &["-G"]).ok()?;
+        let config = capture(config, None, 1).await.ok()?.stdout;
+        let config = String::from_utf8(config).ok()?;
+        let hosts = config.lines().find_map(|l| l.strip_prefix("proxyjump "))?;
+        let hosts = hosts.replace('%', "%%");
+        let (before, last) = match hosts.rsplit_once(',') {
+            Some((before, last)) => (format!("-J {} ", quote(before)), last),
+            None => (String::new(), hosts.as_str()),
+        };
+        let ssh = quote(self.path("ssh")?.to_str()?);
+        (last != "none").then(|| {
+            format!(
+                "-oProxyCommand={ssh} -oBatchMode=yes -oConnectTimeout=5 -oControlMaster=no -oControlPath=none {before}-W '[%h]:%p' {}",
+                quote(&format!("ssh://{last}"))
+            )
+        })
+    }
+
+    fn ssh_with(&self, h: &HostConfig, script: &str, options: &[&str]) -> Result<Command> {
         validate_ssh_target(&h.ssh)?;
         let mut cmd = Command::new(
             self.path("ssh")
@@ -147,6 +187,7 @@ impl Client<'_> {
                 "-o",
                 "ServerAliveInterval=15",
             ])
+            .args(options)
             .arg(&h.ssh)
             .arg(format!("sh -c {}", quote(script)));
         Ok(cmd)
