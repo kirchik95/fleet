@@ -1,6 +1,8 @@
 //! Worker-side Fleet agent. Only monitoring goes through the socket.
 //! Job helpers run as independent processes with their own lifetime.
 mod changes;
+#[cfg(target_os = "macos")]
+mod clone;
 #[path = "../../exclusions.rs"]
 mod exclusions;
 mod monitor;
@@ -55,6 +57,9 @@ async fn main() -> Result<ExitCode> {
             let files = runtime::artifacts(path.as_ref())?;
             println!("{}", serde_json::to_string(&files)?);
         }
+        // The scripts of a Git base call this. They use `cp` after any error.
+        #[cfg(target_os = "macos")]
+        ["clone-tree", from, to] => clone::tree(from.as_ref(), to.as_ref())?,
         ["storage", action, extra @ ..] => storage::command(action, extra)?,
         ["stage", "1"] => return receive_stage(false).await,
         // The executable may have changed since the monitoring stream was opened.

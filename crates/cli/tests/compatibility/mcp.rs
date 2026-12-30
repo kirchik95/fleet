@@ -1,3 +1,4 @@
+use super::unreachable::{agent, broken_pool, feed, off};
 use super::*;
 use std::process::{Child, ChildStdout};
 
@@ -187,5 +188,36 @@ fn scope_follows_local_sync_directory_and_current_worker_permissions() {
     p.catalog(json!([{"name":"w1","allowed_projects":[]}]));
     assert_eq!(rpc.read("fleet_status", json!({}))["hosts"], json!([]));
     assert_eq!(rpc.call("fleet_tests", args)["result"]["isError"], true);
+    rpc.close();
+}
+
+#[test]
+fn an_old_failure_has_an_age_and_a_short_reason() {
+    let p = broken_pool();
+    let project = p.root().join("app");
+    fs::create_dir(&project).unwrap();
+    fs::write(p.root().join("settings.json"), r#"{"mcp":true}"#).unwrap();
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","allowed_projects":[project]},
+        {"name":"w2","ssh":"w2","allowed_projects":[project]}
+    ]));
+    agent(&p, "w1");
+    off(&p, "w2", "timeout");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
+    });
+    let mut rpc = Session::open(&p, false);
+    rpc.initialize();
+    let rows = rpc.read("fleet_status", json!({}))["hosts"].clone();
+    assert_eq!(rows[0]["reachable"], true);
+    assert!(rows[0].get("last_try_s").is_none(), "{rows}");
+    let jobs = rpc.read("fleet_jobs", json!({"host":"w2"}));
+    for row in [&rows[1], &jobs] {
+        assert_eq!(row["reachable"], false);
+        assert!(row["last_try_s"].is_u64(), "{row}");
+        // The words of SSH can contain an address and a user name.
+        assert_eq!(row["error"], "no answer");
+    }
     rpc.close();
 }
