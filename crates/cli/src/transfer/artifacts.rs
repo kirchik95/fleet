@@ -7,10 +7,20 @@ use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Read;
-use std::path::Path;
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+use tokio::process::Command;
+
+const PARTIAL: &str = ".fleet-partial-";
+const PARTIAL_AGE: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Deserialize)]
 struct Artifact {
@@ -76,6 +86,168 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     }
     Ok(())
 }
+/// The files of one pull before Fleet publishes them. After a lost connection the same pull
+/// continues with them. A lock keeps other pulls and their cleanup away.
+struct Staging {
+    path: PathBuf,
+    lock: Option<Lock>,
+    discard: bool,
+}
+
+/// A process that another thread starts holds a copy of the descriptor for a moment.
+/// Closing would leave the lock to this copy.
+struct Lock(File);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// Lock a directory that no other pull uses.
+fn claim(path: &Path) -> Result<Lock> {
+    let dir = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+        .open(path)?;
+    dir.try_lock()?;
+    let dir = Lock(dir);
+    // The previous owner can publish or remove the directory just before the lock.
+    let (held, named) = (dir.0.metadata()?, path.symlink_metadata()?);
+    ensure!(
+        (held.dev(), held.ino()) == (named.dev(), named.ino()),
+        "Replaced directory"
+    );
+    Ok(dir)
+}
+
+/// Keep only regular files that belong to this manifest: complete ones with the right hash
+/// and shorter ones, which rsync completes. Links could lead rsync out of the directory.
+fn prune(root: &Path, dir: &Path, items: &HashMap<PathBuf, &Artifact>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let (path, info) = (entry.path(), entry.metadata()?);
+        if info.is_dir() {
+            prune(root, &path, items)?;
+            // This fails for a directory that still holds files.
+            let _ = fs::remove_dir(&path);
+        } else if !(info.is_file() && info.nlink() == 1)
+            || !items.get(path.strip_prefix(root)?).is_some_and(|item| {
+                info.len() < item.size || verify(root, std::slice::from_ref(*item)).is_ok()
+            })
+        {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(())
+}
+
+impl Staging {
+    fn open(parent: &Path, id: &str, items: &[Artifact]) -> Result<Self> {
+        let mut key = Sha256::new();
+        for item in items {
+            // A path cannot contain NUL. Another manifest of the job gets another directory.
+            key.update(format!("{}\0{}\0{}\0", item.path, item.size, item.sha256));
+        }
+        let path = parent.join(format!("{PARTIAL}{id}-{}", &hex(key.finalize())[..16]));
+        let names = items.iter().map(|i| (PathBuf::from(&i.path), i)).collect();
+        let _ = fs::create_dir(&path);
+        let (path, lock) = if let Ok(lock) = claim(&path)
+            && prune(&path, &path, &names).is_ok()
+        {
+            (path, Some(lock))
+        } else {
+            // Another pull of this job works there, or this disk has no locks. Start from zero.
+            let path = parent.join(format!("{PARTIAL}{}", nonce(8)?));
+            fs::create_dir(&path)?;
+            let lock = claim(&path).ok();
+            (path, lock)
+        };
+        let staging = Self {
+            path,
+            lock,
+            discard: true,
+        };
+        staging.sweep(1);
+        Ok(staging)
+    }
+
+    /// Remove what earlier pulls to this place left, except the newest `spare` ones of the last
+    /// day. A running pull holds its lock.
+    fn sweep(&self, spare: usize) {
+        let entries = self.path.parent().and_then(|dir| fs::read_dir(dir).ok());
+        let mut others: Vec<_> = entries
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let path = entry.path();
+                if !name.as_bytes().starts_with(PARTIAL.as_bytes()) || path == self.path {
+                    return None;
+                }
+                let lock = claim(&path).ok()?;
+                Some((lock.0.metadata().ok()?.modified().ok()?, path, lock))
+            })
+            .collect();
+        others.sort_by_key(|(changed, ..)| std::cmp::Reverse(*changed));
+        for (index, (changed, path, _lock)) in others.iter().enumerate() {
+            if index >= spare || changed.elapsed().is_ok_and(|age| age >= PARTIAL_AGE) {
+                let _ = fs::remove_dir_all(path);
+            }
+        }
+    }
+
+    /// Let rsync hold the lock too. It can outlive a killed pull and still write here.
+    fn lend(&self, cmd: &mut Command) {
+        let Some(fd) = self.lock.as_ref().map(|lock| lock.0.as_raw_fd()) else {
+            return;
+        };
+        // SAFETY: Only fcntl runs between fork and exec. The descriptor stays open in `self`.
+        unsafe {
+            cmd.pre_exec(move || match libc::fcntl(fd, libc::F_SETFD, 0) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            });
+        }
+    }
+
+    /// Leave the received data for the next attempt, and only this data for this worker and
+    /// destination. A disk without room for all files of the job gets its space back.
+    fn keep(&mut self, total: u64) -> bool {
+        let empty = fs::read_dir(&self.path).map_or(true, |mut list| list.next().is_none());
+        self.discard = empty || free_space(&self.path).is_none_or(|free| free < total.into());
+        if !self.discard {
+            if let Some(lock) = &self.lock {
+                let _ = lock.0.set_modified(SystemTime::now());
+            }
+            self.sweep(0);
+        }
+        !self.discard
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        if self.discard {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn free_space(path: &Path) -> Option<u128> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut info = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: The path ends with NUL, and the call fills the structure when it returns 0.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return None;
+        }
+        info.assume_init()
+    };
+    Some(u128::from(info.f_bavail) * u128::from(info.f_frsize))
+}
+
 pub async fn pull(
     c: &Client<'_>,
     h: &HostConfig,
@@ -137,11 +309,14 @@ pub async fn pull(
             "Destination differs. Use --overwrite to replace this job's directory"
         );
     } else {
-        let staging = tempfile::tempdir_in(&parent)?;
-        let dir = staging.path();
+        let mut staging = Staging::open(&parent, id, &items)?;
+        let dir = staging.path.clone();
         if !items.is_empty() {
             let mut cmd = rsync(c, h, Direction::Pull).await?;
+            // A temporary file would be lost when rsync is killed. The rsync of macOS also
+            // replaces a long partial file by a shorter one after a second drop.
             cmd.args([
+                "--inplace",
                 "--files-from=-",
                 "--from0",
                 "--no-links",
@@ -150,9 +325,19 @@ pub async fn pull(
             ])
             .arg(format!("{}:.local/state/fleet/out/{id}/", h.ssh))
             .arg(format!("{}/", dir.display()));
-            checked(capture(cmd, Some(&nul_list(&names)), 3600).await?)
-                .context("rsync pull failed")?;
-            verify(dir, &items)?;
+            staging.lend(&mut cmd);
+            // Something can stop this pull at any time from here.
+            staging.discard = false;
+            let sent = capture(cmd, Some(&nul_list(&names)), 3600).await;
+            if let Err(error) = sent.and_then(checked) {
+                return Err(error).context(if staging.keep(total) {
+                    "rsync pull failed. The next pull to this place continues with the received data"
+                } else {
+                    "rsync pull failed"
+                });
+            }
+            staging.discard = true;
+            verify(&dir, &items)?;
         }
         let receipt = File::create_new(dir.join(&filename))?;
         serde_json::to_writer_pretty(receipt, &manifest)?;
@@ -164,7 +349,7 @@ pub async fn pull(
             let backup = tempfile::tempdir_in(&parent)?;
             let previous = backup.path().join("previous");
             fs::rename(&target, &previous)?;
-            if let Err(e) = fs::rename(dir, &target) {
+            if let Err(e) = fs::rename(&dir, &target) {
                 if fs::rename(&previous, &target).is_err() {
                     let saved = backup.keep();
                     bail!(
@@ -175,8 +360,10 @@ pub async fn pull(
                 return Err(e.into());
             }
         } else {
-            fs::rename(dir, &target)?;
+            fs::rename(&dir, &target)?;
         }
+        // Another pull may already use the name again.
+        staging.discard = false;
     }
     crate::statistics::observe_result(
         c,
@@ -207,6 +394,84 @@ mod tests {
             size: 3,
             sha256: hex(Sha256::digest(b"abc")),
         }
+    }
+    fn left(dir: &Path) -> Vec<String> {
+        let list = fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = list
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+    #[test]
+    fn staging_continues_only_with_data_of_the_same_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (parent, outside) = (tmp.path().join("w1"), tmp.path().join("outside"));
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("mine"), "ab").unwrap();
+        let items = ["part", "full", "bad", "long", "hard", "soft", "d/x"].map(sample);
+        let mut first = Staging::open(&parent, "job", &items).unwrap();
+        let dir = first.path.clone();
+        for (name, data) in [
+            ("part", "ab"),
+            ("full", "abc"),
+            ("bad", "xyz"),
+            ("long", "abcd"),
+            (".part.Xy12", "ab"),
+        ] {
+            fs::write(dir.join(name), data).unwrap();
+        }
+        fs::hard_link(outside.join("mine"), dir.join("hard")).unwrap();
+        std::os::unix::fs::symlink(outside.join("mine"), dir.join("soft")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("d")).unwrap();
+        fs::create_dir_all(dir.join("other/empty")).unwrap();
+        assert!(first.keep(1));
+        drop(first);
+
+        let second = Staging::open(&parent, "job", &items).unwrap();
+        assert_eq!(second.path, dir);
+        assert_eq!(left(&dir), ["full", "part"]);
+        assert_eq!(left(&outside), ["mine"]);
+        // Another manifest or job never sees these files.
+        for (id, items) in [("job", &items[..2]), ("job2", &items[..])] {
+            let other = Staging::open(&parent, id, items).unwrap();
+            assert!(other.path != dir && left(&other.path).is_empty());
+        }
+        drop(second);
+        assert!(left(&parent).is_empty());
+    }
+    #[test]
+    fn interrupted_pulls_cannot_fill_the_disk_or_disturb_a_running_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let open = |id| {
+            let staging = Staging::open(tmp.path(), id, &[sample("a")]).unwrap();
+            fs::write(staging.path.join("a"), "ab").unwrap();
+            staging
+        };
+        let running = open("running");
+        // The second pull of a job works alone.
+        let twin = open("running");
+        assert_ne!(running.path, twin.path);
+        drop(twin);
+        for id in ["one", "two"] {
+            assert!(open(id).keep(1));
+        }
+        let kept = left(tmp.path());
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert!(kept[1].contains("-two-"), "{kept:?}");
+        // There is no room for the files, or nothing has arrived.
+        assert!(!open("huge").keep(u64::MAX));
+        let mut empty = Staging::open(tmp.path(), "empty", &[]).unwrap();
+        assert!(!empty.keep(0));
+        drop(empty);
+        assert_eq!(left(tmp.path()), kept);
+        let day = SystemTime::now() - PARTIAL_AGE;
+        let old = File::open(tmp.path().join(&kept[1])).unwrap();
+        old.set_modified(day).unwrap();
+        drop(open("later"));
+        assert_eq!(left(tmp.path()), kept[..1]);
+        assert!(running.path.join("a").exists());
     }
     #[test]
     fn rejects_traversal_duplicates_wrong_hash_and_linked_parents() {

@@ -25,6 +25,8 @@ mod forecast_learning;
 mod mcp;
 #[path = "compatibility/predict.rs"]
 mod predict;
+#[path = "compatibility/pull_resume.rs"]
+mod pull_resume;
 #[path = "compatibility/queue.rs"]
 mod queue;
 #[path = "compatibility/restored.rs"]

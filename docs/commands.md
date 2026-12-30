@@ -246,6 +246,8 @@ If you interrupt a distributed run, Fleet stops submitting new targets. Only a f
 | `fleet kill HOST JOB_ID` | Stops the processes and the containers of the job. |
 | `fleet pull HOST JOB_ID` | Downloads the files from `$FLEET_OUT` into `fleet-out/` and checks SHA-256. `--to DIR` changes the directory, `--overwrite` replaces local files. |
 
+If the connection drops during a download, repeat `fleet pull HOST JOB_ID` with the same destination. Fleet continues with the data it already has and checks SHA-256 before it publishes the files. Until then the data stays in `fleet-out/HOST/.fleet-partial-*`. The next `pull` from this machine to the same destination keeps only the newest interrupted download, and only for a day. If the disk has less free space than all files of the job need, Fleet deletes the partial data at once.
+
 ### Open a web service
 
 Run `fleet forward HOST JOB_ID PORT [--local-port N]` on the computer that launched the job. Use the service port from the job log. Fleet checks the local launch record and the running job. It cannot verify which process owns the port.
