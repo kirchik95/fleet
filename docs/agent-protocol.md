@@ -28,6 +28,10 @@ Remote procedure calls (RPC) let several clients ask for data at the same time. 
 
 The relay accepts job IDs and fixed operations. It cannot run commands or read arbitrary paths through this protocol. The local daemon checks the catalog entry and SSH target. A request may be up to 4 KiB, a frame up to 2 MiB and a log chunk up to 256 KiB. Each connection supports 16 in-flight requests. A watch waits at most one second per request. A larger tail, a full queue, a missing result that requires history recovery or an expired connection triggers the existing direct SSH path. Filtered streams switch to the line reader at an unfinished line.
 
+### Workers without an answer
+
+On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1200}}` instead of a snapshot or a read if its own SSH could not reach the worker. A client that shows the state of the pool uses this answer. An older client cannot read it and falls back to direct SSH, as it does for a missing snapshot. A newer client treats the empty answer of an older daemon the same way. The agent and the SSH stream do not change. [Rules for this answer](monitoring.md#when-a-worker-does-not-answer)
+
 ## A lost connection during a direct read
 
 A network can fail without closing the connection. SSH notices this only after 30 to 45 seconds. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. The daemon path does not need these lines.
