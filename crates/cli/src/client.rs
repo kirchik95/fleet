@@ -164,7 +164,18 @@ impl Client<'_> {
     }
 }
 
-pub async fn capture(mut cmd: Command, input: Option<&[u8]>, secs: u64) -> Result<Output> {
+pub async fn capture(cmd: Command, input: Option<&[u8]>, secs: u64) -> Result<Output> {
+    capture_or(cmd, input, secs, async |_| ()).await
+}
+
+/// `late` gets the process ID when the time is over. The process still exists at that moment:
+/// Fleet stops it only after `late` returns.
+pub async fn capture_or(
+    mut cmd: Command,
+    input: Option<&[u8]>,
+    secs: u64,
+    late: impl AsyncFnOnce(u32),
+) -> Result<Output> {
     cmd.kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -174,6 +185,7 @@ pub async fn capture(mut cmd: Command, input: Option<&[u8]>, secs: u64) -> Resul
             Stdio::null()
         });
     let mut child = cmd.spawn()?;
+    let pid = child.id();
     let stdin = child.stdin.take();
     let write = async {
         if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
@@ -181,11 +193,14 @@ pub async fn capture(mut cmd: Command, input: Option<&[u8]>, secs: u64) -> Resul
         }
         Ok::<(), std::io::Error>(())
     };
-    let (result, sent) = timeout(Duration::from_secs(secs), async {
-        tokio::join!(child.wait_with_output(), write)
-    })
-    .await
-    .context("Command timed out")?;
+    let mut work = std::pin::pin!(async { tokio::join!(child.wait_with_output(), write) });
+    let done = timeout(Duration::from_secs(secs), &mut work).await;
+    if done.is_err()
+        && let Some(pid) = pid
+    {
+        late(pid).await;
+    }
+    let (result, sent) = done.context("Command timed out")?;
     let result = result?;
     if result.status.success() {
         sent?;

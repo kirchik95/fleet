@@ -155,6 +155,8 @@ Host linux-box mac-worker
   ServerAliveCountMax 2
 ```
 
+Fleet itself sets `ServerAliveInterval=15` for commands and copies. This value takes precedence over your SSH config, but `ServerAliveCountMax` stays yours. If a worker stops answering during a copy, the copy fails after about a minute. A shared connection keeps the settings of the process that opened it, so keep both lines in your config.
+
 ## Choose the files to run
 
 | Command | Source and lifetime |

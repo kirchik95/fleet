@@ -22,6 +22,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 use tokio::process::Command;
@@ -195,9 +196,96 @@ async fn rsync(c: &Client<'_>, h: &HostConfig, direction: Direction) -> Result<C
             cmd.arg("-az");
         }
     }
-    cmd.args(["-e", &format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5")]);
+    // The same options as in `Client::ssh`. Without the interval a silent link holds the copy
+    // until COPY_LIMIT_S. ServerAliveCountMax stays with the user's SSH config.
+    cmd.args([
+        "-e",
+        &format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15"),
+    ]);
     Ok(cmd)
 }
+
+const COPY_LIMIT_S: u64 = 3600;
+
+/// Runs a command from `rsync`. At the time limit the SSH process of rsync ends as well.
+async fn copy(
+    c: &Client<'_>,
+    h: &HostConfig,
+    cmd: Command,
+    input: Option<&[u8]>,
+) -> Result<Output> {
+    capture_or(cmd, input, COPY_LIMIT_S, async |rsync| {
+        // Without ControlPersist this SSH process can be the connection that other sessions of
+        // the user share. Then it stays: it ends after them, or when its keepalive fails.
+        let shared = match c.path("ssh") {
+            Some(ssh) => {
+                let mut check = Command::new(ssh);
+                check.args(["-O", "check", "-o", "BatchMode=yes", &h.ssh]);
+                let report = capture(check, None, 5).await;
+                report
+                    .ok()
+                    .and_then(|out| master_pid(&(text(&out.stdout) + "\n" + &text(&out.stderr))))
+            }
+            None => None,
+        };
+        end_children(rsync, shared).await;
+    })
+    .await
+}
+
+/// `ssh -O check` prints `Master running (pid=123)`.
+fn master_pid(report: &str) -> Option<u32> {
+    let (_, rest) = report.split_once("(pid=")?;
+    rest.split_once(')')?.0.parse().ok()
+}
+
+/// Ends the processes below `parent`, except `keep` and the processes below that one.
+async fn end_children(parent: u32, keep: Option<u32>) {
+    for signal in [libc::SIGTERM, libc::SIGKILL] {
+        let mut ps = Command::new("ps");
+        ps.args(["-A", "-o", "pid=", "-o", "ppid="]);
+        let Ok(out) = capture(ps, None, 5).await else {
+            return;
+        };
+        let below = descendants(&String::from_utf8_lossy(&out.stdout), parent, keep);
+        if below.is_empty() {
+            return;
+        }
+        for pid in below {
+            // SAFETY: `descendants` returns only positive process IDs above 1.
+            unsafe {
+                libc::kill(pid, signal);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+fn descendants(ps: &str, parent: u32, keep: Option<u32>) -> Vec<i32> {
+    let rows: Vec<(u32, u32)> = ps
+        .lines()
+        .filter_map(|line| {
+            let mut ids = line.split_ascii_whitespace().map(str::parse);
+            Some((ids.next()?.ok()?, ids.next()?.ok()?))
+        })
+        .filter(|&(pid, _)| pid > 1 && Some(pid) != keep)
+        .collect();
+    let mut found = vec![parent];
+    let mut next = 0;
+    while let Some(&above) = found.get(next) {
+        next += 1;
+        for &(pid, ppid) in &rows {
+            if ppid == above && !found.contains(&pid) {
+                found.push(pid);
+            }
+        }
+    }
+    found[1..]
+        .iter()
+        .filter_map(|&pid| i32::try_from(pid).ok())
+        .collect()
+}
+
 pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
     let mut input = Vec::new();
     for file in files {
@@ -1393,7 +1481,7 @@ impl CopyPlan {
             .arg(dest);
         let input = nul_list(delta_transfer);
         self.check_destination(c, h)?;
-        let r = capture(cmd, Some(&input), 3600).await?;
+        let r = copy(c, h, cmd, Some(&input)).await?;
         if !r.status.success() {
             c.extra["rsync_exit"] = r.status.code().into();
             bail!("rsync failed: {}", text(&r.stderr));
@@ -1900,7 +1988,7 @@ impl CopyPlan {
             }
             cmd.arg(format!("{}/", source.display())).arg(&dest);
             self.check_destination(c, h)?;
-            let r = capture(cmd, input.as_deref(), 3600).await?;
+            let r = copy(c, h, cmd, input.as_deref()).await?;
             if !r.status.success() {
                 c.extra["rsync_exit"] = r.status.code().into();
                 bail!("rsync failed: {}", text(&r.stderr));
@@ -2081,6 +2169,56 @@ pub async fn sync(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn time_limit_ends_the_ssh_of_a_copy_but_not_a_shared_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        // Stands in for rsync. One child ignores the first signal, another one is the
+        // connection that other sessions use.
+        let mut cmd = Command::new("sh");
+        cmd.current_dir(dir.path()).args([
+            "-c",
+            "sleep 300 & echo $! > ssh; sleep 300 & echo $! > shared\n\
+             sh -c 'trap \"\" TERM; echo $$ > stuck; while :; do sleep 1; done' & wait",
+        ]);
+        let pid = |name: &str| -> i32 {
+            let id = std::fs::read_to_string(dir.path().join(name)).unwrap();
+            id.trim().parse().unwrap()
+        };
+        let err = capture_or(cmd, None, 2, async |rsync| {
+            end_children(rsync, Some(pid("shared") as u32)).await;
+        })
+        .await
+        .unwrap_err();
+        assert!(is_timeout(&err), "{err:#}");
+        // SAFETY: signal 0 only checks that the process exists.
+        let alive = |name: &str| unsafe { libc::kill(pid(name), 0) } == 0;
+        for _ in 0..50 {
+            if !alive("ssh") && !alive("stuck") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            [alive("ssh"), alive("stuck"), alive("shared")],
+            [false, false, true]
+        );
+        // SAFETY: this test started the process.
+        unsafe { libc::kill(pid("shared"), libc::SIGKILL) };
+    }
+
+    #[test]
+    fn finds_only_the_processes_below_a_copy() {
+        let ps = "  1 0\n 10 1\n 11 10\n 12 11\n 13 10\n 14 13\n 20 1\nbad line\n";
+        assert_eq!(descendants(ps, 10, None), [11, 13, 12, 14]);
+        assert_eq!(descendants(ps, 10, Some(13)), [11, 12]);
+        assert!(descendants(ps, 14, None).is_empty());
+        assert_eq!(master_pid("Master running (pid=4321)\r\n"), Some(4321));
+        assert_eq!(
+            master_pid("No ControlPath specified for \"-O\" command"),
+            None
+        );
+    }
 
     #[tokio::test]
     async fn cache_files_are_scoped_literal_and_match_the_git_transfer() {

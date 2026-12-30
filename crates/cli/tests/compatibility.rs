@@ -4648,6 +4648,35 @@ fn copies_work_with_the_rsync_of_macos_on_either_side() {
 }
 
 #[test]
+fn copies_notice_a_silent_connection() {
+    let p = Pool::new();
+    let src = p.root().join("dir");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("f"), "x").unwrap();
+    let log = p.root().join("rsync.log");
+    let shim = p.root().join("bin/local-rsync");
+    executable(
+        &shim,
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || echo \"$*\" >> '{}'\nexec rsync \"$@\"\n",
+            log.display()
+        ),
+    );
+    let bin = shim.to_str().unwrap();
+    p.ok(&["--rsync-bin", bin, "sync", "dir", "w1"]);
+    let id = p.launch("echo report > \"$FLEET_OUT/report.txt\"");
+    p.raw(&["wait", "w1", &id], 0);
+    p.ok(&["--rsync-bin", bin, "pull", "w1", &id, "--to", "pulled"]);
+    let calls = fs::read_to_string(&log).unwrap();
+    assert_eq!(calls.lines().count(), 2, "{calls}");
+    for call in calls.lines() {
+        assert!(call.contains(" -o ServerAliveInterval=15 "), "{call}");
+        // The command line beats ~/.ssh/config. The user keeps control of the patience.
+        assert!(!call.contains("ServerAliveCountMax"), "{call}");
+    }
+}
+
+#[test]
 fn managed_toolchain_requires_a_named_host_and_preserves_a_custom_config() {
     let p = Pool::new();
     let bin = p.worker().join(".local/bin");
