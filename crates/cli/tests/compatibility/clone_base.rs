@@ -576,10 +576,12 @@ fn a_failed_clone_is_removed_before_cp_starts() {
     }
 }
 
-/// The agent could neither set the time of such a directory nor remove it.
+/// The agent could neither set the time of such a directory nor remove it. `cp` of macOS 15 fails
+/// on some of them too. Then no base is used, and no part of the copy stays.
 #[test]
 fn a_protected_directory_goes_to_cp() {
-    for flag in ["uchg", "uappnd"] {
+    for (flag, fails) in [("uchg", false), ("uappnd", false), ("uchg", true)] {
+        let case = format!("{flag}, cp fails: {fails}");
         let w = Worker::new();
         w.install();
         let base = w.generation();
@@ -591,14 +593,41 @@ fn a_protected_directory_goes_to_cp() {
             "chmod 555 '{0}/sub'; chflags {flag} '{0}/sub/shut'",
             base.display()
         ));
+        if fails {
+            let fake = "#!/bin/sh\n/bin/cp \"$@\"\nexit 1\n";
+            executable(&w.p.root().join("bin/cp"), fake);
+        }
+        let probe = format!(
+            "mkdir probe && {{ cp -cRPp '{0}/.' probe/ || cp -RPp '{0}/.' probe/; }} && echo yes",
+            base.display()
+        );
+        let copied = w.sh(&probe) == "yes\n";
+        assert!(!(fails && copied), "{case}");
         for (script, name) in [(DIRECTORY, "a"), (APPLY, "b")] {
             let job = w.work(name);
-            finish(w.start(script, &job));
-            same_tree(&job, &base, flag);
-            assert_eq!(leftovers(&w.home.join("fleet-work")), [""; 0], "{flag}");
+            let out = w.start(script, &job).wait_with_output().unwrap();
+            let applied = String::from_utf8_lossy(&out.stdout).contains("FLEET_BASE_APPLIED=1");
+            // `directory.sh` goes on without the base.
+            assert_eq!(out.status.success(), copied || script == DIRECTORY);
+            assert_eq!(applied, copied && script == DIRECTORY, "{case}: {out:?}");
+            if copied {
+                same_tree(&job, &base, &case);
+            } else {
+                assert_eq!(tree(&job), BTreeSet::new(), "{case}");
+            }
+            assert_eq!(leftovers(&w.home.join("fleet-work")), [""; 0], "{case}");
         }
-        finish(w.start(SEED, &w.work("a")));
-        same_tree(&w.base().join("g-2"), &base, flag);
-        assert_eq!(leftovers(&w.base()), [""; 0], "{flag}");
+        let source = w.work("source");
+        fs::create_dir_all(source.join("shut")).unwrap();
+        fs::write(source.join("shut/file"), "file").unwrap();
+        w.sh(&format!("chflags {flag} '{}/shut'", source.display()));
+        let out = w.start(SEED, &source).wait_with_output().unwrap();
+        assert_eq!(out.status.success(), copied, "{case}: {out:?}");
+        if copied {
+            same_tree(&w.base().join("g-2"), &source, &case);
+        } else {
+            assert!(!w.base().join("g-2").exists(), "{case}");
+        }
+        assert_eq!(leftovers(&w.base()), [""; 0], "{case}");
     }
 }
