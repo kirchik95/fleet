@@ -377,6 +377,11 @@ impl Endpoint {
         all: bool,
     ) -> Result<Report> {
         let mut report = Report::empty(days);
+        // The file exists before the first write is complete.
+        let ready = "SELECT count(*)>0 FROM sqlite_master WHERE name='usage'";
+        if !db.query_row(ready, [], |r| r.get::<_, bool>(0))? {
+            return Ok(report);
+        }
         let from = now - days as i64 * DAY;
         let step = match days {
             1 => 3600,
@@ -511,5 +516,26 @@ mod tests {
                 .workers
                 .is_empty()
         );
+    }
+
+    /// The file exists before the first write is complete. A report must not fail then.
+    #[test]
+    fn a_report_during_the_first_write_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = Endpoint::new(dir.path(), "hosts".as_ref(), "/bin/ssh".as_ref());
+        let hosts = [HostConfig::default()];
+        let json = |report: Report| serde_json::to_value(report).unwrap();
+        let mut db = ep.stats_db(true).unwrap().unwrap();
+        #[cfg(target_os = "linux")]
+        journal::prepare(&db, &ep.socket.with_extension("sqlite3")).unwrap();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(include_str!("statistics/schema.sql"))
+            .unwrap();
+        let empty = json(Report::empty(7));
+        assert_eq!(json(ep.report_at(&hosts, 7, 0).unwrap()), empty);
+        let (before, now) = ep.compare_at(&hosts, 7, 0, true).unwrap();
+        assert_eq!((json(before), json(now)), (empty.clone(), empty));
     }
 }
