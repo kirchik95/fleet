@@ -9,6 +9,9 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+#[path = "compatibility/clone_base.rs"]
+mod clone_base;
 #[path = "compatibility/distributed.rs"]
 mod distributed;
 #[path = "compatibility/forward.rs"]

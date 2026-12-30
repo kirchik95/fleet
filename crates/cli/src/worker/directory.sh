@@ -113,16 +113,18 @@ if [ -n "${BKEY:-}" ]; then
           directory "$RDIR" && directory "$src" || exit 1
           tmp="$RDIR.base.$$"
           mkdir "$tmp" || exit 1
-          cleanup() { rm -rf -- "$tmp" 2>/dev/null || true; }
+          cleanup() {
+            rm -rf -- "$tmp" || { chflags -R 0 "$tmp"; chmod -R u+rwx "$tmp"; rm -rf -- "$tmp"; } || true
+          } 2>/dev/null
           trap cleanup EXIT
           trap 'cleanup; trap - EXIT; exit 1' HUP INT TERM
           case "$(uname -s)" in
             Darwin)
               mode() { stat -f %Lp "$1"; }
               agent="$HOME/.local/share/fleet/agent/fleet-agent"
-              # An older agent fails.
-              if [ ! -x "$agent" ] || ! "$agent" clone-tree "$src" "$tmp" </dev/null >/dev/null 2>&1; then
-                [ ! -x "$agent" ] || { rm -rf -- "$tmp" && mkdir "$tmp"; } || exit 1
+              if ! "$agent" clone-tree "$src" "$tmp" </dev/null >/dev/null 2>&1; then
+                cleanup
+                mkdir "$tmp" || { trap - EXIT; exit 1; }
                 cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1
               fi ;;
             *)

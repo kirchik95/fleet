@@ -21,15 +21,20 @@ mkdir -p "$BASES/$BKEY"
 chmod 700 "$HOME/.local/state/fleet/sync" "$BASES" 2>/dev/null || true
 TMP="$BASES/$BKEY/.$BGEN.tmp.$$"
 META="$BASES/$BKEY/.$BGEN.meta.$$"
-cleanup() { rm -rf -- "$TMP" "$META" 2>/dev/null || true; }
+# A clone can contain closed and protected directories.
+cleanup() {
+  rm -rf -- "$TMP" "$META" || { chflags -R 0 "$TMP"; chmod -R u+rwx "$TMP"; rm -rf -- "$TMP"; } || true
+} 2>/dev/null
 trap cleanup EXIT
 mkdir "$TMP"
 case "$(uname -s)" in
   Darwin)
     agent="$HOME/.local/share/fleet/agent/fleet-agent"
-    # An agent without this command prints its usage and fails.
-    if [ ! -x "$agent" ] || ! "$agent" clone-tree "$RDIR" "$TMP" </dev/null >/dev/null 2>&1; then
-      [ ! -x "$agent" ] || { rm -rf -- "$TMP" && mkdir "$TMP"; } || exit 1
+    # The agent can be missing, too old or refuse this tree. It can leave a part of a copy, and
+    # `cp` must not add to it. If another process takes the name now, keep its directory.
+    if ! "$agent" clone-tree "$RDIR" "$TMP" </dev/null >/dev/null 2>&1; then
+      cleanup
+      mkdir "$TMP" || { trap - EXIT; exit 1; }
       cp -cRPp "$RDIR/." "$TMP/" 2>/dev/null || cp -RPp "$RDIR/." "$TMP/"
     fi ;;
   *) cp -a --reflink=auto "$RDIR/." "$TMP/" 2>/dev/null || cp -a "$RDIR/." "$TMP/" ;;
