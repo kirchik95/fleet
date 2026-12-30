@@ -6,7 +6,10 @@ use fleet_core::{
     cli::JobIssue,
     monitor::{
         Query,
-        daemon::protocol::{ReadQuery, ReadReply},
+        daemon::{
+            self, Endpoint,
+            protocol::{ReadQuery, ReadReply},
+        },
         timestamp,
     },
 };
@@ -16,8 +19,10 @@ use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
 pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut names = args::strings(c.a, "hosts");
@@ -45,13 +50,19 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         let jobs: Vec<_> = row.raw_jobs().iter().filter(selected).collect();
         let history: Vec<_> = row.raw_history().iter().filter(selected).collect();
         if c.json {
-            data.push(json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history}));
+            let mut row =
+                json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history});
+            if let Some(seconds) = h.last_try_s {
+                row["error"] = json!(h.error);
+                row["last_try_s"] = seconds.into();
+            }
+            data.push(row);
             continue;
         }
         if !h.reachable {
             // Scripts read the IDs from stdout. A worker without an answer may still run jobs.
             silent = true;
-            let why = h.error.as_deref().unwrap_or("no answer");
+            let why = crate::render::failure(h, "no answer");
             eprintln!(
                 "fleet: {} did not answer, its jobs are unknown: {why}",
                 h.name
@@ -207,68 +218,132 @@ fn legacy_entry(c: &Client<'_>, entry: &Value) -> bool {
     c.mode == crate::Mode::Fleet && entry.get("config").is_none() && entry.get("ssh").is_none()
 }
 
-async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
+/// What one worker says about a job. No answer does not mean that the job is not there.
+enum Answer {
+    Found {
+        host: Box<HostConfig>,
+        finished: bool,
+    },
+    Absent,
+    Silent(String),
+}
+
+/// Keeps `unmarked` until the worker has answered or the daemon has called it unreachable.
+async fn ask(
+    script: tokio::process::Command,
+    endpoint: Option<Endpoint>,
+    h: HostConfig,
+    id: String,
+    unmarked: tokio::sync::watch::Receiver<()>,
+) -> Answer {
+    if let Some(endpoint) = endpoint {
+        match endpoint.lookup(&h, ReadQuery::Exists { id }).await {
+            daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
+                return Answer::Found {
+                    host: h.into(),
+                    finished: false,
+                };
+            }
+            daemon::Answer::Fresh(ReadReply::Exists { found: false }) => return Answer::Absent,
+            // The worker can be back by now, so SSH asks it again.
+            daemon::Answer::Unreachable { .. } => drop(unmarked),
+            _ => {}
+        }
+    }
+    // ssh itself ends with 255.
+    match capture(script, None, 6).await.map(|o| o.status.code()) {
+        Ok(Some(code @ (0 | 3))) => Answer::Found {
+            host: h.into(),
+            finished: code == 3,
+        },
+        Ok(Some(1)) => Answer::Absent,
+        _ => Answer::Silent(h.name),
+    }
+}
+
+/// Ends when a read may take this job without the workers that have not answered yet.
+///
+/// The record of a finished job is the same on every copy of a worker. A copy that was made during
+/// the job never gets the result, and a stop belongs to one copy only. Then this never ends.
+///
+/// Two workers can also have different jobs with one ID. So only a worker that the daemon has
+/// called unreachable gets the short time. `unmarked` closes when there is no other one left.
+async fn objections(
+    endpoint: Option<Endpoint>,
+    h: HostConfig,
+    id: String,
+    mut finished: bool,
+    unmarked: &tokio::sync::watch::Sender<()>,
+) {
+    if let Some(endpoint) = endpoint.filter(|_| !finished)
+        && let Some(ReadReply::Manifest { job }) =
+            endpoint.read(&h, ReadQuery::Manifest { id }).await
+    {
+        finished = job["exit_code"] != 137 && job["stopped"] != true;
+    }
+    if finished {
+        unmarked.closed().await;
+        sleep(Duration::from_millis(300)).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+/// Finds the worker with this job. Copies of a worker share IDs, so a second match is an error.
+/// `all`: act only after an answer from every worker.
+async fn locate(c: &Client<'_>, id: &str, all: bool) -> Result<HostConfig> {
     ensure!(!c.monitor.is_demo(), "Unknown simulation job");
     let script = format!(
         r#"S="$HOME/.local/state/fleet"
+[ ! -f "$S/results/{id}.json" ] || grep -Eq '"exit_code":137[,}}]|"stopped":true' "$S/results/{id}.json" || exit 3
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
-    // A worker without an answer is not a worker without the job.
-    enum Answer {
-        Found(Box<HostConfig>),
-        Absent,
-        Silent(String),
-    }
     let mut pending = JoinSet::new();
+    let (unmarked, held) = tokio::sync::watch::channel(());
     for h in c.hosts(&[])? {
-        let cmd = c.ssh(&h, &script)?;
-        let endpoint = c.endpoint();
-        let id = id.to_owned();
-        pending.spawn(async move {
-            if let Some(endpoint) = endpoint
-                && let Some(ReadReply::Exists { found }) =
-                    endpoint.read(&h, ReadQuery::Exists { id }).await
-            {
-                return if found {
-                    Answer::Found(h.into())
-                } else {
-                    Answer::Absent
-                };
-            }
-            // The script ends with 0 or 1. ssh itself ends with 255.
-            match capture(cmd, None, 6).await.map(|o| o.status.code()) {
-                Ok(Some(0)) => Answer::Found(h.into()),
-                Ok(Some(1)) => Answer::Absent,
-                _ => Answer::Silent(h.name),
-            }
-        });
+        let script = c.ssh(&h, &script)?;
+        pending.spawn(ask(script, c.endpoint(), h, id.to_owned(), held.clone()));
     }
+    drop(held);
     let mut found = None;
     let mut silent = Vec::new();
-    while let Some(res) = pending.join_next().await {
-        match res? {
-            Answer::Found(h) => {
+    let mut enough: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(std::future::pending());
+    while !pending.is_empty() {
+        let answer = tokio::select! {
+            biased;
+            Some(answer) = pending.join_next() => answer?,
+            () = &mut enough => break,
+        };
+        match answer {
+            Answer::Found { host, finished } => {
                 ensure!(
                     found.is_none(),
                     "Multiple workers know this ID. Specify a host."
                 );
-                found = Some(*h);
+                if !all {
+                    let h = HostConfig::clone(&host);
+                    let id = id.to_owned();
+                    enough = Box::pin(objections(c.endpoint(), h, id, finished, &unmarked));
+                }
+                found = Some(*host);
             }
             Answer::Absent => {}
             Answer::Silent(name) => silent.push(name),
         }
     }
     silent.sort();
-    found.with_context(|| {
-        if silent.is_empty() {
-            format!("Job {id} not found on any host")
-        } else {
-            format!(
-                "Job {id} not found. No answer from {}, the job can be there",
-                silent.join(", ")
-            )
-        }
-    })
+    let silent = silent.join(", ");
+    let Some(h) = found else {
+        ensure!(!silent.is_empty(), "Job {id} not found on any host");
+        bail!("Job {id} not found. No answer from {silent}, the job can be there");
+    };
+    ensure!(
+        !all || silent.is_empty(),
+        "Job {id} is on {name}. No answer from {silent}, the same ID can be there too. \
+         Nothing was stopped. To stop the job on {name}, run: fleet kill {name} {id}",
+        name = h.name
+    );
+    Ok(h)
 }
 
 async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Option<String>)> {
@@ -315,7 +390,7 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
             (
                 match found {
                     Some(h) => h,
-                    None => locate(c, &first).await?,
+                    None => locate(c, &first, action == "kill").await?,
                 },
                 first,
             )

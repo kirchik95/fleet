@@ -1,5 +1,6 @@
 //! Use one transfer plan for previews, standalone sync and tracked commands.
 mod artifacts;
+mod reference;
 use crate::exclusions::patterns;
 pub(crate) use crate::stage::hex;
 use crate::{
@@ -39,26 +40,31 @@ const DIRECTORY_NO_PACK_MARKER: &str = "FLEET_NO_PACK";
 const GNU_SKIP_COMPRESS: &str =
     "gz/tgz/bz2/xz/zst/zip/png/jpg/jpeg/webp/mp4/woff2/icns/dylib/so/jar/whl/parquet/pdf";
 
+fn pack(script: &str) -> String {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(script.as_bytes())
+        .expect("compressing a script into Vec cannot fail");
+    let compressed = encoder
+        .finish()
+        .expect("finishing the gzip stream of a script cannot fail");
+    base64::engine::general_purpose::STANDARD.encode(compressed)
+}
+
 fn packed_directory_script() -> &'static str {
-    static PACKED: LazyLock<String> = LazyLock::new(|| {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder
-            .write_all(include_str!("worker/directory.sh").as_bytes())
-            .expect("compressing static directory.sh into Vec cannot fail");
-        let compressed = encoder
-            .finish()
-            .expect("finishing static directory.sh gzip stream cannot fail");
-        base64::engine::general_purpose::STANDARD.encode(compressed)
-    });
+    static PACKED: LazyLock<String> = LazyLock::new(|| pack(include_str!("worker/directory.sh")));
     PACKED.as_str()
+}
+
+fn unpacking_script(header: &str, blob: &str) -> String {
+    format!(
+        "{header}body=$(printf '%s' '{blob}' | base64 -d 2>/dev/null | gzip -dc 2>/dev/null) && [ -n \"$body\" ] || {{ cat >/dev/null 2>&1 || true; printf '{DIRECTORY_NO_PACK_MARKER}\\n'; exit 0; }}\nexport RDIR ISOLATED DRY CACHE MKEY BKEY BCOMMIT BMAX_OMITS\nexec sh -c \"$body\"\n"
+    )
 }
 
 fn directory_prepare_script(header: &str, packed: bool) -> String {
     if packed {
-        format!(
-            "{header}body=$(printf '%s' '{}' | base64 -d 2>/dev/null | gzip -dc 2>/dev/null) && [ -n \"$body\" ] || {{ cat >/dev/null 2>&1 || true; printf '{DIRECTORY_NO_PACK_MARKER}\\n'; exit 0; }}\nexport RDIR ISOLATED DRY CACHE MKEY BKEY BCOMMIT BMAX_OMITS\nexec sh -c \"$body\"\n",
-            packed_directory_script()
-        )
+        unpacking_script(header, packed_directory_script())
     } else {
         format!("{header}{}", include_str!("worker/directory.sh"))
     }
@@ -295,6 +301,10 @@ pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
     input
 }
 
+/// The last line of a list for base_apply.sh and base_seed.sh. No path in a list is absolute.
+/// Without this line the worker knows that the connection broke off.
+const LIST_END: &str = "/\n";
+
 fn newline_list(files: &[String]) -> Vec<u8> {
     let mut input = Vec::new();
     for file in files {
@@ -365,6 +375,27 @@ fn rsync_payload_bytes(output: &str) -> Option<u64> {
         (None, true) => Some(0),
         _ => size,
     }
+}
+
+fn rsync_output(c: &mut Client<'_>, r: std::process::Output) -> Result<String> {
+    if !r.status.success() {
+        c.extra["rsync_exit"] = r.status.code().into();
+        bail!("rsync failed: {}", text(&r.stderr));
+    }
+    Ok(String::from_utf8_lossy(&r.stdout).into_owned())
+}
+
+/// `None` means that no rsync was necessary.
+fn transfer_stats(output: Option<&str>) -> (Option<u64>, String) {
+    let Some(output) = output else {
+        return (Some(0), "0 files transferred (warm base)".into());
+    };
+    let stats = output
+        .lines()
+        .filter(|s| s.contains("files transferred:") || s.contains("Total transferred file size:"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    (rsync_payload_bytes(output), stats)
 }
 
 fn excluded(path: &Path, set: &GlobSet) -> bool {
@@ -462,12 +493,15 @@ struct InlineBaseApply<'a> {
 struct BaseRequest<'a> {
     key: &'a str,
     inline: Option<InlineBaseApply<'a>>,
+    reference: Option<&'a reference::Reuse<'a>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BaseMode {
     Inline,
     Deferred,
+    /// Only for `--ref`: use no base, but save the copy as the next one.
+    Replace,
     Disabled,
 }
 
@@ -479,12 +513,24 @@ enum SendAttempt {
     },
 }
 
+/// What worker/base_commit.sh says about the base of a `--ref` copy.
+#[derive(Default)]
+struct ReferenceReply {
+    key: String,
+    /// The generation of the base that only `--ref` copies use.
+    seen: String,
+    verdict: Option<String>,
+    /// How long the first SSH call took.
+    call: std::time::Duration,
+}
+
 struct Prepared {
     absolute: String,
     exists: bool,
     index_sha: Option<String>,
     base: Option<RemoteBase>,
     base_applied: bool,
+    reference: ReferenceReply,
 }
 
 struct GitSnapshot {
@@ -538,10 +584,10 @@ fn valid_shell_rel(s: &str) -> bool {
             .all(|p| matches!(p, std::path::Component::Normal(_)))
 }
 
-fn base_key(scope: &Path, excludes: &[String]) -> String {
+fn base_key(kind: &str, scope: &Path, excludes: &[String]) -> String {
     let mut hasher = Sha256::new();
-    // Older generations could contain files with different worktree encodings or EOLs.
-    hasher.update(b"base-v4\0");
+    hasher.update(kind);
+    hasher.update(b"\0");
     hasher.update(scope.as_os_str().as_encoded_bytes());
     for ex in excludes {
         hasher.update(b"\0");
@@ -553,7 +599,7 @@ fn base_key(scope: &Path, excludes: &[String]) -> String {
 // A Git diff cannot distinguish worktree files that normalize to the same blob.
 // Check the effective settings, including overrides in .git/info/attributes.
 async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
-    const ATTRS: [&str; 6] = [
+    const ATTRS: &[&str] = &[
         "filter",
         "text",
         "eol",
@@ -562,25 +608,24 @@ async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
         "working-tree-encoding",
     ];
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["check-attr", "--stdin", "-z"])
-        .args(ATTRS);
-    let input = nul_list(paths);
-    let (config, out) = tokio::join!(
+    cmd.arg("-C").arg(dir).arg("check-attr");
+    let (config, plain) = tokio::join!(
         git_output(
             dir,
             &["config", "--default", "false", "--get", "core.autocrlf"],
         ),
-        capture(cmd, Some(&input), 60),
+        attributes_unset(cmd, paths, ATTRS),
     );
     let Ok(config) = config else {
         return false;
     };
-    if !config.status.success() || !config.stdout.trim_ascii().eq_ignore_ascii_case(b"false") {
-        return false;
-    }
-    let Ok(out) = out else {
+    plain && config.status.success() && config.stdout.trim_ascii().eq_ignore_ascii_case(b"false")
+}
+
+/// `cmd` is `git check-attr` with its source of attributes.
+async fn attributes_unset(mut cmd: Command, paths: &[String], attrs: &[&str]) -> bool {
+    cmd.args(["--stdin", "-z"]).args(attrs);
+    let Ok(out) = capture(cmd, Some(&nul_list(paths)), 60).await else {
         return false;
     };
     let Ok(raw) = std::str::from_utf8(&out.stdout) else {
@@ -591,7 +636,7 @@ async fn cacheable_paths(dir: &Path, paths: &[String]) -> bool {
         && out.stderr.is_empty()
         && raw.ends_with('\0')
         && paths.iter().all(|path| {
-            ATTRS.iter().all(|&attr| {
+            attrs.iter().all(|&attr| {
                 fields.next() == Some(path.as_str())
                     && fields.next() == Some(attr)
                     && matches!(fields.next(), Some("unspecified" | "unset"))
@@ -1073,7 +1118,8 @@ async fn base_apply(
         quote(bgen),
         include_str!("worker/base_apply.sh")
     );
-    let input = newline_list(delete);
+    let mut input = newline_list(delete);
+    input.extend(LIST_END.as_bytes());
     checked(capture(c.ssh(h, &script)?, Some(&input), 120).await?)?;
     Ok(())
 }
@@ -1107,6 +1153,7 @@ async fn base_seed(
         input.push_str(path);
         input.push('\n');
     }
+    input.push_str(LIST_END);
     checked(capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await?)?;
     Ok(())
 }
@@ -1384,17 +1431,21 @@ impl CopyPlan {
             .as_ref()
             .and_then(|b| b.inline.as_ref())
             .is_some_and(|i| i.clean);
+        let reference = base.as_ref().and_then(|b| b.reference);
         let (bkey, bcommit, bmax_omits, input) = match base {
             Some(BaseRequest {
                 key,
                 inline: Some(inline),
+                ..
             }) => (
                 key,
                 inline.commit,
                 inline.max_omits.to_string(),
                 (!inline.delete.is_empty()).then(|| newline_list(inline.delete)),
             ),
-            Some(BaseRequest { key, inline: None }) => (key, "", String::new(), None),
+            Some(BaseRequest {
+                key, inline: None, ..
+            }) => (key, "", String::new(), None),
             None => ("", "", String::new(), None),
         };
         let mut header = format!(
@@ -1418,11 +1469,18 @@ impl CopyPlan {
         } else {
             inline_prepare_timeout_secs()
         };
-        let script = directory_prepare_script(&header, true);
+        let reference = reference.map(|r| r.directory_script());
+        let script = match &reference {
+            Some((settings, body)) => unpacking_script(&format!("{header}{settings}"), &pack(body)),
+            None => directory_prepare_script(&header, true),
+        };
         let response = checked(capture(c.ssh(h, &script)?, input.as_deref(), timeout).await?)?;
         let response = if response == DIRECTORY_NO_PACK_MARKER {
             self.check_destination(c, h)?;
-            let fallback = directory_prepare_script(&header, false);
+            let fallback = match &reference {
+                Some((settings, body)) => format!("{header}{settings}{body}"),
+                None => directory_prepare_script(&header, false),
+            };
             checked(capture(c.ssh(h, &fallback)?, input.as_deref(), timeout).await?)?
         } else {
             response
@@ -1464,6 +1522,15 @@ impl CopyPlan {
             index_sha,
             base,
             base_applied,
+            reference: ReferenceReply {
+                key: field("FLEET_BASE_KEY=").unwrap_or_default().to_owned(),
+                seen: field("FLEET_BASE_SEEN=")
+                    .filter(|s| valid_gen(s))
+                    .unwrap_or_default()
+                    .to_owned(),
+                verdict: field("FLEET_REF=").map(str::to_owned),
+                ..Default::default()
+            },
         })
     }
 
@@ -1482,11 +1549,7 @@ impl CopyPlan {
         let input = nul_list(delta_transfer);
         self.check_destination(c, h)?;
         let r = copy(c, h, cmd, Some(&input)).await?;
-        if !r.status.success() {
-            c.extra["rsync_exit"] = r.status.code().into();
-            bail!("rsync failed: {}", text(&r.stderr));
-        }
-        Ok(String::from_utf8_lossy(&r.stdout).into_owned())
+        rsync_output(c, r)
     }
     async fn prune(
         &self,
@@ -1496,9 +1559,10 @@ impl CopyPlan {
         index: &PathIndex,
     ) -> Result<u64> {
         let script = format!(
-            "RDIR={}\nMKEY={}\n{}",
+            "RDIR={}\nMKEY={}\nMBYTES={}\n{}",
             quote(remote),
             index.key,
+            index.body.len(),
             include_str!("worker/prune.sh")
         );
         let response =
@@ -1515,21 +1579,25 @@ impl CopyPlan {
         } else {
             BaseMode::Deferred
         };
-        match self.send_attempt(c, h, start, initial_mode, None).await? {
-            SendAttempt::Done(sent) => Ok(sent),
-            SendAttempt::Retry {
-                mode,
-                previous_remote,
-            } => match self
-                .send_attempt(c, h, start, mode, Some(&previous_remote))
+        let mut mode = initial_mode;
+        let mut previous = None;
+        // Only a `--ref` copy tries a base twice, after another launch replaced the first one.
+        for last in [false, false, true] {
+            if last && mode == BaseMode::Inline {
+                mode = BaseMode::Disabled;
+            }
+            match self
+                .send_attempt(c, h, start, mode, previous.as_deref())
                 .await?
             {
-                SendAttempt::Done(sent) => Ok(sent),
-                SendAttempt::Retry { .. } => {
-                    unreachable!("retry without inline base cannot request another retry")
-                }
-            },
+                SendAttempt::Done(sent) => return Ok(sent),
+                SendAttempt::Retry {
+                    mode: next,
+                    previous_remote,
+                } => (mode, previous) = (next, Some(previous_remote)),
+            }
         }
+        unreachable!("the last attempt never uses a base")
     }
 
     async fn send_attempt(
@@ -1575,10 +1643,21 @@ impl CopyPlan {
         let mut exclude_set = None;
         let mut snap1_verified = true;
         let (source, mode) = if !self.reference.is_empty() {
-            let dir = tempfile::tempdir()?;
             let reference = self.pinned.get().unwrap_or(&self.reference);
-            commit = project::archive(&self.local, reference, dir.path()).await?;
+            commit = project::resolve(&self.local, reference).await?;
             let _ = self.pinned.set(commit.clone());
+            if matches!(base_mode, BaseMode::Inline | BaseMode::Replace)
+                && !dry
+                && !self.include_env
+                && !self.delete
+                && let Some(reuse) = reference::Reuse::new(&self.local, &commit, &excludes).await
+            {
+                return self
+                    .send_commit(c, h, start, remote, &reuse, base_mode)
+                    .await;
+            }
+            let dir = tempfile::tempdir()?;
+            project::unpack(&self.local, &commit, &[], dir.path()).await?;
             let path = dir.path().to_path_buf();
             _staging = Some(dir);
             (path, "ref")
@@ -1617,7 +1696,8 @@ impl CopyPlan {
             && paths.len() >= BASE_MIN_FILES
             && let Some(scope) = base_scope.as_deref()
         {
-            Some(base_key(scope, &excludes))
+            // Older generations could contain files with different worktree encodings or EOLs.
+            Some(base_key("base-v4", scope, &excludes))
         } else {
             None
         };
@@ -1662,9 +1742,11 @@ impl CopyPlan {
             None
         };
         let inline_requested = bkey_candidate.is_some() && inline.is_some();
-        let base_request = bkey_candidate
-            .as_deref()
-            .map(|key| BaseRequest { key, inline });
+        let base_request = bkey_candidate.as_deref().map(|key| BaseRequest {
+            key,
+            inline,
+            reference: None,
+        });
         let verify_snap1 = !snap1_verified;
         let check_cacheable = bkey_candidate.is_some();
         // Overlap the initial HEAD confirmation and attribute/config check with SSH prepare
@@ -1692,6 +1774,7 @@ impl CopyPlan {
             index_sha,
             base,
             base_applied,
+            ..
         } = match prepared_res {
             Ok(prepared) => prepared,
             Err(err) if inline_requested && is_timeout(&err) => {
@@ -1971,6 +2054,11 @@ impl CopyPlan {
         if !used_base {
             let mut cmd = rsync(c, h, Direction::Push).await?;
             cmd.arg("--stats");
+            // The files of a commit get its time. Two commits of the same second can hold
+            // different files of the same size, so the size and time do not tell them apart.
+            if exists && !self.reference.is_empty() {
+                cmd.arg("--checksum");
+            }
             let input = if self.git {
                 cmd.args(["--files-from=-", "--from0"]);
                 Some(nul_list(&paths))
@@ -1989,11 +2077,7 @@ impl CopyPlan {
             cmd.arg(format!("{}/", source.display())).arg(&dest);
             self.check_destination(c, h)?;
             let r = copy(c, h, cmd, input.as_deref()).await?;
-            if !r.status.success() {
-                c.extra["rsync_exit"] = r.status.code().into();
-                bail!("rsync failed: {}", text(&r.stderr));
-            }
-            stdout = Some(String::from_utf8_lossy(&r.stdout).into_owned());
+            stdout = Some(rsync_output(c, r)?);
         }
         if allow_seed
             && let Some(bkey) = bkey.as_deref()
@@ -2036,18 +2120,7 @@ impl CopyPlan {
             } else {
                 0
             };
-        let (transferred_bytes, stats) = if let Some(output) = stdout.as_deref() {
-            let stats = output
-                .lines()
-                .filter(|s| {
-                    s.contains("files transferred:") || s.contains("Total transferred file size:")
-                })
-                .collect::<Vec<_>>()
-                .join("; ");
-            (rsync_payload_bytes(output), stats)
-        } else {
-            (Some(0), "0 files transferred (warm base)".into())
-        };
+        let (transferred_bytes, stats) = transfer_stats(stdout.as_deref());
         let mut data = json!({"ok":true,"host":h.name,"local":self.local,"remote":if dry && !exists {remote}else{absolute},
             "mode":mode,"isolated":self.isolated,"duration_s":start.elapsed().as_secs_f64(),"dry_run":dry,
             "stats":stats,"pruned":pruned});
@@ -2065,24 +2138,7 @@ impl CopyPlan {
             data["ref_sha"] = commit.into();
         }
         if dry {
-            let (mut files, mut extra) = (vec![], vec![]);
-            for line in stdout
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .filter(|line| !line.ends_with('/'))
-            {
-                if let Some(name) = line.strip_prefix("*deleting") {
-                    // The rsync of macOS prints no separator here.
-                    let name = name.trim_start();
-                    extra.push(name.strip_prefix('|').unwrap_or(name));
-                } else if let Some((change, name)) = line.split_once('|')
-                    // A dot means that only attributes differ.
-                    && !change.starts_with('.')
-                {
-                    files.push(name);
-                }
-            }
+            let (files, extra) = planned_changes(stdout.as_deref().unwrap_or_default());
             data["remote_exists"] = exists.into();
             data["files_count"] = files.len().into();
             data["files"] = json!(&files[..files.len().min(200)]);
@@ -2097,6 +2153,30 @@ impl CopyPlan {
             transferred_bytes,
         }))
     }
+}
+/// The files to copy and to delete in the output of a dry run, without folders.
+fn planned_changes(output: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut files, mut extra) = (vec![], vec![]);
+    for line in output.lines().filter(|line| !line.ends_with('/')) {
+        if let Some(name) = line.strip_prefix("*deleting") {
+            // The rsync of macOS prints no separator here.
+            let name = name.trim_start();
+            extra.push(name.strip_prefix('|').unwrap_or(name));
+        } else if let Some((change, name)) = line.split_once('|')
+            // A dot means that only attributes differ.
+            && !change.starts_with('.')
+        {
+            files.push(name);
+        }
+    }
+    // The rsync of macOS 15 prints a deleted folder without the final slash. The files in it
+    // show that it is a folder. An empty folder still looks like a file.
+    let folders: HashSet<&str> = extra
+        .iter()
+        .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
+        .collect();
+    extra.retain(|name| !folders.contains(name));
+    (files, extra)
 }
 pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
     writeln!(
@@ -2312,6 +2392,22 @@ mod tests {
             "Number of files transferred: 0\nTotal transferred file size: 4 B",
         ] {
             assert_eq!(rsync_payload_bytes(invalid), None);
+        }
+    }
+
+    #[test]
+    fn a_dry_run_shows_no_deleted_folders_for_any_rsync() {
+        for output in [
+            // GNU rsync, macOS 27 and macOS 15.
+            "*deleting  |old/a/f\n*deleting  |old/a/\n*deleting  |old/\n*deleting  |old file\n>f+++++++++|new\n",
+            "*deleting old/a/f\n*deleting old/a/\n*deleting old/\n*deleting old file\n>f+++++++|new\n",
+            "*deleting old/a/f\n*deleting old/a\n*deleting old\n*deleting old file\n>f+++++++|new\n",
+        ] {
+            assert_eq!(
+                planned_changes(output),
+                (vec!["new"], vec!["old/a/f", "old file"]),
+                "{output}"
+            );
         }
     }
 

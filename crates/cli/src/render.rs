@@ -1,5 +1,5 @@
 use fleet_core::{
-    HostState, compact_cmd, format_duration, format_menu_bar_summary,
+    HostState, HostStatus, compact_cmd, format_duration, format_menu_bar_summary,
     monitor::{Machine, Reading},
 };
 use std::io::{self, IsTerminal, Write};
@@ -18,6 +18,15 @@ fn joined(items: &[String]) -> String {
         "-".into()
     } else {
         items.join(", ")
+    }
+}
+
+/// Why a worker has no reading. An answer of the daemon comes with the age of its attempt.
+pub fn failure(h: &HostStatus, unknown: &str) -> String {
+    let reason = h.error.as_deref().unwrap_or(unknown);
+    match h.last_try_s {
+        Some(seconds) => format!("{reason} (last try {} ago)", format_duration(seconds)),
+        None => reason.into(),
     }
 }
 
@@ -170,7 +179,7 @@ pub fn table(out: &mut impl Write, rows: &[Reading]) -> io::Result<()> {
                 "-",
                 "-",
                 "-",
-                h.error.as_deref().unwrap_or("unreachable")
+                failure(h, "unreachable")
             )?;
             continue;
         }
