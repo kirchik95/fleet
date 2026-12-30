@@ -1,6 +1,7 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 mod analytics;
+mod animation;
 mod history;
 mod onboarding;
 mod palette;
