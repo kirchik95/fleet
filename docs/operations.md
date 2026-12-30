@@ -24,6 +24,8 @@ The [optional daemon](monitoring.md) shares readings for display. Worker selecti
 
 With `--host auto` and `fleet pick`, Fleet asks all suitable workers at the same time and waits for their answers. It stops waiting for a silent worker only if no possible answer could make it the choice. The catalog alone decides that. For example, an eligible worker of the primary group already beats every worker of the `--fallback-group`. The current jobs and load of a silent worker are never a reason, because they can change before it answers.
 
+Fleet can end the probe of a worker that can no longer win. Such a probe uses an open [shared SSH connection](#optional-ssh-connection-reuse), but never opens one. The next command then opens it.
+
 For a short diagnostic, `fleet exec --host builder -- df -h` bypasses scheduling and job history. Use `run` for builds and tests.
 
 ### Use recent job durations
@@ -158,8 +160,6 @@ Host linux-box mac-worker
   ServerAliveInterval 15
   ServerAliveCountMax 2
 ```
-
-Automatic selection can end the probe of a worker that can no longer win. Such a probe uses a connection that is already open, but never opens a shared one. The next command then opens it.
 
 ## Choose the files to run
 
