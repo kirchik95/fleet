@@ -381,6 +381,8 @@ The report includes only jobs this client observed. A reading includes up to 12 
 
 The database defaults to `~/.local/state/fleet/daemon/v1-*.sqlite3`. Each catalog and SSH executable path has a separate database. It stores a hash of the worker name and SSH target, resource measurements, job IDs, project names, completion times, durations and exit codes. It excludes commands, log contents and plaintext SSH destinations. On writes, Fleet rolls minute samples older than 48 hours into hourly summaries and prunes data over 30 days old once per hour.
 
+On a local Linux disk, recent records stay in a second file, `v1-*.sqlite3-wal`, until it reaches about 2 MB. Fleet also creates `v1-*.sqlite3-shm`. Copy, move or delete all three files together while no Fleet process runs. A stopped process loses no records. A power loss can drop the newest ones, but the database stays valid. On macOS and on network file systems, Fleet uses only the main file.
+
 ### Job analytics
 
 Open **Settings → Statistics → Analytics**, pick a period and click **Refresh** to reread the local report.

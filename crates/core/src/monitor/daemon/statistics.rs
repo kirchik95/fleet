@@ -6,6 +6,8 @@ mod forecast;
 mod forecast_accuracy;
 mod forecast_observations;
 mod forecast_result;
+#[cfg(target_os = "linux")]
+mod journal;
 mod offload;
 mod pick_comparison;
 #[cfg(test)]
@@ -224,8 +226,12 @@ impl Endpoint {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(LOCK_WAIT)?;
+        #[cfg(target_os = "linux")]
+        if !write {
+            return Ok(Some(journal::reader(db, &path)?));
+        }
         Ok(Some(db))
     }
 
@@ -262,6 +268,10 @@ impl Endpoint {
         save: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<()> {
         let mut db = self.stats_db(true)?.context("Open statistics")?;
+        #[cfg(target_os = "linux")]
+        let store = self.socket.with_extension("sqlite3");
+        #[cfg(target_os = "linux")]
+        let log = journal::prepare(&db, &store)?;
         // CLI and monitor writers share the DB. Acquire the write lock before reading its schema.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("statistics/schema.sql"))?;
@@ -296,6 +306,10 @@ impl Endpoint {
             tx.execute("DELETE FROM usage WHERE at<? AND span=60", [cutoff])?;
         }
         tx.commit()?;
+        #[cfg(target_os = "linux")]
+        if log {
+            journal::trim(&db, &store);
+        }
         Ok(())
     }
 

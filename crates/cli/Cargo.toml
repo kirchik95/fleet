@@ -26,4 +26,4 @@ tempfile = "3"
 serde.workspace = true
 
 [dev-dependencies]
-rusqlite = "0.37"
+rusqlite = "0.39"
