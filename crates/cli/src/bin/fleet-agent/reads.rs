@@ -2,22 +2,26 @@
 #[path = "../../watch/hints.rs"]
 mod hints;
 
+use crate::{changes::child, runtime::Artifact};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::monitor::{
-    daemon::protocol::{ReadQuery, ReadReply, WatchRequest, validate_id},
+    daemon::protocol::{FileInfo, ReadQuery, ReadReply, WatchRequest, validate_id, wire},
     timestamp,
 };
 use fleet_core::test_summary::{MAX_LOG_BYTES, TestSummary, parse_tests};
+use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const RECORD_LIMIT: u64 = 1024 * 1024;
-const LOG_LIMIT: u64 = fleet_core::monitor::daemon::protocol::wire::MAX_TAIL as u64;
+const LOG_LIMIT: u64 = wire::MAX_TAIL as u64;
+const MAX_FILE_COUNT: usize = 256;
 
 fn open(path: &Path) -> Result<Option<File>> {
     ensure!(
@@ -261,9 +265,62 @@ fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
     }
 }
 
+/// The small files of a finished job, for one reply together with the manifest. Any doubt is
+/// an error: a file that changed since the manifest, a link, special mode bits. The client
+/// then gets only the manifest and uses rsync.
+fn files(state: &Path, id: &str, job: &Value) -> Result<Vec<u8>> {
+    let items = Vec::<Artifact>::deserialize(&job["artifacts"])?;
+    let total = items
+        .iter()
+        .map(|item| item.size)
+        .fold(0, u64::saturating_add);
+    ensure!(
+        (1..=MAX_FILE_COUNT).contains(&items.len()) && total <= wire::MAX_FILES as u64,
+        "Not a small set"
+    );
+    let out = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(state.join("out"))?;
+    let root = child(&out, id, true)?;
+    let mut infos = Vec::with_capacity(items.len());
+    let mut contents = Vec::with_capacity(usize::try_from(total)?);
+    for item in &items {
+        let (dirs, name) = item.path.rsplit_once('/').unwrap_or(("", &item.path));
+        let mut dir = root.try_clone()?;
+        for part in dirs.split('/').filter(|_| !dirs.is_empty()) {
+            dir = child(&dir, part, true)?;
+        }
+        let file = child(&dir, name, false)?;
+        let info = file.metadata()?;
+        ensure!(
+            info.is_file() && info.len() == item.size && info.mode() & 0o7000 == 0,
+            "Changed file"
+        );
+        let start = contents.len();
+        file.take(item.size + 1).read_to_end(&mut contents)?;
+        ensure!(
+            crate::stage::hex(Sha256::digest(&contents[start..])) == item.sha256,
+            "Changed file"
+        );
+        infos.push(FileInfo {
+            mode: info.mode() & 0o777,
+            mtime: info.mtime().try_into()?,
+            nsec: info.mtime_nsec().try_into()?,
+        });
+    }
+    let reply = ReadReply::Files {
+        job: job.clone(),
+        files: infos,
+        base64: String::new(),
+    };
+    wire::pack_files(&reply, &contents)
+}
+
 pub enum Answer {
     Reply(ReadReply),
     Tail(Vec<u8>),
+    Files(Vec<u8>),
 }
 
 pub fn answer(state: &Path, query: ReadQuery) -> Result<Answer> {
@@ -282,10 +339,15 @@ pub fn answer(state: &Path, query: ReadQuery) -> Result<Answer> {
             }
             Ok(ReadReply::Exists { found: false })
         }
-        ReadQuery::Manifest { id } => {
+        ReadQuery::Manifest { ref id } | ReadQuery::Files { ref id } => {
             let mut budget = RECORD_LIMIT;
-            let job = record(&state.join(format!("results/{id}.json")), &id, &mut budget)?
+            let job = record(&state.join(format!("results/{id}.json")), id, &mut budget)?
                 .context("Missing manifest")?;
+            if matches!(query, ReadQuery::Files { .. })
+                && let Ok(packed) = files(state, id, &job)
+            {
+                return Ok(Answer::Files(packed));
+            }
             Ok(ReadReply::Manifest { job })
         }
         ReadQuery::Tail { id, lines } => {

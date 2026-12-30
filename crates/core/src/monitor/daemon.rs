@@ -20,6 +20,8 @@ use tokio::time::{sleep, timeout};
 const HISTORY: usize = 12;
 use protocol::{MAX_FRAME, ReadQuery, ReadReply};
 const LOCAL_WAIT: Duration = Duration::from_millis(400);
+/// Small files on a slow connection take longer than other replies.
+const FILES_WAIT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
 pub struct Endpoint {
@@ -182,26 +184,39 @@ impl Endpoint {
 
     /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
     pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
+        let reply = self.exchange(host, query, Duration::from_millis(2500));
+        reply.await.ok().filter(ReadReply::available)
+    }
+
+    /// The manifest of a finished job, together with its files if they are small.
+    pub async fn files(&self, host: &crate::HostConfig, id: &str) -> Option<ReadReply> {
+        // The daemon can wait one second for its turn.
+        let wait = FILES_WAIT + Duration::from_millis(1500);
+        let reply = self.exchange(host, ReadQuery::Files { id: id.into() }, wait);
+        match reply.await {
+            Ok(reply) => Some(reply).filter(ReadReply::available),
+            // A daemon that does not know this query closes the connection without an answer.
+            Err(error) if closed(&error) => {
+                self.read(host, ReadQuery::Manifest { id: id.into() }).await
+            }
+            Err(_) => None,
+        }
+    }
+
+    async fn exchange(
+        &self,
+        host: &crate::HostConfig,
+        query: ReadQuery,
+        wait: Duration,
+    ) -> Result<ReadReply> {
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),
             query,
         };
-        let mut socket = timeout(LOCAL_WAIT, self.connect(&request))
-            .await
-            .ok()?
-            .ok()?;
-        let line = timeout(
-            Duration::from_millis(2500),
-            read_line(&mut socket, MAX_FRAME),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        match serde_json::from_slice(&line).ok()? {
-            ReadReply::Unavailable => None,
-            reply => Some(reply),
-        }
+        let mut socket = timeout(LOCAL_WAIT, self.connect(&request)).await??;
+        let line = timeout(wait, read_line(&mut socket, MAX_FRAME)).await??;
+        Ok(serde_json::from_slice(&line)?)
     }
 
     pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Option<Reading> {
@@ -285,6 +300,13 @@ impl Endpoint {
     }
 }
 
+fn closed(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref().map(std::io::Error::kind),
+        Some(ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset)
+    )
+}
+
 async fn read_line(input: &mut (impl AsyncBufRead + Unpin), limit: u64) -> Result<Vec<u8>> {
     let mut line = Vec::new();
     input.take(limit).read_until(b'\n', &mut line).await?;
@@ -364,6 +386,32 @@ mod tests {
             assert!(ask(true, reads).await.unwrap().is_none());
             assert_eq!(ask(false, reads).await.unwrap().unwrap().pid, 7);
         }
+    }
+
+    #[tokio::test]
+    async fn an_older_daemon_still_gives_the_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(tmp.path(), Path::new("/catalog"), Path::new("/ssh"));
+        std::fs::create_dir(&endpoint.directory).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&endpoint.directory, private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&endpoint.socket).unwrap();
+        let server = tokio::spawn(async move {
+            for op in ["files", "manifest"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let line = read_line(&mut BufReader::new(&mut socket), 1000).await;
+                let request: serde_json::Value = serde_json::from_slice(&line.unwrap()).unwrap();
+                assert_eq!(request["query"], serde_json::json!({"op":op,"id":"job"}));
+                if op == "manifest" {
+                    let reply = serde_json::json!({"kind":"manifest","job":{"id":"job"}});
+                    send(&mut socket, &reply).await.unwrap();
+                }
+            }
+        });
+        let host = serde_json::from_value(serde_json::json!({"name":"w1","ssh":"w1"})).unwrap();
+        let reply = endpoint.files(&host, "job").await;
+        assert!(matches!(reply, Some(ReadReply::Manifest { job }) if job["id"] == "job"));
+        server.await.unwrap();
     }
 
     #[test]

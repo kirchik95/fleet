@@ -103,27 +103,27 @@ impl<'a> Directory<'a> {
         fs::rename(staging.path(), target)?;
         Ok(())
     }
+}
 
-    // Open only one component relative to a pinned directory. A link substituted for
-    // a file or one of its parents cannot redirect a read outside the copy.
-    fn child(&self, name: &str, directory: bool) -> Result<File> {
-        ensure!(
-            !name.contains('/') && !matches!(name, "" | "." | ".."),
-            "Unsafe file name"
-        );
-        let name = CString::new(name)?;
-        let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
-        if directory {
-            flags |= libc::O_DIRECTORY;
-        }
-        // SAFETY: the directory and nul-terminated name live through openat. No O_CREAT.
-        let fd = unsafe { libc::openat(self.fd.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        // SAFETY: openat returned a new descriptor, owned only by this File.
-        Ok(unsafe { File::from_raw_fd(fd) })
+// Open only one component relative to a pinned directory. A link substituted for
+// a file or one of its parents cannot redirect a read outside the copy.
+pub(super) fn child(dir: &File, name: &str, directory: bool) -> Result<File> {
+    ensure!(
+        !name.contains('/') && !matches!(name, "" | "." | ".."),
+        "Unsafe file name"
+    );
+    let name = CString::new(name)?;
+    let mut flags = libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    if directory {
+        flags |= libc::O_DIRECTORY;
     }
+    // SAFETY: the directory and nul-terminated name live through openat. No O_CREAT.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    // SAFETY: openat returned a new descriptor, owned only by this File.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 fn source_stem(name: &str) -> Option<&str> {
@@ -258,7 +258,7 @@ impl Snapshot {
                 relative.as_os_str().len() <= 1024,
                 "Capture path exceeds 1024 bytes"
             );
-            let fd = dir.child(name, ty.is_dir())?;
+            let fd = child(&dir.fd, name, ty.is_dir())?;
             let metadata = fd.metadata()?;
             ensure!(
                 metadata.dev() == device,
@@ -502,7 +502,7 @@ mod tests {
         );
         assert!(!base.join("files").exists());
         for name in [".", "..", "../outside", "/absolute", "sub/file", "linked"] {
-            assert!(source.child(name, false).is_err());
+            assert!(child(&source.fd, name, false).is_err());
         }
     }
 

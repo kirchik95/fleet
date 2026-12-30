@@ -9,7 +9,7 @@ Fleet может запускать задачи, проверять файлы 
 Для [сохранения изменений исходников](commands.ru.md#проверка-изменений-исходников) установите `fleet-agent` версии 0.25.0 или новее. Включать мониторинг для этого не нужно.
 
 ```text
-fleet status / Fleet Next Live / jobs / logs / wait / pull (список файлов)
+fleet status / Fleet Next Live / jobs / logs / wait / pull (список и малые файлы)
          |
     fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
 

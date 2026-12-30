@@ -2,15 +2,18 @@
 use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::HostConfig;
-use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
+use fleet_core::monitor::daemon::protocol::{FileInfo, ReadQuery, ReadReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs::{self, File, Permissions};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Deserialize)]
 struct Artifact {
@@ -76,6 +79,30 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     }
     Ok(())
 }
+/// Write the files that came with the manifest into the empty staging directory.
+/// They keep their permissions and times, as with rsync.
+fn unpack(dir: &Path, items: &[Artifact], files: &[FileInfo], base64: &str) -> Result<()> {
+    let data = STANDARD.decode(base64)?;
+    ensure!(files.len() == items.len(), "Incomplete reply with files");
+    let mut rest = &data[..];
+    for (item, info) in items.iter().zip(files) {
+        let (contents, next) = usize::try_from(item.size)
+            .ok()
+            .and_then(|size| rest.split_at_checked(size))
+            .context("Incomplete reply with files")?;
+        rest = next;
+        let path = dir.join(&item.path);
+        fs::create_dir_all(path.parent().context("Missing artifact directory")?)?;
+        let mut file = File::create_new(path)?;
+        file.write_all(contents)?;
+        file.set_permissions(Permissions::from_mode(info.mode & 0o777))?;
+        let time = UNIX_EPOCH.checked_add(Duration::new(info.mtime, info.nsec.min(999_999_999)));
+        file.set_modified(time.context("Invalid file time")?)?;
+    }
+    ensure!(rest.is_empty(), "Unexpected data after the files");
+    Ok(())
+}
+
 pub async fn pull(
     c: &Client<'_>,
     h: &HostConfig,
@@ -91,16 +118,26 @@ pub async fn pull(
         !h.name.contains('/') && !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
-    let manifest: Value = if let Some(endpoint) = c.endpoint()
-        && let Some(ReadReply::Manifest { job }) = endpoint
-            .read(h, ReadQuery::Manifest { id: id.into() })
-            .await
-    {
-        job
-    } else {
-        let script = crate::stage::artifacts()
-            + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
-        serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?
+    // A repeated pull only compares the existing files with the manifest.
+    let repeated = !overwrite && expand(dest)?.join(&h.name).join(id).exists();
+    let reply = match c.endpoint() {
+        Some(endpoint) if repeated => {
+            endpoint
+                .read(h, ReadQuery::Manifest { id: id.into() })
+                .await
+        }
+        Some(endpoint) => endpoint.files(h, id).await,
+        None => None,
+    };
+    let (manifest, small): (Value, _) = match reply {
+        Some(ReadReply::Manifest { job }) => (job, None),
+        Some(ReadReply::Files { job, files, base64 }) => (job, Some((files, base64))),
+        _ => {
+            let script = crate::stage::artifacts()
+                + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
+            let manifest = checked(c.remote(h, &script, 20).await?)?;
+            (serde_json::from_str(&manifest)?, None)
+        }
     };
     ensure!(
         manifest["artifact_error"] != true,
@@ -139,7 +176,10 @@ pub async fn pull(
     } else {
         let staging = tempfile::tempdir_in(&parent)?;
         let dir = staging.path();
-        if !items.is_empty() {
+        if let Some((files, base64)) = small {
+            unpack(dir, &items, &files, &base64)?;
+            verify(dir, &items)?;
+        } else if !items.is_empty() {
             let mut cmd = rsync(c, h, Direction::Pull).await?;
             cmd.args([
                 "--files-from=-",

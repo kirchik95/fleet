@@ -7,7 +7,7 @@ Fleet can run jobs, verify files and read status directly over SSH on a worker w
 To [capture source changes](commands.md#review-source-changes), install `fleet-agent` 0.25.0 or later. You can leave monitoring off.
 
 ```text
-fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest)
+fleet status / Fleet Next Live / jobs / logs / wait / pull (manifest, small files)
          |
     fleet daemon --- SSH ---> fleet-agent stream 1 ---> v1.sock ---> fleet-agent serve
 

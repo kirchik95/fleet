@@ -1,7 +1,7 @@
 //! Independent SSH frames. Older peers only use JSON lines or zlib in Base64.
 use super::super::read_line;
 use super::{MAX_FRAME, ReadReply, ResponseFrame};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use lz4_flex::block;
 use miniz_oxide::{deflate::compress_to_vec_zlib, inflate::decompress_to_vec_zlib_with_limit};
@@ -13,6 +13,10 @@ const MIN_BYTES: usize = 2048;
 const LARGE_FRAME: usize = 8192;
 pub const MAX_TAIL: usize = 256 * 1024;
 pub const MIN_BINARY_TAIL: usize = MIN_BYTES;
+/// All files of one job. Snapshots wait while such a frame is on the way.
+pub const MAX_FILES: usize = 128 * 1024;
+/// The files and the JSON line in front of them.
+const MAX_FILES_BLOCK: usize = 4 * MAX_FILES;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Compression {
@@ -39,6 +43,34 @@ impl TailEncoder {
         out.write_all(&self.packed)?;
         Ok(())
     }
+}
+
+/// One JSON line with the reply and then the contents of the files, without Base64.
+pub fn pack_files(reply: &ReadReply, contents: &[u8]) -> Result<Vec<u8>> {
+    let mut data = serde_json::to_vec(reply)?;
+    data.push(b'\n');
+    data.extend_from_slice(contents);
+    ensure!(data.len() <= MAX_FILES_BLOCK, "Too much file data");
+    Ok(block::compress_prepend_size(&data))
+}
+
+pub fn send_files(out: &mut impl Write, seq: u64, packed: &[u8]) -> Result<()> {
+    writeln!(out, "f1:{seq}:{}", packed.len())?;
+    out.write_all(packed)?;
+    Ok(())
+}
+
+fn unpack_files(data: &[u8]) -> Result<ReadReply> {
+    let end = data
+        .iter()
+        .position(|b| *b == b'\n')
+        .context("Missing file header")?;
+    let mut reply = serde_json::from_slice(&data[..end])?;
+    match &mut reply {
+        ReadReply::Files { base64, .. } => *base64 = STANDARD.encode(&data[end + 1..]),
+        _ => bail!("Unexpected reply in a file frame"),
+    }
+    Ok(reply)
 }
 
 /// The caller supplies one complete unframed JSON value, without its newline.
@@ -73,7 +105,7 @@ pub fn send(out: &mut impl Write, json: &[u8], codec: Compression) -> Result<()>
 #[derive(Debug)]
 pub(crate) enum Payload {
     Json(Vec<u8>),
-    Tail(ResponseFrame),
+    Reply(ResponseFrame),
 }
 
 pub(crate) struct Received {
@@ -88,6 +120,13 @@ fn number(bytes: &[u8]) -> Result<u64> {
         "Invalid frame header"
     );
     Ok(std::str::from_utf8(bytes)?.parse()?)
+}
+
+/// The sequence number and the length from the header of a binary reply.
+fn sequence(fields: &[u8]) -> Result<(u64, &[u8])> {
+    let mut parts = fields.splitn(2, |&b| b == b':');
+    let seq = number(parts.next().unwrap())?;
+    Ok((seq, parts.next().context("Missing block length")?))
 }
 
 async fn read_block(
@@ -119,11 +158,7 @@ pub(crate) async fn receive(input: &mut (impl AsyncBufRead + Unpin)) -> Result<R
     let line = read_line(input, MAX_FRAME).await?;
     let header = line.len() + 1;
     if let Some(fields) = line.strip_prefix(b"t1:") {
-        let mut parts = fields.splitn(2, |&b| b == b':');
-        let seq = number(parts.next().unwrap())?;
-        let length = parts
-            .next()
-            .ok_or_else(|| anyhow::anyhow!("Missing tail length"))?;
+        let (seq, length) = sequence(fields)?;
         let (data, bytes) = read_block(input, length, header, MAX_TAIL).await?;
         // Keep the local daemon API and counters relative to the same JSON reply.
         let mut frame = ResponseFrame {
@@ -137,9 +172,20 @@ pub(crate) async fn receive(input: &mut (impl AsyncBufRead + Unpin)) -> Result<R
         let saved = (envelope + base64.len()).saturating_sub(bytes);
         frame.reply = ReadReply::Tail { base64 };
         return Ok(Received {
-            payload: Payload::Tail(frame),
+            payload: Payload::Reply(frame),
             bytes,
             saved,
+        });
+    }
+    if let Some(fields) = line.strip_prefix(b"f1:") {
+        let (seq, length) = sequence(fields)?;
+        let (data, bytes) = read_block(input, length, header, MAX_FILES_BLOCK).await?;
+        let reply = unpack_files(&data)?;
+        let frame = ResponseFrame { seq, reply };
+        return Ok(Received {
+            saved: (serde_json::to_vec(&frame)?.len() + 1).saturating_sub(bytes),
+            payload: Payload::Reply(frame),
+            bytes,
         });
     }
     let (json, bytes) = if let Some(length) = line.strip_prefix(b"l1:") {
@@ -251,7 +297,7 @@ mod tests {
             (5, &vec![7; MAX_TAIL]),
         ] {
             let frame = receive(&mut input).await.unwrap();
-            let Payload::Tail(response) = frame.payload else {
+            let Payload::Reply(response) = frame.payload else {
                 panic!("expected binary reply")
             };
             assert_eq!(
@@ -273,6 +319,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_frames_keep_binary_contents_and_reject_other_replies() {
+        let reply = |base64: &str| ReadReply::Files {
+            job: serde_json::json!({"id":"job","cmd":"a\nb"}),
+            files: vec![],
+            base64: base64.into(),
+        };
+        let contents = b"\n\0\xff\n".repeat(MAX_FILES / 4);
+        let mut stream = Vec::new();
+        for data in [&contents[..], b""] {
+            let packed = pack_files(&reply(""), data).unwrap();
+            send_files(&mut stream, 7, &packed).unwrap();
+        }
+        send(&mut stream, b"{}", Compression::Adaptive).unwrap();
+        let mut input = &stream[..];
+        for data in [&contents[..], b""] {
+            let left = input.len();
+            let frame = receive(&mut input).await.unwrap();
+            assert_eq!(frame.bytes, left - input.len());
+            let Payload::Reply(response) = frame.payload else {
+                panic!("expected files")
+            };
+            assert_eq!(response.seq, 7);
+            let expected = reply(&STANDARD.encode(data));
+            assert_eq!(
+                serde_json::to_value(response.reply).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+        }
+        assert!(receive(&mut input).await.is_ok());
+        assert!(pack_files(&reply(""), &vec![0; MAX_FILES_BLOCK]).is_err());
+        for data in [&b"{}"[..], b"no line", b"{\"kind\":\"unavailable\"}\nabc"] {
+            let mut stream = Vec::new();
+            send_files(&mut stream, 1, &block::compress_prepend_size(data)).unwrap();
+            assert!(receive(&mut &stream[..]).await.is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn reject_invalid_lengths_and_truncated_blocks() {
         for data in [
             "l1:\n",
@@ -286,6 +370,8 @@ mod tests {
             "t1:1:0\n",
             "t1:3:8\nabc",
             "t1:18446744073709551616:8\n12345678",
+            "f1:1\n",
+            "f1:1:9\nabc",
         ] {
             assert!(receive(&mut data.as_bytes()).await.is_err());
         }

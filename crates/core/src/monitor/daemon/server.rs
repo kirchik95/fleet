@@ -1,4 +1,5 @@
-use super::{Endpoint, Event, Request, Status, feed::Feed, read_line, send};
+use super::protocol::ReadQuery;
+use super::{Endpoint, Event, FILES_WAIT, Request, Status, feed::Feed, read_line, send};
 use crate::monitor::{Machine, Monitor};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -55,6 +56,17 @@ impl Registry {
         if changed {
             let _ = updates.send(Event::new("catalog", None));
         }
+    }
+
+    fn ask<T>(
+        registry: &Mutex<Self>,
+        name: &str,
+        ssh: &str,
+        question: impl FnOnce(&Feed) -> Option<T>,
+    ) -> Option<T> {
+        let registry = registry.lock().unwrap();
+        let feed = registry.workers.get(name)?;
+        (feed.config.ssh == ssh).then(|| question(feed))?
     }
 
     fn status(&self) -> Status {
@@ -198,23 +210,42 @@ async fn respond(
                 });
             send(&mut socket, &supported).await
         }
-        Request::Read { name, ssh, query } => {
+        Request::Read {
+            name,
+            ssh,
+            mut query,
+        } => {
             query.validate()?;
             // Release the registry before waiting on a worker. Other hosts stay independent.
-            let reply = registry
-                .lock()
-                .unwrap()
-                .workers
-                .get(&name)
-                .filter(|feed| feed.config.ssh == ssh)
-                .and_then(|feed| feed.request(query));
+            let mut wait = Duration::from_secs(2);
+            let mut turn = None;
+            if let ReadQuery::Files { id } = &query {
+                if let Some(turns) = Registry::ask(&registry, &name, &ssh, Feed::files) {
+                    let next = timeout(Duration::from_secs(1), turns.acquire_owned()).await;
+                    turn = next.ok().and_then(Result::ok);
+                }
+                if turn.is_some() {
+                    wait = FILES_WAIT;
+                } else {
+                    // The client then downloads the files with rsync, like a large set.
+                    query = ReadQuery::Manifest { id: id.clone() };
+                }
+            }
+            let reply = Registry::ask(&registry, &name, &ssh, |feed| feed.request(query));
             let result = match reply {
-                Some(rx) => timeout(Duration::from_secs(2), rx)
-                    .await
-                    .ok()
-                    .and_then(Result::ok),
+                Some(rx) => {
+                    let reply = timeout(wait, rx).await;
+                    if reply.is_err()
+                        && let Some(turn) = &turn
+                    {
+                        // Too slow for files. Use rsync until the next connection.
+                        turn.semaphore().close();
+                    }
+                    reply.ok().and_then(Result::ok)
+                }
                 None => None,
             };
+            drop(turn);
             send(
                 &mut socket,
                 &result.unwrap_or(super::protocol::ReadReply::Unavailable),

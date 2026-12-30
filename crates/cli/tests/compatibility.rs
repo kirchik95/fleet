@@ -31,6 +31,8 @@ mod queue;
 mod restored;
 #[path = "compatibility/skill_distributed.rs"]
 mod skill_distributed;
+#[path = "compatibility/small_pull.rs"]
+mod small_pull;
 #[path = "compatibility/stage.rs"]
 mod stage;
 #[path = "compatibility/templates.rs"]

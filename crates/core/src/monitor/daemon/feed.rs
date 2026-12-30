@@ -9,10 +9,11 @@ use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout, timeout_at};
 
@@ -41,6 +42,7 @@ struct Sample {
     retries: u64,
     rpc: Option<mpsc::Sender<Call>>,
     stage: bool,
+    files: Option<Arc<Semaphore>>,
     rpc_requests: u64,
     rx_bytes: u64,
     saved_bytes: u64,
@@ -99,6 +101,7 @@ impl Feed {
                 tx.send_modify(|s| {
                     s.frame = None;
                     s.rpc = None;
+                    s.files = None;
                     s.retries += 1;
                     s.error = message;
                 });
@@ -129,9 +132,19 @@ impl Feed {
     pub fn request(&self, query: ReadQuery) -> Option<oneshot::Receiver<ReadReply>> {
         let sample = self.latest.borrow();
         sample.frame.as_ref().filter(|f| f.fresh())?;
+        // The connection can change after `files`. An older agent ends the stream on this query.
+        if matches!(query, ReadQuery::Files { .. }) && sample.files.is_none() {
+            return None;
+        }
         let (reply, rx) = oneshot::channel();
         sample.rpc.as_ref()?.try_send(Call { query, reply }).ok()?;
         Some(rx)
+    }
+
+    /// Snapshots wait behind file contents, so only one such reply is on the way at a time.
+    /// `None` means that the agent sends only manifests.
+    pub fn files(&self) -> Option<Arc<Semaphore>> {
+        self.latest.borrow().files.clone()
     }
 
     pub fn status(&self, name: &str) -> WorkerStatus {
@@ -169,6 +182,8 @@ enum Incoming {
         rpc: u8,
         #[serde(default)]
         stage: u8,
+        #[serde(default)]
+        files: u8,
     },
 }
 
@@ -222,7 +237,7 @@ async fn stream(
         s.rx_bytes + s.tx_bytes
     };
     validate_ssh_target(&machine.config.ssh)?;
-    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
+    let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1 FLEET_WIRE_FILES=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
     let mut child = Command::new(program)
         .args([
             "-T",
@@ -250,6 +265,7 @@ async fn stream(
     let mut pending = Pending::default();
     let mut enabled = false;
     let mut stage = false;
+    let mut files = None;
     let mut previous = None;
     loop {
         // Reads and replies must not extend the snapshot watchdog.
@@ -277,15 +293,17 @@ async fn stream(
                 wire::Payload::Json(line) => {
                     serde_json::from_slice(&line).context("Invalid agent response")?
                 }
-                wire::Payload::Tail(reply) => Incoming::Response(reply),
+                wire::Payload::Reply(reply) => Incoming::Response(reply),
             };
             match incoming {
                 Incoming::Hello {
                     rpc: 1,
                     stage: version,
+                    files: contents,
                 } if !enabled && previous.is_none() => {
                     enabled = true;
                     stage = version == 1;
+                    files = (contents == 1).then(|| Arc::new(Semaphore::new(1)));
                 }
                 Incoming::Snapshot(data) => break data,
                 Incoming::Response(frame) if enabled => {
@@ -344,6 +362,7 @@ async fn stream(
                 active,
             });
             s.stage = stage;
+            s.files = files.clone();
             s.rpc = enabled.then(|| rpc.clone());
             s.error = None;
             s.updates += 1;

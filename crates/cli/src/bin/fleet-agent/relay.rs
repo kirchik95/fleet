@@ -68,10 +68,15 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
     let mut tails = (codec == wire::Compression::Adaptive
         && std::env::var("FLEET_WIRE_TAIL").as_deref() == Ok("1"))
     .then(wire::TailEncoder::default);
+    let files = tails.is_some() && std::env::var("FLEET_WIRE_FILES").as_deref() == Ok("1");
     let mut stream = BufReader::new(socket);
     let mut out = std::io::stdout().lock();
     if enabled {
-        out.write_all(b"{\"rpc\":1,\"stage\":1}\n")?;
+        out.write_all(if files {
+            b"{\"rpc\":1,\"stage\":1,\"files\":1}\n"
+        } else {
+            b"{\"rpc\":1,\"stage\":1}\n"
+        })?;
         out.flush()?;
     }
     let mut pending = JoinSet::new();
@@ -109,6 +114,12 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
                         }
                         ReadReply::Tail { base64: STANDARD.encode(data) }
                     }
+                    Ok(reads::Answer::Files(packed)) if files => {
+                        wire::send_files(&mut out, seq, &packed)?;
+                        out.flush()?;
+                        continue;
+                    }
+                    Ok(reads::Answer::Files(_)) => ReadReply::Unavailable,
                     Ok(reads::Answer::Reply(reply)) => reply,
                     Err(_) => ReadReply::Unavailable,
                 };

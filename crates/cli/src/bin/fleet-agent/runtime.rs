@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
@@ -99,11 +99,11 @@ pub async fn supervise(seconds: u64, pgid: &str, command: &str) -> Result<ExitCo
     Ok(ExitCode::from(code))
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct Artifact {
-    path: String,
-    size: u64,
-    sha256: String,
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 pub fn artifacts(root: &Path) -> Result<Vec<Artifact>> {
