@@ -161,7 +161,8 @@ async fn hash(dir: &Path, bytes: &[u8]) -> Option<String> {
 
 /// The settings of this repository keep the bytes and the modes of an archive as they are.
 async fn plain_settings(dir: &Path) -> Option<()> {
-    let (crlf, umask, replaced) = tokio::join!(
+    let (names, crlf, umask, replaced) = tokio::join!(
+        plumbing(dir, None, &["config", "--list", "--name-only", "-z"], None),
         plumbing(
             dir,
             None,
@@ -176,8 +177,15 @@ async fn plain_settings(dir: &Path) -> Option<()> {
         ),
         plumbing(dir, None, &["replace", "-l"], None),
     );
-    (text(&crlf?).eq_ignore_ascii_case("false") && text(&umask?) == "unset" && replaced?.is_empty())
-        .then_some(())
+    // `git check-attr` prints the same word for a filter with this name and for no filter.
+    let ambiguous = names?
+        .split(|&b| b == 0)
+        .any(|name| name.starts_with(b"filter.unset.") || name.starts_with(b"filter.unspecified."));
+    (!ambiguous
+        && text(&crlf?).eq_ignore_ascii_case("false")
+        && text(&umask?) == "unset"
+        && replaced?.is_empty())
+    .then_some(())
 }
 
 /// A Mac also merges names that differ only by the composition of a letter, and it has its own

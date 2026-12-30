@@ -1160,6 +1160,32 @@ fn a_ref_copy_knows_which_names_the_disk_merges() {
     }
 }
 
+/// `git check-attr` prints the same word for a filter with this name and for no filter.
+#[test]
+fn a_ref_copy_knows_a_filter_that_is_named_like_a_missing_one() {
+    for name in ["unset", "unspecified"] {
+        let mut r = Repo::new();
+        let mut files = plain(270);
+        files.insert("code".into(), file("expected\n"));
+        let commit = r.commit(&files);
+        r.copy(&commit);
+        assert!(hit(&r.copy(&commit)));
+        let info = r.dir.join(".git/info/attributes");
+        fs::create_dir_all(info.parent().unwrap()).unwrap();
+        fs::write(&info, format!("code filter={name}\n")).unwrap();
+        // Without a program Git leaves the file as it is.
+        assert!(hit(&r.copy(&commit)), "{name}");
+        r.git(&["config", &format!("filter.{name}.smudge"), "tr a-z A-Z"]);
+        let reply = r.copy(&commit);
+        assert_eq!(remote(&reply), remote(&r.whole(&commit)), "{name}: {reply}");
+        assert_eq!(remote(&reply)["code"].2, b"EXPECTED\n", "{name}: {reply}");
+        r.git(&["config", "--remove-section", &format!("filter.{name}")]);
+        let reply = r.copy(&commit);
+        assert!(hit(&reply), "{name}: {reply}");
+        assert_eq!(remote(&reply)["code"].2, b"expected\n", "{name}: {reply}");
+    }
+}
+
 /// Launches change the pointer to the current base one at a time. Otherwise a launch that found
 /// a damaged base could remove the good one that another launch has just saved.
 #[test]

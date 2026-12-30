@@ -183,6 +183,7 @@ Fleet sends the whole commit in these cases:
 - The commit has fewer than 256 files, or you copy a subdirectory of the repository.
 - The commit has submodules, or Git attributes that change files in `git archive`: `text`, `eol`, `crlf`, `ident`, `filter`, `working-tree-encoding`, `export-ignore` or `export-subst`.
 - `core.autocrlf` or `tar.umask` is set, or the repository uses `git replace`.
+- Your Git settings define a filter named `unset` or `unspecified`.
 - Two paths differ only by letter case, or a path has control characters. On a Mac, names that differ only by the Unicode form of a letter count too.
 - An exclusion pattern uses `?`, `[`, `**` or `\`.
 - You use `--include-env`, `--delete` or a destination outside `~/fleet-work`.
