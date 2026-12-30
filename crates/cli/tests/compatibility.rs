@@ -5269,12 +5269,16 @@ fn reader_transport(p: &Pool, shared: &str, own: &str) {
         &p.root().join("ssh"),
         &format!(
             "#!/bin/sh\nexport FLEET_FAKE_ROOT='{root}/workers'\nreal() {{ exec '{root}/real' \"$@\"; }}\n\
-            case \"$*\" in\n*W_STREAM=*) ;;\n*) real \"$@\" ;;\nesac\n\
+            case \"$*\" in\n*-Ocheck*) {SHARED_CHECK} ;;\n*W_STREAM=*) ;;\n*) real \"$@\" ;;\nesac\n\
             case \"$*\" in\n*ControlPath=none*)\necho own >> '{root}/readers'\n{own}\n;;\n\
             *)\necho shared >> '{root}/readers'\n{shared}\n;;\nesac\n"
         ),
     );
 }
+
+/// Answers `ssh -O check`. A test can put another answer into the file `check`.
+const SHARED_CHECK: &str = "cd \"$FLEET_FAKE_ROOT/..\"; [ ! -f check ] || . ./check; \
+    echo 'No ControlPath specified for \"-O\" command' >&2; exit 255";
 
 fn readers(p: &Pool) -> Vec<String> {
     let text = fs::read_to_string(p.root().join("readers")).unwrap_or_default();
@@ -5327,6 +5331,104 @@ fn a_slow_connection_keeps_its_reader_and_gets_few_rivals() {
     let readers = readers(&p);
     assert_eq!(readers[..2], ["shared", "own"]);
     assert!(readers.len() < 4, "{readers:?}");
+}
+
+/// Runs `wait` for at most 25 seconds. Returns its code and duration.
+fn timed_wait(p: &Pool, args: &[&str]) -> (Option<i32>, Duration) {
+    let begin = Instant::now();
+    let mut wait = p.cmd(CLI);
+    let wait = wait.args(["--json", "wait", "w1"]).args(args);
+    let mut wait = wait.stdout(Stdio::null()).spawn().unwrap();
+    while begin.elapsed() < Duration::from_secs(25) {
+        if let Some(status) = wait.try_wait().unwrap() {
+            return (status.code(), begin.elapsed());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    wait.kill().unwrap();
+    wait.wait().unwrap();
+    (None, begin.elapsed())
+}
+
+#[test]
+fn a_slow_last_answer_does_not_extend_the_wait() {
+    let p = Pool::new();
+    executable(
+        &p.root().join("bin/tail"),
+        "#!/bin/sh\n[ \"$1 $2\" != '-n 7' ] || sleep 5\nexec /usr/bin/tail \"$@\"\n",
+    );
+    reader_transport(&p, "real \"$@\"", "real \"$@\"");
+    let id = p.launch(&format!("echo first; {WAIT_FOR_GO}"));
+    let (code, time) = timed_wait(&p, &[&id, "--timeout", "1", "--tail", "7"]);
+    assert_eq!(code, Some(124));
+    // One connection needs 6–7 seconds. The second one gives its answer after 10.
+    assert!(time < Duration::from_secs(9), "{time:?}");
+    assert_eq!(readers(&p), ["shared", "own"]);
+    fs::write(p.worker().join("go"), "").unwrap();
+}
+
+#[test]
+fn connections_without_new_data_are_replaced_only_twice() {
+    let p = Pool::new();
+    let silent = "(real \"$@\") & c=$!; sleep 0.5; kill $c; exec sleep 60";
+    reader_transport(&p, silent, silent);
+    let id = p.launch(&format!("echo first; {WAIT_FOR_GO}"));
+    let (code, time) = timed_wait(&p, &[&id, "--timeout", "4"]);
+    // The first connection sets the limit of 4 + 12 seconds for all of them.
+    assert_eq!(code, Some(1));
+    assert!(time < Duration::from_secs(20), "{time:?}");
+    assert_eq!(readers(&p), ["shared", "own", "own"]);
+    fs::write(p.worker().join("go"), "").unwrap();
+}
+
+#[test]
+fn a_wait_goes_on_if_a_second_ssh_cannot_start() {
+    let p = Pool::new();
+    // This stands for any reason, such as too many open files.
+    let root = p.root().display();
+    let slow = format!("mv '{root}/ssh' '{root}/away'; sleep 8; real \"$@\"");
+    reader_transport(&p, &slow, "exit 9");
+    let id = p.launch("echo done; exit 3");
+    let done = p.get(&["wait", "w1", &id], 3);
+    assert_eq!(done["tail"], "done");
+    assert_eq!(readers(&p), ["shared"]);
+}
+
+/// The first connection answers again after its replacement.
+#[test]
+fn a_replaced_connection_is_read_to_its_end_and_spared_if_others_share_it() {
+    for (check, stays) in [
+        ("", false),
+        ("echo 'Master running (pid=1)' >&2; exit 0", false),
+        ("echo \"Master running (pid=$(cat pid))\" >&2; exit 0", true),
+        ("echo 'unknown option -- O' >&2; exit 255", true),
+    ] {
+        let p = Pool::new();
+        let root = p.root().display();
+        // More bytes than a pipe holds.
+        let shared = format!(
+            "echo $$ > '{root}/pid'; sleep 7; head -c 300000 /dev/zero; touch '{root}/drained'; exec sleep 20"
+        );
+        reader_transport(&p, &shared, "real \"$@\"");
+        fs::write(p.root().join("check"), check).unwrap();
+        let id = p.launch(&format!(
+            "for i in $(seq 120); do [ ! -f '{root}/drained' ] || exit 3; sleep 0.1; done; exit 9"
+        ));
+        p.get(&["wait", "w1", &id], 3);
+        let pid = fs::read_to_string(p.root().join("pid")).unwrap();
+        let pid = pid.trim().parse::<i32>().unwrap();
+        // SAFETY: signal 0 only checks a process of this test.
+        let alive = || unsafe { libc::kill(pid, 0) } == 0;
+        let begin = Instant::now();
+        while alive() != stays && begin.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(alive(), stays, "{check}");
+        if stays {
+            // SAFETY: the process is alive and belongs to this test.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
 }
 
 #[test]

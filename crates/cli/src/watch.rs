@@ -4,7 +4,7 @@ mod hints;
 
 use crate::{client::*, jobs};
 use anyhow::{Result, bail, ensure};
-use attempt::{Attempt, Event};
+use attempt::{Attempt, Event, Window};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::{
     HostConfig,
@@ -29,6 +29,8 @@ const FIRST_ANSWER: Duration = Duration::from_secs(5);
 const AGENT_SILENCE: Duration = Duration::from_secs(2);
 const RIVAL_PAUSE: Duration = Duration::from_secs(1);
 const MAX_REFUSALS: u32 = 5;
+/// If this many connections in a row brought nothing new, the worker itself is slow.
+const MAX_REPLACED: u32 = 2;
 
 /// `--until` found its line. The watcher stops without waiting for the job.
 #[derive(Debug)]
@@ -317,8 +319,8 @@ struct Watcher {
     refusals: u32,
     /// The first connection answered after a rival had started.
     false_alarms: u32,
-    /// Lost connections that Fleet did not open for itself alone.
-    silent: Vec<Attempt>,
+    /// Connections in a row that gave way to a rival without new data.
+    replaced: u32,
 }
 impl Watcher {
     fn emit_chunk(&mut self, out: Writer<'_>, mut bytes: &[u8], eof: bool) -> Result<()> {
@@ -459,9 +461,12 @@ impl Watcher {
         loop {
             let next = match waiting.take() {
                 Some(rival) => rival,
-                None => self.connect(c, h, id, start, self.own).await?,
+                None => {
+                    self.connect(c, h, id, self.next_window(start), self.own)
+                        .await?
+                }
             };
-            let (attempt, status, rival) = self.window(c, h, id, out, start, next).await?;
+            let (attempt, status, rival) = self.window(c, h, id, out, next).await?;
             // A rival that is still connecting continues as the next window.
             waiting = rival;
             let mut errors = attempt.errors;
@@ -511,7 +516,8 @@ impl Watcher {
             self.own = attempt.own && running.is_some();
             if let Some(fields) = running {
                 retries = 0;
-                if attempt.final_chunk
+                self.replaced = 0;
+                if attempt.window.is_final
                     || (self.limit > 0 && start.elapsed().as_secs() >= self.limit)
                 {
                     let get = |key: &str| {
@@ -538,28 +544,37 @@ impl Watcher {
         }
     }
 
-    async fn connect(
-        &self,
-        c: &Client<'_>,
-        h: &HostConfig,
-        id: &str,
-        start: Instant,
-        own: bool,
-    ) -> Result<Attempt> {
+    fn next_window(&self, start: Instant) -> Window {
         let remaining = if self.limit == 0 {
             u64::MAX
         } else {
             self.limit.saturating_sub(start.elapsed().as_secs())
         };
-        let chunk = remaining.clamp(1, 45);
-        let final_chunk = remaining <= chunk;
+        let secs = remaining.clamp(1, 45);
+        Window {
+            end: Instant::now() + Duration::from_secs(secs),
+            is_final: remaining <= secs,
+        }
+    }
+
+    async fn connect(
+        &self,
+        c: &Client<'_>,
+        h: &HostConfig,
+        id: &str,
+        window: Window,
+        own: bool,
+    ) -> Result<Attempt> {
+        let rest = window.end.saturating_duration_since(Instant::now());
+        // The script counts whole seconds.
+        let chunk = rest.as_secs_f64().ceil().max(1.0) as u64;
         let script = format!(
             "JOB_ID={id}\nW_STREAM={}\nW_OFF={}\nW_START_TAIL={}\nW_TAIL_DONE={}\nW_TAIL_RUN={}\nW_MAX={chunk}\nW_TEST_MAX={}\nW_TEST_HINT={}\n{}",
             u8::from(self.stream),
             self.offset,
             self.start_tail,
             self.tail,
-            if final_chunk { self.tail } else { 0 },
+            if window.is_final { self.tail } else { 0 },
             if self.tests { MAX_LOG_BYTES } else { 0 },
             quote(hints::PATTERN),
             include_str!("worker/watch.sh")
@@ -569,7 +584,8 @@ impl Watcher {
         } else {
             c.ssh(h, &script)?
         };
-        Attempt::spawn(ssh, own, final_chunk, Duration::from_secs(chunk + 12))
+        // The script needs more time than its window: for the login and the last answer.
+        Attempt::spawn(ssh, own, window, Duration::from_secs(chunk + 12))
     }
 
     /// Run the script until its window ends. Returns no status if the watchdog stopped it.
@@ -578,16 +594,20 @@ impl Watcher {
     /// shared connection is silent too. So a silent script gets a rival on a separate
     /// connection. The first one that answers stays. Only its bytes count, and a rival starts
     /// at the last delivered byte, so the output has neither repeats nor gaps.
+    ///
+    /// A rival gets only the rest of the window. If the script has announced its last answer,
+    /// the silence can also mean a long log. Then the first complete answer counts.
     async fn window(
         &mut self,
         c: &Client<'_>,
         h: &HostConfig,
         id: &str,
         out: Writer<'_>,
-        start: Instant,
         mut main: Attempt,
     ) -> Result<(Attempt, Option<ExitStatus>, Option<Attempt>)> {
         let mut rival = None;
+        // A rival that takes over does not get more time.
+        let (window, deadline) = (main.window, main.deadline);
         let first_answer = if std::mem::take(&mut self.agent_silent) {
             SILENCE - AGENT_SILENCE
         } else {
@@ -595,30 +615,56 @@ impl Watcher {
         };
         let mut due = Instant::now() + self.patience(first_answer);
         loop {
-            let deadline = main.deadline;
+            let may_replace = self.refusals < MAX_REFUSALS && self.replaced < MAX_REPLACED;
             let event = tokio::select! {
                 biased;
                 event = main.next() => {
                     let event = event?;
                     if !matches!(event, Event::End(_)) && let Some(rival) = rival.take() {
                         self.false_alarms += 1;
-                        self.retire(rival);
+                        retire(c, h, rival);
                     }
                     event
                 }
                 () = sleep_until(deadline) => return Ok((main, None, rival)),
                 event = attempt::next(&mut rival) => {
-                    let (event, rival) = (event?, rival.take().unwrap());
-                    if matches!(event, Event::End(_)) {
-                        self.count_refusal(&rival.errors.join("\n"));
-                        due = Instant::now() + RIVAL_PAUSE * (1 << self.refusals);
+                    let mut next = rival.take().unwrap();
+                    let answered = !next.frames.is_empty();
+                    let event = match event {
+                        Ok(Event::End(status)) if status.success() && answered => Event::End(status),
+                        Ok(Event::End(_)) => {
+                            self.count_refusal(&next.errors.join("\n"));
+                            due = Instant::now() + RIVAL_PAUSE * (1 << self.refusals);
+                            continue;
+                        }
+                        Err(_) => {
+                            self.refusals = MAX_REFUSALS;
+                            continue;
+                        }
+                        Ok(event) => event,
+                    };
+                    let waits = main.last && match &event {
+                        Event::End(_) => false,
+                        Event::Output => !self.stream,
+                        Event::Frame(_) => true,
+                    };
+                    if waits {
+                        if let Event::Frame(frame) = event {
+                            next.take(frame);
+                        }
+                        rival = Some(next);
                         continue;
                     }
-                    self.retire(std::mem::replace(&mut main, rival));
+                    self.replaced += 1;
+                    retire(c, h, std::mem::replace(&mut main, next));
                     event
                 }
-                () = sleep_until(due), if rival.is_none() && self.refusals < MAX_REFUSALS => {
-                    rival = Some(self.connect(c, h, id, start, true).await?);
+                () = sleep_until(due), if rival.is_none() && may_replace => {
+                    match self.connect(c, h, id, window, true).await {
+                        Ok(next) => rival = Some(next),
+                        // This computer cannot start one more SSH. The first one goes on.
+                        Err(_) => self.refusals = MAX_REFUSALS,
+                    }
                     continue;
                 }
             };
@@ -629,8 +675,8 @@ impl Watcher {
                     if let Some(raw) = frame.strip_prefix("FROM ") {
                         self.offset = raw.parse()?;
                         self.start_tail = 0;
-                    } else if frame != "UP" {
-                        main.frames.push(frame);
+                    } else {
+                        main.take(frame);
                     }
                 }
                 Event::Output => {}
@@ -642,24 +688,13 @@ impl Watcher {
                 // One SSH window may end while the job is mid-line.
                 self.emit_chunk(out, &main.output, false)?;
                 self.offset += main.output.len() as u64;
+                self.replaced = 0;
                 main.output.clear();
             }
             if end.is_some() {
                 return Ok((main, end, rival));
             }
             due = Instant::now() + self.patience(SILENCE);
-        }
-    }
-
-    fn retire(&mut self, mut loser: Attempt) {
-        if loser.own {
-            // Let it log in or fail. After many logins that were cut off, `sshd` refuses all
-            // new connections from this computer for a while.
-            tokio::spawn(async move { loser.next().await.is_ok() });
-        } else {
-            // Without `ControlPersist` this process can be the connection that other SSH
-            // processes share. Leave it alone while the wait goes on.
-            self.silent.push(loser);
         }
     }
 
@@ -681,6 +716,11 @@ impl Watcher {
         let spread = Duration::from_millis(u64::from(std::process::id()) * 617 % 1000);
         base * (1 << self.false_alarms.min(5)) + spread
     }
+}
+
+fn retire(c: &Client<'_>, h: &HostConfig, loser: Attempt) {
+    let check = c.ssh_with(h, "", &["-Ocheck"]);
+    tokio::spawn(loser.discard(check.ok()));
 }
 
 #[cfg(test)]

@@ -171,7 +171,7 @@ impl Client<'_> {
         })
     }
 
-    fn ssh_with(&self, h: &HostConfig, script: &str, options: &[&str]) -> Result<Command> {
+    pub fn ssh_with(&self, h: &HostConfig, script: &str, options: &[&str]) -> Result<Command> {
         validate_ssh_target(&h.ssh)?;
         let mut cmd = Command::new(
             self.path("ssh")

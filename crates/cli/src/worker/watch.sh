@@ -43,6 +43,8 @@ fl_test_log() {
   fl_mark "TEST_LOG $W_SIZE"
 }
 fl_finish() {
+  # The last answer can take long, because `tail` and `grep` read the whole log.
+  fl_mark LAST
   fl_emit
   fl_tail "$W_TAIL_DONE"
   if [ "${1%% *}" = "DONE" ]; then
@@ -102,6 +104,7 @@ while :; do
   fi
   fl_emit
   if [ "${W_MAX:-0}" -gt 0 ] && [ $((W_NOW - W_T0)) -ge "$W_MAX" ]; then
+    fl_mark LAST
     fl_tail "$W_TAIL_RUN"
     fl_mark "OFF $W_OFF"
     fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
