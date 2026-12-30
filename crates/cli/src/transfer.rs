@@ -207,6 +207,10 @@ pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
     input
 }
 
+/// The last line of a list for base_apply.sh and base_seed.sh. No path in a list is absolute.
+/// Without this line the worker knows that the connection broke off.
+const LIST_END: &str = "/\n";
+
 fn newline_list(files: &[String]) -> Vec<u8> {
     let mut input = Vec::new();
     for file in files {
@@ -985,7 +989,8 @@ async fn base_apply(
         quote(bgen),
         include_str!("worker/base_apply.sh")
     );
-    let input = newline_list(delete);
+    let mut input = newline_list(delete);
+    input.extend(LIST_END.as_bytes());
     checked(capture(c.ssh(h, &script)?, Some(&input), 120).await?)?;
     Ok(())
 }
@@ -1019,6 +1024,7 @@ async fn base_seed(
         input.push_str(path);
         input.push('\n');
     }
+    input.push_str(LIST_END);
     checked(capture(c.ssh(h, &script)?, Some(input.as_bytes()), 120).await?)?;
     Ok(())
 }
@@ -1408,9 +1414,10 @@ impl CopyPlan {
         index: &PathIndex,
     ) -> Result<u64> {
         let script = format!(
-            "RDIR={}\nMKEY={}\n{}",
+            "RDIR={}\nMKEY={}\nMBYTES={}\n{}",
             quote(remote),
             index.key,
+            index.body.len(),
             include_str!("worker/prune.sh")
         );
         let response =
@@ -1883,6 +1890,11 @@ impl CopyPlan {
         if !used_base {
             let mut cmd = rsync(c, h, Direction::Push).await?;
             cmd.arg("--stats");
+            // The files of a commit get its time. Two commits of the same second can hold
+            // different files of the same size, so the size and time do not tell them apart.
+            if exists && !self.reference.is_empty() {
+                cmd.arg("--checksum");
+            }
             let input = if self.git {
                 cmd.args(["--files-from=-", "--from0"]);
                 Some(nul_list(&paths))

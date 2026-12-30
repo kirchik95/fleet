@@ -9,6 +9,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "compatibility/copies.rs"]
+mod copies;
 #[path = "compatibility/distributed.rs"]
 mod distributed;
 #[path = "compatibility/forward.rs"]

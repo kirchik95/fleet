@@ -30,7 +30,9 @@ case "$(uname -s)" in
 esac
 printf 'DIR=%s\nCOMMIT=%s\n' "$BGEN" "$BCOMMIT" > "$META"
 TAB="$(printf '\t')"
+complete=0
 while IFS= read -r line; do
+  if [ "$line" = / ]; then complete=1; break; fi
   kind="${line%%"$TAB"*}"
   rel="${line#*"$TAB"}"
   case "$rel" in
@@ -52,6 +54,8 @@ while IFS= read -r line; do
     printf 'OMIT=%s\n' "$rel" >> "$META"
   fi
 done
+# After a lost connection the list is cut. The base would keep the rest of the local files.
+[ "$complete" = 1 ] || exit 1
 mv "$TMP" "$BASES/$BKEY/$BGEN"
 mv -f "$META" "$BASES/$BKEY.meta"
 find "$BASES/$BKEY" -mindepth 1 -maxdepth 1 ! -type l \( -type d -name 'g-*' ! -name "$BGEN" -mmin +5 \
