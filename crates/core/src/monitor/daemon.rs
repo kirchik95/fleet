@@ -111,6 +111,16 @@ impl<T> Answer<T> {
     }
 }
 
+/// For everything that treats an unreachable worker like one without a reading.
+impl<T> From<Answer<T>> for Option<T> {
+    fn from(answer: Answer<T>) -> Self {
+        match answer {
+            Answer::Fresh(data) => Some(data),
+            Answer::Unreachable { .. } | Answer::Unknown => None,
+        }
+    }
+}
+
 impl<T: serde::de::DeserializeOwned> Answer<T> {
     /// Readings can be large, so the frequent case is parsed first and only once.
     fn parse(line: &[u8]) -> Self {
@@ -238,10 +248,7 @@ impl Endpoint {
 
     /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
     pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
-        match self.lookup(host, query).await {
-            Answer::Fresh(reply) => Some(reply),
-            _ => None,
-        }
+        self.lookup(host, query).await.into()
     }
 
     /// The same read for a view of the whole pool, which can show an unreachable worker as such.
