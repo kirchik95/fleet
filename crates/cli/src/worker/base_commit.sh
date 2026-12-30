@@ -1,19 +1,18 @@
 # Reuse a base for `--ref`. The copy must hold exactly the files of the commit $BCOMMIT.
-# directory.sh, base_apply.sh and base_seed.sh copy the files, the functions below check them.
+# directory.sh, base_apply.sh and base_seed.sh copy the files. Nobody can promise that a base is
+# still right: it can come from a working tree, and a job can start while the worker saves its
+# copy as the next base. So fl_finish reads every file of the finished copy.
 fl_bases="$HOME/.local/state/fleet/sync/bases"
 fl_git=$(command -v git) || fl_git=
 if [ "$(uname -s)" = Darwin ]; then
   # Without the command line tools /usr/bin/git opens a dialog on the worker.
   [ "$fl_git" != /usr/bin/git ] || fl_git="$(/usr/bin/xcode-select -p 2>/dev/null)/usr/bin/git"
   fl_list() { find . "$@" -exec /usr/bin/stat -f '%Xp %N' {} +; }
-  fl_state() { find . ! -type d -exec /usr/bin/stat -f '%i %Fc %Fm %z %Xp %N' {} +; }
 else
   fl_list() { find . "$@" -exec stat -c '%f %n' {} +; }
-  fl_state() { find . ! -type d -exec stat -c '%i %z %y %s %f %n' {} +; }
 fi
 # A project directory or $HOME can be a repository with its own settings.
 fl_hash() { GIT_DIR=/dev/null "$fl_git" hash-object --no-filters "$@"; }
-fl_links() { tr '\n' '\0' | xargs -0 -n 1 readlink 2>/dev/null; }
 fl_ready() {
   [ -x "$fl_git" ] || return 1
   for p in "$HOME/.local/state/fleet" "$HOME/.local/state/fleet/sync" "$fl_bases"; do
@@ -32,44 +31,7 @@ fl_choose() {
   done
   BKEY=$near
 }
-fl_mark() { # GENERATION: remember the checked files by inode, times, size and mode.
-  mark="$fl_bases/$BKEY/.$1.meta.exact"
-  printf '%s %s\n' "$BPROOF" "$2" > "$mark.$$" && mv -f "$mark.$$" "$mark"
-}
-# Does the generation $1 hold exactly the files that $BPROOF names? It can come from a working
-# tree, so compare all file contents once. Later calls only look for a change since then.
-fl_exact() (
-  LC_ALL=C TZ=UTC0; export LC_ALL TZ
-  cd "$fl_bases/$BKEY/$1" || exit 1
-  state=$(fl_state | sort | fl_hash --stdin) && [ -n "$state" ] || exit 1
-  known=
-  if [ -f "../.$1.meta.exact" ] && [ ! -L "../.$1.meta.exact" ]; then
-    IFS= read -r known < "../.$1.meta.exact" || known=
-  fi
-  [ "$known" != "$BPROOF $state" ] || exit 0
-  proof=$({
-    find . -type f | sort; echo
-    find . -type f | sort | fl_hash --stdin-paths; echo
-    find . -type f -perm -100 | sort; echo
-    find . -type l | sort; echo
-    find . -type l | sort | fl_links
-  } | fl_hash --stdin)
-  [ "$proof" = "$BPROOF" ] || exit 1
-  fl_mark "$1" "$state" || true
-)
-# A new base is a copy of a tree that was checked file by file.
-fl_trust() (
-  LC_ALL=C TZ=UTC0; export LC_ALL TZ
-  cd "$fl_bases/$BKEY/$BGEN" && state=$(fl_state | sort | fl_hash --stdin) && fl_mark "$BGEN" "$state"
-)
 fl_current() { sed -n 's/^DIR=//p' "$fl_bases/$1.meta" 2>/dev/null; }
-# Forget the generation $1. Every reader checks this pointer after its copy. The base of
-# ordinary syncs stays as it is.
-fl_retire() {
-  if [ "$BKEY" = "$BOWN" ] && [ "$(fl_current "$BKEY")" = "$1" ]; then
-    rm -f -- "$fl_bases/$BKEY.meta"
-  fi
-}
 # Names, types and permissions of the whole copy. Systems differ in the mode of a link, and a
 # directory can inherit the group bit of its parent.
 fl_same() (
@@ -78,31 +40,39 @@ fl_same() (
   names=$(fl_list -mindepth 1 | sed -e 's/^a1../a1ff/' -e 's/^\([48]\)./\11/' | sort | fl_hash --stdin)
   [ "$names" = "$BNAMES" ]
 )
-# Unpacking the archive gives every file the time of the commit. Do the same here: with the
-# time of the base a changed file could look older than a build of other code.
-# The standard input lists the files that rsync has just sent.
-fl_finish() (
+# The bytes of all files and the targets of all links, in the order of their names. $BREADERS
+# processes share the files: one of them would need most of the time of the launch.
+fl_contents() (
   LC_ALL=C; export LC_ALL
   cd "$RDIR" || exit 1
-  if [ -n "$BSENT" ]; then
-    sent=$(cat)
-    ids=$({
-      printf '%s\n' "$sent" | sed -n 's/^F//p' | fl_hash --stdin-paths
-      printf '%s\n' "$sent" | sed -n 's/^L//p' | fl_links
-    } | fl_hash --stdin)
-    [ "$ids" = "$BSENT" ] || exit 1
-  fi
+  files=$(find . -type f | sort)
+  found=$({
+    n=0
+    while [ "$n" -lt "$BREADERS" ]; do
+      printf '%s\n' "$files" | awk "NR % $BREADERS == $n" | fl_hash --stdin-paths | fl_hash --stdin | sed "s/^/$n /" &
+      n=$((n + 1))
+    done | sort
+    find . -type l | sort | tr '\n' '\0' | xargs -0 readlink 2>/dev/null
+  } | fl_hash --stdin)
+  [ "$found" = "$BPROOF" ]
+)
+# Unpacking the archive gives every file the time of the commit. Do the same here: with the
+# time of the base a changed file could look older than a build of other code.
+fl_finish() (
+  cd "$RDIR" || exit 1
   printf '%s\n' "$BHOLLOW" | while IFS= read -r dir; do
     [ -z "$dir" ] || mkdir -p "./$dir" || exit 1
   done || exit 1
   find . \( -type d ! -perm "$BDIR" -exec chmod "$BDIR" {} + \) \
     -o \( -type f -perm -100 ! -perm "$BEXEC" -exec chmod "$BEXEC" {} + \) \
     -o \( -type f ! -perm -100 ! -perm "$BFILE" -exec chmod "$BFILE" {} + \) || exit 1
-  fl_same || exit 1
-  TZ=UTC0 find . -mindepth 1 -exec touch -h -t "$BTIME" {} + && touch .
+  TZ=UTC0 find . -mindepth 1 -exec touch -h -t "$BTIME" {} + && touch . || exit 1
+  fl_same && fl_contents
 )
-fl_verdict() { if "$@"; then echo FLEET_REF=exact; else echo FLEET_REF=differs; return 1; fi; }
+# The client sends the whole archive to the same directory after this answer.
+fl_reject() { rm -rf -- "$RDIR" && mkdir "$RDIR" && echo FLEET_REF=differs; }
 # One of several simultaneous launches is enough. $BSEEN is the generation that this launch saw.
+# Nobody removes the pointer to a base, also not to a wrong one: the next base replaces it.
 fl_claim() {
   fl_ready || return 1
   own="$fl_bases/$BKEY"

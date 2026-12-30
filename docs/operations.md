@@ -176,7 +176,7 @@ From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git 
 
 In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field.
 
-A copy made with `--ref` can start from a base too. The worker keeps a separate base for these copies, so an old commit never replaces the base of your working tree. Before the first use of a base, the worker compares the contents of all its files with the commit. In every new copy it checks the contents of the received files. It also checks the names, types and permissions of all files. If anything differs, Fleet sends the whole commit to a new directory.
+A copy made with `--ref` can start from a base too. The worker keeps a separate base for these copies, so an old commit never replaces the base of your working tree. The worker reads every new copy completely before a job gets it. It compares the contents, names, types and permissions of all files with the commit. So a damaged or changed base cannot change your copy. If anything differs, Fleet sends the whole commit and saves a new base.
 
 Fleet sends the whole commit in these cases:
 

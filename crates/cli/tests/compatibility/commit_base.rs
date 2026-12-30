@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 
 const EXCLUDED: [&str; 3] = [".env", ".pem", "skip"];
+/// The worker finishes, but its answer is lost. Both ends of rsync talk all the time, so there
+/// only the result can get lost.
+const LOSE_ANSWER: &str = "case \"$*\" in *'rsync --server'*) /bin/sh -c \"$*\" ;; \
+     *) /bin/sh -c \"$*\" > /dev/null ;; esac; exit 255";
 
 #[derive(Clone, PartialEq, Debug)]
 enum Node {
@@ -131,6 +135,95 @@ impl Repo {
 
     fn bases(&self) -> PathBuf {
         self.pool.state().join("sync/bases")
+    }
+
+    /// Run `script` before each remote command. `$*` is the command. The programs of
+    /// `programs` hide those of the worker.
+    fn fault(&self, script: &str, programs: &[(&str, &str)]) {
+        let workers = self.pool.root().join("workers");
+        let bin = workers.join("bin");
+        let _ = fs::remove_dir_all(&bin);
+        fs::create_dir(&bin).unwrap();
+        for (name, body) in programs {
+            executable(&bin.join(name), &format!("#!/bin/sh\n{body}\n"));
+        }
+        let path = format!("PATH='{}':$PATH; export PATH\n", bin.display());
+        executable(&workers.join("fault"), &(path + script));
+    }
+
+    fn no_fault(&self) {
+        fs::remove_file(self.pool.root().join("workers/fault")).unwrap();
+    }
+
+    /// The script for `fault` that ends the remote command number `step` of a launch with `end`.
+    fn cut(&self, step: usize, end: &str) -> String {
+        let count = self.pool.root().join("count");
+        let _ = fs::remove_file(&count);
+        format!(
+            "echo x >> '{0}'\nif [ $(wc -l < '{0}') = {step} ]; then {end}; fi\n",
+            count.display()
+        )
+    }
+
+    /// Lose the connection while the worker saves a base: the client gets what the worker said
+    /// until then. The worker waits before or after the copy until `finish_save`.
+    fn hold_save(&self, before: bool) {
+        for name in ["held", "release", "done", "answer"] {
+            let _ = fs::remove_file(self.pool.root().join(name));
+        }
+        let root = self.pool.root().display();
+        let hold =
+            format!("touch '{root}/held'; while [ ! -e '{root}/release' ]; do sleep 0.01; done");
+        let (first, last) = if before { (&*hold, ":") } else { (":", &*hold) };
+        let cp = format!(
+            r#"for a; do dst=$a; done
+case "$dst" in */sync/bases/*.tmp.*) ;; *) exec /bin/cp "$@" ;; esac
+{first}
+/bin/cp "$@" || exit 1
+{last}"#
+        );
+        let script = format!(
+            r#"case "$*" in *'mv -f "$META"'*)
+  exec 3<&0
+  {{ /bin/sh -c "$*" <&3 > '{root}/answer' 2>&1; touch '{root}/done'; }} > /dev/null 2>&1 &
+  while [ ! -e '{root}/held' ] && [ ! -e '{root}/done' ]; do sleep 0.01; done
+  cat '{root}/answer'
+  exit 255 ;;
+esac
+"#
+        );
+        self.fault(&script, &[("cp", &cp)]);
+    }
+
+    /// Did a launch start to save a base? Then the worker is ready with it now.
+    fn finish_save(&self) -> bool {
+        let root = self.pool.root();
+        self.no_fault();
+        fs::write(root.join("release"), "").unwrap();
+        let held = root.join("held").exists();
+        let end = Instant::now() + Duration::from_secs(60);
+        while held && !root.join("done").exists() {
+            assert!(Instant::now() < end);
+            thread::sleep(Duration::from_millis(5));
+        }
+        held
+    }
+
+    /// A long series must not fill the disk. The worker keeps old bases for five minutes and
+    /// the lock of a dead launch for ten.
+    fn tidy(&self) {
+        for name in ["fleet-work", "build"] {
+            let _ = fs::remove_dir_all(self.pool.worker().join(name));
+        }
+        for root in fs::read_dir(self.bases()).into_iter().flatten().flatten() {
+            let meta = fs::read_to_string(root.path().with_extension("meta")).unwrap_or_default();
+            for entry in fs::read_dir(root.path()).into_iter().flatten().flatten() {
+                let name = entry.file_name().into_string().unwrap();
+                if name == ".ref.tmp.lock" || !meta.contains(&format!("DIR={name}\n")) {
+                    let _ = fs::remove_dir_all(entry.path());
+                }
+            }
+        }
     }
 
     /// The commit of every base on the worker.
@@ -440,7 +533,7 @@ fn a_damaged_or_unproven_base_never_reaches_a_ref_copy() {
     files.insert("d0/f000".into(), file("second\n"));
     let second = r.commit(&files);
     type Damage = fn(&Path);
-    let damage: [(&str, Damage); 6] = [
+    let damage: [(&str, Damage); 9] = [
         ("other bytes, same size and time", |base| {
             let path = base.join("d4/f004");
             let time = fs::metadata(&path).unwrap().modified().unwrap();
@@ -461,6 +554,18 @@ fn a_damaged_or_unproven_base_never_reaches_a_ref_copy() {
             let mode = fs::Permissions::from_mode(0o644);
             fs::set_permissions(base.join("tool"), mode).unwrap();
         }),
+        // The second commit changes d0/f000.
+        ("directory instead of a file", |base| {
+            fs::remove_file(base.join("d0/f000")).unwrap();
+            fs::create_dir_all(base.join("d0/f000/deep/er")).unwrap();
+        }),
+        ("link instead of a directory", |base| {
+            fs::rename(base.join("d0"), base.join("d1/d0")).unwrap();
+            std::os::unix::fs::symlink("d1/d0", base.join("d0")).unwrap();
+        }),
+        ("closed directory", |base| {
+            fs::set_permissions(base.join("d4"), fs::Permissions::from_mode(0o000)).unwrap();
+        }),
         ("empty generation", |base| {
             fs::remove_dir_all(base).unwrap();
             fs::create_dir(base).unwrap();
@@ -475,8 +580,10 @@ fn a_damaged_or_unproven_base_never_reaches_a_ref_copy() {
                     // The base passed the comparison once. Damage after it must show too.
                     assert!(hit(&r.copy(&first)));
                 }
-                damage(&r.base());
+                let base = r.base();
+                damage(&base);
                 let reply = r.copy(commit);
+                let _ = fs::set_permissions(base.join("d4"), fs::Permissions::from_mode(0o755));
                 assert!(!hit(&reply), "{name}: {reply}");
                 assert_eq!(remote(&reply), remote(&r.whole(commit)), "{name}");
                 assert_eq!(r.seeded(), [commit.as_str()], "{name}");
@@ -742,40 +849,24 @@ fn a_lost_connection_never_leaves_a_partial_ref_copy() {
         files.insert(format!("d{}/f{i:03}", i % 9), file("changed\n"));
     }
     let second = r.commit(&files);
-    let fault = r.pool.root().join("workers/fault");
-    let count = r.pool.root().join("count");
     for commit in [&first, &second] {
         let steps = if commit == &first { 1 } else { 4 };
         for step in 1..=steps {
             for (name, end) in [
                 ("before", "exit 255"),
-                // The worker finishes, but its answer is lost. Both ends of rsync talk all the
-                // time, so there only the result can get lost.
-                (
-                    "after",
-                    "case \"$*\" in *'rsync --server'*) /bin/sh -c \"$*\" ;; \
-                     *) /bin/sh -c \"$*\" > /dev/null ;; esac; exit 255",
-                ),
+                ("after", LOSE_ANSWER),
                 (
                     "during",
                     "/bin/sh -c \"$*\" & sleep 0.03; kill -9 $!; wait; exit 255",
                 ),
             ] {
-                let _ = fs::remove_file(&fault);
                 let _ = fs::remove_dir_all(r.bases());
                 r.copy(&first);
                 assert!(hit(&r.copy(&first)));
-                let _ = fs::remove_file(&count);
-                executable(
-                    &fault,
-                    &format!(
-                        "echo x >> '{0}'\nif [ $(wc -l < '{0}') = {step} ]; then {end}; fi\n",
-                        count.display()
-                    ),
-                );
+                r.fault(&r.cut(step, end), &[]);
                 let args = ["w1:~/fleet-work/repo", "--isolated", "--ref", commit];
                 let out = r.command(&args).output().unwrap();
-                let _ = fs::remove_file(&fault);
+                r.no_fault();
                 let whole = remote(&r.whole(commit));
                 let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
                 if out.status.success() {
@@ -936,6 +1027,161 @@ esac
     }
 }
 
+/// The worker must compare the copy that it hands over, not only the base that it came from.
+#[test]
+fn a_ref_copy_is_checked_after_the_copy_of_the_base() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    for (name, before, after) in [
+        // Somebody changes the base while cp reads it, and puts the file back.
+        (
+            "base",
+            "echo wrong > \"$src/d4/f004\"",
+            "echo file 4 > \"$src/d4/f004\"",
+        ),
+        ("copy", ":", "echo wrong > \"$dst/d4/f004\""),
+        ("link", ":", "ln -sf f013 \"$dst/d4/f004\""),
+    ] {
+        for commit in [&first, &second] {
+            for used in [false, true] {
+                let what = format!("{name} {commit} {used}");
+                let _ = fs::remove_dir_all(r.bases());
+                r.copy(&first);
+                if used {
+                    assert!(hit(&r.copy(&first)));
+                }
+                let cp = format!(
+                    r#"for a; do src=$dst; dst=$a; done
+case "$src" in */sync/bases/*/g-*) ;; *) exec /bin/cp "$@" ;; esac
+{before}
+/bin/cp "$@" || exit 1
+{after}"#
+                );
+                r.fault("", &[("cp", &format!("dst=\n{cp}"))]);
+                let reply = r.copy(commit);
+                r.no_fault();
+                let whole = remote(&r.whole(commit));
+                assert_eq!(remote(&reply), whole, "{what}: {reply}");
+                assert!(!hit(&reply), "{what}: {reply}");
+                assert_eq!(r.seeded(), [commit.as_str()], "{what}");
+                let reply = r.copy(commit);
+                assert!(hit(&reply), "{what}: {reply}");
+                assert_eq!(remote(&reply), whole, "{what}");
+            }
+        }
+    }
+}
+
+/// The worker still saves the next base when the connection is gone and the job already runs.
+#[test]
+fn a_job_that_starts_during_the_save_of_a_base_never_changes_the_next_copy() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    for i in 0..40 {
+        files.insert(format!("d{}/f{i:03}", i % 9), file("changed\n"));
+    }
+    let second = r.commit(&files);
+    // A changed commit saves the base in its last step, a whole copy in a step of its own.
+    for (path, commit) in [("delta", &second), ("whole", &first)] {
+        for job_first in [true, false] {
+            let what = format!("{path}, job first: {job_first}");
+            let _ = fs::remove_dir_all(r.bases());
+            if path == "delta" {
+                r.copy(&first);
+            }
+            r.hold_save(job_first);
+            let reply = r.copy(commit);
+            let copy = PathBuf::from(reply["remote"].as_str().unwrap());
+            let handed_over = listing(&copy);
+            // The job works in its copy now.
+            fs::write(copy.join("d5/f050"), "job-edit").unwrap();
+            fs::remove_file(copy.join("d5/f059")).unwrap();
+            fs::write(copy.join("d5/f059"), "file 59\n").unwrap();
+            assert!(r.finish_save(), "{what}: {reply}");
+            let whole = remote(&r.whole(commit));
+            assert_eq!(handed_over, whole, "{what}: {reply}");
+            for round in 0..2 {
+                let reply = r.copy(commit);
+                assert_eq!(remote(&reply), whole, "{what}, launch {round}: {reply}");
+            }
+            assert!(hit(&r.copy(commit)), "{what}");
+        }
+    }
+}
+
+/// Launches change the pointer to the current base one at a time. Otherwise a launch that found
+/// a damaged base could remove the good one that another launch has just saved.
+#[test]
+fn a_ref_copy_changes_the_pointer_to_a_base_only_with_the_lock() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    let log = r.pool.root().join("pointers");
+    let guard = |program: &str| {
+        format!(
+            r#"for a; do last=$a; done
+case "$last" in */sync/bases/base-*.meta)
+  if [ -d "${{last%.meta}}/.ref.tmp.lock" ]; then echo {program} locked; else echo {program} open; fi >> '{}' ;;
+esac
+exec /bin/{program} "$@""#,
+            log.display()
+        )
+    };
+    let (rm, mv) = (guard("rm"), guard("mv"));
+    for commit in [&first, &second] {
+        let _ = fs::remove_dir_all(r.bases());
+        r.copy(&first);
+        fs::write(r.base().join("d4/f004"), "damaged").unwrap();
+        let _ = fs::remove_file(&log);
+        r.fault("", &[("rm", &rm), ("mv", &mv)]);
+        let reply = r.copy(commit);
+        r.no_fault();
+        assert!(!hit(&reply), "{reply}");
+        let changes = fs::read_to_string(&log).unwrap();
+        assert!(changes.contains("mv locked"), "{changes}");
+        assert!(!changes.contains("open"), "{changes}");
+        assert!(hit(&r.copy(commit)));
+    }
+}
+
+/// What a job or a person can do to a tree of files.
+fn edit_copy(root: &Path, random: &mut impl FnMut(usize) -> usize) {
+    let files: Vec<_> = listing(root).into_iter().collect();
+    for _ in 0..=random(3) {
+        let (name, (kind, _, body)) = &files[random(files.len())];
+        let path = root.join(name);
+        if !kind.starts_with("file") || !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let time = fs::metadata(&path).unwrap().modified().unwrap();
+        match random(6) {
+            0 => fs::remove_file(&path).unwrap(),
+            // An earlier edit can have made a directory of this name.
+            1 => drop(fs::write(path.with_file_name("extra"), "extra")),
+            2 => {
+                fs::remove_file(&path).unwrap();
+                fs::create_dir_all(path.join("deep/er")).unwrap();
+            }
+            3 => {
+                let mode = fs::metadata(&path).unwrap().mode() ^ 0o111;
+                fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            _ => {
+                // The size and the time stay the same.
+                fs::write(&path, vec![b'!'; body.len()]).unwrap();
+                let file = fs::File::options().append(true).open(&path).unwrap();
+                file.set_modified(time).unwrap();
+            }
+        }
+    }
+}
+
 /// Random histories against a model of the files and against the whole archive.
 /// FLEET_REF_ROUNDS and FLEET_REF_SEED run a longer series.
 #[test]
@@ -961,9 +1207,10 @@ fn random_ref_copies_equal_the_archive() {
     let mut r = Repo::new();
     let mut files = plain(300);
     let mut known: Vec<(Files, String)> = Vec::new();
-    let (mut hits, mut inline) = (0, 0);
+    let (mut hits, mut inline, mut troubles, mut lost, mut last) = (0, 0, 0, 0, 0);
     for round in 0..rounds {
         let what = format!("FLEET_REF_SEED={seed} round {round}");
+        r.tidy();
         // Go back to an earlier commit now and then: the change is not always small.
         if !known.is_empty() && random(4) == 0 {
             files = known[random(known.len())].0.clone();
@@ -1063,18 +1310,66 @@ fn random_ref_copies_equal_the_archive() {
             let mut cmd = r.command(&[&args[..], &["--exclude", "skip"]].concat());
             assert!(cmd.output().unwrap().status.code().is_some());
         }
-        let (files, commit) = &known[if random(3) == 0 {
-            random(known.len())
-        } else {
-            known.len() - 1
-        }];
+        // Often the same commit again: that launch needs only one call.
+        last = match random(6) {
+            0 | 1 => last,
+            2 | 3 => random(known.len()),
+            _ => known.len() - 1,
+        };
+        let (files, commit) = &known[last];
+        let trouble = random(8);
+        let line = random(300) + 1;
+        match trouble {
+            // The connection is lost during the save of a base, and the job edits its copy.
+            0 => r.hold_save(random(2) == 0),
+            // The connection is lost in one of the steps.
+            1 => {
+                let end = match random(3) {
+                    0 => "exit 255".to_owned(),
+                    1 => LOSE_ANSWER.to_owned(),
+                    _ => format!(
+                        "/bin/sh -c \"$*\" & sleep 0.0{:02}; kill -9 $!; wait; exit 255",
+                        random(90)
+                    ),
+                };
+                r.fault(&r.cut(random(4) + 1, &end), &[]);
+            }
+            // Somebody changes the bases.
+            2 => {
+                let roots = fs::read_dir(r.bases()).into_iter().flatten().flatten();
+                let generations = roots.filter(|e| e.path().is_dir());
+                for base in generations.flat_map(|e| fs::read_dir(e.path()).unwrap().flatten()) {
+                    if base.path().join("d5").is_dir() {
+                        edit_copy(&base.path(), &mut random);
+                    }
+                }
+            }
+            // Somebody changes a base or the copy while cp runs.
+            3 => {
+                let race = [
+                    "f=$(pick \"$src\"); /bin/cp -p \"$f\" \"$HOME/saved\"; echo wrong > \"$f\"
+/bin/cp \"$@\" || exit 1
+cat \"$HOME/saved\" > \"$f\"",
+                    "/bin/cp \"$@\" || exit 1; echo wrong >> \"$(pick \"$dst\")\"",
+                ][random(2)];
+                let cp = format!(
+                    r#"dst=
+for a; do src=$dst; dst=$a; done
+case "$src" in */sync/bases/*/g-*) ;; *) exec /bin/cp "$@" ;; esac
+pick() {{ find "$1" -type f | sort | sed -n {line}p; }}
+{race}"#
+                );
+                r.fault("", &[("cp", &cp)]);
+            }
+            _ => {}
+        }
         let run = |dest: &str| -> Option<Value> {
             let dest = "w1:~/".to_owned() + dest;
             let args = [&dest, "--isolated", "--ref", commit, "--exclude", "skip"];
             let out = r.command(&args).output().unwrap();
             // A Mac cannot unpack a file next to a directory with the same name in another case.
             let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-            if !out.status.success() {
+            if !out.status.success() && trouble != 1 {
                 let error = reply["error"].as_str().unwrap();
                 assert!(
                     ["Cannot unpack", "rsync failed"]
@@ -1085,13 +1380,28 @@ fn random_ref_copies_equal_the_archive() {
             }
             out.status.success().then_some(reply)
         };
-        let (fast, whole) = (run("fleet-work/repo"), run("build/repo"));
+        let what = format!("{what}, trouble {trouble}");
+        let fast = run("fleet-work/repo");
+        let copy = fast.as_ref().map(remote);
+        if trouble == 0 {
+            if let Some(fast) = &fast {
+                edit_copy(Path::new(fast["remote"].as_str().unwrap()), &mut random);
+            }
+            troubles += usize::from(r.finish_save());
+        } else if matches!(trouble, 1 | 3) {
+            r.no_fault();
+        }
+        if trouble == 1 && fast.is_none() {
+            lost += 1;
+            continue;
+        }
+        let whole = run("build/repo");
         assert_eq!(fast.is_some(), whole.is_some(), "{what}");
         let (Some(fast), Some(whole)) = (fast, whole) else {
             continue;
         };
         assert!(!hit(&whole), "{whole}");
-        let copy = remote(&fast);
+        let copy = copy.unwrap();
         assert_eq!(copy, remote(&whole), "{what}: {fast}");
         let root = |reply: &Value| {
             let meta = fs::metadata(reply["remote"].as_str().unwrap()).unwrap();
@@ -1107,11 +1417,11 @@ fn random_ref_copies_equal_the_archive() {
             let time = time_of(&r, commit);
             assert_eq!(copy, expected(files, time, excluded), "{what}: {fast}");
         }
-        for reply in [fast, whole] {
-            fs::remove_dir_all(reply["remote"].as_str().unwrap()).unwrap();
-        }
     }
-    eprintln!("{rounds} random copies, {hits} from a base, {inline} of them in one call");
-    // The rest are whole archives on purpose: merged names or too many changes.
-    assert!(hits * 3 > rounds as usize, "{hits} of {rounds} used a base");
+    eprintln!(
+        "{rounds} random copies, {hits} from a base, {inline} of them in one call, \
+         {lost} lost launches, {troubles} jobs during a save"
+    );
+    // The rest are whole archives on purpose: merged names, damaged bases or too many changes.
+    assert!(hits * 6 > rounds as usize, "{hits} of {rounds} used a base");
 }

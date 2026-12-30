@@ -1,8 +1,8 @@
 //! Reuse a Git base for an isolated copy of one commit (`--ref`).
 //!
 //! The copy must be the tree that `git archive COMMIT` gives. So this path only accepts
-//! commits whose archive holds the plain bytes of the Git objects, and the worker compares
-//! the base, the files that were sent and the names of the finished copy with the commit.
+//! commits whose archive holds the plain bytes of the Git objects. The worker never trusts a
+//! base: it compares the contents, names and permissions of every finished copy with the commit.
 //! In doubt the caller sends the whole archive.
 use super::*;
 use std::{collections::BTreeMap, process::Output, time::Duration};
@@ -27,6 +27,8 @@ const MAX_PATHSPEC_BYTES: usize = 64 * 1024;
 const EXTRA_CALLS: u32 = 2;
 // A good local connection. A slower one only makes the base more useful.
 const BYTES_PER_MS: u128 = 20_000;
+// This many processes on the worker read the files of a copy.
+const READERS: usize = 8;
 
 /// rsync decides which files the whole archive sends. Know its rules for simple patterns only.
 pub(super) struct Filter(Vec<Pattern>);
@@ -129,8 +131,6 @@ pub(super) struct Tree {
     hollow: Vec<String>,
     /// Every `.gitattributes`, also an excluded one.
     attributes: BTreeMap<String, String>,
-    /// The targets of symbolic links by object ID.
-    links: HashMap<String, Vec<u8>>,
 }
 
 /// Any warning counts as a failure: the answer may be incomplete.
@@ -189,20 +189,9 @@ impl Tree {
             plumbing(dir, None, &time, None),
         );
         let time = text(&time?).strip_suffix(commit)?.trim().parse().ok()?;
-        let mut tree = Self::parse(commit, time, std::str::from_utf8(&raw?).ok()?, filter)?;
-        let mut wanted: Vec<_> = tree
-            .files
-            .values()
-            .filter(|e| e.kind == Kind::Link)
-            .map(|e| e.oid.as_str())
-            .collect();
-        wanted.sort_unstable();
-        wanted.dedup();
-        if !wanted.is_empty() {
-            let input = format!("{}\n", wanted.join("\n"));
-            let out = plumbing(dir, None, &["cat-file", "--batch"], Some(input.as_bytes())).await?;
-            tree.links = parse_blobs(&out, &wanted)?;
-        }
+        let raw = raw?;
+        let raw = std::str::from_utf8(&raw).ok()?;
+        let tree = Self::parse(commit, time, raw, filter)?;
         Some(tree)
     }
 
@@ -274,7 +263,6 @@ impl Tree {
             dirs: dirs.map(|(dir, _)| dir.to_owned()).collect(),
             hollow: hollow.into_iter().map(str::to_owned).collect(),
             attributes,
-            links: HashMap::new(),
         })
     }
 
@@ -308,40 +296,51 @@ impl Tree {
             .then_some(())
     }
 
-    /// What `fl_exact` in worker/base_commit.sh reads from a base with these files.
-    fn contents(&self, omits: &[String]) -> Option<String> {
-        let omits: HashSet<_> = omits.iter().map(String::as_str).collect();
-        let files = || {
-            self.files
-                .iter()
-                .filter(|(path, _)| !omits.contains(path.as_str()))
+    /// What `fl_contents` in worker/base_commit.sh reads from a copy with these files.
+    async fn contents(&self, dir: &Path) -> Option<String> {
+        let ids = |link: bool| {
+            let files = self.files.values();
+            files
+                .filter(move |e| (e.kind == Kind::Link) == link)
+                .map(|e| e.oid.as_str())
         };
-        let list = |kinds: &[Kind]| -> String {
-            files()
-                .filter(|(_, e)| kinds.contains(&e.kind))
-                .map(|(path, _)| format!("./{path}\n"))
-                .collect()
-        };
-        let mut out = list(&[Kind::File, Kind::Executable]);
-        out.push('\n');
-        for (_, e) in files().filter(|(_, e)| e.kind != Kind::Link) {
-            out.push_str(&e.oid);
-            out.push('\n');
+        let mut groups = vec![String::new(); READERS];
+        // awk counts lines from 1.
+        for (n, id) in ids(false).enumerate() {
+            groups[(n + 1) % READERS].push_str(&format!("{id}\n"));
         }
-        out.push('\n');
-        out.push_str(&list(&[Kind::Executable]));
-        out.push('\n');
-        out.push_str(&list(&[Kind::Link]));
-        out.push('\n');
-        for (_, e) in files().filter(|(_, e)| e.kind == Kind::Link) {
-            out.push_str(self.target(e)?);
+        let work = tempfile::tempdir().ok()?;
+        let mut names = String::new();
+        for (n, group) in groups.iter().enumerate() {
+            let file = work.path().join(n.to_string());
+            std::fs::write(&file, group).ok()?;
+            names.push_str(&format!("{}\n", file.to_str()?));
+        }
+        let args = ["hash-object", "--no-filters", "--stdin-paths"];
+        let hashes = plumbing(dir, None, &args, Some(names.as_bytes()));
+        let wanted: Vec<_> = ids(true).collect::<BTreeSet<_>>().into_iter().collect();
+        let links = async {
+            if wanted.is_empty() {
+                return Some(HashMap::new());
+            }
+            let input = format!("{}\n", wanted.join("\n"));
+            let args = ["cat-file", "--batch"];
+            parse_blobs(
+                &plumbing(dir, None, &args, Some(input.as_bytes())).await?,
+                &wanted,
+            )
+        };
+        let (hashes, links) = tokio::join!(hashes, links);
+        let mut out = String::new();
+        for (n, hash) in text(&hashes?).lines().enumerate() {
+            out.push_str(&format!("{n} {hash}\n"));
+        }
+        let links = links?;
+        for id in ids(true) {
+            // One line of `readlink`.
+            out.push_str(std::str::from_utf8(links.get(id)?).ok()?);
         }
         Some(out)
-    }
-
-    /// One line of `readlink`.
-    fn target(&self, link: &Entry) -> Option<&str> {
-        std::str::from_utf8(self.links.get(&link.oid)?).ok()
     }
 
     /// The paths to send and the paths to remove from a copy of `base`.
@@ -392,22 +391,6 @@ impl Tree {
         let sizes = text(&sizes);
         let sizes = sizes.lines().filter_map(|s| s.parse::<u128>().ok());
         sizes.sum::<u128>() > limit
-    }
-
-    /// The files that rsync sends, and what the worker must read from them.
-    fn sent(&self, paths: &[String]) -> Option<(String, String)> {
-        let (mut list, mut ids, mut targets) = (String::new(), String::new(), String::new());
-        for path in paths {
-            let entry = self.files.get(path)?;
-            if entry.kind == Kind::Link {
-                list.push_str(&format!("L./{path}\n"));
-                targets.push_str(self.target(entry)?);
-            } else {
-                list.push_str(&format!("F./{path}\n"));
-                ids.push_str(&format!("{}\n", entry.oid));
-            }
-        }
-        Some((list, ids + &targets))
     }
 }
 
@@ -477,7 +460,6 @@ fn unpacked(dir: &Path, prefix: &str, found: &mut Vec<String>) -> Option<()> {
 struct Check {
     own: String,
     shared: String,
-    proof: String,
     settings: String,
 }
 
@@ -529,24 +511,25 @@ impl<'a> Reuse<'a> {
             )
             .collect();
         names.sort_unstable();
-        let (names, contents) = (names.concat(), tree.contents(&[])?);
-        let (names, proof, plain) = tokio::join!(
+        let names = names.concat();
+        let contents = async { hash(dir, tree.contents(dir).await?.as_bytes()).await };
+        let (names, contents, plain) = tokio::join!(
             hash(dir, names.as_bytes()),
-            hash(dir, contents.as_bytes()),
+            contents,
             tree.has_plain_attributes(dir),
         );
         plain?;
         let own = base_key("base-v4-ref", &scope, excludes);
         let settings = format!(
-            "export BOWN={own} BNAMES={} BFILE={file:o} BEXEC={program:o} BDIR={directory:o} BTIME={time} BHOLLOW={}\n",
+            "export BOWN={own} BNAMES={} BPROOF={} BREADERS={READERS} BFILE={file:o} BEXEC={program:o} BDIR={directory:o} BTIME={time} BHOLLOW={}\n",
             names?,
+            contents?,
             quote(&hollow),
         );
         Some(Self {
             check: Check {
                 own,
                 shared: base_key("base-v4", &scope, excludes),
-                proof: proof?,
                 settings,
             },
             filter,
@@ -570,10 +553,7 @@ impl<'a> Reuse<'a> {
 
     /// The additions to directory.sh: choose a base before it, check the copy after it.
     pub(super) fn directory_script(&self) -> (String, String) {
-        let header = format!(
-            "{}export BALT={} BPROOF={} BSENT=\n",
-            self.check.settings, self.check.shared, self.check.proof
-        );
+        let header = format!("{}export BALT={}\n", self.check.settings, self.check.shared);
         let body = format!(
             "{}{}{}{}",
             include_str!("../worker/base_commit.sh"),
@@ -583,23 +563,16 @@ printf 'FLEET_BASE_KEY=%s\nFLEET_BASE_SEEN=%s\n' "$BKEY" "$(fl_current "$BOWN")"
             include_str!("../worker/directory.sh"),
             r#"
 if [ "$bapplied" = 1 ]; then
-  if fl_exact "$bdir"; then
-    fl_verdict fl_finish || true
-  else
-    fl_retire "$bdir"
-    rm -rf -- "$RDIR"
-    mkdir "$RDIR"
-    echo FLEET_REF=unproven
-  fi
+  if fl_finish; then echo FLEET_REF=exact; else fl_reject || true; fi
 fi
 "#,
         );
         (header, body)
     }
 
-    fn header(&self, remote: &str, key: &str, generation: &str, proof: &str) -> String {
+    fn header(&self, remote: &str, key: &str, generation: &str) -> String {
         format!(
-            "{}RDIR={} BKEY={key} BGEN={generation} BPROOF={proof} BCOMMIT={} BSENT= BSEEN=\n{}",
+            "{}RDIR={} BKEY={key} BGEN={generation} BCOMMIT={}\n{}",
             self.check.settings,
             quote(remote),
             self.tree.commit,
@@ -607,29 +580,22 @@ fi
         )
     }
 
-    /// Publish the finished copy as the next own base. `checked`: all its files were compared
-    /// with the commit, so the first use need not do it.
-    fn seed(&self, seen: &str, checked: bool) -> Result<String> {
+    /// Save the finished copy as the next own base.
+    fn seed(&self, seen: &str) -> Result<String> {
         Ok(format!(
-            "BKEY={} BPROOF={} BSEEN={} BGEN=g-{}-{}\nif fl_claim; then\n(\n{}\n)\n{}fl_release\nfi\n",
+            "BKEY={} BSEEN={} BGEN=g-{}-{}\nif fl_claim; then\n(\n{}\n)\nfl_release\nfi\n",
             self.check.own,
-            self.check.proof,
             quote(seen),
             &self.tree.commit[..12],
             nonce(2)?,
             include_str!("../worker/base_seed.sh"),
-            if checked {
-                "[ $? != 0 ] || fl_trust\n"
-            } else {
-                ""
-            },
         ))
     }
 }
 
 enum Applied {
     Yes(Option<String>),
-    /// The base does not fit. The directory is still empty.
+    /// The base does not fit. The directory is empty.
     No,
     /// The same, but the base must stay: it holds a newer commit, or the project is so small
     /// that the archive is faster.
@@ -638,6 +604,19 @@ enum Applied {
     Moved,
     /// The state of the directory is unknown or wrong.
     Broken,
+}
+
+/// What the worker says about the directory of the job.
+enum Answer {
+    Exact,
+    /// The copy was wrong and the directory is empty now.
+    Differs,
+    /// The files of the base are there.
+    Ready,
+    /// The base is no longer the current one. The directory is as it was.
+    Moved,
+    /// The worker may still be working in this directory.
+    Unknown,
 }
 
 impl CopyPlan {
@@ -672,7 +651,7 @@ impl CopyPlan {
         reuse: &Reuse<'_>,
         remote: &str,
         prepared: &Prepared,
-        seen: &mut String,
+        seen: &str,
     ) -> Result<Applied> {
         let tree = &reuse.tree;
         let (absolute, key) = (&prepared.absolute, &prepared.reference.key);
@@ -702,96 +681,88 @@ impl CopyPlan {
         {
             return Ok(Applied::Keep);
         }
-        let prepared = async {
-            let (list, expected) = tree.sent(&send)?;
-            let contents = old.contents(&base.omits)?;
+        let unpack = async {
             let staging = tempfile::tempdir().ok()?;
-            let unpack = async {
-                for paths in chunks(&send) {
-                    project::unpack(&self.local, &tree.commit, &paths, staging.path())
-                        .await
-                        .ok()?;
-                }
-                let mut found = Vec::new();
-                unpacked(staging.path(), "", &mut found)?;
-                found.sort_unstable();
-                (found == send).then_some(())
-            };
-            let (proof, expected, unpack) = tokio::join!(
-                hash(&self.local, contents.as_bytes()),
-                hash(&self.local, expected.as_bytes()),
-                unpack
-            );
-            unpack?;
-            Some((list, expected?, proof?, staging))
+            for paths in chunks(&send) {
+                project::unpack(&self.local, &tree.commit, &paths, staging.path())
+                    .await
+                    .ok()?;
+            }
+            let mut found = Vec::new();
+            unpacked(staging.path(), "", &mut found)?;
+            found.sort_unstable();
+            (found == send).then_some(staging)
         };
-        let Some((list, expected, proof, staging)) = prepared.await else {
+        let Some(staging) = unpack.await else {
             return Ok(Applied::No);
         };
         let newer = tree.time > old.time || (!own && tree.time == old.time);
-        let mut finish = "fl_verdict fl_finish || exit 0\n".to_owned();
-        if newer && send.len() + delete.len() >= BASE_REFRESH_DELTA {
-            finish.push_str(&reuse.seed(seen, true)?);
-        }
+        // The answer comes last. A client that loses the connection earlier starts over in a new
+        // directory, so no job can change these files while the next base takes them.
+        let seed = match newer && send.len() + delete.len() >= BASE_REFRESH_DELTA {
+            true => reuse.seed(seen)?,
+            false => String::new(),
+        };
+        let finish =
+            format!("if fl_finish; then\n{seed}echo FLEET_REF=exact\nelse fl_reject; fi\n");
+        let header = reuse.header(absolute, key, &base.generation);
+        // base_apply.sh exits with 2 before it touches the directory of the job.
         let mut script = format!(
-            "{}fl_exact \"$BGEN\" || {{ fl_retire \"$BGEN\"; echo FLEET_REF=unproven; cat >/dev/null; exit 3; }}\n{}\n",
-            reuse.header(absolute, key, &base.generation, &proof),
+            "{header}(\n{}\n)\ncase $? in 0) ;; 2) exit 2 ;; *) cat >/dev/null; fl_reject; exit ;; esac\n",
             include_str!("../worker/base_apply.sh"),
         );
         if send.is_empty() {
-            script.push_str("set +e\n");
             script.push_str(&finish);
         }
+        match self
+            .ask(c, h, &script, Some(&newline_list(&delete)), 120)
+            .await?
+        {
+            Answer::Ready if !send.is_empty() => {}
+            Answer::Exact => return Ok(Applied::Yes(None)),
+            Answer::Differs => return Ok(Applied::No),
+            Answer::Moved => return Ok(Applied::Moved),
+            Answer::Ready | Answer::Unknown => return Ok(Applied::Broken),
+        }
+        // The files in the base can have the size and the time of the new ones.
+        let sent = self
+            .push_commit(c, h, staging.path(), remote, reuse, &["--stats", "-I"])
+            .await?;
+        // Some files did not fit into the copy of a damaged base. The worker decides.
+        let stdout = match sent.status.code() {
+            Some(23) => String::new(),
+            _ => rsync_output(c, sent)?,
+        };
+        let script = format!("{header}{finish}");
+        Ok(match self.ask(c, h, &script, None, 240).await? {
+            Answer::Exact => Applied::Yes(Some(stdout)),
+            Answer::Differs => Applied::No,
+            _ => Applied::Broken,
+        })
+    }
+
+    async fn ask(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        script: &str,
+        input: Option<&[u8]>,
+        seconds: u64,
+    ) -> Result<Answer> {
         self.check_destination(c, h)?;
-        let input = newline_list(&delete);
-        let out = match capture(c.ssh(h, &script)?, Some(&input), 120).await {
+        let out = match capture(c.ssh(h, script)?, input, seconds).await {
             Ok(out) => out,
-            Err(err) if is_timeout(&err) => return Ok(Applied::Broken),
+            Err(err) if is_timeout(&err) => return Ok(Answer::Unknown),
             Err(err) => return Err(err),
         };
-        let mut answer = text(&out.stdout);
-        if answer.contains("FLEET_REF=unproven") {
-            if own {
-                seen.clear();
-            }
-            return Ok(Applied::No);
-        }
-        // Without a clear answer the worker may still be copying into this directory.
-        if !answer.contains("FLEET_REF=") && !out.status.success() {
-            return Ok(match out.status.code() {
-                // base_apply.sh refuses with this code before it touches the directory.
-                Some(2) => Applied::Moved,
-                _ => Applied::Broken,
-            });
-        }
-        let mut stdout = None;
-        if !send.is_empty() {
-            // The files in the base can have the size and the time of the new ones.
-            let flags = ["--stats", "-I"];
-            let out = self
-                .push_commit(c, h, staging.path(), remote, reuse, &flags)
-                .await?;
-            // Some files did not fit into the copy of the base.
-            if out.status.code() == Some(23) {
-                return Ok(Applied::Broken);
-            }
-            stdout = Some(rsync_output(c, out)?);
-            let script = format!(
-                "{}BSENT={expected}\n{finish}",
-                reuse.header(absolute, key, &base.generation, &proof)
-            );
-            self.check_destination(c, h)?;
-            let out = capture(c.ssh(h, &script)?, Some(list.as_bytes()), 240).await?;
-            answer = text(&out.stdout);
-            if !answer.contains("FLEET_REF=") {
-                checked(out)?;
-            }
-        }
-        // The copy is complete with this line, even if the next base was not saved.
-        Ok(if answer.lines().any(|s| s == "FLEET_REF=exact") {
-            Applied::Yes(stdout)
-        } else {
-            Applied::Broken
+        let answer = text(&out.stdout);
+        let says = |line| answer.lines().any(|s| s == line);
+        Ok(match out.status.code() {
+            _ if says("FLEET_REF=exact") => Answer::Exact,
+            _ if says("FLEET_REF=differs") => Answer::Differs,
+            Some(0) => Answer::Ready,
+            Some(2) => Answer::Moved,
+            _ => Answer::Unknown,
         })
     }
 
@@ -822,22 +793,17 @@ impl CopyPlan {
         prepared.reference.call = call_time(started.elapsed());
         let absolute = &prepared.absolute;
         let verdict = prepared.reference.verdict.as_deref();
-        let own = prepared.reference.key == reuse.check.own;
-        let mut seen = prepared.reference.seen.clone();
+        let seen = &prepared.reference.seen;
         let inline = prepared.base_applied && verdict == Some("exact");
         let mut stdout = None;
         let mut used_base = inline;
         let mut seed = verdict != Some("unsupported");
-        if prepared.base_applied && verdict == Some("unproven") {
-            if own {
-                seen.clear();
-            }
-        } else if prepared.base_applied && !inline {
+        if prepared.base_applied && !matches!(verdict, Some("exact" | "differs")) {
             let _ = cleanup_isolated(c, h, absolute).await;
             return retry(BaseMode::Disabled);
-        } else if !inline {
+        } else if !prepared.base_applied {
             match self
-                .apply_commit(c, h, reuse, &remote, &prepared, &mut seen)
+                .apply_commit(c, h, reuse, &remote, &prepared, seen)
                 .await?
             {
                 Applied::Yes(output) => {
@@ -866,8 +832,8 @@ impl CopyPlan {
             if seed {
                 let script = format!(
                     "{}fl_same || exit 0\n{}",
-                    reuse.header(absolute, &reuse.check.own, "g-", &reuse.check.proof),
-                    reuse.seed(&seen, false)?
+                    reuse.header(absolute, &reuse.check.own, "g-"),
+                    reuse.seed(seen)?
                 );
                 self.check_destination(c, h)?;
                 let _ = capture(c.ssh(h, &script)?, None, 120).await;
