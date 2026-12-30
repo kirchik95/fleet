@@ -7,11 +7,13 @@ dir=$(dirname "$0")
 case " $* " in *' w2 '*) host=w2;; *) host=w1;; esac
 case "$*" in
   *' stream 1') kind=stream; echo $$ > "$dir/$host.pid";;
+  *KILLED=pid*) kind=stop;;
   *) kind=direct;;
 esac
 echo "$kind $host" >> "$dir/calls"
 case "$(cat "$dir/off/$host" 2>/dev/null)" in
   timeout) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255;;
+  stream) [ $kind != stream ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; };;
   login) echo "$host: Permission denied (publickey)." >&2; exit 255;;
   greeting) [ $kind = direct ] || { echo '{"rpc":1,"stage":1}'; exec sleep 30; };;
   agent) [ $kind = direct ] || { echo 'connect: Connection refused (os error 61)' >&2; exit 1; };;
@@ -296,4 +298,141 @@ fn a_search_by_id_returns_the_job_without_the_silent_workers() {
     fs::write(logs.join(format!("{id}.log")), "").unwrap();
     let error = p.get(&["wait", &id, "--timeout", "2"], 1)["error"].to_string();
     assert!(error.contains("Multiple workers know this ID"), "{error}");
+}
+
+/// Stops the job at the end of a test, also after a failed assertion.
+struct Running<'a>(&'a Pool, &'a str, String);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        let Self(p, host, id) = self;
+        let mut stop = p.cmd(CLI);
+        stop.env("FLEET_SSH", p.root().join("ssh-real"));
+        let _ = stop.args(["kill", host, id]).output();
+    }
+}
+
+fn record(p: &Pool, host: &str, dir: &str, id: &str, data: Value) -> PathBuf {
+    let dir = p
+        .root()
+        .join("workers")
+        .join(host)
+        .join(".local/state/fleet")
+        .join(dir);
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{id}.json"));
+    fs::write(&file, format!("{data}\n")).unwrap();
+    file
+}
+
+#[test]
+fn a_stop_without_a_host_needs_an_answer_from_every_worker() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    let job = Running(&p, "w1", p.launch("sleep 60"));
+    let id = &job.2;
+    p.started(id);
+    fs::remove_dir_all(p.root().join("state")).unwrap();
+    let copy = record(&p, "w2", "jobs", id, json!({"id":id,"pid":1}));
+
+    // The second worker answers only after the first one, and more than half a second later.
+    off(&p, "w2", "silent");
+    calls(&p);
+    let mut stop = p.cmd(CLI);
+    let stop = stop.args(["--json", "kill", id]);
+    let stop = stop.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let stop = stop.spawn().unwrap();
+    let log = p.root().join("calls");
+    let seen = |call: &str| fs::read_to_string(&log).is_ok_and(|s| s.contains(call));
+    eventually(|| (seen("direct w1") && seen("direct w2")).then_some(()));
+    thread::sleep(Duration::from_millis(600));
+    let early = seen("stop");
+    on(&p, "w2");
+    let output = stop.wait_with_output().unwrap();
+    let error = String::from_utf8(output.stdout).unwrap();
+    assert!(!early && !seen("stop"), "{error}");
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(error.contains("Multiple workers know this ID"), "{error}");
+
+    // The daemon could not reach this worker a moment ago, but a new connection works.
+    off(&p, "w2", "stream");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
+    });
+    p.ok(&["status"]);
+    calls(&p);
+    let error = p.get(&["kill", id], 1)["error"].to_string();
+    assert!(error.contains("Multiple workers know this ID"), "{error}");
+    assert!(!seen("stop"));
+
+    // Nobody knows what a silent worker has.
+    off(&p, "w2", "timeout");
+    let error = p.get(&["kill", id], 1)["error"].to_string();
+    assert!(!seen("stop"), "{error}");
+    for part in [
+        "is on w1",
+        "No answer from w2",
+        "Nothing was stopped",
+        &format!("fleet kill w1 {id}"),
+    ] {
+        assert!(error.contains(part), "{part}: {error}");
+    }
+
+    off(&p, "w2", "stream");
+    fs::remove_file(copy).unwrap();
+    assert_eq!(p.ok(&["kill", id])["host"], "w1");
+    assert!(seen("stop w1") && !seen("stop w2"));
+}
+
+#[test]
+fn only_a_finished_record_ends_a_search_before_the_last_answer() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    off(&p, "w2", "stream");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
+    });
+    let result = |id: &str, code: u8| {
+        json!({"id":id,"exit_code":code,"started_at":1,"finished_at":2,"duration_s":1,
+            "artifacts":[]})
+    };
+    let search = |id: &str| {
+        // The view starts a new attempt, so the last failure is recent.
+        p.ok(&["status"]);
+        let output = p.cmd(CLI).args(["--json", "wait", id]).output().unwrap();
+        let data: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let text = data["error"].as_str().or(data["host"].as_str()).unwrap();
+        (output.status.code().unwrap(), text.to_owned())
+    };
+
+    // Only the worker that has just come back knows this job.
+    let back = "20990101-000000-back-00000001";
+    record(&p, "w2", "results", back, result(back, 3));
+
+    // Somebody copied the worker during the job. The copy has only a dead process.
+    let copy = "20990101-000000-copy-00000002";
+    let mut child = Command::new("true").spawn().unwrap();
+    child.wait().unwrap();
+    let running = json!({"id":copy,"pid":child.id()});
+    record(&p, "w1", "jobs", copy, running);
+    record(&p, "w2", "results", copy, result(copy, 0));
+
+    // A stop on the copy writes a record of its own.
+    let stopped = "20990101-000000-stop-00000003";
+    record(&p, "w1", "results", stopped, result(stopped, 137));
+    record(&p, "w2", "results", stopped, result(stopped, 0));
+
+    let twice = "Multiple workers know this ID. Specify a host.";
+    assert_eq!(
+        [search(back), search(copy), search(stopped)],
+        [(3, "w2".into()), (1, twice.into()), (1, twice.into())]
+    );
+
+    let done = "20990101-000000-done-00000004";
+    record(&p, "w1", "results", done, result(done, 4));
+    calls(&p);
+    assert_eq!(search(done), (4, "w1".into()));
+    assert_eq!(count(&calls(&p), "direct w2"), 0);
 }

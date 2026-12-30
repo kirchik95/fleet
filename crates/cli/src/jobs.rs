@@ -217,57 +217,83 @@ fn legacy_entry(c: &Client<'_>, entry: &Value) -> bool {
     c.mode == crate::Mode::Fleet && entry.get("config").is_none() && entry.get("ssh").is_none()
 }
 
-async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
+/// What one worker says about a job. No answer does not mean that the job is not there.
+enum Answer {
+    Found {
+        host: Box<HostConfig>,
+        finished: bool,
+    },
+    Absent,
+    /// The daemon could not reach this worker. It can be back by now.
+    Skipped(Box<HostConfig>),
+    Silent(String),
+}
+
+async fn ask(
+    script: tokio::process::Command,
+    endpoint: Option<daemon::Endpoint>,
+    h: HostConfig,
+    id: String,
+) -> Answer {
+    if let Some(endpoint) = endpoint {
+        match endpoint
+            .lookup(&h, ReadQuery::Exists { id: id.clone() })
+            .await
+        {
+            daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
+                let result = endpoint.lookup(&h, ReadQuery::Manifest { id }).await;
+                let finished = matches!(result,
+                    daemon::Answer::Fresh(ReadReply::Manifest { job }) if job["exit_code"] != 137);
+                return Answer::Found {
+                    host: h.into(),
+                    finished,
+                };
+            }
+            daemon::Answer::Fresh(ReadReply::Exists { found: false }) => return Answer::Absent,
+            daemon::Answer::Unreachable { .. } => return Answer::Skipped(h.into()),
+            _ => {}
+        }
+    }
+    // ssh itself ends with 255.
+    match capture(script, None, 6).await.map(|o| o.status.code()) {
+        Ok(Some(code @ (0 | 3))) => Answer::Found {
+            host: h.into(),
+            finished: code == 3,
+        },
+        Ok(Some(1)) => Answer::Absent,
+        _ => Answer::Silent(h.name),
+    }
+}
+
+/// Finds the worker with this job. Copies of a worker share IDs.
+///
+/// The record of a finished job is the same on every copy, so reads take it at once. A copy that
+/// was made during the job never gets the result, and a stop writes its own result with code 137.
+/// Then another worker can know better. `all`: act only after an answer from every worker.
+async fn locate(c: &Client<'_>, id: &str, all: bool) -> Result<HostConfig> {
     ensure!(!c.monitor.is_demo(), "Unknown simulation job");
     let script = format!(
         r#"S="$HOME/.local/state/fleet"
+[ ! -f "$S/results/{id}.json" ] || grep -q '"exit_code":137[,}}]' "$S/results/{id}.json" || exit 3
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
-    // The last attempt of the daemon can be a minute old. That is enough to show a worker as
-    // unreachable, but not to say that nobody has the job.
-    const RECENT_MS: u64 = 10_000;
-    // Copies of a worker share IDs. Let quick workers object, but do not wait for a silent one.
+    // Let quick workers object to a finished record, but do not wait for a silent one.
     const OBJECTIONS: Duration = Duration::from_millis(300);
-    // A worker without an answer is not a worker without the job.
-    enum Answer {
-        Found(Box<HostConfig>),
-        Absent,
-        Silent(String),
-    }
     let mut pending = JoinSet::new();
     for h in c.hosts(&[])? {
-        let cmd = c.ssh(&h, &script)?;
-        let endpoint = c.endpoint();
-        let id = id.to_owned();
-        pending.spawn(async move {
-            if let Some(endpoint) = endpoint {
-                match endpoint.lookup(&h, ReadQuery::Exists { id }).await {
-                    daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
-                        return Answer::Found(h.into());
-                    }
-                    daemon::Answer::Fresh(ReadReply::Exists { found: false }) => {
-                        return Answer::Absent;
-                    }
-                    daemon::Answer::Unreachable { unreachable }
-                        if unreachable.age_ms < RECENT_MS =>
-                    {
-                        return Answer::Silent(h.name);
-                    }
-                    _ => {}
-                }
-            }
-            // The script ends with 0 or 1. ssh itself ends with 255.
-            match capture(cmd, None, 6).await.map(|o| o.status.code()) {
-                Ok(Some(0)) => Answer::Found(h.into()),
-                Ok(Some(1)) => Answer::Absent,
-                _ => Answer::Silent(h.name),
-            }
-        });
+        pending.spawn(ask(c.ssh(&h, &script)?, c.endpoint(), h, id.to_owned()));
     }
     let mut found = None;
+    let mut skipped = Vec::new();
     let mut silent = Vec::new();
     let mut deadline = None;
     loop {
+        if deadline.is_none() && (all || found.is_some() || pending.is_empty()) {
+            for h in skipped.drain(..) {
+                let h: Box<HostConfig> = h;
+                pending.spawn(ask(c.ssh(&h, &script)?, None, *h, id.to_owned()));
+            }
+        }
         let next = pending.join_next();
         let next = match deadline {
             Some(at) => timeout_at(at, next).await.unwrap_or_default(),
@@ -275,29 +301,32 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
         };
         let Some(answer) = next else { break };
         match answer? {
-            Answer::Found(h) => {
+            Answer::Found { host, finished } => {
                 ensure!(
                     found.is_none(),
                     "Multiple workers know this ID. Specify a host."
                 );
-                found = Some(*h);
-                deadline = Some(Instant::now() + OBJECTIONS);
+                found = Some(*host);
+                deadline = (finished && !all).then(|| Instant::now() + OBJECTIONS);
             }
             Answer::Absent => {}
+            Answer::Skipped(h) => skipped.push(h),
             Answer::Silent(name) => silent.push(name),
         }
     }
     silent.sort();
-    found.with_context(|| {
-        if silent.is_empty() {
-            format!("Job {id} not found on any host")
-        } else {
-            format!(
-                "Job {id} not found. No answer from {}, the job can be there",
-                silent.join(", ")
-            )
-        }
-    })
+    let silent = silent.join(", ");
+    let Some(h) = found else {
+        ensure!(!silent.is_empty(), "Job {id} not found on any host");
+        bail!("Job {id} not found. No answer from {silent}, the job can be there");
+    };
+    ensure!(
+        !all || silent.is_empty(),
+        "Job {id} is on {name}. No answer from {silent}, the same ID can be there too. \
+         Nothing was stopped. To stop the job on {name}, run: fleet kill {name} {id}",
+        name = h.name
+    );
+    Ok(h)
 }
 
 async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Option<String>)> {
@@ -344,7 +373,7 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
             (
                 match found {
                     Some(h) => h,
-                    None => locate(c, &first).await?,
+                    None => locate(c, &first, action == "kill").await?,
                 },
                 first,
             )

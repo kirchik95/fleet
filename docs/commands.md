@@ -237,6 +237,12 @@ If you interrupt a distributed run, Fleet stops submitting new targets. Only a f
 
 `wait`, `logs`, `kill` and `pull` accept a machine and a job ID, only the job ID, or `--last` for the latest job of this session.
 
+With only the job ID, Fleet first looks in its record of launches from this computer. If the ID is not there, Fleet asks every machine:
+
+- `kill` waits for an answer from every machine. If one does not answer, Fleet stops nothing and prints the command with the machine and the ID.
+- `wait`, `logs` and `pull` accept the record of a finished job at once. They give the other machines 0.3 seconds to report the same ID. If the job has no result yet, they wait for every machine.
+- If two machines report the ID, name the machine. A copy of a machine keeps the IDs of its jobs.
+
 | Command | What it does |
 | --- | --- |
 | `fleet jobs [HOST]` | Lists running jobs. `--history N` adds finished ones, `--mine` keeps only your session. |

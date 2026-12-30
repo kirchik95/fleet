@@ -74,7 +74,7 @@ Use `fleet agent status HOST --json` to see the running version, process ID and 
 
 - Such a request also wakes the daemon. It tries the worker again at once, but at most every 2 seconds however many clients ask. The first worker that returns wakes the others. After an outage the first command can still show a worker as unreachable, and the next one shows it online.
 - The daemon says "unreachable" only if SSH could not open a connection, or if a silent worker did not answer a separate SSH check within 9 seconds. Fleet uses direct SSH as before if the daemon has just started, has not reached any worker yet, or made its last attempt more than 90 seconds ago. The same applies if the agent is missing or stopped and if SSH refused the login.
-- Automatic selection, `run --host NAME`, `pick`, `wait`, `logs`, `pull`, `kill` and `status --direct` always try the worker themselves. A search for a job ID without a host accepts only an attempt from the last 10 seconds.
+- Automatic selection, `run --host NAME`, `pick`, `wait`, `logs`, `pull`, `kill` and `status --direct` always try the worker themselves. A [search for a job ID without a host](commands.md#follow-a-job) skips an unreachable worker only if another one has the record of the finished job.
 
 The full `fleet status --json` response has a `transport` field per host. A value of `daemon` means Fleet used a recent reading. A value of `ssh` means a direct probe. Use `--direct` to force a new reading. Requests for more than 12 history entries or a nondefault timeout also bypass the daemon. The compact response keeps its original fields.
 
