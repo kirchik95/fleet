@@ -3089,6 +3089,138 @@ fn gc_measures_many_items_with_few_processes() {
     }
 }
 
+/// The paths and sizes in KB that the cleanup script reports for all ages.
+fn gc_rows(p: &Pool) -> Vec<(PathBuf, u64)> {
+    let script = include_str!("../src/worker/gc.sh");
+    let script = format!("GC_DAYS=0\nGC_APPLY=0\nGC_KEEP_HIST=500\n{script}");
+    let mut sh = p.cmd("/bin/sh");
+    let out = sh.env("HOME", p.worker()).args(["-c", &script]).output();
+    let mut rows: Vec<_> = String::from_utf8(out.unwrap().stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let row: Vec<_> = line.splitn(3, '\t').collect();
+            (row[2].into(), row[1].parse().unwrap())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The same from one `du` per item. An unreadable directory can have no size at all.
+fn real_sizes(items: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|path| {
+            let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let size = text.split('\t').next().unwrap().parse().unwrap_or(0);
+            (path.clone(), size)
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn gc_measures_each_item_alone_if_the_group_fails() {
+    let p = Pool::new();
+    let out = p.state().join("out");
+    let items: Vec<_> = (1..=3).map(|i| out.join(format!("job-{i}"))).collect();
+    for (i, item) in items.iter().enumerate() {
+        fs::create_dir_all(item).unwrap();
+        fs::write(item.join("file"), vec![1; 50_000 * (i + 1)]).unwrap();
+    }
+    let sizes = real_sizes(&items);
+    assert!(sizes[0].1 > 0 && sizes[0].1 < sizes[1].1);
+    let group = "[ $# -gt 2 ] || exec /usr/bin/du \"$@\"\nshift\n";
+    for (program, script) in [
+        // All paths and no sizes.
+        (
+            "du",
+            format!("{group}for i; do printf '0\\t%s\\n' \"$i\"; done\nexit 1"),
+        ),
+        (
+            "du",
+            format!("{group}for i; do printf '?\\t%s\\n' \"$i\"; done"),
+        ),
+        // The search for files with several names. Now two items share such a file.
+        (
+            "find",
+            "case \"$*\" in *-links*) exit 1 ;; esac\nexec /usr/bin/find \"$@\"".into(),
+        ),
+    ] {
+        let fake = p.root().join("bin").join(program);
+        executable(&fake, &format!("#!/bin/sh\n{script}\n"));
+        if program == "find" {
+            fs::hard_link(items[0].join("file"), items[1].join("same")).unwrap();
+        }
+        assert_eq!(gc_rows(&p), real_sizes(&items), "{script}");
+        fs::remove_file(fake).unwrap();
+    }
+}
+
+/// `find` prints an old `a` + line break + `b` as two lines. The first one is the path of `a`.
+#[test]
+fn gc_does_not_take_a_part_of_a_name_for_another_item() {
+    let p = Pool::new();
+    let state = p.state();
+    let work = p.worker().join("fleet-work");
+    let mut kept = vec![];
+    let mut gone = vec![];
+    for (dir, fresh, other) in [
+        (state.join("logs"), "fresh.log", "other.log"),
+        (state.join("results"), "fresh.json", "other.json"),
+        (state.join("out"), "fresh", "other"),
+        (work, "fresh-010203-aaaa", "other-010203-bbbb"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        let create = |name: &std::ffi::OsStr| {
+            let path = dir.join(name);
+            if dir.ends_with("logs") || dir.ends_with("results") {
+                fs::write(&path, "x").unwrap();
+            } else {
+                fs::create_dir(&path).unwrap();
+            }
+            path
+        };
+        kept.push(create(fresh.as_ref()));
+        let mut old = vec![format!("{fresh}\n{other}").into_bytes()];
+        if cfg!(target_os = "linux") {
+            // A name with invalid characters. macOS does not allow it.
+            old.push([fresh.as_bytes(), b"\n\xff", other.as_bytes()].concat());
+        }
+        for name in old {
+            kept.push(create(std::os::unix::ffi::OsStrExt::from_bytes(&name[..])));
+        }
+        gone.push(create(other.as_ref()));
+        let mut touch = Command::new("touch");
+        touch
+            .args(["-t", "202001010000"])
+            .arg(&gone[gone.len() - 1]);
+        let odd = kept.iter().filter(|path| {
+            path.starts_with(&dir) && path.as_os_str().as_encoded_bytes().contains(&b'\n')
+        });
+        assert!(touch.args(odd).status().unwrap().success());
+    }
+    for apply in [false, true] {
+        let mut c = p.cmd(CLI);
+        c.env("LC_ALL", "C.UTF-8").args(["--json", "gc", "w1"]);
+        let out = c.args(apply.then_some("--apply")).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &row["hosts"][0];
+        for kind in ["logs", "results", "out_dirs"] {
+            assert_eq!(row[kind], 1, "{row}");
+        }
+        assert_eq!(row["work_dirs"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["failed"], json!([]));
+        for path in &kept {
+            assert!(path.exists(), "{path:?}");
+        }
+        assert!(gone.iter().all(|path| path.exists() != apply));
+    }
+}
+
 #[test]
 fn gc_measures_each_item_alone_and_treats_names_as_paths() {
     let p = Pool::new();
@@ -3112,6 +3244,9 @@ fn gc_measures_each_item_alone_and_treats_names_as_paths() {
     let mut items: Vec<_> = names.iter().map(|name| out.join(name)).collect();
     items.extend(names.iter().map(|name| logs.join(name)));
     let check = |items: &[PathBuf], apply: bool| {
+        if !apply {
+            assert_eq!(gc_rows(&p), real_sizes(items));
+        }
         // An unreadable directory can have no size at all.
         let size = |path: &PathBuf| {
             let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
@@ -3143,7 +3278,7 @@ fn gc_measures_each_item_alone_and_treats_names_as_paths() {
     // `du` on macOS can print another name for this one.
     create("\u{44f}", 9_000);
     items.extend([out.join("\u{44f}"), logs.join("\u{44f}")]);
-    // `find` prints each of these names as several lines.
+    // Each of these names takes several lines.
     let odd = ["part\n-delete", "\nfirst"];
     for name in odd {
         create(name, 9_000);
