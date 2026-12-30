@@ -7,17 +7,48 @@ __fleet_image() (
   shift 2
   cd "${FLEET_WORK_DIR:-.}" || exit 2
   command -v docker >/dev/null 2>&1 || { echo "fleet: image $name needs Docker on this worker" >&2; exit 127; }
-  if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum; }; else sum() { shasum -a 256; }; fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum() { sha256sum; }
+    sum_files() { xargs -0 sha256sum; }
+  else
+    sum() { shasum -a 256; }
+    sum_files() { xargs -0 shasum -a 256; }
+  fi
+  trees=
   for path in "$dockerfile" "$@"; do
     [ -e "$path" ] || { echo "fleet: image $name: missing $path" >&2; exit 2; }
+    [ ! -d "$path" ] || trees=1
   done
   [ -f "$dockerfile" ] || { echo "fleet: image $name: $dockerfile is not a file" >&2; exit 2; }
-  hash=$({
-    uname -m
-    find "$dockerfile" "$@" -type f -print | LC_ALL=C sort -u | while IFS= read -r path; do
+  inputs() { find "$dockerfile" "$@" -type f -print | LC_ALL=C sort -u; }
+  hash_each() {
+    inputs "$@" | while IFS= read -r path; do
       printf '%s\n' "$path"
       sum < "$path"
     done
+  }
+  # Print the same lines with a few processes for all files, or nothing on any doubt, such as
+  # an unreadable file or a newline in a name. Checksum tools change some names in their output,
+  # so take the names from the list. In the loop bash can lose the bytes \001 and \177 of a name.
+  hash_all() {
+    list=$(inputs "$@")
+    {
+      printf '%s\n' "$list" | LC_ALL=C tr '\n' '\0' | sum_files 2>/dev/null
+      echo "$?"
+      printf '%s\n' "$list"
+    } | LC_ALL=C awk '
+      ended { path[++paths] = $0; if (/^-|[\001\177]/) bad = 1; next }
+      /^\\?[0-9a-f]+ / { sub(/^\\/, ""); hash[++files] = $1; if (length($1) != 64) bad = 1; next }
+      { ended = 1; if ($0 != "0") bad = 1 }
+      END {
+        if (bad || !files || files != paths) exit 1
+        for (i = 1; i <= files; i++) print path[i] "\n" hash[i] "  -"
+      }'
+  }
+  hash=$({
+    uname -m
+    # Only a directory can hold many files. For a few files the loop is faster.
+    { [ -n "$trees" ] && hash_all "$@"; } || hash_each "$@"
   } | sum | cut -c1-16)
   [ "${#hash}" = 16 ] || { echo "fleet: image $name: cannot hash inputs" >&2; exit 2; }
   tag="$name:fleet-$hash"

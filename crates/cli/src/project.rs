@@ -554,4 +554,86 @@ mod tests {
         };
         assert!(missing.stamps(work.path(), None, &[arch.trim()]).is_none());
     }
+
+    #[test]
+    fn one_process_hashes_a_directory_of_image_inputs() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        let work = home.path().join("work");
+        std::fs::create_dir_all(work.join("src/deep")).unwrap();
+        std::fs::create_dir(&bin).unwrap();
+        for (name, script) in [
+            ("docker", "#!/bin/sh\nexit 0\n"),
+            (
+                "sha256sum",
+                "#!/bin/sh\necho call >> \"$HOME/calls\"\n\
+                 [ ! -x /usr/bin/sha256sum ] || exec /usr/bin/sha256sum \"$@\"\n\
+                 exec /usr/bin/shasum -a 256 \"$@\"\n",
+            ),
+        ] {
+            let file = bin.join(name);
+            std::fs::write(&file, script).unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+        }
+        let write = |name: &str| std::fs::write(work.join(name), name).unwrap();
+        write("Dockerfile");
+        for i in 0..30 {
+            write(&format!("src/file {i}"));
+        }
+        for name in [
+            "-",
+            "--check",
+            " a ",
+            "back\\slash",
+            "\\n",
+            "tab\t",
+            "cr\r",
+            "\"'$HOME`%s",
+            "данные",
+        ] {
+            write(&format!("src/deep/{name}"));
+        }
+        std::os::unix::fs::symlink("file 1", work.join("src/link")).unwrap();
+        // The tag of this loop must never change: another tag means another build.
+        let reference = "h() { sha256sum; }
+            { uname -m; find Dockerfile src src/deep -type f -print | LC_ALL=C sort -u |
+              while IFS= read -r p; do printf '%s\\n' \"$p\"; h < \"$p\"; done
+            } | h | cut -c1-16";
+        let run = |script: &str| {
+            let _ = std::fs::remove_file(home.path().join("calls"));
+            let out = Shell::new("/bin/sh")
+                .env_clear()
+                .env("HOME", home.path())
+                .env("FLEET_OUT", home.path().join("state/out/job"))
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .current_dir(&work)
+                .args(["-c", script])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            let calls = std::fs::read_to_string(home.path().join("calls")).unwrap();
+            let text = String::from_utf8(out.stdout).unwrap();
+            (text.trim().to_owned(), calls.lines().count())
+        };
+        let image = format!(
+            "{}\n__fleet_image app Dockerfile src src/deep",
+            include_str!("worker/image.sh")
+        );
+        let (hash, calls) = run(reference);
+        assert_eq!(calls, 41);
+        assert_eq!(run(&image), (format!("app:fleet-{hash}"), 2));
+        // The script must also agree where one process for all files would not do.
+        let same = || assert_eq!(run(&image).0, format!("app:fleet-{}", run(reference).0));
+        // The list has two lines for this name. The second one names a file outside the inputs.
+        write("src/a\n-");
+        write("-");
+        same();
+        write("src/a");
+        same();
+        std::fs::remove_file(work.join("src/a\n-")).unwrap();
+        let unreadable = std::os::unix::fs::PermissionsExt::from_mode(0o000);
+        std::fs::set_permissions(work.join("src/a"), unreadable).unwrap();
+        same();
+    }
 }
