@@ -41,7 +41,9 @@ esac
 [ -d "$SRC" ] || exit 2
 IFS= read -r current < "$BASES/$BKEY.meta" || exit 2
 [ "$current" = "DIR=$BGEN" ] || exit 2
+complete=0
 while IFS= read -r rel; do
+  if [ "$rel" = / ]; then complete=1; break; fi
   [ -n "$rel" ] || continue
   case "$rel" in
     /*|.|./*|*/.|*/./*|..|../*|*/..|*/../*) exit 2 ;;
@@ -59,6 +61,8 @@ while IFS= read -r rel; do
     dir="${dir%/*}"
   done
 done
+# After a lost connection the list is cut. The copy would keep the rest of the removed files.
+[ "$complete" = 1 ] || exit 1
 rmdir "$RDIR"
 own=
 mv "$TMP" "$RDIR"

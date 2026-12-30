@@ -298,7 +298,10 @@ impl Monitor {
         let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
             let workers = monitor.hosts()?;
             let source = match monitor.remote {
-                Some(ssh) => Source::Remote(ssh),
+                Some(mut ssh) => {
+                    ssh.daemon = ssh.daemon.map(|endpoint| endpoint.for_poll(jobs_only));
+                    Source::Remote(ssh)
+                }
                 None => Source::Demo(demo::Simulation::load(
                     &monitor.catalog.with_file_name("simulation.json"),
                 )?),

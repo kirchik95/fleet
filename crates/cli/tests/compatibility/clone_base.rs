@@ -73,12 +73,19 @@ impl Worker {
         self.home.join(format!("fleet-work/{name}-010203-abcd"))
     }
 
+    /// Start `script` without a removed file. The last line of a list is `/`, but `directory.sh`
+    /// gets no such line.
     fn start(&self, script: &str, dest: &Path) -> Child {
+        self.start_with(script, dest, if script == DIRECTORY { "" } else { "/\n" })
+    }
+
+    fn start_with(&self, script: &str, dest: &Path, list: &str) -> Child {
         let generation = if script == SEED { "g-2" } else { "g-1" };
         if script != DIRECTORY {
             fs::create_dir_all(dest).unwrap();
         }
-        self.p
+        let mut child = self
+            .p
             .cmd("sh")
             .env("HOME", &self.home)
             .env("RDIR", dest)
@@ -91,11 +98,14 @@ impl Worker {
             .env("CACHE", "0")
             .env("MKEY", "")
             .args(["-c", script])
-            .stdin(Stdio::null())
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap()
+            .unwrap();
+        // The script can end before it reads the list.
+        let _ = child.stdin.take().unwrap().write_all(list.as_bytes());
+        child
     }
 
     /// The directory that the script `child` fills before it moves it into place.
@@ -347,17 +357,20 @@ fn a_directory_of_another_process_survives_the_way_to_cp() {
     }
 }
 
+/// Start of a fake program. `take` makes a directory for another process if an argument is the name
+/// of the unfinished copy.
+const TAKE: &str = r#"#!/bin/sh
+take() {
+  for name; do case "${name##*/}" in *.base.[0-9]*|.g-2.tmp.[0-9]*) break ;; esac; name=; done
+  [ -n "$name" ] && [ ! -e "$HOME/taken" ] || return 0
+  /bin/mkdir "$name" && echo keep > "$name/foreign" && echo "$name" > "$HOME/taken"
+"#;
+
 /// The name of the unfinished copy is free before the first `mkdir`, after the `rm` that follows a
 /// failed clone and after the last `mv`. A fake program takes it there for another process and can
 /// then send a signal to the script.
 #[test]
 fn a_signal_never_removes_the_directory_of_another_process() {
-    let take = r#"#!/bin/sh
-take() {
-  for name; do case "$name" in *.base.[0-9]*|*/.g-2.tmp.[0-9]*) break ;; esac; name=; done
-  [ -n "$name" ] && [ ! -e "$HOME/taken" ] || return 0
-  /bin/mkdir "$name" && echo keep > "$name/foreign" && echo "$name" > "$HOME/taken"
-"#;
     let mut lost = vec![];
     for (name, script) in [("seed", SEED), ("apply", APPLY), ("directory", DIRECTORY)] {
         for (program, run) in [
@@ -373,7 +386,7 @@ take() {
                 executable(&w.agent(), "#!/bin/sh\nexit 1\n");
                 executable(
                     &w.p.root().join("bin").join(program),
-                    &format!("{take}  {signal}\n}}\n{run}\n"),
+                    &format!("{TAKE}  {signal}\n}}\n{run}\n"),
                 );
                 let child = w.start(script, &job);
                 let tmp = w.temporary(script, &job, &child);
@@ -393,6 +406,62 @@ take() {
         }
     }
     assert!(lost.is_empty(), "Removed: {lost:#?}");
+}
+
+/// The connection can break off while the worker reads the list. The cleanup after that removes the
+/// whole unfinished copy, but no directory that takes its name later.
+#[test]
+fn a_cut_list_leaves_only_the_directory_of_another_process() {
+    for (script, line) in [(SEED, "S\tgone\n"), (APPLY, "gone\n")] {
+        for list in [
+            String::new(),
+            line.into(),
+            format!("{line}/"),
+            format!("{line}go"),
+        ] {
+            for signal in [
+                None,
+                Some(":"),
+                Some("kill -HUP $PPID"),
+                Some("kill -TERM $PPID"),
+            ] {
+                let case = format!("{list:?} {signal:?}");
+                let w = Worker::new();
+                let base = w.generation();
+                let job = w.work("job");
+                fs::create_dir_all(&job).unwrap();
+                let source = if script == SEED { &job } else { &base };
+                for file in ["top", "gone"] {
+                    fs::write(source.join(file), file).unwrap();
+                }
+                let state = || [tree(&w.home.join("fleet-work")), tree(&w.base())];
+                let before = state();
+                executable(&w.agent(), "#!/bin/sh\nexec cp -RPp \"$2/.\" \"$3/\"\n");
+                if let Some(signal) = signal {
+                    let run = r#"/bin/rm "$@"; code=$?; take "$@"; exit $code"#;
+                    let fake = format!("{TAKE}  {signal}\n}}\n{run}\n");
+                    executable(&w.p.root().join("bin/rm"), &fake);
+                }
+                let child = w.start_with(script, &job, &list);
+                let tmp = w.temporary(script, &job, &child);
+                let meta = w.base().join(format!(".g-2.meta.{}", child.id()));
+                let out = child.wait_with_output().unwrap();
+                assert!(!out.status.success(), "{case}: {out:?}");
+                if signal.is_some() {
+                    let foreign = fs::read(tmp.join("foreign")).ok();
+                    assert_eq!(foreign.as_deref(), Some(&b"keep\n"[..]), "{case}");
+                    assert_eq!(fs::read_dir(&tmp).unwrap().count(), 1, "{case}");
+                    fs::remove_dir_all(&tmp).unwrap();
+                    // A signal ends the cleanup of `base_seed.sh` before it removes this small file.
+                    // A later run removes it.
+                    if signal != Some(":") {
+                        let _ = fs::remove_file(meta);
+                    }
+                }
+                assert_eq!(state(), before, "{case}");
+            }
+        }
+    }
 }
 
 /// A file in the unfinished copy can have a second name outside.

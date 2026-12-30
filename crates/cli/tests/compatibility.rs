@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 #[path = "compatibility/clone_base.rs"]
 mod clone_base;
+#[path = "compatibility/copies.rs"]
+mod copies;
 #[path = "compatibility/distributed.rs"]
 mod distributed;
 #[path = "compatibility/forward.rs"]
@@ -24,6 +26,8 @@ const AGENT: &str = env!("CARGO_BIN_EXE_fleet-agent");
 const DEMO: &str = env!("CARGO_BIN_EXE_fleet-next-rs");
 #[path = "compatibility/forecast_learning.rs"]
 mod forecast_learning;
+#[path = "compatibility/large_pool.rs"]
+mod large_pool;
 #[path = "compatibility/mcp.rs"]
 mod mcp;
 #[path = "compatibility/predict.rs"]
@@ -7754,12 +7758,12 @@ fn base_scripts_clone_with_the_agent_and_fall_back_to_cp() {
         let second = work.join("second-010203-abcd");
         fs::create_dir(&second).unwrap();
         let script = include_str!("../src/worker/base_apply.sh");
-        run(script, &second, &[("BGEN", "g-1")], "gone\nsub/gone\n");
+        run(script, &second, &[("BGEN", "g-1")], "gone\nsub/gone\n/\n");
         check(&second);
 
         fs::write(second.join("gone"), "").unwrap();
         let script = include_str!("../src/worker/base_seed.sh");
-        run(script, &second, &[("BGEN", "g-2")], "S\tgone\n");
+        run(script, &second, &[("BGEN", "g-2")], "S\tgone\n/\n");
         check(&bases.join("base-a/g-2"));
         assert!(second.join("gone").is_file(), "{name}");
 
