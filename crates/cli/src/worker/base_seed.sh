@@ -21,9 +21,10 @@ mkdir -p "$BASES/$BKEY"
 chmod 700 "$HOME/.local/state/fleet/sync" "$BASES" 2>/dev/null || true
 TMP="$BASES/$BKEY/.$BGEN.tmp.$$"
 META="$BASES/$BKEY/.$BGEN.meta.$$"
-# A clone can contain closed and protected directories.
+# A clone can contain closed and protected directories. Open only directories: a file can have a
+# second name outside.
 cleanup() {
-  rm -rf -- "$TMP" "$META" || { chflags -R 0 "$TMP"; chmod -R u+rwx "$TMP"; rm -rf -- "$TMP"; } || true
+  rm -rf -- "$TMP" "$META" || { find "$TMP" -type d -exec chflags 0 {} \; -exec chmod 700 {} \;; rm -rf -- "$TMP"; } || true
 } 2>/dev/null
 trap cleanup EXIT
 mkdir "$TMP"

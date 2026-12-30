@@ -114,7 +114,7 @@ if [ -n "${BKEY:-}" ]; then
           tmp="$RDIR.base.$$"
           mkdir "$tmp" || exit 1
           cleanup() {
-            rm -rf -- "$tmp" || { chflags -R 0 "$tmp"; chmod -R u+rwx "$tmp"; rm -rf -- "$tmp"; } || true
+            rm -rf -- "$tmp" || { find "$tmp" -type d -exec chflags 0 {} \; -exec chmod 700 {} \;; rm -rf -- "$tmp"; } || true
           } 2>/dev/null
           trap cleanup EXIT
           trap 'cleanup; trap - EXIT; exit 1' HUP INT TERM

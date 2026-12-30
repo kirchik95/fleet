@@ -347,6 +347,57 @@ fn a_directory_of_another_process_survives_the_way_to_cp() {
     }
 }
 
+/// A file in the unfinished copy can have a second name outside.
+#[test]
+fn the_cleanup_changes_directories_only() {
+    let mut changed = vec![];
+    for (name, script) in [("seed", SEED), ("apply", APPLY), ("directory", DIRECTORY)] {
+        // Nobody can remove a name of an immutable file. Then the rest stays and no base is used.
+        for (flag, removed) in [("nodump", true), ("uchg", false)] {
+            let w = Worker::new();
+            let job = w.work("job");
+            let source = if script == SEED {
+                fs::create_dir_all(&job).unwrap();
+                job.clone()
+            } else {
+                w.generation()
+            };
+            fs::write(source.join("top"), "top").unwrap();
+            w.sh("mkdir outside; echo x > outside/file; chmod 400 outside/file");
+            executable(
+                &w.agent(),
+                &format!(
+                    "#!/bin/sh\nmkdir -p \"$3/sub/shut\"\nln \"$HOME/outside/file\" \"$3/sub/shut/file\"\nchflags {flag} \"$HOME/outside/file\"\nchmod 555 \"$3/sub/shut\"\nexit 1\n"
+                ),
+            );
+            let out = w.start(script, &job).wait_with_output().unwrap();
+            let state = w.sh("stat -f '%Lp %Sf %l' outside/file");
+            if state != format!("400 {flag} {}\n", if removed { 1 } else { 2 }) {
+                changed.push((name, flag, state));
+                continue;
+            }
+            let (dir, copy) = if script == SEED {
+                (w.base(), w.base().join("g-2"))
+            } else {
+                (w.home.join("fleet-work"), job.clone())
+            };
+            assert_eq!(leftovers(&dir).len(), usize::from(!removed), "{name}");
+            if removed {
+                assert!(out.status.success(), "{out:?}");
+                same_tree(&copy, &source, name);
+            } else if script == DIRECTORY {
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(!text.contains("FLEET_BASE_APPLIED"), "{text}");
+                assert_eq!(fs::read_dir(&job).unwrap().count(), 0);
+            } else {
+                assert!(!out.status.success(), "{out:?}");
+                assert_eq!(copy.exists(), script == APPLY);
+            }
+        }
+    }
+    assert!(changed.is_empty(), "Changed outside: {changed:?}");
+}
+
 /// `cp` must never add its files to the rest of a failed clone.
 #[test]
 fn a_failed_clone_is_removed_before_cp_starts() {
@@ -360,6 +411,7 @@ fn a_failed_clone_is_removed_before_cp_starts() {
         ),
         ("immutable", "chflags uchg \"$3/sub/shut\"; exit 1"),
         ("append only", "chflags uappnd \"$3/sub\"; exit 1"),
+        ("unreadable", "chmod 0 \"$3/sub/shut\" \"$3/sub\"; exit 1"),
         (
             "links",
             "ln -s ../../outside \"$3/sub/shut/link\"; ln -s ../../outside/file \"$3/sub/file\"; chmod 555 \"$3/sub/shut\"; exit 1",
