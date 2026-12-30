@@ -2050,24 +2050,7 @@ impl CopyPlan {
             data["ref_sha"] = commit.into();
         }
         if dry {
-            let (mut files, mut extra) = (vec![], vec![]);
-            for line in stdout
-                .as_deref()
-                .unwrap_or_default()
-                .lines()
-                .filter(|line| !line.ends_with('/'))
-            {
-                if let Some(name) = line.strip_prefix("*deleting") {
-                    // The rsync of macOS prints no separator here.
-                    let name = name.trim_start();
-                    extra.push(name.strip_prefix('|').unwrap_or(name));
-                } else if let Some((change, name)) = line.split_once('|')
-                    // A dot means that only attributes differ.
-                    && !change.starts_with('.')
-                {
-                    files.push(name);
-                }
-            }
+            let (files, extra) = planned_changes(stdout.as_deref().unwrap_or_default());
             data["remote_exists"] = exists.into();
             data["files_count"] = files.len().into();
             data["files"] = json!(&files[..files.len().min(200)]);
@@ -2082,6 +2065,30 @@ impl CopyPlan {
             transferred_bytes,
         }))
     }
+}
+/// The files to copy and to delete in the output of a dry run, without folders.
+fn planned_changes(output: &str) -> (Vec<&str>, Vec<&str>) {
+    let (mut files, mut extra) = (vec![], vec![]);
+    for line in output.lines().filter(|line| !line.ends_with('/')) {
+        if let Some(name) = line.strip_prefix("*deleting") {
+            // The rsync of macOS prints no separator here.
+            let name = name.trim_start();
+            extra.push(name.strip_prefix('|').unwrap_or(name));
+        } else if let Some((change, name)) = line.split_once('|')
+            // A dot means that only attributes differ.
+            && !change.starts_with('.')
+        {
+            files.push(name);
+        }
+    }
+    // The rsync of macOS 15 prints a deleted folder without the final slash. The files in it
+    // show that it is a folder. An empty folder still looks like a file.
+    let folders: HashSet<&str> = extra
+        .iter()
+        .flat_map(|name| name.match_indices('/').map(|(end, _)| &name[..end]))
+        .collect();
+    extra.retain(|name| !folders.contains(name));
+    (files, extra)
 }
 pub fn show(out: Writer<'_>, data: &Value) -> Result<()> {
     writeln!(
@@ -2247,6 +2254,22 @@ mod tests {
             "Number of files transferred: 0\nTotal transferred file size: 4 B",
         ] {
             assert_eq!(rsync_payload_bytes(invalid), None);
+        }
+    }
+
+    #[test]
+    fn a_dry_run_shows_no_deleted_folders_for_any_rsync() {
+        for output in [
+            // GNU rsync, macOS 27 and macOS 15.
+            "*deleting  |old/a/f\n*deleting  |old/a/\n*deleting  |old/\n*deleting  |old file\n>f+++++++++|new\n",
+            "*deleting old/a/f\n*deleting old/a/\n*deleting old/\n*deleting old file\n>f+++++++|new\n",
+            "*deleting old/a/f\n*deleting old/a\n*deleting old\n*deleting old file\n>f+++++++|new\n",
+        ] {
+            assert_eq!(
+                planned_changes(output),
+                (vec!["new"], vec!["old/a/f", "old file"]),
+                "{output}"
+            );
         }
     }
 

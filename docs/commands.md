@@ -237,6 +237,12 @@ If you interrupt a distributed run, Fleet stops submitting new targets. Only a f
 
 `wait`, `logs`, `kill` and `pull` accept a machine and a job ID, only the job ID, or `--last` for the latest job of this session.
 
+With only the job ID, Fleet first looks in its record of launches from this computer. If the ID is not there, Fleet asks every machine:
+
+- `kill` waits for an answer from every machine. If one does not answer, Fleet stops nothing and prints the command with the machine and the ID.
+- `wait`, `logs` and `pull` also wait for the other machines, up to the usual time limit. The wait is shorter only if one machine has the record of a finished job and the [daemon](monitoring.md#when-a-worker-does-not-answer) has already marked every machine without an answer as unreachable. Then these machines get 0.3 seconds to report the same ID. If the job has no result yet, if somebody stopped it or if no daemon runs, there is no short wait.
+- If two machines report the ID, name the machine. A copy of a machine keeps the IDs of its jobs.
+
 | Command | What it does |
 | --- | --- |
 | `fleet jobs [HOST]` | Lists running jobs. `--history N` adds finished ones, `--mine` keeps only your session. |
@@ -319,7 +325,7 @@ Run `fleet stats --days 7 --json` on the submitting computer. In Fleet 0.35.0+, 
 
 1. Turn on **Settings → Integrations → MCP**. Without the app, set `"mcp": true` in `settings.json` next to `hosts.json`. Preserve the other keys. Turning it off blocks subsequent reads.
 2. Set the client's stdio command to `fleet` and its arguments to `["mcp", "--project", "/absolute/path/to/app"]`. Use the same directory as `fleet run --sync`. The client cannot change it in a tool call.
-3. Use `fleet_status` for up to 32 permitted machines. Pass an exact `host` to `fleet_jobs`. Pass both `host` and `job_id` to `fleet_tests`. Missing test counts mean the result is unknown.
+3. Use `fleet_status` for up to 32 permitted machines. Pass an exact `host` to `fleet_jobs`. Pass both `host` and `job_id` to `fleet_tests`. Missing test counts mean the result is unknown. If the daemon could not reach a machine, the row has `last_try_s`, the age of that attempt in seconds, and a short reason in `error`.
 
 **Enable MCP before launching the job.** Fleet records the full local sync path in its private job index only while MCP is on. Jobs launched with MCP off remain unavailable to MCP even after you turn it on.
 
