@@ -169,6 +169,7 @@ impl MainWindowView {
             ),
         };
 
+        let history_rows = active_tab == DockTab::History && visible > 0;
         let body = match active_tab {
             DockTab::LiveLog => {
                 let mut log = super::live_log::render(ctrl);
@@ -220,188 +221,21 @@ impl MainWindowView {
                         })
                         .into_any_element()
                 } else {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .children(history.map(|(idx, j)| {
-                            let issue = j.issue();
-                            let rerun = ctrl.rerun_button(&j.host, &j.id);
-                            let ok = issue.is_none();
-                            let ctrl_open = self.controller.clone();
-                            let host_c = j.host.clone();
-                            let id_c = j.id.clone();
+                    let view = cx.entity();
+                    let theme = *theme;
+                    let rows: Vec<_> = history.map(|(index, _)| index).collect();
+                    let last = rows.len() - 1;
+                    self.history_rows
+                        .render(rows.len(), move |row, _, cx| {
+                            let job = view.read(cx).history_row(rows[row], &theme, cx);
                             div()
-                                .id(("history-row", idx))
-                                .debug_selector(move || format!("history-row-{idx}"))
-                                .py(px(5.0))
-                                .px(px(6.0))
-                                .rounded(px(5.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme.surface_hover))
-                                .flex()
-                                .items_center()
-                                .gap(px(12.0))
-                                .on_click(move |_, _, cx| {
-                                    ctrl_open.update(cx, |c, cx| {
-                                        c.inspect_job_log(host_c.clone(), id_c.clone(), cx)
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .min_w(px(48.0))
-                                        .flex_shrink_0()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if ok {
-                                            theme.green.fg
-                                        } else {
-                                            theme.orange.fg
-                                        })
-                                        .child(format!("exit {}", j.exit_code)),
-                                )
-                                .child(crate::views::host_column(ctrl.title(&j.host), theme))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(13.))
-                                        .text_color(theme.text)
-                                        .child(div().truncate().child(format!(
-                                            "[{}] {}",
-                                            caller(&j.caller),
-                                            title(&j.project, &j.label)
-                                        )))
-                                        .when_some(
-                                            rerun.as_ref().filter(|b| b.enabled && b.confirming()),
-                                            |row, action| {
-                                                row.child(
-                                                    div()
-                                                        .text_size(px(11.))
-                                                        .text_color(theme.orange.fg)
-                                                        .child(action.hint.clone()),
-                                                )
-                                            },
-                                        )
-                                        .when_some(issue, |row, issue| {
-                                            row.child(
-                                                div()
-                                                    .text_size(px(11.))
-                                                    .text_color(theme.orange.fg)
-                                                    .child(issue.message(lang)),
-                                            )
-                                        }),
-                                )
-                                .when_some(rerun, |el, action| {
-                                    let cancel = (action.enabled && action.confirming())
-                                        .then(|| action.clone());
-                                    let hint = action.hint.clone();
-                                    let controller = self.controller.clone();
-                                    let host = j.host.clone();
-                                    let id = j.id.clone();
-                                    let style = if action.enabled {
-                                        crate::views::design::Action::Secondary
-                                    } else {
-                                        crate::views::design::Action::Disabled
-                                    };
-                                    el.child(
-                                        crate::views::design::button(
-                                            ("history-rerun", idx),
-                                            style,
-                                            theme,
-                                        )
-                                        .debug_selector(move || format!("history-rerun-{idx}"))
-                                        .h(px(24.))
-                                        .px(px(8.))
-                                        .text_size(px(12.))
-                                        .child(action.label)
-                                        .tooltip(move |window, cx| {
-                                            Tooltip::new(hint.clone())
-                                                .max_w(px(310.))
-                                                .build(window, cx)
-                                        })
-                                        .on_click(
-                                            move |event, _, cx| {
-                                                cx.stop_propagation();
-                                                if action.enabled && event.click_count() == 1 {
-                                                    controller.update(cx, |c, cx| {
-                                                        c.rerun(&host, &id, &action, false, cx)
-                                                    });
-                                                }
-                                            },
-                                        ),
-                                    )
-                                    .when_some(
-                                        cancel,
-                                        |row, action| {
-                                            let controller = self.controller.clone();
-                                            let host = j.host.clone();
-                                            let id = j.id.clone();
-                                            row.child(
-                                                crate::views::design::button(
-                                                    ("cancel-rerun-check", idx),
-                                                    crate::views::design::Action::Secondary,
-                                                    theme,
-                                                )
-                                                .h(px(24.))
-                                                .text_size(px(12.))
-                                                .child(L10n::pick(lang, "Отмена", "Cancel"))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    controller.update(cx, |c, cx| {
-                                                        c.rerun(&host, &id, &action, true, cx)
-                                                    });
-                                                }),
-                                            )
-                                        },
-                                    )
-                                })
-                                .when(
-                                    j.capture_changes == Some(true) && !ctrl.client.is_demo(),
-                                    |el| {
-                                        let controller = self.controller.clone();
-                                        let host = j.host.clone();
-                                        let id = j.id.clone();
-                                        el.child(
-                                            div()
-                                                .id(("history-changes", idx))
-                                                .flex_shrink_0()
-                                                .cursor_pointer()
-                                                .rounded(px(5.))
-                                                .px(px(6.))
-                                                .py(px(2.))
-                                                .bg(theme.amber.bg)
-                                                .text_color(theme.amber.fg)
-                                                .text_size(px(12.))
-                                                .child(L10n::pick(
-                                                    lang,
-                                                    "Скачать и открыть diff",
-                                                    "Download & view diff",
-                                                ))
-                                                .on_click(move |_, _, cx| {
-                                                    cx.stop_propagation();
-                                                    controller.update(cx, |c, cx| {
-                                                        c.review_changes(
-                                                            host.clone(),
-                                                            id.clone(),
-                                                            cx,
-                                                        )
-                                                    });
-                                                }),
-                                        )
-                                    },
-                                )
-                                .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .child(L10n::duration(lang, j.duration_s)),
-                                )
-                        }))
+                                .px(px(16.))
+                                .when(row == 0, |el| el.pt(px(8.)))
+                                .pb(px(if row == last { 8. } else { 2. }))
+                                .child(job)
+                                .into_any_element()
+                        })
+                        .size_full()
                         .into_any_element()
                 }
             }
@@ -607,18 +441,180 @@ impl MainWindowView {
             .child(
                 div()
                     .id(("dock-body-scroll", scroll_id))
-                    .when(active_tab == DockTab::History, |body| {
-                        body.track_scroll(&self.history_scroll)
-                    })
+                    .debug_selector(|| "dock-body".into())
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(16.0))
-                    .py(px(8.0))
+                    // The list of finished jobs scrolls by itself.
+                    .when(!history_rows, |area| {
+                        area.overflow_y_scroll().px(px(16.0)).py(px(8.0))
+                    })
                     .child(crate::views::design::enter(
                         ("dock-entry", active_tab as usize),
-                        div().relative().child(body),
+                        div()
+                            .relative()
+                            .when(history_rows, |body| body.size_full())
+                            .child(body),
                     )),
+            )
+    }
+
+    /// One finished job. `idx` is its place in the full history.
+    fn history_row(&self, idx: usize, theme: &FleetTheme, cx: &App) -> Stateful<Div> {
+        let ctrl = self.controller.read(cx);
+        let lang = ctrl.language;
+        let j = &ctrl.history[idx];
+        let issue = j.issue();
+        let rerun = ctrl.rerun_button(&j.host, &j.id);
+        let ok = issue.is_none();
+        let ctrl_open = self.controller.clone();
+        let host_c = j.host.clone();
+        let id_c = j.id.clone();
+        div()
+            .id(("history-row", idx))
+            .debug_selector(move || format!("history-row-{idx}"))
+            .py(px(5.0))
+            .px(px(6.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.surface_hover))
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .on_click(move |_, _, cx| {
+                ctrl_open.update(cx, |c, cx| {
+                    c.inspect_job_log(host_c.clone(), id_c.clone(), cx)
+                });
+            })
+            .child(
+                div()
+                    .min_w(px(48.0))
+                    .flex_shrink_0()
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if ok { theme.green.fg } else { theme.orange.fg })
+                    .child(format!("exit {}", j.exit_code)),
+            )
+            .child(crate::views::host_column(ctrl.title(&j.host), theme))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(MONO_FONT)
+                    .text_size(px(13.))
+                    .text_color(theme.text)
+                    .child(div().truncate().child(format!(
+                        "[{}] {}",
+                        caller(&j.caller),
+                        title(&j.project, &j.label)
+                    )))
+                    .when_some(
+                        rerun.as_ref().filter(|b| b.enabled && b.confirming()),
+                        |row, action| {
+                            row.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.orange.fg)
+                                    .child(action.hint.clone()),
+                            )
+                        },
+                    )
+                    .when_some(issue, |row, issue| {
+                        row.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.orange.fg)
+                                .child(issue.message(lang)),
+                        )
+                    }),
+            )
+            .when_some(rerun, |el, action| {
+                let cancel = (action.enabled && action.confirming()).then(|| action.clone());
+                let hint = action.hint.clone();
+                let controller = self.controller.clone();
+                let host = j.host.clone();
+                let id = j.id.clone();
+                let style = if action.enabled {
+                    crate::views::design::Action::Secondary
+                } else {
+                    crate::views::design::Action::Disabled
+                };
+                el.child(
+                    crate::views::design::button(("history-rerun", idx), style, theme)
+                        .debug_selector(move || format!("history-rerun-{idx}"))
+                        .h(px(24.))
+                        .px(px(8.))
+                        .text_size(px(12.))
+                        .child(action.label)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(hint.clone()).max_w(px(310.)).build(window, cx)
+                        })
+                        .on_click(move |event, _, cx| {
+                            cx.stop_propagation();
+                            if action.enabled && event.click_count() == 1 {
+                                controller
+                                    .update(cx, |c, cx| c.rerun(&host, &id, &action, false, cx));
+                            }
+                        }),
+                )
+                .when_some(cancel, |row, action| {
+                    let controller = self.controller.clone();
+                    let host = j.host.clone();
+                    let id = j.id.clone();
+                    row.child(
+                        crate::views::design::button(
+                            ("cancel-rerun-check", idx),
+                            crate::views::design::Action::Secondary,
+                            theme,
+                        )
+                        .h(px(24.))
+                        .text_size(px(12.))
+                        .child(L10n::pick(lang, "Отмена", "Cancel"))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            controller.update(cx, |c, cx| c.rerun(&host, &id, &action, true, cx));
+                        }),
+                    )
+                })
+            })
+            .when(
+                j.capture_changes == Some(true) && !ctrl.client.is_demo(),
+                |el| {
+                    let controller = self.controller.clone();
+                    let host = j.host.clone();
+                    let id = j.id.clone();
+                    el.child(
+                        div()
+                            .id(("history-changes", idx))
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .rounded(px(5.))
+                            .px(px(6.))
+                            .py(px(2.))
+                            .bg(theme.amber.bg)
+                            .text_color(theme.amber.fg)
+                            .text_size(px(12.))
+                            .child(L10n::pick(
+                                lang,
+                                "Скачать и открыть diff",
+                                "Download & view diff",
+                            ))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                controller.update(cx, |c, cx| {
+                                    c.review_changes(host.clone(), id.clone(), cx)
+                                });
+                            }),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(MONO_FONT)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(L10n::duration(lang, j.duration_s)),
             )
     }
 }

@@ -8,6 +8,11 @@ use fleet_core::{HostStatus, L10n, Language, l10n::ru_plural};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+const CARD_GAP: f32 = 4.;
+/// This many cards are higher than any screen. A longer list always fills the sidebar,
+/// so it can leave out the cards that are not in view. A shorter one takes its own height.
+const PLAIN_CARDS: usize = 40;
+
 pub(super) fn os_name(host: &HostStatus) -> &str {
     if host.is_linux_tower() {
         "Linux"
@@ -133,6 +138,7 @@ impl MainWindowView {
         let ctrl = self.controller.clone();
         div()
             .id("add-machine")
+            .debug_selector(|| "add-machine".into())
             .flex()
             .items_center()
             .h(px(34.))
@@ -158,12 +164,13 @@ impl MainWindowView {
     ) -> Div {
         let ctrl = self.controller.read(cx);
         let lang = ctrl.language;
-        let selected = ctrl.selected_host_data();
         let query = self.machine_search.read(cx).value().trim().to_lowercase();
         let visible: Vec<_> = ctrl
             .hosts
             .iter()
-            .filter(|host| self.machine_filter.matches(host, &query))
+            .enumerate()
+            .filter(|(_, host)| self.machine_filter.matches(host, &query))
+            .map(|(index, _)| index)
             .collect();
         let filtered =
             !query.is_empty() || self.machine_filter != super::filters::MachineFilter::All;
@@ -203,38 +210,57 @@ impl MainWindowView {
                     ),
             )
             .child(self.machine_filters(theme, window, cx))
-            .child(
-                div()
-                    .id("sidebar-hosts-scroll")
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.))
-                    .when(filtered && visible.is_empty(), |el| {
-                        el.child(self.no_matches(lang, theme, cx))
-                    })
-                    .children(visible.into_iter().map(|h| {
-                        self.render_host_card(
-                            h,
-                            selected.is_some_and(|s| s.name == h.name),
-                            ctrl,
-                            theme,
-                        )
-                    })),
-            )
+            .child(self.host_cards(&visible, filtered, theme, cx))
             .child(self.add_machine(theme, lang).my(px(5.)))
             .child(div().flex_1())
             .child(div().mx(px(12.)).child(summary(ctrl, theme, false)))
     }
 
-    fn render_host_card(
+    /// The cards of the machines with these places in the catalog.
+    fn host_cards(
         &self,
-        h: &HostStatus,
-        selected: bool,
-        state: &FleetController,
+        hosts: &[usize],
+        filtered: bool,
         theme: &FleetTheme,
-    ) -> Stateful<Div> {
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if hosts.len() > PLAIN_CARDS {
+            let view = cx.entity();
+            let theme = *theme;
+            let hosts = hosts.to_vec();
+            let last = hosts.len() - 1;
+            return self
+                .machine_rows
+                .render(hosts.len(), move |row, _, cx| {
+                    let card = view.read(cx).render_host_card(hosts[row], &theme, cx);
+                    div()
+                        .when(row != last, |el| el.pb(px(CARD_GAP)))
+                        .child(card)
+                        .into_any_element()
+                })
+                .min_h_0()
+                .h_full()
+                .into_any_element();
+        }
+        self.machine_rows.restart();
+        div()
+            .id("sidebar-hosts-scroll")
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(CARD_GAP))
+            .when(filtered && hosts.is_empty(), |el| {
+                el.child(self.no_matches(self.controller.read(cx).language, theme, cx))
+            })
+            .children(hosts.iter().map(|&i| self.render_host_card(i, theme, cx)))
+            .into_any_element()
+    }
+
+    fn render_host_card(&self, index: usize, theme: &FleetTheme, cx: &App) -> Stateful<Div> {
+        let state = self.controller.read(cx);
+        let h = &state.hosts[index];
+        let selected = state.selected_host_data().is_some_and(|s| s.name == h.name);
         let lang = state.language;
         let ctrl = self.controller.clone();
         let name = h.name.clone();
@@ -247,6 +273,7 @@ impl MainWindowView {
             .join(" · ");
         let mut card = div()
             .id(format!("host-card-{name}"))
+            .debug_selector(|| format!("host-card-{name}"))
             .map(|el| reservation::with_hint(el, h, lang))
             .map(|el| movable(el, &self.controller, &h.name, h.title(), theme))
             .flex_shrink_0()

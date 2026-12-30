@@ -2,6 +2,7 @@
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 mod analytics;
 mod history;
+mod long_lists;
 mod onboarding;
 mod palette;
 mod parallel;
@@ -38,13 +39,22 @@ impl Drop for Bench {
 impl Bench {
     /// Six demo workers in a temporary catalog. No SSH and no user settings are involved.
     fn new<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
+        Self::with_machines(tag, &["a", "b", "c", "d", "e", "f"], cx)
+    }
+
+    fn with_machines<'a>(
+        tag: &str,
+        names: &[&str],
+        cx: &'a mut TestAppContext,
+    ) -> (Self, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("fleet-gestures-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let rows: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+        let rows: Vec<_> = names
+            .iter()
             .map(|name| serde_json::json!({"name": name, "short_name": name, "os": "macos"}))
-            .to_vec();
+            .collect();
         std::fs::write(dir.join("hosts.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
         let client = FleetClient::configured(
             Monitor::demo_at(dir.clone()),
@@ -75,7 +85,7 @@ impl Bench {
                     ..serde_json::from_value(row.clone()).unwrap()
                 })
                 .collect();
-            ctrl.selected_host = "a".into();
+            ctrl.selected_host = names[0].into();
             ctrl
         });
         let shown = ctrl.clone();
@@ -1053,11 +1063,21 @@ fn inspecting_a_busy_candidate_closes_the_sheet_and_reveals_the_worker(cx: &mut 
 
 #[gpui_kit::test]
 fn history_reruns_only_the_local_request_and_keeps_the_log_closed(cx: &mut TestAppContext) {
+    rerun_from_history(0, cx);
+}
+
+#[gpui_kit::test]
+fn a_job_far_down_the_history_runs_again_after_scrolling(cx: &mut TestAppContext) {
+    rerun_from_history(300, cx);
+}
+
+/// Repeat a local job that has this many newer jobs above it.
+fn rerun_from_history(newer: usize, cx: &mut TestAppContext) {
     use crate::controller::DockTab;
     use fleet_core::{HistoryJob, Language, ThemePreference};
     use std::os::unix::fs::PermissionsExt;
 
-    let (bench, cx) = Bench::new("rerun", cx);
+    let (bench, cx) = Bench::new(&format!("rerun-{newer}"), cx);
     let script = bench.dir.join("fleet");
     let recorded = bench.dir.join("requests");
     std::fs::write(
@@ -1116,13 +1136,9 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         };
         b.history.push(job.clone());
         c.hosts = vec![b];
-        c.history = vec![
-            job.clone(),
-            HistoryJob {
-                id: "foreign".into(),
-                ..job
-            },
-        ];
+        let foreign = |id: String| HistoryJob { id, ..job.clone() };
+        c.history = (0..newer).map(|n| foreign(format!("newer-{n}"))).collect();
+        c.history.extend([job.clone(), foreign("foreign".into())]);
         c.last_error = None;
         c.toast = None;
         // A tab switch normally polls again and would replace the fixture.
@@ -1133,6 +1149,12 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         view.dashboard = Dashboard::Machines;
         cx.notify();
     });
+    cx.run_until_parked();
+    if newer > 0 {
+        long_lists::wheel_to_the_end(cx, "dock-body");
+    }
+    let button: &str = format!("history-rerun-{newer}").leak();
+    let foreign: &str = format!("history-rerun-{}", newer + 1).leak();
     for lang in [Language::Ru, Language::En] {
         for theme in [ThemePreference::Dark, ThemePreference::Light] {
             bench.ctrl.update(cx, |c, cx| {
@@ -1141,11 +1163,11 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
                 cx.notify();
             });
             cx.run_until_parked();
-            assert!(cx.debug_bounds("history-rerun-0").is_some());
-            assert!(cx.debug_bounds("history-rerun-1").is_none());
+            assert!(cx.debug_bounds(button).is_some());
+            assert!(cx.debug_bounds(foreign).is_none());
         }
     }
-    let at = cx.debug_bounds("history-rerun-0").unwrap().center();
+    let at = cx.debug_bounds(button).unwrap().center();
     cx.simulate_click(at, Modifiers::default());
     wait(cx);
     bench
