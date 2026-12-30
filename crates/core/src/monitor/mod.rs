@@ -194,6 +194,7 @@ impl Monitor {
                 ssh,
                 rex,
                 daemon: None,
+                cancellable: false,
             }),
         }
     }

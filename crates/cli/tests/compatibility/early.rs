@@ -1,5 +1,6 @@
 //! Automatic selection ends before a silent worker answers only if the catalog rules it out.
 use super::*;
+use std::process::Child;
 
 /// The SSH double with extra steps before it starts a remote command.
 /// `$top` is the directory of the test and `$root` the home of the worker.
@@ -122,6 +123,112 @@ esac"#,
     ]));
     let out = text(&p, &["pick", "--group", "a", "--fallback-group", "b"]);
     assert!(out.contains("w2"), "{out}");
+}
+
+#[test]
+fn only_a_probe_that_can_be_cancelled_gives_up_the_shared_connection() {
+    let p = Pool::new();
+    double(
+        &p,
+        r#"case "$*" in *===META===*) echo "$host $options" >> "$top/probes" ;; esac"#,
+    );
+    let ssh = p.root().join("ssh");
+    let script = fs::read_to_string(&ssh).unwrap();
+    executable(
+        &ssh,
+        &script.replacen("while [", "options=\"$*\"\nwhile [", 1),
+    );
+    let probes = |args: &[&str]| {
+        let _ = fs::remove_file(p.root().join("probes"));
+        p.raw(args, 0);
+        // The options come before the worker name.
+        let log = fs::read_to_string(p.root().join("probes")).unwrap();
+        let line = |host: &str| {
+            let start = format!("{host} -o ");
+            let line = log.lines().find(|l| l.starts_with(&start));
+            line.unwrap_or_else(|| panic!("{log}"))
+                .contains("-o ControlMaster=no ")
+        };
+        [line("w1"), line("w2")]
+    };
+    let worker = |name: &str, labels: &[&str]| json!({"name":name,"ssh":name,"min_free_disk_gb":0.001,"capabilities":labels});
+    p.catalog(json!([worker("w1", &["linux"]), worker("w2", &[])]));
+    assert_eq!(probes(&["pick", "--need", "linux"]), [false, true]);
+    // Each of them can win, so nobody ends the probe of the other one.
+    assert_eq!(probes(&["pick"]), [false, false]);
+    assert_eq!(probes(&DRY_RUN), [false, false]);
+    assert_eq!(probes(&["status", "--direct"]), [false, false]);
+}
+
+/// A wrapper that starts ssh without `exec` leaves a second process to clean up.
+#[test]
+fn a_cancelled_probe_leaves_no_process_behind() {
+    let p = Pool::new();
+    p.catalog(json!([
+        {"name":"w1","ssh":"w1","min_free_disk_gb":0.001,"capabilities":["linux"]},
+        {"name":"w2","ssh":"w2","min_free_disk_gb":0.001}
+    ]));
+    let wrapper = p.root().join("wrapper");
+    executable(
+        &wrapper,
+        r#"#!/bin/sh
+top="$(dirname "$0")"
+case "$*" in
+  *" w2 "*)
+    sleep 40 &
+    echo "$$ $!" > "$top/pids.new"
+    mv "$top/pids.new" "$top/pids"
+    wait
+    ;;
+  *)
+    # Answer after the other probe has started, and not while `hold` exists.
+    while [ -d "$top" ] && { [ ! -e "$top/pids" ] || [ -e "$top/hold" ]; }; do sleep 0.05; done
+    "$top/ssh" "$@"
+    ;;
+esac
+"#,
+    );
+    let (pids, hold) = (p.root().join("pids"), p.root().join("hold"));
+    let start = || -> Child {
+        let _ = fs::remove_file(&pids);
+        p.cmd(CLI)
+            .env("FLEET_SSH", &wrapper)
+            .args(["pick", "--need", "linux"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let gone = |when: &str| {
+        let found = fs::read_to_string(&pids).unwrap();
+        let alive = |id: &str| {
+            let mut probe = Command::new("kill");
+            probe.args(["-0", id]).stderr(Stdio::null());
+            probe.status().unwrap().success()
+        };
+        let end = Instant::now() + Duration::from_secs(10);
+        while found.split_whitespace().any(alive) {
+            assert!(Instant::now() < end, "{when}: {found} still run");
+            thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let out = start().wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("w1"),
+        "{out:?}"
+    );
+    gone("Early end");
+
+    // The probe is not in the process group of the terminal, so Ctrl-C does not reach it.
+    for signal in ["INT", "TERM", "HUP", "KILL"] {
+        fs::write(&hold, "").unwrap();
+        let mut cli = start();
+        eventually(|| pids.exists().then_some(()));
+        let args = [format!("-{signal}"), cli.id().to_string()];
+        assert!(Command::new("kill").args(args).status().unwrap().success());
+        assert!(!cli.wait().unwrap().success());
+        gone(signal);
+        fs::remove_file(&hold).unwrap();
+    }
 }
 
 /// The caller gets direct readings, also from a monitor that knows a daemon.

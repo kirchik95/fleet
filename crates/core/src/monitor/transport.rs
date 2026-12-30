@@ -17,7 +17,20 @@ pub(super) struct Ssh {
     pub ssh: PathBuf,
     pub rex: Option<PathBuf>,
     pub daemon: Option<super::daemon::Endpoint>,
+    /// A selection can end these probes while they run.
+    pub cancellable: bool,
 }
+
+/// Run a command in a process group that ends when descriptor 0 of this script closes. That
+/// happens when Fleet drops the probe, and also when Fleet itself dies of any signal: Ctrl-C
+/// in a terminal does not reach another process group.
+const LEASH: &str = r#"exec 3<&0 </dev/null
+(read -r _ <&3; kill -9 0) >/dev/null 2>&1 &
+"$@" 3<&-
+code=$?
+exec 2>/dev/null
+kill -9 $!
+exit $code"#;
 
 impl Ssh {
     pub async fn probe(&self, host: &HostConfig, query: &Query) -> Result<String> {
@@ -69,7 +82,13 @@ impl Ssh {
             query.affinity_dir.replace('\'', "'\"'\"'")
         );
         let remote = format!("sh -c '{}'", script.replace('\'', "'\"'\"'"));
-        let mut ssh = Command::new(&self.ssh);
+        let mut ssh = if self.cancellable {
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", LEASH, "fleet"]).arg(&self.ssh);
+            shell
+        } else {
+            Command::new(&self.ssh)
+        };
         ssh.args([
             "-o",
             "BatchMode=yes",
@@ -77,10 +96,19 @@ impl Ssh {
             &format!("ConnectTimeout={timeout}"),
             "-o",
             "ServerAliveInterval=15",
-        ])
-        .arg(&host.ssh)
-        .arg(remote);
-        let output = run(ssh, query.timeout + Duration::from_secs(3)).await?;
+        ]);
+        if self.cancellable {
+            // Other sessions would lose a shared connection together with the probe that owns
+            // it. The probe can still use a connection that is already open.
+            ssh.args(["-o", "ControlMaster=no"]);
+        }
+        ssh.arg(&host.ssh).arg(remote);
+        let limit = query.timeout + Duration::from_secs(3);
+        let output = if self.cancellable {
+            run_on_leash(ssh, limit).await?
+        } else {
+            run(ssh, limit).await?
+        };
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
             let error = error.trim();
@@ -131,6 +159,22 @@ fn local_cause(error: &str) -> Option<&'static str> {
 async fn run(mut command: Command, limit: Duration) -> Result<std::process::Output> {
     command.stdin(Stdio::null()).kill_on_drop(true);
     Ok(tokio::time::timeout(limit, command.output())
+        .await
+        .context("timeout")??)
+}
+
+/// `run` for a command that starts with the `LEASH` script.
+async fn run_on_leash(mut command: Command, limit: Duration) -> Result<std::process::Output> {
+    command
+        .process_group(0)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    // `wait_with_output` would close this pipe at once.
+    let _leash = child.stdin.take();
+    Ok(tokio::time::timeout(limit, child.wait_with_output())
         .await
         .context("timeout")??)
 }

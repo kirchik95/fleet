@@ -1,5 +1,5 @@
 //! End a selection when the catalog proves that no silent worker can still win it.
-use super::{Machine, Monitor, Poll, Query, Reading, Requirements, in_order, parse};
+use super::{Machine, Monitor, Poll, Query, Reading, Requirements, Source, in_order, parse};
 use crate::{HostConfig, HostStatus};
 use anyhow::Result;
 use std::sync::Arc;
@@ -100,8 +100,19 @@ impl Monitor {
     ) -> Result<Vec<Reading>> {
         let (workers, source) = self.direct().workers(&query, approved).await?;
         let mut race = Race::new(&workers, &query, req, shown);
-        let workers = workers.into_iter().map(|w| (w, Arc::clone(&source)));
-        let mut poll = Poll::start(workers, query, false);
+        let apart = match &*source {
+            Source::Remote(ssh) => {
+                let mut ssh = ssh.clone();
+                ssh.cancellable = true;
+                Arc::new(Source::Remote(ssh))
+            }
+            Source::Demo(_) => Arc::clone(&source),
+        };
+        let sources = race.optional.iter().map(|optional| match optional {
+            true => Arc::clone(&apart),
+            false => Arc::clone(&source),
+        });
+        let mut poll = Poll::start(workers.into_iter().zip(sources), query, false);
         let mut rows = Vec::new();
         while !race.over()
             && let Some((index, reading)) = poll.next().await?

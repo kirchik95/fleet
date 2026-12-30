@@ -159,6 +159,8 @@ Host linux-box mac-worker
   ServerAliveCountMax 2
 ```
 
+Automatic selection can end the probe of a worker that can no longer win. Such a probe uses a connection that is already open, but never opens a shared one. The next command then opens it.
+
 ## Choose the files to run
 
 | Command | Source and lifetime |
