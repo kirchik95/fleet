@@ -174,9 +174,27 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 
 From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
 
-In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field. The `--ref` option still sends the selected revision separately.
+In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field.
+
+A copy made with `--ref` can start from a base too. The worker keeps a separate base for these copies, so an old commit never replaces the base of your working tree. The worker reads every new copy completely before a job gets it. It compares the contents, names, types and permissions of all files with the commit. So a damaged or changed base cannot change your copy. If anything differs, Fleet sends the whole commit to a new directory and saves a new base. The rejected copy stays in `~/fleet-work` until `fleet gc HOST --apply` removes old copies.
+
+Fleet sends the whole commit in these cases:
+
+- The commit has fewer than 256 files, or you copy a subdirectory of the repository.
+- The commit has submodules, or Git attributes that change files in `git archive`: `text`, `eol`, `crlf`, `ident`, `filter`, `working-tree-encoding`, `export-ignore` or `export-subst`.
+- `core.autocrlf` or `tar.umask` is set, or the repository uses `git replace`.
+- Your Git settings define a filter named `unset` or `unspecified`.
+- Two paths differ only by letter case, or a path has control characters. On a Mac, names that differ only by the Unicode form of a letter count too.
+- An exclusion pattern uses `?`, `[`, `**` or `\`.
+- You use `--include-env`, `--delete` or a destination outside `~/fleet-work`.
+- The worker has no `git`, or more than half of the files differ from the base.
+- The base has another commit, and the unchanged files are so small that sending them takes less time than two more SSH calls.
+
+Fleet 0.35.1 and earlier always send the whole commit with `--ref`.
 
 This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
+
+On a macOS worker, `fleet-agent` 0.36.0 or later copies the base faster than `cp`. It clones up to 1,000 files and directories with one system call. Fleet uses `cp` if the agent is missing or older, if the agent cannot clone the base, or if a file appears, moves or disappears during the copy. Examples are a job directory on another volume and a directory with an access control list. To get the faster copy, [update the agent](worker-agent.md#upgrade-or-stop) on the worker.
 
 When Fleet creates a base, it leaves out tracked files with local edits. After you restore those files to `HEAD` on the same commit, the next clean sync to that worker transfers them again.
 

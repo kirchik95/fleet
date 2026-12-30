@@ -298,7 +298,10 @@ impl Monitor {
         let (workers, source) = tokio::task::spawn_blocking(move || -> Result<_> {
             let workers = monitor.hosts()?;
             let source = match monitor.remote {
-                Some(ssh) => Source::Remote(ssh),
+                Some(mut ssh) => {
+                    ssh.daemon = ssh.daemon.map(|endpoint| endpoint.for_poll(jobs_only));
+                    Source::Remote(ssh)
+                }
                 None => Source::Demo(demo::Simulation::load(
                     &monitor.catalog.with_file_name("simulation.json"),
                 )?),
@@ -416,20 +419,30 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
             simulation.probe(&worker.config, query.history).await
         }
         Source::Remote(ssh) => {
-            if let Some(endpoint) = &ssh.daemon
-                && let Some(mut row) = (if jobs_only {
-                    endpoint.jobs(worker, query.history).await
-                } else {
-                    endpoint.cached(worker, query).await
-                })
-            {
-                row.host.probe_ms = start.elapsed().as_millis() as u64;
-                if query.include_rex
-                    && let Some(alias) = &row.host.rex
-                {
-                    row.host.rex_blocks = ssh.blocks(alias).await;
+            let answer = match &ssh.daemon {
+                Some(endpoint) if jobs_only => endpoint.jobs(worker, query.history).await,
+                Some(endpoint) => endpoint.cached(worker, query).await,
+                None => daemon::Answer::Unknown,
+            };
+            match answer {
+                daemon::Answer::Fresh(mut row) => {
+                    row.host.probe_ms = start.elapsed().as_millis() as u64;
+                    if query.include_rex
+                        && let Some(alias) = &row.host.rex
+                    {
+                        row.host.rex_blocks = ssh.blocks(alias).await;
+                    }
+                    return row;
                 }
-                return row;
+                // The daemon has just made this attempt. Another one would only wait again.
+                daemon::Answer::Unreachable { unreachable } => {
+                    h.transport = "daemon".into();
+                    h.probe_ms = start.elapsed().as_millis() as u64;
+                    h.error = Some(unreachable.error);
+                    h.last_try_s = Some(unreachable.age_ms / 1000);
+                    return Reading::new(h);
+                }
+                daemon::Answer::Unknown => {}
             }
             h.transport = "ssh".into();
             ssh.probe(&worker.config, query).await

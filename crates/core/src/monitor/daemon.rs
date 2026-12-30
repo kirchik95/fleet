@@ -12,19 +12,36 @@ use sha2::{Digest, Sha256};
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
+use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout};
 
 const HISTORY: usize = 12;
 use protocol::{MAX_FRAME, ReadQuery, ReadReply};
 const LOCAL_WAIT: Duration = Duration::from_millis(400);
+/// Connections that one poll opens at once. Daemons up to 0.35.0 close every connection above 64,
+/// and each closed one costs an SSH process.
+const CACHED_AT_ONCE: u64 = 32;
+/// A job read waits for its worker, so more of them run at once. They use at most half of the
+/// descriptors: macOS terminals allow 256.
+const READS_AT_ONCE: u64 = 512;
 
 #[derive(Clone, Debug)]
 pub struct Endpoint {
     directory: PathBuf,
     socket: PathBuf,
+    turns: Option<Arc<Turns>>,
+}
+
+/// Local requests of one poll.
+#[derive(Debug)]
+struct Turns {
+    free: Semaphore,
+    answers: AtomicUsize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +90,60 @@ pub struct WorkerStatus {
     #[serde(default)]
     pub tx_bytes: u64,
     pub error: Option<String>,
+    /// Set while the worker counts as unreachable: the time since the last attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_try_ms: Option<u64>,
+}
+
+/// SSH of the daemon could not reach the worker.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Unreachable {
+    pub error: String,
+    pub age_ms: u64,
+}
+
+/// What the daemon knows about one worker. Use `Unreachable` only to show a state. A launch and
+/// every command for a named job have to try SSH for themselves. A search for a job tries SSH too,
+/// but it may wait less for the answer.
+///
+/// An older client cannot read `Unreachable` and uses direct SSH, as it does without a reading.
+#[derive(Serialize, Debug)]
+#[serde(untagged)]
+pub enum Answer<T> {
+    Fresh(T),
+    Unreachable { unreachable: Unreachable },
+    Unknown,
+}
+
+impl<T> Answer<T> {
+    fn unreachable(unreachable: Unreachable) -> Self {
+        Self::Unreachable { unreachable }
+    }
+
+    fn and_then<U>(self, next: impl FnOnce(T) -> Option<U>) -> Answer<U> {
+        match self {
+            Self::Fresh(data) => next(data).map_or(Answer::Unknown, Answer::Fresh),
+            Self::Unreachable { unreachable } => Answer::unreachable(unreachable),
+            Self::Unknown => Answer::Unknown,
+        }
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> Answer<T> {
+    /// Readings can be large, so the frequent case is parsed first and only once.
+    fn parse(line: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Refusal {
+            unreachable: Unreachable,
+        }
+        serde_json::from_slice(line).map_or_else(
+            |_| {
+                serde_json::from_slice::<Refusal>(line)
+                    .map_or(Self::Unknown, |r| Self::unreachable(r.unreachable))
+            },
+            Self::Fresh,
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -129,7 +200,43 @@ impl Endpoint {
         let digest = hash.finalize();
         let key = u64::from_be_bytes(digest[..8].try_into().unwrap());
         let socket = directory.join(format!("v1-{key:016x}.sock"));
-        Self { directory, socket }
+        Self {
+            directory,
+            socket,
+            turns: None,
+        }
+    }
+
+    /// Limit the connections of one poll. Its workers share the returned endpoint.
+    pub(super) fn for_poll(mut self, jobs_only: bool) -> Self {
+        let limit = if jobs_only {
+            READS_AT_ONCE.min(server::file_limit().rlim_cur / 2)
+        } else {
+            CACHED_AT_ONCE
+        };
+        self.turns = Some(Arc::new(Turns {
+            free: Semaphore::new(limit as usize),
+            answers: AtomicUsize::new(0),
+        }));
+        self
+    }
+
+    /// Run one request in its turn. When a request times out and the whole poll got no answer in
+    /// that time, the daemon is silent. Then the waiting requests give up too.
+    async fn turn<T>(&self, request: impl Future<Output = Result<T>>) -> Result<T> {
+        let Some(turns) = &self.turns else {
+            return request.await;
+        };
+        let _turn = turns.free.acquire().await?;
+        let (start, answers) = (Instant::now(), turns.answers.load(Ordering::Relaxed));
+        let result = request.await;
+        if result.is_ok() {
+            turns.answers.fetch_add(1, Ordering::Relaxed);
+        } else if start.elapsed() >= LOCAL_WAIT && turns.answers.load(Ordering::Relaxed) == answers
+        {
+            turns.free.close();
+        }
+        result
     }
 
     fn check_directory(&self) -> Result<()> {
@@ -151,13 +258,19 @@ impl Endpoint {
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&self, request: Request) -> Result<T> {
-        timeout(LOCAL_WAIT, async {
-            let mut socket = self.connect(&request).await?;
-            let reply = read_line(&mut socket, MAX_FRAME).await?;
-            Ok::<_, anyhow::Error>(serde_json::from_slice(&reply)?)
+        Ok(serde_json::from_slice(&self.ask_line(request).await?)?)
+    }
+
+    async fn ask_line(&self, request: Request) -> Result<Vec<u8>> {
+        self.turn(async {
+            timeout(LOCAL_WAIT, async {
+                let mut socket = self.connect(&request).await?;
+                read_line(&mut socket, MAX_FRAME).await
+            })
+            .await
+            .context("Fleet daemon did not respond")?
         })
         .await
-        .context("Fleet daemon did not respond")?
     }
 
     /// Capability only. Job submissions must travel over a separate SSH invocation.
@@ -182,42 +295,52 @@ impl Endpoint {
 
     /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
     pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
+        match self.lookup(host, query).await {
+            Answer::Fresh(reply) => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// The same read for a view of the whole pool, which can show an unreachable worker as such,
+    /// and for a search, which gives such a worker less time.
+    pub async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),
             query,
         };
-        let mut socket = timeout(LOCAL_WAIT, self.connect(&request))
-            .await
-            .ok()?
-            .ok()?;
-        let line = timeout(
-            Duration::from_millis(2500),
-            read_line(&mut socket, MAX_FRAME),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        match serde_json::from_slice(&line).ok()? {
-            ReadReply::Unavailable => None,
-            reply => Some(reply),
+        let line = self.turn(async {
+            let mut socket = timeout(LOCAL_WAIT, self.connect(&request)).await??;
+            timeout(
+                Duration::from_millis(2500),
+                read_line(&mut socket, MAX_FRAME),
+            )
+            .await?
+        });
+        let Ok(line) = line.await else {
+            return Answer::Unknown;
+        };
+        match Answer::parse(&line) {
+            Answer::Fresh(ReadReply::Unavailable) => Answer::Unknown,
+            answer => answer,
         }
     }
 
-    pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Option<Reading> {
-        let ReadReply::Jobs {
-            active,
-            history,
-            now,
-        } = self
-            .read(&worker.config, ReadQuery::Jobs { history })
-            .await?
-        else {
-            return None;
-        };
-        let mut host = worker.initial();
-        host.transport = "agent".into();
-        parse::job_rows(host, active, history, now).ok()
+    pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Answer<Reading> {
+        let answer = self.lookup(&worker.config, ReadQuery::Jobs { history });
+        answer.await.and_then(|reply| {
+            let ReadReply::Jobs {
+                active,
+                history,
+                now,
+            } = reply
+            else {
+                return None;
+            };
+            let mut host = worker.initial();
+            host.transport = "agent".into();
+            parse::job_rows(host, active, history, now).ok()
+        })
     }
 
     /// `None` means that no daemon runs. A daemon closes the connection without an answer when it
@@ -261,27 +384,31 @@ impl Endpoint {
         ))
     }
 
-    pub(super) async fn cached(&self, worker: &Machine, query: &Query) -> Option<Reading> {
+    pub(super) async fn cached(&self, worker: &Machine, query: &Query) -> Answer<Reading> {
         if query.history > HISTORY
             || !query.affinity_dir.is_empty()
             || !query.image_sets.is_empty()
             || query.cargo_project.is_some()
             || query.timeout != Query::default().timeout
         {
-            return None;
+            return Answer::Unknown;
         }
         let request = Request::Snapshot {
             name: worker.config.name.clone(),
             ssh: worker.config.ssh.clone(),
         };
-        let raw = self.ask::<Option<String>>(request).await.ok()??;
-        let mut host = worker.initial();
-        host.transport = "daemon".into();
-        let mut row = parse::reading(host, worker, &raw).ok()?;
-        let skip = row.history.len().saturating_sub(query.history);
-        row.history.drain(..skip);
-        row.host.history.drain(..skip);
-        Some(row)
+        let Ok(line) = self.ask_line(request).await else {
+            return Answer::Unknown;
+        };
+        Answer::<String>::parse(&line).and_then(|raw| {
+            let mut host = worker.initial();
+            host.transport = "daemon".into();
+            let mut row = parse::reading(host, worker, &raw).ok()?;
+            let skip = row.history.len().saturating_sub(query.history);
+            row.history.drain(..skip);
+            row.host.history.drain(..skip);
+            Some(row)
+        })
     }
 }
 
@@ -316,6 +443,32 @@ mod tests {
             serde_json::json!({"op":"stage_supported","name":"worker","ssh":"build@worker"});
         let request: Request = serde_json::from_value(original.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), original);
+    }
+
+    #[test]
+    fn an_older_client_takes_a_failure_for_a_missing_reading() {
+        let failed = Answer::<String>::unreachable(Unreachable {
+            error: "lost".into(),
+            age_ms: 7,
+        });
+        let line = serde_json::to_vec(&failed).unwrap();
+        // Any other result of these two reads would stop the direct probe of that client.
+        assert!(serde_json::from_slice::<Option<String>>(&line).is_err());
+        assert!(serde_json::from_slice::<ReadReply>(&line).is_err());
+        let Answer::Unreachable { unreachable } = Answer::<ReadReply>::parse(&line) else {
+            panic!("{line:?}");
+        };
+        assert_eq!(
+            (unreachable.error.as_str(), unreachable.age_ms),
+            ("lost", 7)
+        );
+        // The answers of an older daemon.
+        assert_eq!(
+            serde_json::to_string(&Answer::<String>::Unknown).unwrap(),
+            "null"
+        );
+        assert!(matches!(Answer::<String>::parse(b"null"), Answer::Unknown));
+        assert!(matches!(Answer::<String>::parse(b"\"x\""), Answer::Fresh(x) if x == "x"));
     }
 
     #[tokio::test]
@@ -364,6 +517,76 @@ mod tests {
             assert!(ask(true, reads).await.unwrap().is_none());
             assert_eq!(ask(false, reads).await.unwrap().unwrap().pid, 7);
         }
+    }
+
+    /// Poll `count` workers through a daemon that behaves like 0.35.0: it closes connections above
+    /// 64. Returns the rows from the daemon and the number of connections that it saw.
+    async fn poll_old_daemon(count: usize, reply: Option<&str>) -> (usize, usize) {
+        server::raise_file_limit();
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = tmp.path().join("hosts.json");
+        let rows: Vec<_> = (0..count)
+            .map(|i| serde_json::json!({"name":format!("n{i}"),"ssh":format!("n{i}")}))
+            .collect();
+        std::fs::write(&catalog, serde_json::to_vec(&rows).unwrap()).unwrap();
+        let monitor = crate::monitor::Monitor::read_only(catalog, "false".into(), None)
+            .with_daemon(tmp.path());
+        let endpoint = monitor.daemon().unwrap();
+        std::fs::create_dir(&endpoint.directory).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&endpoint.directory, private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&endpoint.socket).unwrap();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let total = seen.clone();
+        let reply = reply.map(|line| format!("{line}\n"));
+        let server = tokio::spawn(async move {
+            let slots = Arc::new(Semaphore::new(64));
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                total.fetch_add(1, Ordering::Relaxed);
+                let Ok(slot) = slots.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let reply = reply.clone();
+                tokio::spawn(async move {
+                    let _slot = slot;
+                    let _ = read_line(&mut BufReader::new(&mut socket), 16384).await;
+                    let Some(reply) = reply else {
+                        return std::future::pending().await;
+                    };
+                    sleep(Duration::from_millis(2)).await;
+                    let _ = socket.write_all(reply.as_bytes()).await;
+                });
+            }
+        });
+        let rows = monitor.snapshot(Query::default()).await.unwrap();
+        server.abort();
+        assert_eq!(rows.len(), count);
+        let cached = rows.iter().filter(|r| r.host.transport == "daemon").count();
+        (cached, seen.load(Ordering::Relaxed))
+    }
+
+    const READING: &str = r#""===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n""#;
+
+    #[tokio::test]
+    async fn one_poll_stays_below_the_connection_limit_of_older_daemons() {
+        for count in [7, 100, 500] {
+            assert_eq!(poll_old_daemon(count, Some(READING)).await, (count, count));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_silent_daemon_delays_a_large_poll_only_once() {
+        assert_eq!(
+            poll_old_daemon(200, None).await,
+            (0, CACHED_AT_ONCE as usize)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poll_of_unreachable_workers_does_not_take_the_daemon_for_silent() {
+        let dead = r#"{"unreachable":{"error":"lost","age_ms":7}}"#;
+        assert_eq!(poll_old_daemon(200, Some(dead)).await, (200, 200));
     }
 
     #[test]
