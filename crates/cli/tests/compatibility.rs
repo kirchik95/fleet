@@ -5358,13 +5358,13 @@ fn a_slow_last_answer_does_not_extend_the_wait() {
         "#!/bin/sh\n[ \"$1 $2\" != '-n 7' ] || sleep 5\nexec /usr/bin/tail \"$@\"\n",
     );
     reader_transport(&p, "real \"$@\"", "real \"$@\"");
-    let id = p.launch(&format!("echo first; {WAIT_FOR_GO}"));
+    // The job outlasts the wait and then ends on its own.
+    let id = p.launch("echo first; sleep 30");
     let (code, time) = timed_wait(&p, &[&id, "--timeout", "1", "--tail", "7"]);
     assert_eq!(code, Some(124));
     // One connection needs 6–7 seconds. The second one gives its answer after 10.
     assert!(time < Duration::from_secs(9), "{time:?}");
     assert_eq!(readers(&p), ["shared", "own"]);
-    fs::write(p.worker().join("go"), "").unwrap();
 }
 
 #[test]
@@ -5372,13 +5372,13 @@ fn connections_without_new_data_are_replaced_only_twice() {
     let p = Pool::new();
     let silent = "(real \"$@\") & c=$!; sleep 0.5; kill $c; exec sleep 60";
     reader_transport(&p, silent, silent);
-    let id = p.launch(&format!("echo first; {WAIT_FOR_GO}"));
+    // The job outlasts the wait and then ends on its own.
+    let id = p.launch("echo first; sleep 30");
     let (code, time) = timed_wait(&p, &[&id, "--timeout", "4"]);
     // The first connection sets the limit of 4 + 12 seconds for all of them.
     assert_eq!(code, Some(1));
     assert!(time < Duration::from_secs(20), "{time:?}");
     assert_eq!(readers(&p), ["shared", "own", "own"]);
-    fs::write(p.worker().join("go"), "").unwrap();
 }
 
 #[test]
