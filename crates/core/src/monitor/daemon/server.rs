@@ -1,4 +1,9 @@
-use super::{Endpoint, Event, LOCAL_WAIT, Request, Status, feed::Feed, read_line, send};
+use super::{
+    Answer, Endpoint, Event, LOCAL_WAIT, Request, Status,
+    feed::{Feed, Network},
+    protocol::ReadReply,
+    read_line, send,
+};
 use crate::monitor::{Machine, Monitor};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -19,12 +24,12 @@ const TURNS: usize = 64;
 /// Subscriptions and job reads can last long. They never take a turn from a short request.
 const LONG_CALLS: usize = 512;
 /// Descriptors that neither clients nor worker connections take: the database, locks, signals and
-/// the listener use a half, the catalog and new SSH processes the other half.
+/// the listener use a half, the catalog, new SSH processes and `ssh HOST true` the other half.
 const OWN_FILES: u64 = 32;
 /// How long a silent client keeps its place when all places are taken.
 const SILENCE: Duration = Duration::from_millis(20);
-/// Pipes of one SSH process. Linux adds a process descriptor.
-const FILES_PER_WORKER: u64 = if cfg!(target_os = "linux") { 3 } else { 2 };
+/// The three pipes of one SSH process. Linux adds a process descriptor.
+const FILES_PER_WORKER: u64 = if cfg!(target_os = "linux") { 4 } else { 3 };
 /// Enough for thousands of workers. macOS refuses a higher soft limit on some versions.
 const FILES: u64 = 10_240;
 
@@ -32,6 +37,7 @@ const FILES: u64 = 10_240;
 struct Registry {
     workers: BTreeMap<String, Feed>,
     catalog_error: Option<String>,
+    network: Arc<Network>,
 }
 
 impl Registry {
@@ -63,7 +69,14 @@ impl Registry {
             self.workers
                 .entry(machine.config.name.clone())
                 .or_insert_with(|| {
-                    Feed::spawn(machine, ssh.to_owned(), updates.clone(), recorder.clone())
+                    let network = self.network.clone();
+                    Feed::spawn(
+                        machine,
+                        ssh.to_owned(),
+                        updates.clone(),
+                        recorder.clone(),
+                        network,
+                    )
                 });
         }
         if changed {
@@ -333,14 +346,14 @@ async fn respond(
 ) -> Result<()> {
     match request {
         Request::Snapshot { name, ssh } => {
-            let raw = registry
+            let answer = registry
                 .lock()
                 .unwrap()
                 .workers
                 .get(&name)
                 .filter(|feed| feed.config.ssh == ssh)
-                .and_then(Feed::snapshot);
-            send(&mut socket, &raw).await
+                .map_or(Answer::Unknown, Feed::snapshot);
+            send(&mut socket, &answer).await
         }
         Request::StageSupported {
             name,
@@ -366,19 +379,19 @@ async fn respond(
                 .workers
                 .get(&name)
                 .filter(|feed| feed.config.ssh == ssh)
-                .and_then(|feed| feed.request(query));
+                .map_or(Answer::Unknown, |feed| feed.request(query));
             let result = match reply {
-                Some(rx) => timeout(Duration::from_secs(2), rx)
+                Answer::Fresh(rx) => timeout(Duration::from_secs(2), rx)
                     .await
                     .ok()
                     .and_then(Result::ok),
-                None => None,
+                Answer::Unreachable { unreachable } => {
+                    let answer = Answer::<ReadReply>::Unreachable { unreachable };
+                    return send(&mut socket, &answer).await;
+                }
+                Answer::Unknown => None,
             };
-            send(
-                &mut socket,
-                &result.unwrap_or(super::protocol::ReadReply::Unavailable),
-            )
-            .await
+            send(&mut socket, &result.unwrap_or(ReadReply::Unavailable)).await
         }
         Request::Status => {
             let status = registry.lock().unwrap().status();
@@ -418,9 +431,17 @@ mod tests {
 
     /// Send one message to `admit` without a listener.
     async fn client(limits: &Arc<Limits>, message: &str) -> UnixStream {
+        client_of(limits, Arc::default(), message).await
+    }
+
+    async fn client_of(
+        limits: &Arc<Limits>,
+        registry: Arc<Mutex<Registry>>,
+        message: &str,
+    ) -> UnixStream {
         let (mut client, server) = UnixStream::pair().unwrap();
         client.write_all(message.as_bytes()).await.unwrap();
-        let (limits, registry) = (limits.clone(), Arc::default());
+        let limits = limits.clone();
         let (updates, events) = broadcast::channel(8);
         tokio::spawn(async move {
             let _updates = updates;
@@ -565,6 +586,54 @@ mod tests {
         let _second = UnixStream::connect(&path).await.unwrap();
         assert!(accept(&listener, &limits, &mut reported).await.is_ok());
         assert!(monitor.hosts().is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_worker_holds_no_turn_and_no_long_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssh = tmp.path().join("ssh");
+        let script = r#"#!/bin/sh
+case " $* " in *' w2 '*) echo 'ssh: connect to host w2 port 22: Operation timed out' >&2; exit 255;; esac
+printf '%s\n' '{"protocol":"1","version":"test","snapshot":"===META===\nCORES=8\n===JOBS===\n===HIST===\n===PROCS===\n"}'
+exec sleep 60
+"#;
+        fs::write(&ssh, script).unwrap();
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let (updates, _events) = broadcast::channel(8);
+        let (recorder, _samples) = mpsc::channel(8);
+        let machines = ["w1", "w2"].map(|name| {
+            let original = serde_json::json!({"name":name,"ssh":name});
+            let config = serde_json::from_value(original.clone()).unwrap();
+            Machine { config, original }
+        });
+        let registry = Arc::<Mutex<Registry>>::default();
+        registry
+            .lock()
+            .unwrap()
+            .reload(Ok(machines.into()), &ssh, &updates, &recorder);
+
+        // One place is left for each kind of request. Nobody gives it back later than its reply.
+        let limits = Arc::new(Limits::new(u64::MAX));
+        let _turns = limits.turns.acquire_many(TURNS as u32 - 1).await.unwrap();
+        let others = LONG_CALLS as u32 - 1;
+        let _calls = limits.long_calls.acquire_many(others).await.unwrap();
+        let ask = async |message: &str| {
+            reply(&mut client_of(&limits, registry.clone(), message).await).await
+        };
+        let snapshot = "{\"op\":\"snapshot\",\"name\":\"w2\",\"ssh\":\"w2\"}\n";
+        let read = READ.replace("\"w\"", "\"w2\"");
+        let dead = |answer: Option<String>| answer.is_some_and(|a| a.contains("unreachable"));
+        timeout(Duration::from_secs(20), async {
+            while !dead(ask(snapshot).await) {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        for _ in 0..50 {
+            assert!(dead(ask(snapshot).await));
+            assert!(dead(ask(&read).await));
+        }
     }
 
     #[test]

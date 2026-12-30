@@ -62,7 +62,7 @@ fleet daemon start
 fleet daemon status --json
 ```
 
-Check `running` and `enabled` in the agent status. The local daemon reports `connected` and `agent_version` after the first reading. A retry can take up to 60 seconds. Check `fleet status builder --json` for `transport=daemon`. A missing or stale stream falls back to direct SSH for that worker.
+Check `running` and `enabled` in the agent status. The local daemon reports `connected` and `agent_version` after the first reading. A retry can take up to 60 seconds after a missing or stopped agent. Check `fleet status builder --json` for `transport=daemon`. A missing or stale stream falls back to direct SSH for that worker.
 
 The monitor runs as the SSH user. It stores `enabled`, `v1.lock` and the private Unix socket `v1.sock` under `~/.local/state/fleet/agent/`. It opens no TCP port and registers no system service. It survives the SSH connection and pauses probes when the last subscriber disconnects. After a reboot, the first subscription starts an enabled monitor.
 

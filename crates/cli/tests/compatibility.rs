@@ -42,6 +42,8 @@ mod skill_distributed;
 mod stage;
 #[path = "compatibility/templates.rs"]
 mod templates;
+#[path = "compatibility/unreachable.rs"]
+mod unreachable;
 
 fn executable(path: &Path, script: &str) {
     fs::write(path, script).unwrap();
