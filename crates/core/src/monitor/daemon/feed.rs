@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
-use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::sync::{Notify, Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{error::Elapsed, sleep, sleep_until, timeout, timeout_at};
 
@@ -25,8 +25,11 @@ use tokio::time::{error::Elapsed, sleep, sleep_until, timeout, timeout_at};
 const FAILURE_LIFE: Duration = Duration::from_secs(90);
 /// However many clients ask, one worker gets at most one early attempt in this time.
 const RETRY_PAUSE: Duration = Duration::from_secs(2);
-/// Early attempts of the whole pool start one after another.
+/// Early attempts and checks of the whole pool start one after another.
 const RETRY_SPACING: Duration = Duration::from_millis(25);
+/// Each check is one more SSH process with one descriptor on macOS and two on Linux. The other
+/// silent workers can wait: a dead stream ends by itself after 26 s, and the next attempt tells.
+const CHECKS: usize = 8;
 /// The limit of a direct probe. A shorter one would call a slow link unreachable.
 const CHECK_LIMIT: Duration = Duration::from_secs(9);
 
@@ -39,13 +42,23 @@ pub(super) struct Feed {
 }
 
 /// What the feeds of one daemon learn from each other about this computer.
-#[derive(Default)]
 pub(super) struct Network {
     /// Counts new connections. While it is zero, SSH of this daemon may be broken by itself, for
     /// example in a sandbox. Then its failures say nothing about the workers.
     connected: watch::Sender<u64>,
-    /// The start of the last early attempt. The next one holds the lock.
+    /// The start of the last early attempt or check. The next one holds the lock.
     line: tokio::sync::Mutex<Option<Instant>>,
+    checks: Semaphore,
+}
+
+impl Default for Network {
+    fn default() -> Self {
+        Self {
+            connected: watch::Sender::default(),
+            line: Default::default(),
+            checks: Semaphore::new(CHECKS),
+        }
+    }
 }
 
 impl Network {
@@ -75,6 +88,8 @@ struct Sample {
     frame: Option<Frame>,
     error: Option<String>,
     failure: Option<Failure>,
+    /// Grows with every message and every attempt that SSH itself has ended.
+    answers: u64,
     updates: u64,
     retries: u64,
     rpc: Option<mpsc::Sender<Call>>,
@@ -173,8 +188,9 @@ impl Feed {
         let task = tokio::spawn(async move {
             let mut delay = 1;
             let mut connected = shared.connected.subscribe();
-            // A check can outlive the stream that asked for it.
+            // A check can outlive the stream that asked for it, but not a newer answer.
             let mut checks = JoinSet::new();
+            let mut asked = 0;
             loop {
                 connected.borrow_and_update();
                 let begun = Instant::now();
@@ -191,9 +207,17 @@ impl Feed {
                             &shared,
                             || {
                                 while checks.try_join_next().is_some() {}
-                                if checks.is_empty() {
-                                    let (config, ssh) = (machine.config.clone(), program.clone());
-                                    checks.spawn(check(config, ssh, tx.clone()));
+                                let answers = tx.borrow().answers;
+                                if checks.is_empty() || asked != answers {
+                                    checks.abort_all();
+                                    asked = answers;
+                                    checks.spawn(check(
+                                        answers,
+                                        machine.config.clone(),
+                                        program.clone(),
+                                        tx.clone(),
+                                        shared.clone(),
+                                    ));
                                 }
                             },
                         )
@@ -219,6 +243,7 @@ impl Feed {
                     connected.borrow_and_update();
                 }
                 let retry = !matches!(end, End::Refused);
+                let lost = matches!(end, End::Lost);
                 let was_online = tx.borrow().frame.is_some();
                 tx.send_modify(|s| {
                     s.frame = None;
@@ -229,6 +254,9 @@ impl Feed {
                         End::Refused => s.failure = None,
                         // Only the check of a silent stream can tell.
                         End::Lost => {}
+                    }
+                    if !lost {
+                        s.answers += 1;
                     }
                     let reason = s.failure.as_ref().map(|f| f.error.clone());
                     s.error = Some(reason.unwrap_or_else(|| format!("{error:#}")));
@@ -407,8 +435,21 @@ fn unreachable(code: Option<i32>, log: Option<File>, known: bool) -> Option<Stri
 
 /// A silent stream can mean a lost link or a stuck agent. Ask SSH itself, over the path that a
 /// direct probe would take.
-async fn check(config: HostConfig, program: PathBuf, tx: watch::Sender<Sample>) {
-    let received = tx.borrow().rx_bytes;
+async fn check(
+    answers: u64,
+    config: HostConfig,
+    program: PathBuf,
+    tx: watch::Sender<Sample>,
+    network: Arc<Network>,
+) {
+    let Ok(_place) = network.checks.acquire().await else {
+        return;
+    };
+    network.turn().await;
+    // The worker can speak while its check waits for the others.
+    if tx.borrow().answers != answers {
+        return;
+    }
     let (stderr, log) = capture();
     let mut ssh = Command::new(program);
     ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
@@ -423,8 +464,8 @@ async fn check(config: HostConfig, program: PathBuf, tx: watch::Sender<Sample>) 
         Err(_) => Some(format!("no answer within {} s", CHECK_LIMIT.as_secs())),
     };
     tx.send_modify(|s| {
-        // A message that came in the meantime is the better proof.
-        if s.rx_bytes == received {
+        // Any answer that came in the meantime is the better proof, a refusal too.
+        if s.answers == answers {
             s.error = error.clone().or(s.error.take());
             s.failure = error.map(Failure::new);
         }
@@ -507,6 +548,7 @@ async fn stream(
                 }
             };
             tx.send_modify(|s| {
+                s.answers += 1;
                 s.rx_bytes += frame.bytes as u64;
                 s.saved_bytes += frame.saved as u64;
                 // SSH works, so a client gets through even if the first snapshot takes long.

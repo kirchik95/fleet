@@ -4,20 +4,44 @@ use super::*;
 /// `off/HOST` breaks the connections of one worker. The file names the way.
 const BROKEN: &str = r#"#!/bin/sh
 dir=$(dirname "$0")
-case " $* " in *' w2 '*) host=w2;; *) host=w1;; esac
+host=w1
+for worker in "$dir"/workers/*; do
+  case " $* " in *" ${worker##*/} "*) host=${worker##*/};; esac
+done
 case "$*" in
   *' stream 1') kind=stream; echo $$ > "$dir/$host.pid";;
+  *" -- $host true") kind=check;;
   *KILLED=pid*) kind=stop;;
   *) kind=direct;;
 esac
 echo "$kind $host" >> "$dir/calls"
-case "$(cat "$dir/off/$host" 2>/dev/null)" in
-  timeout) echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255;;
-  stream) [ $kind != stream ] || { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; };;
-  login) echo "$host: Permission denied (publickey)." >&2; exit 255;;
-  greeting) [ $kind = direct ] || { echo '{"rpc":1,"stage":1}'; exec sleep 30; };;
-  agent) [ $kind = direct ] || { echo 'connect: Connection refused (os error 61)' >&2; exit 1; };;
-  silent) while [ -f "$dir/off/$host" ]; do sleep 0.1; done;;
+lost() { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exit 255; }
+hold() { while [ ! -f "$dir/release" ]; do sleep 0.1; done; }
+how=$(cat "$dir/off/$host" 2>/dev/null)
+case "$how $kind" in
+  timeout\ *|'stream stream') lost;;
+  login\ *) echo "$host: Permission denied (publickey)." >&2; exit 255;;
+  'greeting stream') echo '{"rpc":1,"stage":1}'; exec sleep 30;;
+  'agent stream'|'held stream') echo 'connect: Connection refused (os error 61)' >&2; exit 1;;
+  'held check') hold; lost;;
+  'mute stream') while [ -f "$dir/off/$host" ]; do sleep 0.1; done; echo '{"rpc":1,"stage":1}'; exec sleep 30;;
+  'mute check') hold; exit 0;;
+  'plain stream')
+    export HOME="$dir/workers/$host"
+    "$HOME/.local/share/fleet/agent/fleet-agent" stream 1 | while IFS= read -r line; do
+      while [ -f "$dir/pause" ]; do sleep 0.1; done
+      printf '%s\n' "$line"
+    done
+    exit;;
+  'plain check') lost;;
+  'chatty stream')
+    [ ! -f /dev/fd/2 ] || touch "$dir/on-disk"
+    head -c 1000000 /dev/zero >&2
+    ( while kill -0 $$ 2>/dev/null; do
+        head -c 100000 /dev/zero >&2 || exit
+        echo >> "$dir/noise"; sleep 0.1
+      done ) &;;
+  silent\ *) while [ -f "$dir/off/$host" ]; do sleep 0.1; done;;
 esac
 exec "$dir/ssh-real" "$@"
 "#;
@@ -228,7 +252,7 @@ fn a_silent_worker_is_unreachable_until_its_stream_continues() {
     let p = broken_pool();
     agent(&p, "w1");
     agent(&p, "w2");
-    p.ok(&["run", "--host", "w2", "--bg", "--no-rex", "--", "sleep 60"]);
+    let _job = running(&p, "w2");
     p.ok(&["daemon", "start"]);
     eventually(|| {
         let row = p.ok(&["status"])["hosts"][1].clone();
@@ -288,7 +312,12 @@ fn a_search_by_id_returns_the_job_without_the_silent_workers() {
         error.contains("No answer from w2,") && !error.contains("any host"),
         "{error}"
     );
-    assert_eq!(count(&calls(&p), "direct w1"), 0);
+    // Nobody has the job, so the failure of a moment ago is not enough. One new attempt is.
+    let seen = calls(&p);
+    assert_eq!(
+        (count(&seen, "direct w1"), count(&seen, "direct w2")),
+        (0, 1)
+    );
 
     // Two copies of one worker still need a host in the command.
     on(&p, "w2");
@@ -312,6 +341,11 @@ impl Drop for Running<'_> {
     }
 }
 
+fn running<'a>(p: &'a Pool, host: &'a str) -> Running<'a> {
+    let job = p.ok(&["run", "--host", host, "--bg", "--no-rex", "--", "sleep 60"]);
+    Running(p, host, job["job_id"].as_str().unwrap().into())
+}
+
 fn record(p: &Pool, host: &str, dir: &str, id: &str, data: Value) -> PathBuf {
     let dir = p
         .root()
@@ -329,7 +363,7 @@ fn record(p: &Pool, host: &str, dir: &str, id: &str, data: Value) -> PathBuf {
 fn a_stop_without_a_host_needs_an_answer_from_every_worker() {
     let p = broken_pool();
     agent(&p, "w1");
-    let job = Running(&p, "w1", p.launch("sleep 60"));
+    let job = running(&p, "w1");
     let id = &job.2;
     p.started(id);
     fs::remove_dir_all(p.root().join("state")).unwrap();
@@ -435,4 +469,77 @@ fn only_a_finished_record_ends_a_search_before_the_last_answer() {
     calls(&p);
     assert_eq!(search(done), (4, "w1".into()));
     assert_eq!(count(&calls(&p), "direct w2"), 0);
+}
+
+#[test]
+fn a_late_check_does_not_replace_a_newer_answer() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    agent(&p, "w2");
+    let _job = running(&p, "w2");
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        let row = p.ok(&["status"])["hosts"][1].clone();
+        (row["transport"] == "daemon" && row["jobs"][0].is_object()).then_some(())
+    });
+    calls(&p);
+    off(&p, "w2", "held");
+    signal(&p, "w2", libc::SIGSTOP);
+    let log = p.root().join("calls");
+    eventually(|| {
+        let seen = fs::read_to_string(&log).is_ok_and(|s| s.contains("check w2"));
+        seen.then_some(())
+    });
+    // The next attempts reach the worker, but its agent refuses them.
+    signal(&p, "w2", libc::SIGKILL);
+    eventually(|| (feed(&p, 1)["retries"].as_u64() >= Some(2)).then_some(()));
+    fs::write(p.root().join("release"), "").unwrap();
+    for _ in 0..10 {
+        let feed = feed(&p, 1);
+        assert!(feed.get("last_try_ms").is_none(), "{feed}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn checks_of_many_silent_workers_share_a_limit() {
+    const ALL: usize = 12;
+    const AT_ONCE: usize = 8;
+    let p = broken_pool();
+    let hosts: Vec<_> = (1..=ALL).map(|i| format!("w{i}")).collect();
+    for host in &hosts {
+        fs::create_dir_all(p.root().join("workers").join(host)).unwrap();
+        off(&p, host, "mute");
+    }
+    p.catalog(hosts.iter().map(|h| json!({"name":h,"ssh":h})).collect());
+    p.ok(&["daemon", "start"]);
+    let log = p.root().join("calls");
+    let checked = || {
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        let hosts = text.lines().filter_map(|l| l.strip_prefix("check "));
+        hosts.map(str::to_owned).collect::<Vec<_>>()
+    };
+    // The first snapshot can take 10 s.
+    thread::sleep(Duration::from_secs(8));
+    eventually(|| (checked().len() >= AT_ONCE).then_some(()));
+    thread::sleep(Duration::from_secs(1));
+    let begun = checked();
+    assert_eq!(begun.len(), AT_ONCE, "{begun:?}");
+
+    // The others speak while they wait for their turn. Then nobody has to ask them.
+    let late = hosts.iter().filter(|h| !begun.contains(h));
+    late.for_each(|h| on(&p, h));
+    eventually(|| {
+        let status = p.ok(&["daemon", "status"]);
+        let heard = |w: &Value| w["rx_bytes"].as_u64() > Some(0);
+        let heard = status["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| heard(w));
+        (heard.count() == ALL - AT_ONCE).then_some(())
+    });
+    fs::write(p.root().join("release"), "").unwrap();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(checked(), begun);
 }
