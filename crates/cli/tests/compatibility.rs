@@ -4482,7 +4482,7 @@ fn clean_names_the_workers_it_could_not_check() {
     fs::rename(&ssh, p.root().join("ssh-real")).unwrap();
     executable(
         &ssh,
-        "#!/bin/sh\ncase \"$*\" in *' w2 '*===WORK_DU===*) echo 'scan failed' >&2; exit 3;; esac\nexec \"$(dirname \"$0\")/ssh-real\" \"$@\"\n",
+        "#!/bin/sh\ncase \"$*\" in *' w2 '*SCAN_MAX=*) echo 'scan failed' >&2; exit 3;; esac\nexec \"$(dirname \"$0\")/ssh-real\" \"$@\"\n",
     );
     let audit = p.ok(&["clean"]);
     let unchecked = audit["unchecked"].as_array().unwrap();
@@ -4579,13 +4579,17 @@ fn clean_reports_what_du_finds() {
     };
     let mb = |kb: &str| (kb.parse::<f64>().unwrap() / 102.4).round() / 10.0;
     let copies = du(r#"for d in "$HOME"/fleet-work/*; do
-        [ -e "$d" ] && du -sk "$d" 2>/dev/null
+        # `du` on macOS prints other names in the C locale.
+        [ -e "$d" ] && printf '%s\t%s\n' "$(du -sk "$d" 2>/dev/null | head -n 1 | cut -f 1)" "$d"
     done | sort -rn | head -n 10"#);
     let copies: Vec<_> = copies
         .lines()
         .filter_map(|line| line.split_once('\t'))
         .map(|(kb, path)| {
-            let name = path.rsplit('/').next().unwrap();
+            let name = match path.rsplit('/').next().unwrap() {
+                "two" => "two?lines",
+                name => name,
+            };
             json!({"host":"w1","path":format!("~/fleet-work/{name}"),"size_mb":mb(kb)})
         })
         .collect();
@@ -4662,6 +4666,163 @@ printf '2048\t%s\n' "$path"
         (&audit["work_dirs"], &audit["state_usage"]),
         (&json!([]), &json!([]))
     );
+}
+
+/// `du` on macOS prints `?` for a name outside ASCII. The home directory can have such a name.
+#[test]
+fn clean_does_not_depend_on_the_names_that_du_prints() {
+    let p = Pool::new();
+    let workers = p.root().join("рабочие");
+    let work = workers.join("w1/fleet-work");
+    for (dir, kb) in [("копия", 300), ("extra\ndocker\tImages\t10GB\t8GB", 200)] {
+        fs::create_dir_all(work.join(dir)).unwrap();
+        fs::write(work.join(dir).join("data"), vec![1; kb * 1024]).unwrap();
+    }
+    let logs = workers.join("w1/.local/state/fleet/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("data"), vec![1; 400 * 1024]).unwrap();
+    executable(
+        &p.root().join("bin/du"),
+        "#!/bin/sh\n/usr/bin/du \"$@\" | LC_ALL=C tr -c '\\11\\12\\40-\\176' '?'\n",
+    );
+    let mut c = p.cmd(CLI);
+    let out = c
+        .env("FLEET_FAKE_ROOT", &workers)
+        .args(["--json", "clean"])
+        .output();
+    let out = out.unwrap();
+    let audit: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{out:?}"));
+    let paths: Vec<_> = audit["work_dirs"].as_array().unwrap().iter().collect();
+    assert_eq!(paths.len(), 2, "{audit}");
+    assert_eq!(paths[0]["path"], "~/fleet-work/копия");
+    assert!(paths[0]["size_mb"].as_f64().unwrap() >= 0.3, "{audit}");
+    // The name of a directory is not a row of Docker.
+    assert_eq!(
+        paths[1]["path"],
+        "~/fleet-work/extra?docker\tImages\t10GB\t8GB"
+    );
+    assert_eq!(audit["docker_usage"], json!([]));
+    let logs = audit["state_usage"][0]["logs_mb"].as_f64().unwrap();
+    assert!(logs >= 0.4, "{audit}");
+    assert_eq!(audit["unchecked"], json!([]));
+}
+
+#[test]
+fn clean_names_a_worker_whose_answer_lost_a_part() {
+    let p = Pool::new();
+    for dir in ["one", "two"] {
+        fs::create_dir_all(p.worker().join("fleet-work").join(dir)).unwrap();
+    }
+    fs::create_dir_all(p.state()).unwrap();
+    fs::rename(p.root().join("ssh"), p.root().join("ssh-real")).unwrap();
+    for lost in ["/fleet-work.two$/d", "$d"] {
+        executable(
+            &p.root().join("ssh"),
+            &format!(
+                "#!/bin/sh\nreal=\"$(dirname \"$0\")/ssh-real\"\n\
+                 case \"$*\" in *fleet-work*xargs*) \"$real\" \"$@\" | sed '{lost}' ;;\n\
+                 *) exec \"$real\" \"$@\" ;; esac\n"
+            ),
+        );
+        let audit = p.ok(&["clean"]);
+        let row = &audit["unchecked"][0];
+        assert_eq!(
+            (&row["host"], &row["scope"]),
+            (&json!("w1"), &json!("storage")),
+            "{lost} {audit}"
+        );
+        assert_eq!(audit["work_dirs"], json!([]), "{lost}");
+    }
+}
+
+/// Starts the scan of `fleet clean` on 12 directories. Every `du` takes minutes.
+fn slow_scan(p: &Pool) -> Command {
+    for i in 0..12 {
+        fs::create_dir_all(p.worker().join(format!("fleet-work/{i}"))).unwrap();
+    }
+    fs::create_dir(p.worker().join("du")).unwrap();
+    executable(
+        &p.root().join("bin/du"),
+        "#!/bin/sh\n: > \"$HOME/du/$$\"\nexec sleep 300\n",
+    );
+    p.cmd(CLI)
+}
+
+/// Waits until some `du` run. Then calls `stop` and checks that all of them end, that no new
+/// ones start and that the scan does not touch another `sleep`.
+fn check_the_end_of_a_scan(p: &Pool, stop: impl FnOnce()) {
+    let mut other = Command::new("sleep").arg("300").spawn().unwrap();
+    let started = || -> Vec<i32> {
+        let names = fs::read_dir(p.worker().join("du")).unwrap();
+        names
+            .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    let alive = || {
+        started()
+            .iter()
+            .any(|&id| unsafe { libc::kill(id, 0) } == 0)
+    };
+    eventually(|| (!started().is_empty()).then_some(()));
+    stop();
+    let begin = Instant::now();
+    while alive() && begin.elapsed() < Duration::from_secs(15) {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let left = alive();
+    for id in started() {
+        if left {
+            // SAFETY: these are the `sleep` processes of this test that still run.
+            unsafe { libc::kill(id, libc::SIGKILL) };
+        }
+    }
+    let count = started().len();
+    let untouched = other.try_wait().unwrap().is_none();
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(!left, "the scan goes on");
+    assert!(count <= 6, "{count}");
+    assert!(untouched);
+}
+
+#[test]
+fn the_disk_scan_ends_with_its_client() {
+    let p = Pool::new();
+    let mut client = slow_scan(&p)
+        .args(["--json", "clean"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    check_the_end_of_a_scan(&p, || {
+        client.kill().unwrap();
+        client.wait().unwrap();
+    });
+}
+
+#[test]
+fn the_disk_scan_ends_at_its_time_limit() {
+    let p = Pool::new();
+    drop(slow_scan(&p));
+    let script = include_str!("../src/worker/storage.sh");
+    let mut scan = p.cmd("bash");
+    scan.env("HOME", p.worker()).env("SCAN_MAX", "2");
+    let begin = Instant::now();
+    let scan = scan
+        .args(["-c", script])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    check_the_end_of_a_scan(&p, || {
+        let out = scan.wait_with_output().unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(error.trim(), "The disk scan stopped halfway");
+        assert!(!String::from_utf8(out.stdout).unwrap().contains("end"));
+    });
+    assert!(begin.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
