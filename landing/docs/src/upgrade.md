@@ -4,6 +4,12 @@ On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [t
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 
+## From 0.35.0 to 0.35.1
+
+Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers.
+
+The fixes for the local daemon take effect after it restarts. An update through the app or `fleet update` restarts it for you.
+
 ## From 0.34.0 to 0.35.0
 
 Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers. Use `fleet wait HOST JOB_ID` to check a job after the update.

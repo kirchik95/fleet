@@ -631,11 +631,13 @@ fi
     /// Save the finished copy as the next own base.
     fn seed(&self, seen: &str) -> Result<String> {
         Ok(format!(
-            "BKEY={} BSEEN={} BGEN=g-{}-{}\nif fl_claim; then\n(\n{}\n)\nfl_release\nfi\n",
+            "BKEY={} BSEEN={} BGEN=g-{}-{}\nif fl_claim; then\nprintf %s {} | (\n{}\n)\nfl_release\nfi\n",
             self.check.own,
             quote(seen),
             &self.tree.commit[..12],
             nonce(2)?,
+            // A copy of a commit has no local files to leave out.
+            quote(LIST_END),
             include_str!("../worker/base_seed.sh"),
         ))
     }
@@ -775,10 +777,9 @@ fi
         if send.is_empty() {
             script.push_str(&finish);
         }
-        match self
-            .ask(c, h, &script, Some(&newline_list(&delete)), 120)
-            .await?
-        {
+        let mut input = newline_list(&delete);
+        input.extend(LIST_END.as_bytes());
+        match self.ask(c, h, &script, Some(&input), 120).await? {
             Answer::Ready if !send.is_empty() => {}
             Answer::Exact => return Ok(Applied::Yes(None)),
             Answer::Differs => return Ok(Applied::Wrong),
