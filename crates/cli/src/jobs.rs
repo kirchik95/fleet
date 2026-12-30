@@ -6,7 +6,10 @@ use fleet_core::{
     cli::JobIssue,
     monitor::{
         Query,
-        daemon::protocol::{ReadQuery, ReadReply},
+        daemon::{
+            self,
+            protocol::{ReadQuery, ReadReply},
+        },
         timestamp,
     },
 };
@@ -18,6 +21,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout_at};
 
 pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut names = args::strings(c.a, "hosts");
@@ -45,13 +49,19 @@ pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
         let jobs: Vec<_> = row.raw_jobs().iter().filter(selected).collect();
         let history: Vec<_> = row.raw_history().iter().filter(selected).collect();
         if c.json {
-            data.push(json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history}));
+            let mut row =
+                json!({"host":h.name,"reachable":h.reachable,"jobs":jobs,"history":history});
+            if let Some(seconds) = h.last_try_s {
+                row["error"] = json!(h.error);
+                row["last_try_s"] = seconds.into();
+            }
+            data.push(row);
             continue;
         }
         if !h.reachable {
             // Scripts read the IDs from stdout. A worker without an answer may still run jobs.
             silent = true;
-            let why = h.error.as_deref().unwrap_or("no answer");
+            let why = crate::render::failure(h, "no answer");
             eprintln!(
                 "fleet: {} did not answer, its jobs are unknown: {why}",
                 h.name
@@ -213,6 +223,11 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
         r#"S="$HOME/.local/state/fleet"
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
+    // The last attempt of the daemon can be a minute old. That is enough to show a worker as
+    // unreachable, but not to say that nobody has the job.
+    const RECENT_MS: u64 = 10_000;
+    // Copies of a worker share IDs. Let quick workers object, but do not wait for a silent one.
+    const OBJECTIONS: Duration = Duration::from_millis(300);
     // A worker without an answer is not a worker without the job.
     enum Answer {
         Found(Box<HostConfig>),
@@ -225,15 +240,21 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
         let endpoint = c.endpoint();
         let id = id.to_owned();
         pending.spawn(async move {
-            if let Some(endpoint) = endpoint
-                && let Some(ReadReply::Exists { found }) =
-                    endpoint.read(&h, ReadQuery::Exists { id }).await
-            {
-                return if found {
-                    Answer::Found(h.into())
-                } else {
-                    Answer::Absent
-                };
+            if let Some(endpoint) = endpoint {
+                match endpoint.lookup(&h, ReadQuery::Exists { id }).await {
+                    daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
+                        return Answer::Found(h.into());
+                    }
+                    daemon::Answer::Fresh(ReadReply::Exists { found: false }) => {
+                        return Answer::Absent;
+                    }
+                    daemon::Answer::Unreachable { unreachable }
+                        if unreachable.age_ms < RECENT_MS =>
+                    {
+                        return Answer::Silent(h.name);
+                    }
+                    _ => {}
+                }
             }
             // The script ends with 0 or 1. ssh itself ends with 255.
             match capture(cmd, None, 6).await.map(|o| o.status.code()) {
@@ -245,14 +266,22 @@ async fn locate(c: &Client<'_>, id: &str) -> Result<HostConfig> {
     }
     let mut found = None;
     let mut silent = Vec::new();
-    while let Some(res) = pending.join_next().await {
-        match res? {
+    let mut deadline = None;
+    loop {
+        let next = pending.join_next();
+        let next = match deadline {
+            Some(at) => timeout_at(at, next).await.unwrap_or_default(),
+            None => next.await,
+        };
+        let Some(answer) = next else { break };
+        match answer? {
             Answer::Found(h) => {
                 ensure!(
                     found.is_none(),
                     "Multiple workers know this ID. Specify a host."
                 );
                 found = Some(*h);
+                deadline = Some(Instant::now() + OBJECTIONS);
             }
             Answer::Absent => {}
             Answer::Silent(name) => silent.push(name),

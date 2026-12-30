@@ -1,4 +1,9 @@
-use super::{Endpoint, Event, Request, Status, feed::Feed, read_line, send};
+use super::{
+    Answer, Endpoint, Event, Request, Status,
+    feed::{Feed, Network},
+    protocol::ReadReply,
+    read_line, send,
+};
 use crate::monitor::{Machine, Monitor};
 use anyhow::{Context, Result, ensure};
 use std::collections::BTreeMap;
@@ -17,6 +22,7 @@ use tokio::time::{interval, timeout};
 struct Registry {
     workers: BTreeMap<String, Feed>,
     catalog_error: Option<String>,
+    network: Arc<Network>,
 }
 
 impl Registry {
@@ -49,7 +55,14 @@ impl Registry {
             self.workers
                 .entry(machine.config.name.clone())
                 .or_insert_with(|| {
-                    Feed::spawn(machine, ssh.to_owned(), updates.clone(), recorder.clone())
+                    let network = self.network.clone();
+                    Feed::spawn(
+                        machine,
+                        ssh.to_owned(),
+                        updates.clone(),
+                        recorder.clone(),
+                        network,
+                    )
                 });
         }
         if changed {
@@ -174,14 +187,14 @@ async fn respond(
     .await??;
     match serde_json::from_slice::<Request>(&line)? {
         Request::Snapshot { name, ssh } => {
-            let raw = registry
+            let answer = registry
                 .lock()
                 .unwrap()
                 .workers
                 .get(&name)
                 .filter(|feed| feed.config.ssh == ssh)
-                .and_then(Feed::snapshot);
-            send(&mut socket, &raw).await
+                .map_or(Answer::Unknown, Feed::snapshot);
+            send(&mut socket, &answer).await
         }
         Request::StageSupported {
             name,
@@ -207,19 +220,19 @@ async fn respond(
                 .workers
                 .get(&name)
                 .filter(|feed| feed.config.ssh == ssh)
-                .and_then(|feed| feed.request(query));
+                .map_or(Answer::Unknown, |feed| feed.request(query));
             let result = match reply {
-                Some(rx) => timeout(Duration::from_secs(2), rx)
+                Answer::Fresh(rx) => timeout(Duration::from_secs(2), rx)
                     .await
                     .ok()
                     .and_then(Result::ok),
-                None => None,
+                Answer::Unreachable { unreachable } => {
+                    let answer = Answer::<ReadReply>::Unreachable { unreachable };
+                    return send(&mut socket, &answer).await;
+                }
+                Answer::Unknown => None,
             };
-            send(
-                &mut socket,
-                &result.unwrap_or(super::protocol::ReadReply::Unavailable),
-            )
-            .await
+            send(&mut socket, &result.unwrap_or(ReadReply::Unavailable)).await
         }
         Request::Status => {
             let status = registry.lock().unwrap().status();

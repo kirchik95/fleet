@@ -73,6 +73,59 @@ pub struct WorkerStatus {
     #[serde(default)]
     pub tx_bytes: u64,
     pub error: Option<String>,
+    /// Set while the worker counts as unreachable: the time since the last attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_try_ms: Option<u64>,
+}
+
+/// SSH of the daemon could not reach the worker.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Unreachable {
+    pub error: String,
+    pub age_ms: u64,
+}
+
+/// What the daemon knows about one worker. Use `Unreachable` only to show a state. A launch and
+/// every command for a named job have to try SSH for themselves.
+///
+/// An older client cannot read `Unreachable` and uses direct SSH, as it does without a reading.
+#[derive(Serialize, Debug)]
+#[serde(untagged)]
+pub enum Answer<T> {
+    Fresh(T),
+    Unreachable { unreachable: Unreachable },
+    Unknown,
+}
+
+impl<T> Answer<T> {
+    fn unreachable(unreachable: Unreachable) -> Self {
+        Self::Unreachable { unreachable }
+    }
+
+    fn and_then<U>(self, next: impl FnOnce(T) -> Option<U>) -> Answer<U> {
+        match self {
+            Self::Fresh(data) => next(data).map_or(Answer::Unknown, Answer::Fresh),
+            Self::Unreachable { unreachable } => Answer::unreachable(unreachable),
+            Self::Unknown => Answer::Unknown,
+        }
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> Answer<T> {
+    /// Readings can be large, so the frequent case is parsed first and only once.
+    fn parse(line: &[u8]) -> Self {
+        #[derive(Deserialize)]
+        struct Refusal {
+            unreachable: Unreachable,
+        }
+        serde_json::from_slice(line).map_or_else(
+            |_| {
+                serde_json::from_slice::<Refusal>(line)
+                    .map_or(Self::Unknown, |r| Self::unreachable(r.unreachable))
+            },
+            Self::Fresh,
+        )
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -151,10 +204,13 @@ impl Endpoint {
     }
 
     async fn ask<T: serde::de::DeserializeOwned>(&self, request: Request) -> Result<T> {
+        Ok(serde_json::from_slice(&self.ask_line(request).await?)?)
+    }
+
+    async fn ask_line(&self, request: Request) -> Result<Vec<u8>> {
         timeout(LOCAL_WAIT, async {
             let mut socket = self.connect(&request).await?;
-            let reply = read_line(&mut socket, MAX_FRAME).await?;
-            Ok::<_, anyhow::Error>(serde_json::from_slice(&reply)?)
+            read_line(&mut socket, MAX_FRAME).await
         })
         .await
         .context("Fleet daemon did not respond")?
@@ -182,42 +238,50 @@ impl Endpoint {
 
     /// Every read is independent. A missing, old or busy daemon can be bypassed safely.
     pub async fn read(&self, host: &crate::HostConfig, query: ReadQuery) -> Option<ReadReply> {
+        match self.lookup(host, query).await {
+            Answer::Fresh(reply) => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// The same read for a view of the whole pool, which can show an unreachable worker as such.
+    pub async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),
             query,
         };
-        let mut socket = timeout(LOCAL_WAIT, self.connect(&request))
-            .await
-            .ok()?
-            .ok()?;
+        let Ok(Ok(mut socket)) = timeout(LOCAL_WAIT, self.connect(&request)).await else {
+            return Answer::Unknown;
+        };
         let line = timeout(
             Duration::from_millis(2500),
             read_line(&mut socket, MAX_FRAME),
-        )
-        .await
-        .ok()?
-        .ok()?;
-        match serde_json::from_slice(&line).ok()? {
-            ReadReply::Unavailable => None,
-            reply => Some(reply),
+        );
+        let Ok(Ok(line)) = line.await else {
+            return Answer::Unknown;
+        };
+        match Answer::parse(&line) {
+            Answer::Fresh(ReadReply::Unavailable) => Answer::Unknown,
+            answer => answer,
         }
     }
 
-    pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Option<Reading> {
-        let ReadReply::Jobs {
-            active,
-            history,
-            now,
-        } = self
-            .read(&worker.config, ReadQuery::Jobs { history })
-            .await?
-        else {
-            return None;
-        };
-        let mut host = worker.initial();
-        host.transport = "agent".into();
-        parse::job_rows(host, active, history, now).ok()
+    pub(super) async fn jobs(&self, worker: &Machine, history: usize) -> Answer<Reading> {
+        let answer = self.lookup(&worker.config, ReadQuery::Jobs { history });
+        answer.await.and_then(|reply| {
+            let ReadReply::Jobs {
+                active,
+                history,
+                now,
+            } = reply
+            else {
+                return None;
+            };
+            let mut host = worker.initial();
+            host.transport = "agent".into();
+            parse::job_rows(host, active, history, now).ok()
+        })
     }
 
     /// `None` means that no daemon runs. A daemon closes the connection without an answer when it
@@ -261,27 +325,31 @@ impl Endpoint {
         ))
     }
 
-    pub(super) async fn cached(&self, worker: &Machine, query: &Query) -> Option<Reading> {
+    pub(super) async fn cached(&self, worker: &Machine, query: &Query) -> Answer<Reading> {
         if query.history > HISTORY
             || !query.affinity_dir.is_empty()
             || !query.image_sets.is_empty()
             || query.cargo_project.is_some()
             || query.timeout != Query::default().timeout
         {
-            return None;
+            return Answer::Unknown;
         }
         let request = Request::Snapshot {
             name: worker.config.name.clone(),
             ssh: worker.config.ssh.clone(),
         };
-        let raw = self.ask::<Option<String>>(request).await.ok()??;
-        let mut host = worker.initial();
-        host.transport = "daemon".into();
-        let mut row = parse::reading(host, worker, &raw).ok()?;
-        let skip = row.history.len().saturating_sub(query.history);
-        row.history.drain(..skip);
-        row.host.history.drain(..skip);
-        Some(row)
+        let Ok(line) = self.ask_line(request).await else {
+            return Answer::Unknown;
+        };
+        Answer::<String>::parse(&line).and_then(|raw| {
+            let mut host = worker.initial();
+            host.transport = "daemon".into();
+            let mut row = parse::reading(host, worker, &raw).ok()?;
+            let skip = row.history.len().saturating_sub(query.history);
+            row.history.drain(..skip);
+            row.host.history.drain(..skip);
+            Some(row)
+        })
     }
 }
 
@@ -316,6 +384,32 @@ mod tests {
             serde_json::json!({"op":"stage_supported","name":"worker","ssh":"build@worker"});
         let request: Request = serde_json::from_value(original.clone()).unwrap();
         assert_eq!(serde_json::to_value(request).unwrap(), original);
+    }
+
+    #[test]
+    fn an_older_client_takes_a_failure_for_a_missing_reading() {
+        let failed = Answer::<String>::unreachable(Unreachable {
+            error: "lost".into(),
+            age_ms: 7,
+        });
+        let line = serde_json::to_vec(&failed).unwrap();
+        // Any other result of these two reads would stop the direct probe of that client.
+        assert!(serde_json::from_slice::<Option<String>>(&line).is_err());
+        assert!(serde_json::from_slice::<ReadReply>(&line).is_err());
+        let Answer::Unreachable { unreachable } = Answer::<ReadReply>::parse(&line) else {
+            panic!("{line:?}");
+        };
+        assert_eq!(
+            (unreachable.error.as_str(), unreachable.age_ms),
+            ("lost", 7)
+        );
+        // The answers of an older daemon.
+        assert_eq!(
+            serde_json::to_string(&Answer::<String>::Unknown).unwrap(),
+            "null"
+        );
+        assert!(matches!(Answer::<String>::parse(b"null"), Answer::Unknown));
+        assert!(matches!(Answer::<String>::parse(b"\"x\""), Answer::Fresh(x) if x == "x"));
     }
 
     #[tokio::test]

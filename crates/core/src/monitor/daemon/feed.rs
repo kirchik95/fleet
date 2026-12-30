@@ -2,24 +2,61 @@
 use super::protocol::{
     MAX_PENDING, MAX_REQUEST, ReadQuery, ReadReply, RequestFrame, ResponseFrame, wire,
 };
-use super::{Event, WorkerStatus};
+use super::{Answer, Event, Unreachable, WorkerStatus};
 use crate::hosts_config::{HostConfig, validate_ssh_target};
 use crate::monitor::{Machine, parse};
+use crate::ssh_failure::SshFailure;
 use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::io::{AsyncWriteExt, BufReader};
-use tokio::process::Command;
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::task::JoinHandle;
-use tokio::time::{sleep, timeout, timeout_at};
+use tokio::process::{Child, Command};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{error::Elapsed, sleep, sleep_until, timeout, timeout_at};
+
+/// The longest pause between two attempts is 60 s, and a silent attempt can take 19 s. An older
+/// failure means that this computer slept.
+const FAILURE_LIFE: Duration = Duration::from_secs(90);
+/// However many clients ask, one worker gets at most one early attempt in this time.
+const RETRY_PAUSE: Duration = Duration::from_secs(2);
+/// Early attempts of the whole pool start one after another.
+const RETRY_SPACING: Duration = Duration::from_millis(25);
+/// The limit of a direct probe. A shorter one would call a slow link unreachable.
+const CHECK_LIMIT: Duration = Duration::from_secs(9);
 
 pub(super) struct Feed {
     pub config: HostConfig,
     latest: watch::Receiver<Sample>,
     task: JoinHandle<()>,
+    wanted: Arc<Notify>,
+    network: Arc<Network>,
+}
+
+/// What the feeds of one daemon learn from each other about this computer.
+#[derive(Default)]
+pub(super) struct Network {
+    /// Counts new connections. While it is zero, SSH of this daemon may be broken by itself, for
+    /// example in a sandbox. Then its failures say nothing about the workers.
+    connected: watch::Sender<u64>,
+    next_retry: Mutex<Option<Instant>>,
+}
+
+impl Network {
+    async fn turn(&self) {
+        let start = {
+            let mut next = self.next_retry.lock().unwrap();
+            let start = next.map_or_else(Instant::now, |at| at.max(Instant::now()));
+            *next = Some(start + RETRY_SPACING);
+            start
+        };
+        sleep_until(start.into()).await;
+    }
 }
 
 impl Drop for Feed {
@@ -37,6 +74,7 @@ struct Call {
 struct Sample {
     frame: Option<Frame>,
     error: Option<String>,
+    failure: Option<Failure>,
     updates: u64,
     retries: u64,
     rpc: Option<mpsc::Sender<Call>>,
@@ -55,16 +93,40 @@ struct Frame {
     active: bool,
 }
 
+fn age(at: Instant, wall: SystemTime) -> Duration {
+    // Monotonic time can pause during laptop sleep. Reject clock reversals as well.
+    at.elapsed().max(wall.elapsed().unwrap_or(Duration::MAX))
+}
+
+/// An idle worker reports every 15 s and a worker with jobs every 3 s.
+fn lifetime(active: bool) -> Duration {
+    Duration::from_secs(if active { 7 } else { 20 })
+}
+
 impl Frame {
     fn age(&self) -> Duration {
-        // Monotonic time can pause during laptop sleep. Reject clock reversals as well.
-        self.arrived
-            .elapsed()
-            .max(self.wall.elapsed().unwrap_or(Duration::MAX))
+        age(self.arrived, self.wall)
     }
 
     fn fresh(&self) -> bool {
-        self.age() < Duration::from_secs(if self.active { 7 } else { 20 })
+        self.age() < lifetime(self.active)
+    }
+}
+
+/// SSH could not reach the worker. A direct attempt from this computer would end the same way.
+struct Failure {
+    error: String,
+    at: Instant,
+    wall: SystemTime,
+}
+
+impl Failure {
+    fn new(error: String) -> Self {
+        Self {
+            error,
+            at: Instant::now(),
+            wall: SystemTime::now(),
+        }
     }
 }
 
@@ -75,6 +137,25 @@ impl Sample {
                 frame.fresh() && version.is_none_or(|required| frame.version == required)
             })
     }
+
+    /// `None`: nobody knows, so the client has to try for itself.
+    fn unreachable(&self) -> Option<Unreachable> {
+        let failure = self.failure.as_ref()?;
+        let age = age(failure.at, failure.wall);
+        (age < FAILURE_LIFE).then(|| Unreachable {
+            error: failure.error.clone(),
+            age_ms: age.as_millis() as u64,
+        })
+    }
+}
+
+/// Why a stream ended. Only trouble with the connection justifies an early retry.
+enum End {
+    Unreachable(String),
+    /// A working stream broke, or a new one stayed silent.
+    Lost,
+    /// SSH worked. The agent is missing, stopped or incompatible, or the login failed.
+    Refused,
 }
 
 impl Feed {
@@ -83,55 +164,133 @@ impl Feed {
         program: PathBuf,
         events: broadcast::Sender<Event>,
         recorder: mpsc::Sender<super::statistics::Sample>,
+        network: Arc<Network>,
     ) -> Self {
         let config = machine.config.clone();
         let (tx, latest) = watch::channel(Sample::default());
+        let wanted = Arc::new(Notify::new());
+        let (demand, shared) = (wanted.clone(), network.clone());
         let task = tokio::spawn(async move {
             let mut delay = 1;
+            let mut connected = shared.connected.subscribe();
+            // A check can outlive the stream that asked for it.
+            let mut checks = JoinSet::new();
             loop {
+                connected.borrow_and_update();
+                let begun = Instant::now();
                 let updates = tx.borrow().updates;
-                let failure = stream(&machine, &program, &tx, &events, &recorder).await;
+                let (error, end) = match observe(&machine, &program) {
+                    Err(error) => (error, End::Refused),
+                    Ok(mut link) => {
+                        let error = stream(
+                            &mut link,
+                            &machine,
+                            &tx,
+                            &events,
+                            &recorder,
+                            &shared,
+                            || {
+                                while checks.try_join_next().is_some() {}
+                                if checks.is_empty() {
+                                    let (config, ssh) = (machine.config.clone(), program.clone());
+                                    checks.spawn(check(config, ssh, tx.clone()));
+                                }
+                            },
+                        )
+                        .await
+                        .err()
+                        .unwrap_or_else(|| anyhow::anyhow!("Agent stream ended"));
+                        let silent = error.is::<Elapsed>();
+                        let end = if tx.borrow().updates > updates || silent {
+                            End::Lost
+                        } else {
+                            let code = timeout(Duration::from_secs(1), link.ssh.wait()).await;
+                            let code = code.ok().and_then(Result::ok).and_then(|s| s.code());
+                            match unreachable(code, link.log, updates > 0) {
+                                Some(reason) => End::Unreachable(reason),
+                                None => End::Refused,
+                            }
+                        };
+                        (error, end)
+                    }
+                };
                 if tx.borrow().updates > updates {
                     delay = 1;
+                    connected.borrow_and_update();
                 }
-                let message = failure.err().map(|e| format!("{e:#}"));
+                let retry = !matches!(end, End::Refused);
                 let was_online = tx.borrow().frame.is_some();
                 tx.send_modify(|s| {
                     s.frame = None;
                     s.rpc = None;
                     s.retries += 1;
-                    s.error = message;
+                    match end {
+                        End::Unreachable(reason) => s.failure = Some(Failure::new(reason)),
+                        End::Refused => s.failure = None,
+                        // Only the check of a silent stream can tell.
+                        End::Lost => {}
+                    }
+                    let reason = s.failure.as_ref().map(|f| f.error.clone());
+                    s.error = Some(reason.unwrap_or_else(|| format!("{error:#}")));
                 });
                 if was_online {
                     let _ = events.send(Event::new("disconnected", Some(&machine.config.name)));
                 }
-                sleep(Duration::from_secs(delay)).await;
-                delay = (delay * 2).min(60);
+                let early = async {
+                    sleep_until((begun + RETRY_PAUSE).into()).await;
+                    tokio::select! {
+                        _ = demand.notified() => {}
+                        // Another worker is back, so the network probably is too.
+                        _ = connected.changed() => {}
+                    }
+                    shared.turn().await;
+                };
+                tokio::select! {
+                    _ = sleep(Duration::from_secs(delay)) => delay = (delay * 2).min(60),
+                    _ = early, if retry => {}
+                }
             }
         });
         Self {
             config,
             latest,
             task,
+            wanted,
+            network,
         }
     }
 
-    pub fn snapshot(&self) -> Option<String> {
+    pub fn snapshot(&self) -> Answer<String> {
         let sample = self.latest.borrow();
-        let frame = sample.frame.as_ref().filter(|f| f.fresh())?;
-        Some(frame.raw.clone())
+        match sample.frame.as_ref().filter(|f| f.fresh()) {
+            Some(frame) => Answer::Fresh(frame.raw.clone()),
+            None => self.absent(&sample),
+        }
+    }
+
+    /// Somebody waits for this worker. Do not sit out the rest of the pause.
+    fn absent<T>(&self, sample: &Sample) -> Answer<T> {
+        self.wanted.notify_one();
+        sample
+            .unreachable()
+            .filter(|_| *self.network.connected.borrow() > 0)
+            .map_or(Answer::Unknown, Answer::unreachable)
     }
 
     pub fn supports_stage(&self, version: Option<&str>) -> bool {
         self.latest.borrow().supports_stage(version)
     }
 
-    pub fn request(&self, query: ReadQuery) -> Option<oneshot::Receiver<ReadReply>> {
+    pub fn request(&self, query: ReadQuery) -> Answer<oneshot::Receiver<ReadReply>> {
         let sample = self.latest.borrow();
-        sample.frame.as_ref().filter(|f| f.fresh())?;
+        if !sample.frame.as_ref().is_some_and(Frame::fresh) {
+            return self.absent(&sample);
+        }
         let (reply, rx) = oneshot::channel();
-        sample.rpc.as_ref()?.try_send(Call { query, reply }).ok()?;
-        Some(rx)
+        match &sample.rpc {
+            Some(rpc) if rpc.try_send(Call { query, reply }).is_ok() => Answer::Fresh(rx),
+            _ => Answer::Unknown,
+        }
     }
 
     pub fn status(&self, name: &str) -> WorkerStatus {
@@ -149,6 +308,10 @@ impl Feed {
             saved_bytes: s.saved_bytes,
             tx_bytes: s.tx_bytes,
             error: s.error.clone(),
+            last_try_ms: s
+                .unreachable()
+                .filter(|_| !s.frame.as_ref().is_some_and(Frame::fresh))
+                .map(|failure| failure.age_ms),
         }
     }
 }
@@ -209,21 +372,70 @@ impl Pending {
     }
 }
 
-async fn stream(
-    machine: &Machine,
-    program: &Path,
-    tx: &watch::Sender<Sample>,
-    events: &broadcast::Sender<Event>,
-    recorder: &mpsc::Sender<super::statistics::Sample>,
-) -> Result<()> {
-    let mut last_sample = None::<Instant>;
-    let mut traffic = {
-        let s = tx.borrow();
-        s.rx_bytes + s.tx_bytes
+struct Link {
+    ssh: Child,
+    /// What SSH says until the first snapshot. Then it would only occupy a descriptor.
+    log: Option<File>,
+}
+
+/// Unlike a pipe, a file cannot block or end SSH.
+fn capture() -> (Stdio, Option<File>) {
+    let file = tempfile::tempfile().ok();
+    let copy = file.as_ref().and_then(|file| file.try_clone().ok());
+    (copy.map_or_else(Stdio::null, Stdio::from), file)
+}
+
+/// The words of SSH about a connection that it could not open.
+///
+/// The exit code comes first: an agent can print the same words about its own socket. A refused
+/// login or an unknown key is no answer either, because this daemon can run without the SSH agent
+/// of the user. `known` means that this daemon has already reached the worker.
+fn unreachable(code: Option<i32>, log: Option<File>, known: bool) -> Option<String> {
+    let mut log = log.filter(|_| code == Some(255))?;
+    let mut text = Vec::new();
+    log.rewind().ok()?;
+    log.take(4096).read_to_end(&mut text).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let failed = matches!(
+        SshFailure::find(&text),
+        Some(SshFailure::NoAnswer | SshFailure::Unresolved)
+    ) || text.contains("timed out during banner exchange");
+    // macOS gives this answer as well when it denies the local network to a background program.
+    let denied = cfg!(target_os = "macos") && !known && text.contains("No route to host");
+    (failed && !denied).then(|| text.trim().chars().take(300).collect())
+}
+
+/// A silent stream can mean a lost link or a stuck agent. Ask SSH itself, over the path that a
+/// direct probe would take.
+async fn check(config: HostConfig, program: PathBuf, tx: watch::Sender<Sample>) {
+    let received = tx.borrow().rx_bytes;
+    let (stderr, log) = capture();
+    let mut ssh = Command::new(program);
+    ssh.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--"])
+        .args([&config.ssh, "true"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .kill_on_drop(true);
+    let error = match timeout(CHECK_LIMIT, ssh.status()).await {
+        Ok(Ok(status)) => unreachable(status.code(), log, true),
+        Ok(Err(_)) => None,
+        Err(_) => Some(format!("no answer within {} s", CHECK_LIMIT.as_secs())),
     };
+    tx.send_modify(|s| {
+        // A message that came in the meantime is the better proof.
+        if s.rx_bytes == received {
+            s.error = error.clone().or(s.error.take());
+            s.failure = error.map(Failure::new);
+        }
+    });
+}
+
+fn observe(machine: &Machine, program: &Path) -> Result<Link> {
     validate_ssh_target(&machine.config.ssh)?;
+    let (stderr, log) = capture();
     let remote = r#"export FLEET_READ_RPC=1 FLEET_WIRE_ZLIB=1 FLEET_WIRE_LZ4=1 FLEET_WIRE_TAIL=1; exec "$HOME/.local/share/fleet/agent/fleet-agent" stream 1"#;
-    let mut child = Command::new(program)
+    let ssh = Command::new(program)
         .args([
             "-T",
             "-o",
@@ -240,22 +452,43 @@ async fn stream(
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(stderr)
         .kill_on_drop(true)
         .spawn()
         .context("Start SSH observer")?;
-    let mut input = child.stdin.take().context("Observer stdin")?;
-    let mut output = BufReader::new(child.stdout.take().context("Observer stdout")?);
+    Ok(Link { ssh, log })
+}
+
+async fn stream(
+    link: &mut Link,
+    machine: &Machine,
+    tx: &watch::Sender<Sample>,
+    events: &broadcast::Sender<Event>,
+    recorder: &mpsc::Sender<super::statistics::Sample>,
+    network: &Network,
+    mut check: impl FnMut(),
+) -> Result<()> {
+    let mut last_sample = None::<Instant>;
+    let mut traffic = {
+        let s = tx.borrow();
+        s.rx_bytes + s.tx_bytes
+    };
+    let mut input = link.ssh.stdin.take().context("Observer stdin")?;
+    let mut output = BufReader::new(link.ssh.stdout.take().context("Observer stdout")?);
     let (rpc, mut requests) = mpsc::channel(MAX_PENDING);
     let mut pending = Pending::default();
     let mut enabled = false;
     let mut stage = false;
     let mut previous = None;
+    // A slow link can need this long for the first snapshot.
+    let mut patience = Duration::from_secs(10);
     loop {
         // Reads and replies must not extend the snapshot watchdog.
         timeout(Duration::from_secs(2), input.write_all(b"\n")).await??;
         tx.send_modify(|s| s.tx_bytes += 1);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(26);
+        let late = tokio::time::Instant::now() + patience;
+        let mut checked = false;
         let message = loop {
             // Keep partial headers and bodies alive across concurrent request writes.
             let read = timeout_at(deadline, wire::receive(&mut output));
@@ -267,11 +500,17 @@ async fn stream(
                     Some(call) = requests.recv(), if enabled => {
                         pending.dispatch(call, &mut input, tx).await?;
                     }
+                    _ = sleep_until(late), if !checked => {
+                        checked = true;
+                        check();
+                    }
                 }
             };
             tx.send_modify(|s| {
                 s.rx_bytes += frame.bytes as u64;
                 s.saved_bytes += frame.saved as u64;
+                // SSH works, so a client gets through even if the first snapshot takes long.
+                s.failure = None;
             });
             let incoming = match frame.payload {
                 wire::Payload::Json(line) => {
@@ -335,6 +574,7 @@ async fn stream(
             }
         }
         previous = Some(signature);
+        patience = lifetime(active);
         tx.send_modify(|s| {
             s.frame = Some(Frame {
                 version: message.version,
@@ -348,6 +588,10 @@ async fn stream(
             s.error = None;
             s.updates += 1;
         });
+        if kind == "connected" {
+            link.log = None;
+            network.connected.send_modify(|count| *count += 1);
+        }
         let _ = events.send(Event::new(kind, Some(&machine.config.name)));
     }
 }
@@ -378,6 +622,70 @@ mod tests {
         assert!(!sample.supports_stage(current));
         sample.frame = None;
         assert!(!sample.supports_stage(current));
+    }
+
+    #[test]
+    fn only_ssh_itself_can_call_a_worker_unreachable() {
+        let find = |code: i32, text: &str, known: bool| {
+            let mut log = tempfile::tempfile().unwrap();
+            std::io::Write::write_all(&mut log, text.as_bytes()).unwrap();
+            unreachable(Some(code), Some(log), known)
+        };
+        let refused = "ssh: connect to host w1 port 22: Connection refused";
+        assert_eq!(
+            find(255, &format!("{refused}\r\n"), false).unwrap(),
+            refused
+        );
+        // An agent uses the same words for its own socket.
+        assert!(find(1, refused, true).is_none());
+        for text in [
+            "ssh: Could not resolve hostname w1: nodename nor servname provided, or not known",
+            "Connection timed out during banner exchange\nConnection to w1 port 22 timed out",
+        ] {
+            assert_eq!(find(255, text, false).as_deref(), Some(text));
+        }
+        // The environment of the daemon can cause these. A client may still get through.
+        for text in [
+            "",
+            "build@w1: Permission denied (publickey).",
+            "Host key verification failed.",
+            "ssh: connect to host w1 port 22: Operation not permitted",
+        ] {
+            assert!(find(255, text, true).is_none(), "{text}");
+        }
+        let route = "ssh: connect to host w1 port 22: No route to host";
+        assert!(find(255, route, true).is_some());
+        assert_eq!(find(255, route, false).is_none(), cfg!(target_os = "macos"));
+        assert!(unreachable(None, tempfile::tempfile().ok(), true).is_none());
+        assert!(unreachable(Some(255), None, true).is_none());
+    }
+
+    #[test]
+    fn a_failure_expires_and_sleep_ends_it() {
+        let mut sample = Sample::default();
+        assert!(sample.unreachable().is_none());
+        sample.failure = Some(Failure::new("lost".into()));
+        assert_eq!(sample.unreachable().unwrap().error, "lost");
+        sample.failure.as_mut().unwrap().wall = SystemTime::now() - Duration::from_secs(30);
+        let age = sample.unreachable().unwrap().age_ms;
+        assert!((30_000..40_000).contains(&age), "{age}");
+        for wall in [
+            SystemTime::now() - FAILURE_LIFE,
+            SystemTime::now() + Duration::from_secs(100),
+        ] {
+            sample.failure.as_mut().unwrap().wall = wall;
+            assert!(sample.unreachable().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn early_attempts_of_many_feeds_start_one_after_another() {
+        let network = Network::default();
+        let begun = Instant::now();
+        for _ in 0..5 {
+            network.turn().await;
+        }
+        assert!(begun.elapsed() >= RETRY_SPACING * 4);
     }
 
     #[test]
