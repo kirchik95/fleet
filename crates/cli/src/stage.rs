@@ -343,6 +343,50 @@ mod tests {
         );
     }
 
+    // A process that outlives the job can still write to its results.
+    #[test]
+    fn the_fallback_list_of_files_reads_a_changed_file_again() {
+        let home = tempfile::tempdir().unwrap();
+        let out = home.path().join("out");
+        let tool = home.path().join("sha256sum");
+        let list = |change: &str| {
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir(&out).unwrap();
+            for i in 0..9 {
+                std::fs::write(out.join(format!("f{i}")), "old").unwrap();
+            }
+            // The first call changes the files after it has read them.
+            let script = format!(
+                "#!/bin/sh\n\
+                 if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum \"$@\"\n\
+                 else /usr/bin/shasum -a 256 \"$@\"; fi || exit\n\
+                 [ ! -f f0 ] || [ \"$(cat f0)\" != old ] || {{ {change}; }}\n"
+            );
+            std::fs::write(&tool, script).unwrap();
+            std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            Command::new("/bin/bash")
+                .args(["-c", include_str!("worker/artifacts.sh"), "fleet"])
+                .arg(&out)
+                .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+                .output()
+                .unwrap()
+        };
+        // The new text has the size of the old one. Some file systems keep coarse times.
+        let output = list("sleep 0.1; for i in 0 1 2 3 4 5 6 7 8; do printf new > f$i; done");
+        assert!(output.status.success(), "{output:?}");
+        let files: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(files.len(), 9);
+        for file in files {
+            use sha2::{Digest, Sha256};
+            assert_eq!(file["size"], 3);
+            assert_eq!(file["sha256"], hex(Sha256::digest("new")), "{file}");
+        }
+        for change in ["rm f*", "rm f5; ln -s f1 f5"] {
+            assert!(!list(change).status.success(), "{change}");
+        }
+    }
+
     // The client names every one-off copy. The runner still refuses another name,
     // so a wrong launch description cannot remove a lasting copy.
     #[test]
