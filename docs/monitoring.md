@@ -67,6 +67,8 @@ Use `fleet agent status HOST --json` to see the running version, process ID and 
 | Data becomes old | Readings expire after 7 seconds with active slots or 20 seconds when idle. Fleet uses direct SSH for that worker. |
 | The connection drops | The daemon discards that reading and retries after 1, 2, 4 seconds and so on, up to 60 seconds. |
 | The catalog changes | Every 3 seconds the daemon reconciles names and SSH targets. An invalid catalog suspends streams until corrected. |
+| Many clients ask at once | Short requests wait for a turn. Up to 512 subscriptions and job reads run beside them. Above that limit the client uses direct SSH. When all places are taken, the daemon closes connections that have not sent a request. |
+| The process has few open files left | At startup the daemon raises its soft limit to 10,240 or to the hard limit. If the hard limit is too low for all workers, the last ones in the catalog use direct SSH. Workers in the `off` mode do not count. |
 
 The full `fleet status --json` response has a `transport` field per host. A value of `daemon` means Fleet used a recent reading. A value of `ssh` means a direct probe. Use `--direct` to force a new reading. Requests for more than 12 history entries or a nondefault timeout also bypass the daemon. The compact response keeps its original fields.
 
