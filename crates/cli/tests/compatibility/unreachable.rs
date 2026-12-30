@@ -38,6 +38,15 @@ case "$how $kind" in
       case "$host $line" in 'w2 '*'"found":true'*) touch "$dir/confirmed";; esac
     done
     exit;;
+  'opening stream')
+    export HOME="$dir/workers/$host" FLEET_READ_RPC=1
+    "$HOME/.local/share/fleet/agent/fleet-agent" stream 1 | {
+      IFS= read -r line; printf '%s\n' "$line"
+      while [ -f "$dir/pause" ]; do sleep 0.1; done
+      exec cat
+    }
+    exit;;
+  login\ *) echo "$host: Permission denied (publickey)." >&2; exit 255;;
   'greeting stream') echo '{"rpc":1,"stage":1}'; exec sleep 30;;
   'agent stream'|'held stream') echo 'connect: Connection refused (os error 61)' >&2; exit 1;;
   'held check') hold; lost;;
@@ -380,14 +389,15 @@ impl Events {
         events
     }
 
-    fn wait(&self, kind: &str, host: impl Into<Value>) {
+    /// Returns the events before the expected one.
+    fn wait(&self, kind: &str, host: impl Into<Value>) -> Vec<String> {
         let event = json!({"kind":kind,"host":host.into()});
         let deadline = Instant::now() + Duration::from_secs(14);
         let mut others = Vec::new();
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.1.recv_timeout(left) {
-                Ok(next) if next == event => break,
+                Ok(next) if next == event => return others,
                 Ok(next) => others.push(next.to_string()),
                 Err(_) => panic!("No {event}, only {others:?}"),
             }
@@ -606,6 +616,31 @@ fn the_app_hears_that_a_worker_without_an_agent_is_back() {
     assert_eq!(
         (&row["reachable"], &row["transport"]),
         (&json!(true), &json!("ssh"))
+    );
+}
+
+#[test]
+fn the_app_hears_that_a_worker_is_back_before_its_first_snapshot() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    agent(&p, "w2");
+    off(&p, "w2", "timeout");
+    marked(&p);
+    let events = Events::new(&p);
+    let pause = p.root().join("pause");
+    fs::write(&pause, "").unwrap();
+    off(&p, "w2", "opening");
+    calls(&p);
+    p.ok(&["status"]);
+    events.wait("reachable", "w2");
+    // Without a snapshot this check follows after 10 s.
+    assert_eq!(count(&calls(&p), "check w2"), 0);
+    assert_eq!(p.ok(&["status"])["hosts"][1]["reachable"], true);
+    fs::remove_file(pause).unwrap();
+    let others = events.wait("connected", "w2");
+    assert!(
+        !others.iter().any(|e| e.contains("reachable")),
+        "{others:?}"
     );
 }
 

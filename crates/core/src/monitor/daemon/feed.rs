@@ -625,6 +625,7 @@ async fn stream(
                 } if !enabled && previous.is_none() => {
                     enabled = true;
                     stage = version == 1;
+                    announce(&machine.config.name, tx, events);
                 }
                 Incoming::Snapshot(data) => break data,
                 Incoming::Response(frame) if enabled => {
