@@ -174,7 +174,21 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 
 From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
 
-In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field. The `--ref` option still sends the selected revision separately.
+In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field.
+
+A copy made with `--ref` can start from a base too. The worker keeps a separate base for these copies, so an old commit never replaces the base of your working tree. Before the first use of a base, the worker compares the contents of all its files with the commit. In every new copy it checks the contents of the received files. It also checks the names, types and permissions of all files. If anything differs, Fleet sends the whole commit to a new directory.
+
+Fleet sends the whole commit in these cases:
+
+- The commit has fewer than 256 files, or you copy a subdirectory of the repository.
+- The commit has submodules, or Git attributes that change files in `git archive`: `text`, `eol`, `crlf`, `ident`, `filter`, `working-tree-encoding`, `export-ignore` or `export-subst`.
+- `core.autocrlf` or `tar.umask` is set, or the repository uses `git replace`.
+- Two paths differ only by letter case, or a path has control characters.
+- An exclusion pattern uses `?`, `[`, `**` or `\`.
+- You use `--include-env`, `--delete` or a destination outside `~/fleet-work`.
+- The worker has no `git`, or more than half of the files differ from the base.
+
+Fleet 0.35.0 and earlier always send the whole commit with `--ref`.
 
 This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
 

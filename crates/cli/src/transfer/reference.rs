@@ -1,0 +1,1028 @@
+//! Reuse a Git base for an isolated copy of one commit (`--ref`).
+//!
+//! The copy must be the tree that `git archive COMMIT` gives. So this path only accepts
+//! commits whose archive holds the plain bytes of the Git objects, and the worker compares
+//! the base, the files that were sent and the names of the finished copy with the commit.
+//! In doubt the caller sends the whole archive.
+use super::*;
+use std::{collections::BTreeMap, process::Output};
+
+const ATTRIBUTES: &[&str] = &[
+    "filter",
+    "text",
+    "eol",
+    "crlf",
+    "ident",
+    "working-tree-encoding",
+    "export-ignore",
+    "export-subst",
+];
+const ENV_PATTERN: &str = ".env[!.]*";
+// The worker gets these names in one environment variable.
+const MAX_HOLLOW_BYTES: usize = 16 * 1024;
+// `git archive` has no list file. Longer lists go in several calls.
+const MAX_PATHSPEC_BYTES: usize = 64 * 1024;
+
+/// rsync decides which files the whole archive sends. Know its rules for simple patterns only.
+pub(super) struct Filter(Vec<Pattern>);
+
+struct Pattern {
+    parts: Vec<String>,
+    anchored: bool,
+    directory: bool,
+}
+
+impl Filter {
+    pub(super) fn new(excludes: &[String]) -> Option<Self> {
+        excludes
+            .iter()
+            .map(|s| Pattern::new(s))
+            .collect::<Option<_>>()
+            .map(Self)
+    }
+
+    /// The caller has already checked the parents of `path`.
+    fn excludes(&self, path: &str, directory: bool) -> bool {
+        let parts: Vec<_> = path.split('/').collect();
+        self.0.iter().any(|p| {
+            let n = p.parts.len();
+            (directory || !p.directory)
+                && (parts.len() == n || parts.len() > n && !p.anchored)
+                && p.parts
+                    .iter()
+                    .zip(&parts[parts.len() - n..])
+                    .all(|(pattern, name)| part_matches(pattern, name))
+        })
+    }
+}
+
+impl Pattern {
+    fn new(s: &str) -> Option<Self> {
+        let anchored = s.starts_with('/');
+        let directory = s.ends_with('/');
+        let body = s.strip_prefix('/').unwrap_or(s);
+        let body = body.strip_suffix('/').unwrap_or(body);
+        // rsync reads "- x", "+ x" and "!" as rules. `?`, `[`, `\` and `**` have their own.
+        let plain = body == ENV_PATTERN
+            || (!body.contains("**")
+                && !body.starts_with(['-', '+', '!', '#', ';', ' '])
+                && body
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._-/*@%=,~+".contains(&b)));
+        let parts: Vec<_> = body.split('/').map(str::to_owned).collect();
+        (plain && parts.iter().all(|p| !matches!(p.as_str(), "" | "." | ".."))).then_some(Self {
+            parts,
+            anchored,
+            directory,
+        })
+    }
+}
+
+fn part_matches(pattern: &str, name: &str) -> bool {
+    if pattern == ENV_PATTERN {
+        return name
+            .strip_prefix(".env")
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('.'));
+    }
+    let Some((first, rest)) = pattern.split_once('*') else {
+        return pattern == name;
+    };
+    let Some(mut name) = name.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts: Vec<_> = rest.split('*').collect();
+    let last = parts.pop().unwrap_or_default();
+    for part in parts {
+        let Some(at) = name.find(part) else {
+            return false;
+        };
+        name = &name[at + part.len()..];
+    }
+    name.ends_with(last)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    File,
+    Executable,
+    Link,
+}
+
+#[derive(PartialEq, Eq)]
+struct Entry {
+    kind: Kind,
+    oid: String,
+}
+
+/// The files of one commit that a copy holds, without the excluded ones.
+pub(super) struct Tree {
+    commit: String,
+    time: i64,
+    files: BTreeMap<String, Entry>,
+    dirs: Vec<String>,
+    /// Directories whose files are all excluded. rsync creates them.
+    hollow: Vec<String>,
+    /// Every `.gitattributes`, also an excluded one.
+    attributes: BTreeMap<String, String>,
+    /// The targets of symbolic links by object ID.
+    links: HashMap<String, Vec<u8>>,
+}
+
+/// Any warning counts as a failure: the answer may be incomplete.
+async fn plumbing(
+    dir: &Path,
+    index: Option<&Path>,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Option<Vec<u8>> {
+    let mut cmd = Command::new("git");
+    // The archive fetches the missing objects of a partial clone in one step.
+    cmd.arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_NO_LAZY_FETCH", "1");
+    if let Some(index) = index {
+        cmd.env("GIT_INDEX_FILE", index);
+    }
+    let out = capture(cmd, input, 60).await.ok()?;
+    (out.status.success() && out.stderr.is_empty()).then_some(out.stdout)
+}
+
+async fn hash(dir: &Path, bytes: &[u8]) -> Option<String> {
+    let out = plumbing(dir, None, &["hash-object", "--stdin"], Some(bytes)).await?;
+    let id = text(&out);
+    (id.len() == 40 && valid_commit(&id)).then_some(id)
+}
+
+/// The settings of this repository keep the bytes and the modes of an archive as they are.
+async fn plain_settings(dir: &Path) -> Option<()> {
+    let (crlf, umask, replaced) = tokio::join!(
+        plumbing(
+            dir,
+            None,
+            &["config", "--default", "false", "--get", "core.autocrlf"],
+            None
+        ),
+        plumbing(
+            dir,
+            None,
+            &["config", "--default", "unset", "--get", "tar.umask"],
+            None
+        ),
+        plumbing(dir, None, &["replace", "-l"], None),
+    );
+    (text(&crlf?).eq_ignore_ascii_case("false") && text(&umask?) == "unset" && replaced?.is_empty())
+        .then_some(())
+}
+
+impl Tree {
+    pub(super) async fn read(dir: &Path, commit: &str, filter: &Filter) -> Option<Self> {
+        let files = ["ls-tree", "-r", "-z", "--full-tree", commit];
+        let time = ["rev-list", "--max-count=1", "--timestamp", commit];
+        let (raw, time) = tokio::join!(
+            plumbing(dir, None, &files, None),
+            plumbing(dir, None, &time, None),
+        );
+        let time = text(&time?).strip_suffix(commit)?.trim().parse().ok()?;
+        let mut tree = Self::parse(commit, time, std::str::from_utf8(&raw?).ok()?, filter)?;
+        let mut wanted: Vec<_> = tree
+            .files
+            .values()
+            .filter(|e| e.kind == Kind::Link)
+            .map(|e| e.oid.as_str())
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        if !wanted.is_empty() {
+            let input = format!("{}\n", wanted.join("\n"));
+            let out = plumbing(dir, None, &["cat-file", "--batch"], Some(input.as_bytes())).await?;
+            tree.links = parse_blobs(&out, &wanted)?;
+        }
+        Some(tree)
+    }
+
+    fn parse(commit: &str, time: i64, raw: &str, filter: &Filter) -> Option<Self> {
+        let mut files = BTreeMap::new();
+        let mut attributes = BTreeMap::new();
+        let mut dirs: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut hollow = BTreeSet::new();
+        // A Mac keeps one of two names that differ only by case.
+        let mut folded = HashSet::new();
+        for row in raw.split_terminator('\0') {
+            let (entry, path) = row.split_once('\t')?;
+            let (mode, oid) = entry.split_once(" blob ")?;
+            let kind = match mode {
+                "100644" => Kind::File,
+                "100755" => Kind::Executable,
+                "120000" => Kind::Link,
+                _ => return None,
+            };
+            // The worker scripts read names by line. A tar on macOS reads `._x` as metadata of `x`.
+            if oid.len() != 40
+                || !valid_commit(oid)
+                || path.contains(|c: char| c.is_control())
+                || path
+                    .split('/')
+                    .any(|p| matches!(p, "" | "." | "..") || p.starts_with("._"))
+            {
+                return None;
+            }
+            if path == ".gitattributes" || path.ends_with("/.gitattributes") {
+                attributes.insert(path.to_owned(), oid.to_owned());
+            }
+            let mut kept = true;
+            for (at, _) in path.match_indices('/') {
+                let parent = &path[..at];
+                let known = dirs.get(parent).copied();
+                kept = known.unwrap_or_else(|| kept && !filter.excludes(parent, true));
+                if known.is_none() {
+                    dirs.insert(parent, kept);
+                    if kept {
+                        folded.insert(parent.to_lowercase()).then_some(())?;
+                        hollow.insert(parent);
+                    }
+                }
+                if !kept {
+                    break;
+                }
+            }
+            if !kept || filter.excludes(path, false) {
+                continue;
+            }
+            folded.insert(path.to_lowercase()).then_some(())?;
+            for (at, _) in path.match_indices('/') {
+                hollow.remove(&path[..at]);
+            }
+            let oid = oid.to_owned();
+            files.insert(path.to_owned(), Entry { kind, oid });
+        }
+        let dirs = dirs.into_iter().filter(|(_, kept)| *kept);
+        Some(Self {
+            commit: commit.to_owned(),
+            time,
+            files,
+            dirs: dirs.map(|(dir, _)| dir.to_owned()).collect(),
+            hollow: hollow.into_iter().map(str::to_owned).collect(),
+            attributes,
+            links: HashMap::new(),
+        })
+    }
+
+    /// `git archive` writes the plain bytes of every file and leaves none out. It reads
+    /// the attributes from the commit, `.git/info/attributes` and the global files.
+    async fn has_plain_attributes(&self, dir: &Path) -> Option<()> {
+        let work = tempfile::tempdir().ok()?;
+        let index = work.path().join("index");
+        let args = [
+            "-c",
+            "core.splitIndex=false",
+            "-c",
+            "index.sparse=false",
+            "-c",
+            "core.fsmonitor=false",
+            "read-tree",
+            "--no-sparse-checkout",
+            &self.commit,
+        ];
+        plumbing(dir, Some(&index), &args, None).await?;
+        let mut paths: Vec<_> = self.files.keys().cloned().collect();
+        // A directory can have `export-ignore` too.
+        paths.extend(self.dirs.iter().map(|dir| format!("{dir}/")));
+        let mut cmd = Command::new("git");
+        cmd.arg("-C")
+            .arg(dir)
+            .args(["check-attr", "--cached"])
+            .env("GIT_INDEX_FILE", &index);
+        attributes_unset(cmd, &paths, ATTRIBUTES)
+            .await
+            .then_some(())
+    }
+
+    /// What `fl_exact` in worker/base_commit.sh reads from a base with these files.
+    fn contents(&self, omits: &[String]) -> Option<String> {
+        let omits: HashSet<_> = omits.iter().map(String::as_str).collect();
+        let files = || {
+            self.files
+                .iter()
+                .filter(|(path, _)| !omits.contains(path.as_str()))
+        };
+        let list = |kinds: &[Kind]| -> String {
+            files()
+                .filter(|(_, e)| kinds.contains(&e.kind))
+                .map(|(path, _)| format!("./{path}\n"))
+                .collect()
+        };
+        let mut out = list(&[Kind::File, Kind::Executable]);
+        out.push('\n');
+        for (_, e) in files().filter(|(_, e)| e.kind != Kind::Link) {
+            out.push_str(&e.oid);
+            out.push('\n');
+        }
+        out.push('\n');
+        out.push_str(&list(&[Kind::Executable]));
+        out.push('\n');
+        out.push_str(&list(&[Kind::Link]));
+        out.push('\n');
+        for (_, e) in files().filter(|(_, e)| e.kind == Kind::Link) {
+            out.push_str(self.target(e)?);
+        }
+        Some(out)
+    }
+
+    /// One line of `readlink`.
+    fn target(&self, link: &Entry) -> Option<&str> {
+        std::str::from_utf8(self.links.get(&link.oid)?).ok()
+    }
+
+    /// The paths to send and the paths to remove from a copy of `base`.
+    fn changes(&self, base: &Tree, omits: &[String]) -> Option<(Vec<String>, Vec<String>)> {
+        let omits: HashSet<_> = omits.iter().map(String::as_str).collect();
+        let (mut send, mut delete) = (Vec::new(), Vec::new());
+        for (path, new) in &self.files {
+            let old = base
+                .files
+                .get(path)
+                .filter(|_| !omits.contains(path.as_str()));
+            if old == Some(new) {
+                continue;
+            }
+            if old.is_some_and(|old| (old.kind == Kind::Link) != (new.kind == Kind::Link)) {
+                delete.push(path.clone());
+            }
+            send.push(path.clone());
+        }
+        delete.extend(
+            base.files
+                .keys()
+                .filter(|p| !self.files.contains_key(*p) && !omits.contains(p.as_str()))
+                .cloned(),
+        );
+        // rsync also created the directories that held only excluded files.
+        let dirs: HashSet<_> = self.dirs.iter().collect();
+        delete.extend(base.hollow.iter().filter(|d| !dirs.contains(d)).cloned());
+        (send.len() * 2 <= self.files.len() && delete.len() * 2 <= self.files.len())
+            .then_some((send, delete))
+    }
+
+    /// The files that rsync sends, and what the worker must read from them.
+    fn sent(&self, paths: &[String]) -> Option<(String, String)> {
+        let (mut list, mut ids, mut targets) = (String::new(), String::new(), String::new());
+        for path in paths {
+            let entry = self.files.get(path)?;
+            if entry.kind == Kind::Link {
+                list.push_str(&format!("L./{path}\n"));
+                targets.push_str(self.target(entry)?);
+            } else {
+                list.push_str(&format!("F./{path}\n"));
+                ids.push_str(&format!("{}\n", entry.oid));
+            }
+        }
+        Some((list, ids + &targets))
+    }
+}
+
+/// The answer of `git cat-file --batch`, each link target with the newline of `readlink`.
+fn parse_blobs(mut raw: &[u8], wanted: &[&str]) -> Option<HashMap<String, Vec<u8>>> {
+    let mut blobs = HashMap::new();
+    for oid in wanted {
+        let end = raw.iter().position(|&b| b == b'\n')?;
+        let size = std::str::from_utf8(&raw[..end]).ok()?;
+        let size: usize = size
+            .strip_prefix(oid)?
+            .strip_prefix(" blob ")?
+            .parse()
+            .ok()?;
+        let body = raw.get(end + 1..end + 2 + size)?;
+        if body.last() != Some(&b'\n') || body[..size].iter().any(u8::is_ascii_control) {
+            return None;
+        }
+        blobs.insert((*oid).to_owned(), body.to_vec());
+        raw = &raw[end + 2 + size..];
+    }
+    raw.is_empty().then_some(blobs)
+}
+
+/// Unpacking an archive here gives these permissions to files, programs and directories.
+fn archive_modes() -> Option<[u32; 3]> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let dir = tempfile::tempdir().ok()?;
+    let probe = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o777)
+        .open(dir.path().join("probe"))
+        .ok()?;
+    let meta = probe.metadata().ok()?;
+    // Git leaves the write bit of others out. Only root keeps the modes of the archive.
+    let mask = match meta.uid() {
+        0 => 0o775,
+        _ => 0o775 & meta.permissions().mode(),
+    };
+    (mask & 0o700 == 0o700).then_some([0o664 & mask, mask, mask])
+}
+
+/// Every name in `dir` except directories. A Mac can merge two names of the archive.
+fn unpacked(dir: &Path, prefix: &str, found: &mut Vec<String>) -> Option<()> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        let path = format!("{prefix}{}", entry.file_name().to_str()?);
+        if entry.file_type().ok()?.is_dir() {
+            unpacked(&entry.path(), &format!("{path}/"), found)?;
+        } else {
+            found.push(path);
+        }
+    }
+    Some(())
+}
+
+/// Values that worker/base_commit.sh compares the copy with.
+struct Check {
+    own: String,
+    shared: String,
+    proof: String,
+    settings: String,
+}
+
+pub(super) struct Reuse<'a> {
+    filter: Filter,
+    excludes: &'a [String],
+    tree: Tree,
+    check: Check,
+}
+
+impl<'a> Reuse<'a> {
+    /// `None` when only a whole archive is known to be right.
+    pub(super) async fn new(dir: &Path, commit: &str, excludes: &'a [String]) -> Option<Self> {
+        // An archive of a subdirectory reads other attributes and names.
+        if commit.len() != 40 || !dir.join(".git").exists() {
+            return None;
+        }
+        let filter = Filter::new(excludes)?;
+        let (meta, settings, tree) = tokio::join!(
+            read_git_meta(dir),
+            plain_settings(dir),
+            Tree::read(dir, commit, &filter),
+        );
+        settings?;
+        let tree = tree?;
+        let (Some(""), Some(scope)) = (meta.0.as_deref(), meta.1) else {
+            return None;
+        };
+        let hollow = tree.hollow.join("\n");
+        if tree.files.len() < BASE_MIN_FILES || hollow.len() > MAX_HOLLOW_BYTES {
+            return None;
+        }
+        let time = chrono::DateTime::from_timestamp(tree.time, 0)
+            .filter(|_| (1..253_402_300_800).contains(&tree.time))?
+            .format("%Y%m%d%H%M.%S");
+        let [file, program, directory] = archive_modes()?;
+        let mut names: Vec<_> = tree
+            .files
+            .iter()
+            .map(|(path, e)| match e.kind {
+                Kind::File => format!("{:x} ./{path}\n", 0o100000 | file),
+                Kind::Executable => format!("{:x} ./{path}\n", 0o100000 | program),
+                Kind::Link => format!("a1ff ./{path}\n"),
+            })
+            .chain(
+                tree.dirs
+                    .iter()
+                    .map(|dir| format!("{:x} ./{dir}\n", 0o040000 | directory)),
+            )
+            .collect();
+        names.sort_unstable();
+        let (names, contents) = (names.concat(), tree.contents(&[])?);
+        let (names, proof, plain) = tokio::join!(
+            hash(dir, names.as_bytes()),
+            hash(dir, contents.as_bytes()),
+            tree.has_plain_attributes(dir),
+        );
+        plain?;
+        let own = base_key("base-v4-ref", &scope, excludes);
+        let settings = format!(
+            "export BOWN={own} BNAMES={} BFILE={file:o} BEXEC={program:o} BDIR={directory:o} BTIME={time} BHOLLOW={}\n",
+            names?,
+            quote(&hollow),
+        );
+        Some(Self {
+            check: Check {
+                own,
+                shared: base_key("base-v4", &scope, excludes),
+                proof: proof?,
+                settings,
+            },
+            filter,
+            excludes,
+            tree,
+        })
+    }
+
+    pub(super) fn request(&self) -> BaseRequest<'_> {
+        BaseRequest {
+            key: &self.check.own,
+            inline: Some(InlineBaseApply {
+                commit: &self.tree.commit,
+                max_omits: 0,
+                delete: &[],
+                clean: false,
+            }),
+            reference: Some(self),
+        }
+    }
+
+    /// The additions to directory.sh: choose a base before it, check the copy after it.
+    pub(super) fn directory_script(&self) -> (String, String) {
+        let header = format!(
+            "{}export BALT={} BPROOF={} BSENT=\n",
+            self.check.settings, self.check.shared, self.check.proof
+        );
+        let body = format!(
+            "{}{}{}{}",
+            include_str!("../worker/base_commit.sh"),
+            r#"if fl_ready; then fl_choose; else BKEY=; echo FLEET_REF=unsupported; fi
+printf 'FLEET_BASE_KEY=%s\nFLEET_BASE_SEEN=%s\n' "$BKEY" "$(fl_current "$BOWN")"
+"#,
+            include_str!("../worker/directory.sh"),
+            r#"
+if [ "$bapplied" = 1 ]; then
+  if fl_exact "$bdir"; then
+    fl_verdict fl_finish || true
+  else
+    fl_retire "$bdir"
+    rm -rf -- "$RDIR"
+    mkdir "$RDIR"
+    echo FLEET_REF=unproven
+  fi
+fi
+"#,
+        );
+        (header, body)
+    }
+
+    fn header(&self, remote: &str, key: &str, generation: &str, proof: &str) -> String {
+        format!(
+            "{}RDIR={} BKEY={key} BGEN={generation} BPROOF={proof} BCOMMIT={} BSENT= BSEEN=\n{}",
+            self.check.settings,
+            quote(remote),
+            self.tree.commit,
+            include_str!("../worker/base_commit.sh")
+        )
+    }
+
+    /// Publish the finished copy as the next own base. `checked`: all its files were compared
+    /// with the commit, so the first use need not do it.
+    fn seed(&self, seen: &str, checked: bool) -> Result<String> {
+        Ok(format!(
+            "BKEY={} BPROOF={} BSEEN={} BGEN=g-{}-{}\nif fl_claim; then\n(\n{}\n)\n{}fl_release\nfi\n",
+            self.check.own,
+            self.check.proof,
+            quote(seen),
+            &self.tree.commit[..12],
+            nonce(2)?,
+            include_str!("../worker/base_seed.sh"),
+            if checked {
+                "[ $? != 0 ] || fl_trust\n"
+            } else {
+                ""
+            },
+        ))
+    }
+}
+
+enum Applied {
+    Yes(Option<String>),
+    /// The base does not fit. The directory is still empty.
+    No,
+    /// The same, but the base holds a newer commit and must stay.
+    Older,
+    /// Another launch replaced the base after this one read its commit.
+    Moved,
+    /// The state of the directory is unknown or wrong.
+    Broken,
+}
+
+impl CopyPlan {
+    async fn push_commit(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        source: &Path,
+        remote: &str,
+        reuse: &Reuse<'_>,
+        flags: &[&str],
+    ) -> Result<Output> {
+        let mut cmd = rsync(c, h, Direction::Push).await?;
+        cmd.args(flags);
+        for exclude in reuse.excludes {
+            cmd.arg("--exclude").arg(exclude);
+        }
+        cmd.arg(format!("{}/", source.display())).arg(format!(
+            "{}:{}/",
+            h.ssh,
+            remote.strip_prefix("~/").unwrap_or(remote)
+        ));
+        self.check_destination(c, h)?;
+        capture(cmd, None, 3600).await
+    }
+
+    /// Clone a base of another commit and send only the files that differ.
+    async fn apply_commit(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        reuse: &Reuse<'_>,
+        remote: &str,
+        prepared: &Prepared,
+        seen: &mut String,
+    ) -> Result<Applied> {
+        let tree = &reuse.tree;
+        let (absolute, key) = (&prepared.absolute, &prepared.reference.key);
+        let Some(base) = &prepared.base else {
+            return Ok(Applied::No);
+        };
+        let Some(old) = Tree::read(&self.local, &base.commit, &reuse.filter).await else {
+            return Ok(Applied::No);
+        };
+        if old.attributes != tree.attributes
+            && old.has_plain_attributes(&self.local).await.is_none()
+        {
+            return Ok(Applied::No);
+        }
+        let own = *key == reuse.check.own;
+        let Some((send, delete)) = tree.changes(&old, &base.omits) else {
+            // Do not let one launch of an old commit take the base from the current ones.
+            return Ok(if own && tree.time < old.time {
+                Applied::Older
+            } else {
+                Applied::No
+            });
+        };
+        let prepared = async {
+            let (list, expected) = tree.sent(&send)?;
+            let contents = old.contents(&base.omits)?;
+            let staging = tempfile::tempdir().ok()?;
+            let unpack = async {
+                for paths in chunks(&send) {
+                    project::unpack(&self.local, &tree.commit, &paths, staging.path())
+                        .await
+                        .ok()?;
+                }
+                let mut found = Vec::new();
+                unpacked(staging.path(), "", &mut found)?;
+                found.sort_unstable();
+                (found == send).then_some(())
+            };
+            let (proof, expected, unpack) = tokio::join!(
+                hash(&self.local, contents.as_bytes()),
+                hash(&self.local, expected.as_bytes()),
+                unpack
+            );
+            unpack?;
+            Some((list, expected?, proof?, staging))
+        };
+        let Some((list, expected, proof, staging)) = prepared.await else {
+            return Ok(Applied::No);
+        };
+        let newer = tree.time > old.time || (!own && tree.time == old.time);
+        let mut finish = "fl_verdict fl_finish || exit 0\n".to_owned();
+        if newer && send.len() + delete.len() >= BASE_REFRESH_DELTA {
+            finish.push_str(&reuse.seed(seen, true)?);
+        }
+        let mut script = format!(
+            "{}fl_exact \"$BGEN\" || {{ fl_retire \"$BGEN\"; echo FLEET_REF=unproven; cat >/dev/null; exit 3; }}\n{}\n",
+            reuse.header(absolute, key, &base.generation, &proof),
+            include_str!("../worker/base_apply.sh"),
+        );
+        if send.is_empty() {
+            script.push_str("set +e\n");
+            script.push_str(&finish);
+        }
+        self.check_destination(c, h)?;
+        let input = newline_list(&delete);
+        let out = match capture(c.ssh(h, &script)?, Some(&input), 120).await {
+            Ok(out) => out,
+            Err(err) if is_timeout(&err) => return Ok(Applied::Broken),
+            Err(err) => return Err(err),
+        };
+        let mut answer = text(&out.stdout);
+        if answer.contains("FLEET_REF=unproven") {
+            if own {
+                seen.clear();
+            }
+            return Ok(Applied::No);
+        }
+        // Without a clear answer the worker may still be copying into this directory.
+        if !answer.contains("FLEET_REF=") && !out.status.success() {
+            return Ok(match out.status.code() {
+                // base_apply.sh refuses with this code before it touches the directory.
+                Some(2) => Applied::Moved,
+                _ => Applied::Broken,
+            });
+        }
+        let mut stdout = None;
+        if !send.is_empty() {
+            // The files in the base can have the size and the time of the new ones.
+            let flags = ["--stats", "-I"];
+            let out = self
+                .push_commit(c, h, staging.path(), remote, reuse, &flags)
+                .await?;
+            // Some files did not fit into the copy of the base.
+            if out.status.code() == Some(23) {
+                return Ok(Applied::Broken);
+            }
+            stdout = Some(rsync_output(c, out)?);
+            let script = format!(
+                "{}BSENT={expected}\n{finish}",
+                reuse.header(absolute, key, &base.generation, &proof)
+            );
+            self.check_destination(c, h)?;
+            let out = capture(c.ssh(h, &script)?, Some(list.as_bytes()), 240).await?;
+            answer = text(&out.stdout);
+            if !answer.contains("FLEET_REF=") {
+                checked(out)?;
+            }
+        }
+        // The copy is complete with this line, even if the next base was not saved.
+        Ok(if answer.lines().any(|s| s == "FLEET_REF=exact") {
+            Applied::Yes(stdout)
+        } else {
+            Applied::Broken
+        })
+    }
+
+    pub(super) async fn send_commit(
+        &self,
+        c: &mut Client<'_>,
+        h: &HostConfig,
+        start: Instant,
+        remote: String,
+        reuse: &Reuse<'_>,
+        first: bool,
+    ) -> Result<SendAttempt> {
+        let retry = |mode| {
+            Ok(SendAttempt::Retry {
+                mode,
+                previous_remote: remote.clone(),
+            })
+        };
+        let prepared = match self
+            .prepare(c, h, &remote, false, None, Some(reuse.request()))
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(err) if is_timeout(&err) => return retry(BaseMode::Disabled),
+            Err(err) => return Err(err),
+        };
+        let absolute = &prepared.absolute;
+        let verdict = prepared.reference.verdict.as_deref();
+        let own = prepared.reference.key == reuse.check.own;
+        let mut seen = prepared.reference.seen.clone();
+        let inline = prepared.base_applied && verdict == Some("exact");
+        let mut stdout = None;
+        let mut used_base = inline;
+        let mut seed = verdict != Some("unsupported");
+        if prepared.base_applied && verdict == Some("unproven") {
+            if own {
+                seen.clear();
+            }
+        } else if prepared.base_applied && !inline {
+            let _ = cleanup_isolated(c, h, absolute).await;
+            return retry(BaseMode::Disabled);
+        } else if !inline {
+            match self
+                .apply_commit(c, h, reuse, &remote, &prepared, &mut seen)
+                .await?
+            {
+                Applied::Yes(output) => {
+                    stdout = output;
+                    used_base = true;
+                }
+                Applied::No => {}
+                Applied::Older => seed = false,
+                Applied::Moved if first => {
+                    let _ = cleanup_isolated(c, h, absolute).await;
+                    return retry(BaseMode::Inline);
+                }
+                Applied::Moved | Applied::Broken => {
+                    let _ = cleanup_isolated(c, h, absolute).await;
+                    return retry(BaseMode::Disabled);
+                }
+            }
+        }
+        if !used_base {
+            let staging = tempfile::tempdir()?;
+            project::unpack(&self.local, &reuse.tree.commit, &[], staging.path()).await?;
+            let out = self
+                .push_commit(c, h, staging.path(), &remote, reuse, &["--stats"])
+                .await?;
+            stdout = Some(rsync_output(c, out)?);
+            if seed {
+                let script = format!(
+                    "{}fl_same || exit 0\n{}",
+                    reuse.header(absolute, &reuse.check.own, "g-", &reuse.check.proof),
+                    reuse.seed(&seen, false)?
+                );
+                self.check_destination(c, h)?;
+                let _ = capture(c.ssh(h, &script)?, None, 120).await;
+            }
+        }
+        let (transferred_bytes, stats) = transfer_stats(stdout.as_deref());
+        let mut data = json!({"ok":true,"host":h.name,"local":self.local,"remote":absolute,
+            "mode":"ref","isolated":true,"duration_s":start.elapsed().as_secs_f64(),"dry_run":false,
+            "stats":stats,"pruned":0,"commit":reuse.tree.commit,"dirty":false,
+            "ref_sha":reuse.tree.commit});
+        if used_base {
+            data["base_hit"] = true.into();
+        }
+        if inline {
+            data["base_applied_in_prepare"] = true.into();
+        }
+        Ok(SendAttempt::Done(SentCopy {
+            data,
+            unverified_paths: false,
+            transferred_bytes,
+        }))
+    }
+}
+
+fn chunks(paths: &[String]) -> Vec<Vec<&str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut size = MAX_PATHSPEC_BYTES;
+    for path in paths {
+        size += path.len() + 1;
+        if size > MAX_PATHSPEC_BYTES {
+            out.push(Vec::new());
+            size = path.len() + 1;
+        }
+        out.last_mut()
+            .expect("the first path opens a group")
+            .push(path);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fleet must know which files the rsync of this computer sends.
+    #[test]
+    fn filter_matches_rsync() {
+        const PATHS: &[&str] = &[
+            ".env",
+            ".env.local",
+            ".envrc",
+            ".env-x/file",
+            "a.pem",
+            "a/b.pem",
+            "a/b",
+            "a/b/no",
+            "a/bc/d",
+            "b/a/b",
+            "b/a/c",
+            "build/x",
+            "x/build/y",
+            "x/build.txt",
+            "docs/a.md",
+            "docs/deep/b.md",
+            "deep/docs/c.md",
+            "a b/c d",
+            "x.key/inside",
+            "keys/only.key",
+            "-n/x",
+            "é/ü.txt",
+            "a/x-y-z",
+            "a/xyz",
+            "log",
+            "x/log/y",
+            "x/log",
+            "node_modules/m/a",
+            "x/node_modules/m/a",
+            "node_modules.txt",
+            "a/a/a/a",
+            "a/a/b/a",
+            "star*x",
+            "starx",
+            ".hidden/x",
+            "x/.hidden",
+        ];
+        const EXCLUDES: &[&str] = &[
+            "build/",
+            "/build",
+            "/build/",
+            "log",
+            "log/",
+            "/log",
+            "docs/*.md",
+            "/docs/*.md",
+            "docs/deep",
+            "*.md",
+            "a/b",
+            "/a/b",
+            "a/b/",
+            "a/*/a",
+            "*/b",
+            "a/x*z",
+            "x*",
+            "*x",
+            "*",
+            "/*/a",
+            ".hidden",
+            "node_modules/",
+            "node_modules",
+            "a b/",
+            "a b/c d",
+            "*.txt",
+            "/a/a/",
+            "a/a",
+            "é",
+            "star*x",
+            "**/a",
+            "a/**",
+            "?og",
+            "[ab]",
+            "- a",
+            "+ a",
+            "!",
+            "",
+            "/",
+            "a//b",
+            "./a",
+            "a/***",
+            "\\a",
+        ];
+        let always = [
+            ".git",
+            ".env",
+            ".env.*",
+            ENV_PATTERN,
+            "*.pem",
+            "*.key",
+            "*.p12",
+        ];
+        let work = tempfile::tempdir().unwrap();
+        let source = work.path().join("source");
+        let mut raw = String::new();
+        // `a/b` and `log` are files in some projects and directories in others.
+        for (n, group) in [0, 1].into_iter().enumerate() {
+            let root = source.join(n.to_string());
+            for path in PATHS {
+                let taken = PATHS.iter().any(|p| p.starts_with(&format!("{path}/")));
+                if taken && group == 0
+                    || !taken && group == 1 && matches!(*path, "a/b/no" | "x/log/y")
+                {
+                    continue;
+                }
+                let file = root.join(path);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, "").unwrap();
+            }
+        }
+        let zero = "0".repeat(40);
+        let mut checked = 0;
+        for root in [source.join("0"), source.join("1")] {
+            let mut paths = Vec::new();
+            unpacked(&root, "", &mut paths).unwrap();
+            paths.sort();
+            raw.clear();
+            for path in &paths {
+                raw.push_str(&format!("100644 blob {zero}\t{path}\0"));
+            }
+            for (i, first) in EXCLUDES.iter().enumerate() {
+                for second in EXCLUDES.iter().skip(i).step_by(17) {
+                    let excludes: Vec<_> = always
+                        .iter()
+                        .chain([first, second])
+                        .map(|s| (*s).to_owned())
+                        .collect();
+                    let Some(filter) = Filter::new(&excludes) else {
+                        continue;
+                    };
+                    let dest = work.path().join("dest");
+                    let _ = std::fs::remove_dir_all(&dest);
+                    let mut cmd = std::process::Command::new("rsync");
+                    cmd.arg("-a");
+                    for exclude in &excludes {
+                        cmd.arg("--exclude").arg(exclude);
+                    }
+                    cmd.arg(format!("{}/", root.display()))
+                        .arg(format!("{}/", dest.display()));
+                    assert!(cmd.status().unwrap().success());
+                    let mut sent = Vec::new();
+                    unpacked(&dest, "", &mut sent).unwrap();
+                    sent.sort();
+                    let tree = Tree::parse(&zero, 1, &raw, &filter).unwrap();
+                    let kept: Vec<_> = tree.files.keys().cloned().collect();
+                    assert_eq!(kept, sent, "{first:?} {second:?}");
+                    for dir in tree.dirs.iter() {
+                        assert!(dest.join(dir).is_dir(), "{first:?} {second:?} {dir}");
+                        let empty = std::fs::read_dir(dest.join(dir)).unwrap().next().is_none();
+                        assert!(!empty || tree.hollow.contains(dir), "{first:?} {dir}");
+                    }
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 80, "{checked}");
+    }
+}
