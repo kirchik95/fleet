@@ -347,6 +347,54 @@ fn a_directory_of_another_process_survives_the_way_to_cp() {
     }
 }
 
+/// The name of the unfinished copy is free before the first `mkdir`, after the `rm` that follows a
+/// failed clone and after the last `mv`. A fake program takes it there for another process and can
+/// then send a signal to the script.
+#[test]
+fn a_signal_never_removes_the_directory_of_another_process() {
+    let take = r#"#!/bin/sh
+take() {
+  for name; do case "$name" in *.base.[0-9]*|*/.g-2.tmp.[0-9]*) break ;; esac; name=; done
+  [ -n "$name" ] && [ ! -e "$HOME/taken" ] || return 0
+  /bin/mkdir "$name" && echo keep > "$name/foreign" && echo "$name" > "$HOME/taken"
+"#;
+    let mut lost = vec![];
+    for (name, script) in [("seed", SEED), ("apply", APPLY), ("directory", DIRECTORY)] {
+        for (program, run) in [
+            ("mkdir", r#"take "$@"; exec /bin/mkdir "$@""#),
+            ("rm", r#"/bin/rm "$@"; code=$?; take "$@"; exit $code"#),
+            ("mv", r#"/bin/mv "$@"; code=$?; take "$@"; exit $code"#),
+        ] {
+            for signal in [":", "kill -HUP $PPID", "kill -TERM $PPID"] {
+                let w = Worker::new();
+                let base = w.generation();
+                fs::write(base.join("top"), "top").unwrap();
+                let job = w.work("job");
+                executable(&w.agent(), "#!/bin/sh\nexit 1\n");
+                executable(
+                    &w.p.root().join("bin").join(program),
+                    &format!("{take}  {signal}\n}}\n{run}\n"),
+                );
+                let child = w.start(script, &job);
+                let tmp = w.temporary(script, &job, &child);
+                let out = child.wait_with_output().unwrap();
+                let taken = fs::read_to_string(w.home.join("taken")).unwrap();
+                assert_eq!(Path::new(taken.trim_end()), tmp, "{out:?}");
+                if fs::read(tmp.join("foreign")).ok().as_deref() != Some(b"keep\n") {
+                    lost.push([name, program, signal]);
+                    continue;
+                }
+                assert_eq!(fs::read_dir(&tmp).unwrap().count(), 1);
+                if program != "mv" {
+                    assert_eq!(fs::read_dir(&job).unwrap().count(), 0);
+                    assert!(!w.base().join("g-2").exists());
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "Removed: {lost:#?}");
+}
+
 /// A file in the unfinished copy can have a second name outside.
 #[test]
 fn the_cleanup_changes_directories_only() {
