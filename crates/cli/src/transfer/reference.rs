@@ -211,8 +211,9 @@ impl Tree {
         let mut attributes = BTreeMap::new();
         let mut dirs: BTreeMap<&str, bool> = BTreeMap::new();
         let mut hollow = BTreeSet::new();
-        // A Mac keeps one of two names that differ only by case.
-        let mut folded = HashSet::new();
+        // A Mac merges names that differ only by case. The archive then loses a file, or an
+        // excluded file moves to a directory that is not excluded.
+        let (mut parents, mut folded) = (HashSet::new(), HashSet::new());
         for row in raw.split_terminator('\0') {
             let (entry, path) = row.split_once('\t')?;
             let (mode, oid) = entry.split_once(" blob ")?;
@@ -235,6 +236,12 @@ impl Tree {
             if path == ".gitattributes" || path.ends_with("/.gitattributes") {
                 attributes.insert(path.to_owned(), oid.to_owned());
             }
+            for (at, _) in path.match_indices('/') {
+                if parents.insert(&path[..at]) {
+                    folded.insert(path[..at].to_lowercase()).then_some(())?;
+                }
+            }
+            folded.insert(path.to_lowercase()).then_some(())?;
             let mut kept = true;
             for (at, _) in path.match_indices('/') {
                 let parent = &path[..at];
@@ -243,7 +250,6 @@ impl Tree {
                 if known.is_none() {
                     dirs.insert(parent, kept);
                     if kept {
-                        folded.insert(parent.to_lowercase()).then_some(())?;
                         hollow.insert(parent);
                     }
                 }
@@ -254,7 +260,6 @@ impl Tree {
             if !kept || filter.excludes(path, false) {
                 continue;
             }
-            folded.insert(path.to_lowercase()).then_some(())?;
             for (at, _) in path.match_indices('/') {
                 hollow.remove(&path[..at]);
             }

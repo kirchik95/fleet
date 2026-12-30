@@ -611,6 +611,17 @@ fn a_ref_copy_sends_the_archive_for_unusual_trees_and_options() {
         let commit = r.commit(&files);
         assert!(!sync(&r, &commit, &[]), "{name:?}");
     }
+    // The disk of a Mac merges an excluded name with another one while the archive is unpacked.
+    let extra = ["--exclude", "skip"];
+    sync(&r, &first, &extra);
+    assert!(sync(&r, &first, &extra));
+    for (kept, excluded) in [("Skip/a", "skip/b"), (".ENV", ".env"), ("X/a", "x/.env")] {
+        let mut files = base.clone();
+        files.insert(kept.into(), file("kept"));
+        files.insert(excluded.into(), file("excluded"));
+        let commit = r.commit(&files);
+        assert!(!sync(&r, &commit, &extra), "{kept} {excluded}");
+    }
     let small = r.commit(&plain(20));
     assert!(!sync(&r, &small, &[]), "a small project");
 
