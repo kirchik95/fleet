@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 #[path = "compatibility/clone_base.rs"]
 mod clone_base;
+#[path = "compatibility/commit_base.rs"]
+mod commit_base;
 #[path = "compatibility/copies.rs"]
 mod copies;
 #[path = "compatibility/distributed.rs"]
