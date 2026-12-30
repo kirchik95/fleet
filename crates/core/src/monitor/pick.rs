@@ -89,7 +89,12 @@ pub enum PickChange {
     RefusedAtLaunch,
     PreferredGroup,
     NotInSelection,
-    Ranked { chosen: f64, previous: f64 },
+    /// The worker did not answer in the time that a launch gives it.
+    NoAnswer,
+    Ranked {
+        chosen: f64,
+        previous: f64,
+    },
 }
 
 /// Used by both the GUI preview and the CLI. The caller still rechecks availability at launch.

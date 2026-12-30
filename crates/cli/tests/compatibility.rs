@@ -6753,14 +6753,17 @@ fn auto_selection_skips_statically_ineligible_hosts_without_ssh() {
     );
 }
 
-/// The daemon can prove that a silent worker loses. It can never prove that one wins.
+/// The daemon can prove that a silent worker loses. Otherwise the worker gets a short time
+/// after the first usable answer.
 #[test]
-fn auto_selection_waits_for_a_silent_worker_only_while_it_can_win() {
+fn auto_selection_does_not_wait_long_for_a_silent_worker() {
     let p = Pool::new();
     let catalog = |priority: u32| {
         p.catalog(json!([
-            {"name":"w1","ssh":"w1","min_free_disk_gb":0.001,"overflow_priority":priority},
-            {"name":"w2","ssh":"w2","max_jobs":1,"min_free_disk_gb":0.001}
+            {"name":"w1","ssh":"w1","min_free_disk_gb":0.001,"overflow_priority":priority,
+             "capabilities":["group:b"]},
+            {"name":"w2","ssh":"w2","max_jobs":1,"min_free_disk_gb":0.001,
+             "capabilities":["group:a"]}
         ]));
     };
     catalog(10);
@@ -6814,18 +6817,21 @@ export HOME="#,
     assert_eq!(plan["host"], "w1");
     let listed = plan["pick_details"]["candidates"].as_array().unwrap();
     assert!(all && listed.len() == 2, "{plan}");
-    // A free worker with a better rank wins, however slowly it answers.
+    // Nothing rules out a free worker with a better rank. It has to answer in time.
     p.ok(&["kill", "w2", job["job_id"].as_str().unwrap()]);
     catalog(10_000);
     connected(0);
+    // The first group is a rule and not a preference, so a fallback waits for its answer.
+    let groups = ["pick", "--group", "a", "--fallback-group", "b"];
+    let (first, out) = waited(&groups);
+    assert!(first && out.contains("w2"), "{out}");
+    fs::remove_file(&soon).unwrap();
     for args in [&["pick"][..], &dry_run] {
         let (waited, out) = waited(args);
-        assert!(waited && out.contains("w2"), "{out}");
+        assert!(!waited && out.contains("w1"), "{out}");
     }
-    // Without the daemon nothing rules the silent worker out.
     p.ok(&["daemon", "stop"]);
-    catalog(0);
-    assert!(waited(&["pick"]).0);
+    assert!(!waited(&["pick"]).0);
 }
 
 #[test]

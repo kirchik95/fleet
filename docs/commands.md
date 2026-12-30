@@ -89,7 +89,7 @@ Preview the full command with the same project, groups, requirements and reserva
 fleet run --host auto --need linux --sync --isolated --dry-run --json -- cargo test
 ```
 
-Fleet CLI 0.30.0+ includes `pick_details` when it evaluates candidates for this preview. The top-level `host` gives the choice. If no worker qualifies, a failure at `stage=select` can still include the reasons. A preview copies no files, reserves no slot and creates no queue ticket. At launch Fleet checks again.
+Fleet CLI 0.30.0+ includes `pick_details` when it evaluates candidates for this preview. The top-level `host` gives the choice. If no worker qualifies, a failure at `stage=select` can still include the reasons. A preview copies no files, reserves no slot and creates no queue ticket. At launch Fleet checks again. The preview waits for every worker. A launch leaves out [workers that answer too late](operations.md#choose-a-worker), so it can choose another worker.
 
 Each entry in `pick_details.candidates` has a `host` and an `outcome`.
 

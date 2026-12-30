@@ -712,6 +712,7 @@ async fn choose(
         }
         return Err(anyhow::Error::msg(reason));
     }
+    let asked: HashSet<_> = candidates.iter().map(|h| h.name.clone()).collect();
     // Only tracked automatic launches can ask for history. Reuse the direct
     // selection probe so the measurements and admission checks have one source.
     let prefer = plan.is_some() && c.a.get_flag("prefer-measured");
@@ -812,9 +813,12 @@ async fn choose(
         if skip.contains(&name) {
             PickChange::RefusedAtLaunch
         } else {
-            excluded.unwrap_or_else(|| {
-                req.explain_change(h, rows.iter().map(|r| &r.host).find(|row| row.name == name))
-            })
+            let row = rows.iter().map(|r| &r.host).find(|row| row.name == name);
+            match excluded {
+                Some(why) => why,
+                None if row.is_none() && asked.contains(&name) => PickChange::NoAnswer,
+                None => req.explain_change(h, row),
+            }
         }
     });
     Ok((host, selection_reason(h) + &detail, change))

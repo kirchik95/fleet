@@ -157,6 +157,9 @@ pub(crate) fn changed(lang: Language, previous: &str, change: Option<&PickChange
             "Worker absent from the final selection",
         )
         .into(),
+        Some(PickChange::NoAnswer) => {
+            L10n::pick(lang, "Машина не ответила вовремя", "No answer in time").into()
+        }
         Some(PickChange::Ranked { chosen, previous }) if chosen == previous => L10n::pick(
             lang,
             "Оценки равны. Решил порядок в списке",
@@ -285,5 +288,7 @@ mod tests {
         };
         assert!(changed(Language::En, "alpha", Some(&tie)).contains("Catalog order"));
         assert!(changed(Language::En, "alpha", None).contains("did not report"));
+        let late = Some(&PickChange::NoAnswer);
+        assert!(changed(Language::En, "alpha", late).contains("No answer in time"));
     }
 }
