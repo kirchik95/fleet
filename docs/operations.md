@@ -178,6 +178,8 @@ In Fleet 0.31.0, the worker can copy the base while creating the isolated direct
 
 This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
 
+On a macOS worker, `fleet-agent` newer than 0.35.0 copies the base faster than `cp`. It clones up to 1,000 files and directories with one system call. Fleet uses `cp` if the agent is missing or older, or if the agent cannot clone the base. Examples are a job directory on another volume and a directory with an access control list. To get the faster copy, [update the agent](worker-agent.md#upgrade-or-stop) on the worker.
+
 When Fleet creates a base, it leaves out tracked files with local edits. After you restore those files to `HEAD` on the same commit, the next clean sync to that worker transfers them again.
 
 If the worker applied the base during directory preparation, Fleet can cache the restored files alongside it. This requires all the omitted files to be regular files, up to 16 in total. The macOS or Linux worker needs `git`, `cmp` and `stat`. In one extra SSH call, the worker checks the contents and executable flag against the commit.

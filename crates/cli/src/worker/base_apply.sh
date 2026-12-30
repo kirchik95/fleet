@@ -20,7 +20,13 @@ mkdir "$TMP"
 cleanup() { rm -rf -- "$TMP" 2>/dev/null || true; }
 trap cleanup EXIT
 case "$(uname -s)" in
-  Darwin) cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/" ;;
+  Darwin)
+    agent="$HOME/.local/share/fleet/agent/fleet-agent"
+    # An agent without this command prints its usage and fails.
+    if [ ! -x "$agent" ] || ! "$agent" clone-tree "$SRC" "$TMP" </dev/null >/dev/null 2>&1; then
+      [ ! -x "$agent" ] || { rm -rf -- "$TMP" && mkdir "$TMP"; } || exit 1
+      cp -cRPp "$SRC/." "$TMP/" 2>/dev/null || cp -RPp "$SRC/." "$TMP/"
+    fi ;;
   *) cp -a --reflink=auto "$SRC/." "$TMP/" 2>/dev/null || cp -a "$SRC/." "$TMP/" ;;
 esac
 # Cleanup can retire this generation while cp is walking it.

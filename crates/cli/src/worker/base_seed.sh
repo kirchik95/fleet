@@ -25,7 +25,13 @@ cleanup() { rm -rf -- "$TMP" "$META" 2>/dev/null || true; }
 trap cleanup EXIT
 mkdir "$TMP"
 case "$(uname -s)" in
-  Darwin) cp -cRPp "$RDIR/." "$TMP/" 2>/dev/null || cp -RPp "$RDIR/." "$TMP/" ;;
+  Darwin)
+    agent="$HOME/.local/share/fleet/agent/fleet-agent"
+    # An agent without this command prints its usage and fails.
+    if [ ! -x "$agent" ] || ! "$agent" clone-tree "$RDIR" "$TMP" </dev/null >/dev/null 2>&1; then
+      [ ! -x "$agent" ] || { rm -rf -- "$TMP" && mkdir "$TMP"; } || exit 1
+      cp -cRPp "$RDIR/." "$TMP/" 2>/dev/null || cp -RPp "$RDIR/." "$TMP/"
+    fi ;;
   *) cp -a --reflink=auto "$RDIR/." "$TMP/" 2>/dev/null || cp -a "$RDIR/." "$TMP/" ;;
 esac
 printf 'DIR=%s\nCOMMIT=%s\n' "$BGEN" "$BCOMMIT" > "$META"

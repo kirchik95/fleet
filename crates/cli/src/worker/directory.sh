@@ -119,7 +119,12 @@ if [ -n "${BKEY:-}" ]; then
           case "$(uname -s)" in
             Darwin)
               mode() { stat -f %Lp "$1"; }
-              cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1 ;;
+              agent="$HOME/.local/share/fleet/agent/fleet-agent"
+              # An older agent fails.
+              if [ ! -x "$agent" ] || ! "$agent" clone-tree "$src" "$tmp" </dev/null >/dev/null 2>&1; then
+                [ ! -x "$agent" ] || { rm -rf -- "$tmp" && mkdir "$tmp"; } || exit 1
+                cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1
+              fi ;;
             *)
               mode() { stat -c %a "$1"; }
               cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null || cp -a "$src/." "$tmp/" || exit 1 ;;
