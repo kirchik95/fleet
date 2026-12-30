@@ -483,6 +483,24 @@ fn a_ref_copy_keeps_the_base_of_ordinary_syncs_and_moves_its_own_forward() {
     assert_eq!(r.copy(&second)["base_applied_in_prepare"], true);
 }
 
+/// Then the worker copies the base, removes the files and saves the next base in one call.
+#[test]
+fn a_ref_copy_with_many_deletions_only_saves_the_next_base() {
+    let mut r = Repo::new();
+    let mut files = plain(320);
+    let first = r.commit(&files);
+    files.retain(|path, _| !path.starts_with("d1/"));
+    let second = r.commit(&files);
+    r.copy(&first);
+    for calls in [2, 1] {
+        let reply = r.copy(&second);
+        assert!(hit(&reply), "{reply}");
+        assert_eq!(r.calls(), vec!["ssh"; calls]);
+        assert_eq!(remote(&reply), remote(&r.whole(&second)));
+        assert_eq!(r.seeded(), [second.as_str()]);
+    }
+}
+
 /// Simultaneous launches after a new commit: one of them saves the next base.
 #[test]
 fn parallel_ref_copies_are_exact_and_save_one_base() {
