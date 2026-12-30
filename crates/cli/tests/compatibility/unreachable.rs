@@ -20,7 +20,15 @@ hold() { while [ ! -f "$dir/release" ]; do sleep 0.1; done; }
 how=$(cat "$dir/off/$host" 2>/dev/null)
 case "$how $kind" in
   timeout\ *|'stream stream'|'late stream'|'marked stream') lost;;
-  'late direct') sleep 1;;
+  'late direct'|'slow direct') sleep 1;;
+  # The connection works, but the answer about an ID needs a second.
+  'slow stream')
+    export HOME="$dir/workers/$host" FLEET_READ_RPC=1
+    "$HOME/.local/share/fleet/agent/fleet-agent" stream 1 | while IFS= read -r line; do
+      case "$line" in *'"found":'*) sleep 1;; esac
+      printf '%s\n' "$line"
+    done
+    exit;;
   'marked direct') "$dir/ssh-real" "$@"; code=$?; touch "$dir/confirmed"; exit $code;;
   # The record of w1 comes after w2 has confirmed the ID, or after 1.5 s. The one of w2 never comes.
   'record stream')
@@ -313,13 +321,11 @@ fn a_search_by_id_returns_the_job_without_the_silent_workers() {
     // Without the record of the launch only a search can find the worker.
     fs::remove_dir_all(p.root().join("state")).unwrap();
     off(&p, "w2", "silent");
+    // Without the daemon nobody has called the second worker unreachable. It gets the full 6 s.
     let begun = Instant::now();
     p.raw(&["logs", &id], 0);
-    assert!(
-        begun.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        begun.elapsed()
-    );
+    let took = begun.elapsed();
+    assert!(took > Duration::from_secs(5), "{took:?}");
 
     // An unreachable worker is no proof that the job does not exist.
     off(&p, "w2", "timeout");
@@ -554,17 +560,18 @@ fn only_a_finished_record_ends_a_search_before_the_last_answer() {
             ],
             "{daemon}"
         );
+        if !daemon {
+            continue;
+        }
         off(&p, "w2", "silent");
         for (id, code) in finished {
             calls(&p);
             let begun = Instant::now();
-            assert_eq!(search(id), (code.into(), "w1".into()), "{daemon}");
-            assert!(begun.elapsed() < Duration::from_secs(4), "{daemon}");
-            assert_eq!(count(&calls(&p), "direct w2"), 1, "{daemon}");
+            assert_eq!(search(id), (code.into(), "w1".into()));
+            assert!(begun.elapsed() < Duration::from_secs(4));
+            assert_eq!(count(&calls(&p), "direct w2"), 1);
         }
-        if daemon {
-            p.ok(&["daemon", "stop"]);
-        }
+        p.ok(&["daemon", "stop"]);
     }
 }
 
@@ -584,6 +591,47 @@ fn two_confirmed_matches_need_a_host_before_their_records_arrive() {
         calls(&p);
         assert_eq!(p.get(&[command, id], 1)["error"], TWICE, "{command}");
         assert_eq!(calls(&p), [""; 0], "{command}");
+    }
+}
+
+#[test]
+fn a_finished_record_waits_for_a_slow_worker_without_a_mark() {
+    let id = "20990101-000000-slow-00000001";
+    for (daemon, second_agent) in [(true, true), (true, false), (false, false)] {
+        let case = format!("daemon: {daemon}, agent on w2: {second_agent}");
+        let p = broken_pool();
+        // The mark of a third worker must not shorten the wait for the second one.
+        let marked = daemon && !second_agent;
+        if marked {
+            fs::create_dir_all(p.root().join("workers/w3")).unwrap();
+            p.catalog(["w1", "w2", "w3"].map(|h| json!({"name":h,"ssh":h})).into());
+            off(&p, "w3", "timeout");
+        }
+        agent(&p, "w1");
+        if second_agent {
+            agent(&p, "w2");
+        }
+        for (host, code) in [("w1", 0), ("w2", 23)] {
+            record(&p, host, "results", id, result(id, code));
+        }
+        off(&p, "w2", "slow");
+        if daemon {
+            p.ok(&["daemon", "start"]);
+            eventually(|| {
+                let w2 = feed(&p, 1);
+                let tried = w2["rpc"] == second_agent && (second_agent || w2["retries"] != 0);
+                let tried = tried && (!marked || feed(&p, 2)["last_try_ms"].is_u64());
+                (feed(&p, 0)["rpc"] == true && tried).then_some(())
+            });
+            assert!(feed(&p, 1).get("last_try_ms").is_none(), "{case}");
+        }
+        for command in ["wait", "logs", "pull"] {
+            let output = p.cmd(CLI).args(["--json", command, id]).output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(output.status.code(), Some(1), "{case}, {command}: {text}");
+            assert!(text.contains(TWICE), "{case}, {command}: {text}");
+        }
+        assert!(!p.root().join("fleet-out").exists(), "{case}");
     }
 }
 

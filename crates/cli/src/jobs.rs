@@ -7,7 +7,7 @@ use fleet_core::{
     monitor::{
         Query,
         daemon::{
-            Endpoint,
+            self, Endpoint,
             protocol::{ReadQuery, ReadReply},
         },
         timestamp,
@@ -228,24 +228,27 @@ enum Answer {
     Silent(String),
 }
 
+/// Keeps `unmarked` until the worker has answered or the daemon has called it unreachable.
 async fn ask(
     script: tokio::process::Command,
     endpoint: Option<Endpoint>,
     h: HostConfig,
     id: String,
+    unmarked: tokio::sync::watch::Receiver<()>,
 ) -> Answer {
-    // The daemon can call a worker unreachable that is back by now. Then SSH asks it again.
-    if let Some(endpoint) = endpoint
-        && let Some(ReadReply::Exists { found }) = endpoint.read(&h, ReadQuery::Exists { id }).await
-    {
-        return if found {
-            Answer::Found {
-                host: h.into(),
-                finished: false,
+    if let Some(endpoint) = endpoint {
+        match endpoint.lookup(&h, ReadQuery::Exists { id }).await {
+            daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
+                return Answer::Found {
+                    host: h.into(),
+                    finished: false,
+                };
             }
-        } else {
-            Answer::Absent
-        };
+            daemon::Answer::Fresh(ReadReply::Exists { found: false }) => return Answer::Absent,
+            // The worker can be back by now, so SSH asks it again.
+            daemon::Answer::Unreachable { .. } => drop(unmarked),
+            _ => {}
+        }
     }
     // ssh itself ends with 255.
     match capture(script, None, 6).await.map(|o| o.status.code()) {
@@ -262,7 +265,16 @@ async fn ask(
 ///
 /// The record of a finished job is the same on every copy of a worker. A copy that was made during
 /// the job never gets the result, and a stop belongs to one copy only. Then this never ends.
-async fn objections(endpoint: Option<Endpoint>, h: HostConfig, id: String, mut finished: bool) {
+///
+/// Two workers can also have different jobs with one ID. So only a worker that the daemon has
+/// called unreachable gets the short time. `unmarked` closes when there is no other one left.
+async fn objections(
+    endpoint: Option<Endpoint>,
+    h: HostConfig,
+    id: String,
+    mut finished: bool,
+    unmarked: &tokio::sync::watch::Sender<()>,
+) {
     if let Some(endpoint) = endpoint.filter(|_| !finished)
         && let Some(ReadReply::Manifest { job }) =
             endpoint.read(&h, ReadQuery::Manifest { id }).await
@@ -270,6 +282,7 @@ async fn objections(endpoint: Option<Endpoint>, h: HostConfig, id: String, mut f
         finished = job["exit_code"] != 137 && job["stopped"] != true;
     }
     if finished {
+        unmarked.closed().await;
         sleep(Duration::from_millis(300)).await;
     } else {
         std::future::pending().await
@@ -286,9 +299,12 @@ async fn locate(c: &Client<'_>, id: &str, all: bool) -> Result<HostConfig> {
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
     let mut pending = JoinSet::new();
+    let (unmarked, held) = tokio::sync::watch::channel(());
     for h in c.hosts(&[])? {
-        pending.spawn(ask(c.ssh(&h, &script)?, c.endpoint(), h, id.to_owned()));
+        let script = c.ssh(&h, &script)?;
+        pending.spawn(ask(script, c.endpoint(), h, id.to_owned(), held.clone()));
     }
+    drop(held);
     let mut found = None;
     let mut silent = Vec::new();
     let mut enough: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(std::future::pending());
@@ -306,7 +322,8 @@ async fn locate(c: &Client<'_>, id: &str, all: bool) -> Result<HostConfig> {
                 );
                 if !all {
                     let h = HostConfig::clone(&host);
-                    enough = Box::pin(objections(c.endpoint(), h, id.to_owned(), finished));
+                    let id = id.to_owned();
+                    enough = Box::pin(objections(c.endpoint(), h, id, finished, &unmarked));
                 }
                 found = Some(*host);
             }

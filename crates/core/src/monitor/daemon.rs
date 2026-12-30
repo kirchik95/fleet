@@ -103,7 +103,8 @@ pub struct Unreachable {
 }
 
 /// What the daemon knows about one worker. Use `Unreachable` only to show a state. A launch and
-/// every command for a named job have to try SSH for themselves.
+/// every command for a named job have to try SSH for themselves. A search for a job tries SSH too,
+/// but it may wait less for the answer.
 ///
 /// An older client cannot read `Unreachable` and uses direct SSH, as it does without a reading.
 #[derive(Serialize, Debug)]
@@ -300,8 +301,9 @@ impl Endpoint {
         }
     }
 
-    /// The same read for a view of the whole pool, which can show an unreachable worker as such.
-    async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
+    /// The same read for a view of the whole pool, which can show an unreachable worker as such,
+    /// and for a search, which gives such a worker less time.
+    pub async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),
