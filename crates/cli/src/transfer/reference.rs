@@ -180,6 +180,38 @@ async fn plain_settings(dir: &Path) -> Option<()> {
         .then_some(())
 }
 
+/// A Mac also merges names that differ only by the composition of a letter, and it has its own
+/// table of cases. So this disk compares the names of each directory that has such a letter.
+fn disk_keeps_names<'a>(paths: impl Iterator<Item = &'a str>) -> Option<()> {
+    let mut dirs: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for path in paths {
+        let mut start = 0;
+        for end in path
+            .match_indices('/')
+            .map(|(at, _)| at)
+            .chain([path.len()])
+        {
+            let parent = &path[..start.max(1) - 1];
+            dirs.entry(parent).or_default().insert(&path[start..end]);
+            start = end + 1;
+        }
+    }
+    dirs.retain(|_, names| names.iter().any(|name| !name.is_ascii()));
+    for names in dirs.values() {
+        let work = tempfile::tempdir().ok()?;
+        for name in names.iter().filter(|name| !name.is_ascii()) {
+            std::fs::File::create_new(work.path().join(name)).ok()?;
+        }
+        for name in names.iter().filter(|name| name.is_ascii()) {
+            let found = work.path().join(name).symlink_metadata();
+            found
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                .then_some(())?;
+        }
+    }
+    Some(())
+}
+
 impl Tree {
     pub(super) async fn read(dir: &Path, commit: &str, filter: &Filter) -> Option<Self> {
         let files = ["ls-tree", "-r", "-z", "--full-tree", commit];
@@ -192,6 +224,11 @@ impl Tree {
         let raw = raw?;
         let raw = std::str::from_utf8(&raw).ok()?;
         let tree = Self::parse(commit, time, raw, filter)?;
+        if !raw.is_ascii() {
+            // The excluded names too: unpacking the archive merges them with the others.
+            let rows = raw.split_terminator('\0');
+            disk_keeps_names(rows.filter_map(|row| Some(row.split_once('\t')?.1)))?;
+        }
         Some(tree)
     }
 

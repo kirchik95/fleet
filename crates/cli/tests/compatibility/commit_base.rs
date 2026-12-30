@@ -1113,6 +1113,53 @@ fn a_job_that_starts_during_the_save_of_a_base_never_changes_the_next_copy() {
     }
 }
 
+/// The disk of a Mac also merges names that differ by the composition of a letter. Then the
+/// archive loses a file, although the exclusions see two names.
+#[test]
+fn a_ref_copy_knows_which_names_the_disk_merges() {
+    let merges = {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("e\u{301}.KEY"), "").unwrap();
+        dir.path().join("\u{e9}.key").exists()
+    };
+    assert_eq!(merges, cfg!(target_os = "macos"));
+    // Excluded are `*.key` (always) and `s*`.
+    for (kept, excluded, conflict) in [
+        ("e\u{301}.KEY", "\u{e9}.key", true),
+        ("Se\u{301}/keep", "s\u{e9}/drop", true),
+        ("deep/\u{212a}.KEY", "deep/k.key", true),
+        ("deep/STRASSE", "deep/stra\u{df}e.key", false),
+        ("e\u{301}/a.KEY", "e/\u{e9}.key", false),
+        ("\u{e9}/\u{439}.KEY", "\u{e9}/\u{438}.key", false),
+    ] {
+        let mut r = Repo::new();
+        let mut files = plain(270);
+        files.insert(kept.into(), file("kept"));
+        let first = r.commit(&files);
+        files.insert(excluded.into(), file("excluded"));
+        let second = r.commit(&files);
+        let sync = |dest: &str, commit: &str| {
+            let args = [dest, "--isolated", "--ref", commit, "--exclude", "s*"];
+            r.sync(&args)
+        };
+        sync("w1:~/fleet-work/repo", &first);
+        let reply = sync("w1:~/fleet-work/repo", &first);
+        assert!(hit(&reply), "{kept:?}: {reply}");
+        for _ in 0..2 {
+            let reply = sync("w1:~/fleet-work/repo", &second);
+            let whole = sync("w1:~/build/repo", &second);
+            assert_eq!(
+                remote(&reply),
+                remote(&whole),
+                "{kept:?} {excluded:?}: {reply}"
+            );
+            if !conflict || merges {
+                assert_eq!(hit(&reply), !conflict, "{kept:?}: {reply}");
+            }
+        }
+    }
+}
+
 /// Launches change the pointer to the current base one at a time. Otherwise a launch that found
 /// a damaged base could remove the good one that another launch has just saved.
 #[test]
@@ -1199,10 +1246,47 @@ fn random_ref_copies_equal_the_archive() {
         ((z ^ (z >> 31)) % below as u64) as usize
     };
     const NAMES: &[&str] = &[
-        "a", "A", "b c", " lead", "trail ", "-rf", "--delete", "é", "e\u{301}", "Й", "it's",
-        "\"q\"", "$(x)", "*", "[a]", "a\\b", "#x", "!x", "~", "%41", "x.pem", ".env", ".env.d",
-        ".envrc", "skip", "Skip", "日本", ".hidden", "a.b", "+ x", "- x", ":(top)a", "ß", "SS",
-        "ı", "K",
+        "a",
+        "A",
+        "b c",
+        " lead",
+        "trail ",
+        "-rf",
+        "--delete",
+        "é",
+        "e\u{301}",
+        "Й",
+        "it's",
+        "\"q\"",
+        "$(x)",
+        "*",
+        "[a]",
+        "a\\b",
+        "#x",
+        "!x",
+        "~",
+        "%41",
+        "x.pem",
+        ".env",
+        ".env.d",
+        ".envrc",
+        "skip",
+        "Skip",
+        "日本",
+        ".hidden",
+        "a.b",
+        "+ x",
+        "- x",
+        ":(top)a",
+        "ß",
+        "SS",
+        "ı",
+        "K",
+        "é.pem",
+        "e\u{301}.PEM",
+        "É.PEM",
+        "\u{212a}",
+        "sk\u{131}p",
     ];
     let mut r = Repo::new();
     let mut files = plain(300);
