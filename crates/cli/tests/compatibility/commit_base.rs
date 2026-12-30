@@ -1177,7 +1177,7 @@ exit $code
 /// Nobody but the launch knows the path of its copy. If something else stands there anyway, it
 /// belongs to somebody else.
 #[test]
-fn a_ref_copy_never_removes_what_replaced_its_directory() {
+fn a_ref_copy_never_removes_or_follows_what_replaced_its_directory() {
     let mut r = Repo::new();
     let mut files = plain(270);
     let first = r.commit(&files);
@@ -1185,14 +1185,17 @@ fn a_ref_copy_never_removes_what_replaced_its_directory() {
     let second = r.commit(&files);
     let root = r.pool.root().to_path_buf();
     // After rsync has written to the directory of somebody else, at least nothing gets lost.
-    for (commit, moment) in [
-        (&first, "cp"),
-        (&second, "cp"),
-        (&second, "lost cp"),
-        (&first, "mv"),
-        (&second, "rsync"),
+    for (what, commit, moment) in [
+        ("directory", &first, "cp"),
+        ("directory", &second, "cp"),
+        ("directory", &second, "lost cp"),
+        ("directory", &first, "mv"),
+        ("directory", &second, "rsync"),
+        ("link", &first, "mv"),
+        ("link", &second, "mv"),
+        ("link", &second, "rsync"),
     ] {
-        let case = format!("{moment}, first commit: {}", commit == &first);
+        let case = format!("{what}, {moment}, first commit: {}", commit == &first);
         let _ = fs::remove_dir_all(r.bases());
         r.copy(&first);
         r.tidy();
@@ -1200,6 +1203,10 @@ fn a_ref_copy_never_removes_what_replaced_its_directory() {
             let path = root.join(name);
             let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
         }
+        let replace = match what {
+            "link" => "chmod 604 \"$root/moved/d1/f001\"; ln -s \"$root/moved\" \"$dir\"",
+            _ => "mkdir \"$dir\"; echo mine > \"$dir/keep\"",
+        };
         let swap = format!(
             r#"root='{}'
 swap() {{
@@ -1207,8 +1214,7 @@ swap() {{
   dir=$1
   echo "$dir" > "$root/path"
   mv "$dir" "$root/moved"
-  mkdir "$dir"
-  echo mine > "$dir/keep"
+  {replace}
 }}
 "#,
             root.display()
@@ -1237,10 +1243,20 @@ swap() {{
         let taken = fs::read_to_string(root.join("path")).unwrap();
         let taken = Path::new(taken.trim());
         let whole = remote(&r.whole(commit));
-        let keep = fs::read_to_string(taken.join("keep")).ok();
-        assert_eq!(keep.as_deref(), Some("mine\n"), "{case}: {reply}");
-        if moment.ends_with("cp") {
-            assert_eq!(listing(taken).len(), 1, "{case}");
+        if what == "link" {
+            assert!(taken.is_symlink(), "{case}");
+            let mode = fs::metadata(root.join("moved/d1/f001")).unwrap().mode();
+            assert_eq!(
+                mode & 0o777,
+                0o604,
+                "{case}: Fleet changed the other directory"
+            );
+        } else {
+            let keep = fs::read_to_string(taken.join("keep")).ok();
+            assert_eq!(keep.as_deref(), Some("mine\n"), "{case}: {reply}");
+            if moment.ends_with("cp") {
+                assert_eq!(listing(taken).len(), 1, "{case}");
+            }
         }
         assert_ne!(Path::new(reply["remote"].as_str().unwrap()), taken);
         assert_eq!(remote(&reply), whole, "{case}: {reply}");
@@ -1249,6 +1265,38 @@ swap() {{
             assert_eq!(remote(&r.copy(commit)), whole, "{case}");
         }
         assert!(hit(&r.copy(commit)), "{case}");
+    }
+}
+
+/// The copy gets the directories that hold only excluded files. A damaged base can have a link
+/// in their path.
+#[test]
+fn a_ref_copy_creates_no_directory_behind_a_link_of_its_base() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    files.insert("parent/keys/.env".into(), file("secret"));
+    let first = r.commit(&files);
+    files.insert("d0/f000".into(), file("second\n"));
+    let second = r.commit(&files);
+    let outside = r.pool.worker().join("fleet-work/outside");
+    for commit in [&first, &second] {
+        for target in [Path::new("../outside"), &outside] {
+            // The second commit changes a file in d0.
+            for link in ["parent", "parent/keys", "d0"] {
+                let _ = fs::remove_dir_all(r.bases());
+                r.copy(&first);
+                let _ = fs::remove_dir_all(&outside);
+                fs::create_dir_all(&outside).unwrap();
+                let path = r.base().join(link);
+                fs::remove_dir_all(&path).unwrap();
+                std::os::unix::fs::symlink(target, &path).unwrap();
+                let reply = r.copy(commit);
+                assert!(listing(&outside).is_empty(), "{link} {target:?}: {reply}");
+                assert!(!hit(&reply), "{link} {target:?}: {reply}");
+                assert_eq!(remote(&reply), remote(&r.whole(commit)));
+                assert!(hit(&r.copy(commit)), "{link} {target:?}");
+            }
+        }
     }
 }
 

@@ -32,11 +32,13 @@ fl_choose() {
   BKEY=$near
 }
 fl_current() { sed -n 's/^DIR=//p' "$fl_bases/$1.meta" 2>/dev/null; }
+# A link in place of the copy leads to files of somebody else.
+fl_enter() { [ ! -L "$RDIR" ] && cd "$RDIR"; }
 # Names, types and permissions of the whole copy. Systems differ in the mode of a link, and a
 # directory can inherit the group bit of its parent.
 fl_same() (
   LC_ALL=C; export LC_ALL
-  cd "$RDIR" || exit 1
+  fl_enter || exit 1
   names=$(fl_list -mindepth 1 | sed -e 's/^a1../a1ff/' -e 's/^\([48]\)./\11/' | sort | fl_hash --stdin)
   [ "$names" = "$BNAMES" ]
 )
@@ -44,7 +46,7 @@ fl_same() (
 # processes share the files: one of them would need most of the time of the launch.
 fl_contents() (
   LC_ALL=C; export LC_ALL
-  cd "$RDIR" || exit 1
+  fl_enter || exit 1
   files=$(find . -type f | sort)
   found=$({
     n=0
@@ -59,9 +61,16 @@ fl_contents() (
 # Unpacking the archive gives every file the time of the commit. Do the same here: with the
 # time of the base a changed file could look older than a build of other code.
 fl_finish() (
-  cd "$RDIR" || exit 1
+  fl_enter || exit 1
   printf '%s\n' "$BHOLLOW" | while IFS= read -r dir; do
-    [ -z "$dir" ] || mkdir -p "./$dir" || exit 1
+    [ -n "$dir" ] || continue
+    # A damaged base can have a link here. mkdir would follow it out of the copy.
+    p="./$dir"
+    while [ "$p" != . ]; do
+      [ ! -L "$p" ] || exit 1
+      p="${p%/*}"
+    done
+    mkdir -p "./$dir" || exit 1
   done || exit 1
   find . \( -type d ! -perm "$BDIR" -exec chmod "$BDIR" {} + \) \
     -o \( -type f -perm -100 ! -perm "$BEXEC" -exec chmod "$BEXEC" {} + \) \
