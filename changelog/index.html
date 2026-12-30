@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.35.0">
-  <link rel="stylesheet" href="changelog.css?v=0.35.0">
-  <script defer src="changelog.js?v=0.35.0"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.35.1">
+  <link rel="stylesheet" href="changelog.css?v=0.35.1">
+  <script defer src="changelog.js?v=0.35.1"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.35.0">v0.35.0</option>
 <option value="v0.34.0">v0.34.0</option>
 <option value="v0.33.0">v0.33.0</option>
 <option value="v0.32.0">v0.32.0</option>
@@ -117,10 +118,22 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.35.0">
+    <div id="entries" data-latest="0.35.1">
+<article id="v0.35.1" class="release" aria-labelledby="title-v0.35.1">
+<div class="stamp"><a href="#v0.35.1">v0.35.1</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2026-12-30">2026-12-30</time></div>
+<div class="notes"><h2 id="title-v0.35.1"><span lang="ru">Исправления копирования файлов и работы с большим числом машин</span><span lang="en">Fixes for file copies and large pools</span></h2><ul>
+<li><span lang="ru"><code>fleet sync DIR HOST --ref</code> сравнивает содержимое файлов, если каталог на машине уже существует. Раньше файл мог остаться старым, если время двух коммитов и размер файла совпадали.</span><span lang="en"><code>fleet sync DIR HOST --ref</code> compares file contents when the directory already exists on the worker. Before, a file could stay old if two commits had the same time and the file kept its size.</span></li>
+<li><span lang="ru">Если связь SSH оборвалась при передаче списка файлов, машина отбрасывает неполный список. Ваши незакоммиченные файлы больше не попадут в копию следующей задачи, а в общей копии останутся нужные файлы.</span><span lang="en">If the SSH connection breaks while Fleet sends a list of files, the worker discards the incomplete list. Your uncommitted files no longer reach the copy of a later job, and a shared copy keeps the files it needs.</span></li>
+<li><span lang="ru">Локальный демон продолжает работать, если закончились файловые дескрипторы. Если машин больше 64, <code>fleet status</code> больше не открывает для части из них отдельное соединение SSH.</span><span lang="en">The local daemon keeps running when it is out of file descriptors. With more than 64 workers, <code>fleet status</code> no longer falls back to a separate SSH connection for some of them.</span></li>
+<li><span lang="ru">Клиенты, которые подключились к демону и ничего не отправили, больше не мешают другим командам. Отключённые машины не занимают места в лимите соединений.</span><span lang="en">Clients that connect to the daemon and send nothing no longer block other commands. Workers that are off take no place in the connection limit.</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.35.1"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.35.0...v0.35.1"><span lang="ru">Сравнить с v0.35.0</span><span lang="en">Compare with v0.35.0</span></a>
+</div></div>
+</article>
 <article id="v0.35.0" class="release" aria-labelledby="title-v0.35.0">
 <div class="stamp"><a href="#v0.35.0">v0.35.0</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2026-12-29">2026-12-29</time></div>
 <div class="notes"><h2 id="title-v0.35.0"><span lang="ru">Как оценить надёжность прогноза</span><span lang="en">Forecast confidence and accuracy</span></h2><ul>
 <li><span lang="ru">В окне «Новая задача» и в выводе <code>fleet predict</code> видна надёжность каждого прогноза. Чем больше сопоставимых запусков и меньше разброс времени, тем выше надёжность. Правила автовыбора остались прежними.</span><span lang="en">New Task and <code>fleet predict</code> show confidence for each estimate. More comparable runs and a narrower range of times increase confidence. Auto still chooses the worker as before.</span></li>
@@ -542,7 +555,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.35.0" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.35.1" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">

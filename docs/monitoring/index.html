@@ -65,7 +65,7 @@
 </ol>
 <p>Run <code dir="auto">fleet daemon stop</code> to close the monitoring streams. Stopping the daemon does not stop jobs, delete logs or change the catalog. Closing the app leaves the daemon running. By default, start it again after restarting your computer. Fleet 0.10.0 adds <a href="../infrastructure/#monitoring-at-login">opt-in startup at login on macOS</a>. Use <code dir="auto">fleet daemon serve</code> for foreground operation and startup diagnostics.</p>
 <div class="sl-heading-wrapper level-h2"><h2 id="add-a-worker-and-install-the-agent">Add a worker and install the agent</h2><a class="sl-anchor-link" href="#add-a-worker-and-install-the-agent"><span aria-hidden="true" class="sl-anchor-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="m12.11 15.39-3.88 3.88a2.52 2.52 0 0 1-3.5 0 2.47 2.47 0 0 1 0-3.5l3.88-3.88a1 1 0 1 0-1.42-1.42l-3.88 3.89a4.48 4.48 0 0 0 6.33 6.33l3.89-3.88a1 1 0 0 0-1.42-1.42m8.58-12.08a4.49 4.49 0 0 0-6.33 0l-3.89 3.88a1 1 0 1 0 1.42 1.42l3.88-3.88a2.52 2.52 0 0 1 3.5 0 2.47 2.47 0 0 1 0 3.5l-3.88 3.88a1 1 0 0 0 0 1.42 1 1 0 0 0 1.42 0l3.88-3.89a4.49 4.49 0 0 0 0-6.33M8.83 15.17a1 1 0 0 0 .71.29 1 1 0 0 0 .71-.29l4.92-4.92a1 1 0 1 0-1.42-1.42l-4.92 4.92a1 1 0 0 0 0 1.42"></path></svg></span><span class="sr-only" data-pagefind-ignore>Section titled “Add a worker and install the agent”</span></a></div>
-<p>Fleet Next Live 0.35.0 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use <a href="../fleet-settings/#update-fleet">Settings → Updates</a> or the <a href="../worker-agent/#upgrade-or-stop">CLI</a>.</p>
+<p>Fleet Next Live 0.35.1 can install its bundled agent on Apple Silicon Macs and x86-64 Linux workers with glibc. Set up SSH access without an interactive prompt first. For an existing agent, use <a href="../fleet-settings/#update-fleet">Settings → Updates</a> or the <a href="../worker-agent/#upgrade-or-stop">CLI</a>.</p>
 <ol>
 <li>Open <strong>Settings → Machines → Add machine</strong>. Enter an SSH alias or <code dir="auto">user@host</code>. Turn on <strong>Set up the agent after adding this worker</strong>. This option starts off.</li>
 <li>Click <strong>Probe via SSH</strong>. Review the detected settings and click <strong>Add and set up</strong>. Fleet saves the worker and checks its agent status.</li>
@@ -128,6 +128,14 @@
 <tr>
 <td>The catalog changes</td>
 <td>Every 3 seconds the daemon reconciles names and SSH targets. An invalid catalog suspends streams until corrected.</td>
+</tr>
+<tr>
+<td>Many clients ask at once</td>
+<td>Short requests wait for a turn. Up to 512 subscriptions and job reads run beside them. Above that limit the client uses direct SSH. When all places are taken, the daemon closes connections that have not sent a request.</td>
+</tr>
+<tr>
+<td>The process has few open files left</td>
+<td>At startup the daemon raises its soft limit to 10,240 or to the hard limit. If the hard limit is too low for all workers, the last ones in the catalog use direct SSH. Workers in the <code dir="auto">off</code> mode do not count.</td>
 </tr>
 </tbody>
 </table>
