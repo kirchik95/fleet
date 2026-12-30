@@ -245,7 +245,7 @@ impl Endpoint {
     }
 
     /// The same read for a view of the whole pool, which can show an unreachable worker as such.
-    pub async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
+    async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
         let request = Request::Read {
             name: host.name.clone(),
             ssh: host.ssh.clone(),

@@ -7,7 +7,7 @@ use fleet_core::{
     monitor::{
         Query,
         daemon::{
-            self,
+            Endpoint,
             protocol::{ReadQuery, ReadReply},
         },
         timestamp,
@@ -19,9 +19,10 @@ use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::sleep;
 
 pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut names = args::strings(c.a, "hosts");
@@ -224,35 +225,27 @@ enum Answer {
         finished: bool,
     },
     Absent,
-    /// The daemon could not reach this worker. It can be back by now.
-    Skipped(Box<HostConfig>),
     Silent(String),
 }
 
 async fn ask(
     script: tokio::process::Command,
-    endpoint: Option<daemon::Endpoint>,
+    endpoint: Option<Endpoint>,
     h: HostConfig,
     id: String,
 ) -> Answer {
-    if let Some(endpoint) = endpoint {
-        match endpoint
-            .lookup(&h, ReadQuery::Exists { id: id.clone() })
-            .await
-        {
-            daemon::Answer::Fresh(ReadReply::Exists { found: true }) => {
-                let result = endpoint.lookup(&h, ReadQuery::Manifest { id }).await;
-                let finished = matches!(result,
-                    daemon::Answer::Fresh(ReadReply::Manifest { job }) if job["exit_code"] != 137);
-                return Answer::Found {
-                    host: h.into(),
-                    finished,
-                };
+    // The daemon can call a worker unreachable that is back by now. Then SSH asks it again.
+    if let Some(endpoint) = endpoint
+        && let Some(ReadReply::Exists { found }) = endpoint.read(&h, ReadQuery::Exists { id }).await
+    {
+        return if found {
+            Answer::Found {
+                host: h.into(),
+                finished: false,
             }
-            daemon::Answer::Fresh(ReadReply::Exists { found: false }) => return Answer::Absent,
-            daemon::Answer::Unreachable { .. } => return Answer::Skipped(h.into()),
-            _ => {}
-        }
+        } else {
+            Answer::Absent
+        };
     }
     // ssh itself ends with 255.
     match capture(script, None, 6).await.map(|o| o.status.code()) {
@@ -265,52 +258,59 @@ async fn ask(
     }
 }
 
-/// Finds the worker with this job. Copies of a worker share IDs.
+/// Ends when a read may take this job without the workers that have not answered yet.
 ///
-/// The record of a finished job is the same on every copy, so reads take it at once. A copy that
-/// was made during the job never gets the result, and a stop writes its own result with code 137.
-/// Then another worker can know better. `all`: act only after an answer from every worker.
+/// The record of a finished job is the same on every copy of a worker. A copy that was made during
+/// the job never gets the result, and a stop belongs to one copy only. Then this never ends.
+async fn objections(endpoint: Option<Endpoint>, h: HostConfig, id: String, mut finished: bool) {
+    if let Some(endpoint) = endpoint.filter(|_| !finished)
+        && let Some(ReadReply::Manifest { job }) =
+            endpoint.read(&h, ReadQuery::Manifest { id }).await
+    {
+        finished = job["exit_code"] != 137 && job["stopped"] != true;
+    }
+    if finished {
+        sleep(Duration::from_millis(300)).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+/// Finds the worker with this job. Copies of a worker share IDs, so a second match is an error.
+/// `all`: act only after an answer from every worker.
 async fn locate(c: &Client<'_>, id: &str, all: bool) -> Result<HostConfig> {
     ensure!(!c.monitor.is_demo(), "Unknown simulation job");
     let script = format!(
         r#"S="$HOME/.local/state/fleet"
-[ ! -f "$S/results/{id}.json" ] || grep -q '"exit_code":137[,}}]' "$S/results/{id}.json" || exit 3
+[ ! -f "$S/results/{id}.json" ] || grep -Eq '"exit_code":137[,}}]|"stopped":true' "$S/results/{id}.json" || exit 3
 [ -f "$S/jobs/{id}.json" ] || [ -f "$S/results/{id}.json" ] || [ -f "$S/logs/{id}.log" ] || [ -f "$S/jobs/{id}.starting" ]"#
     );
-    // Let quick workers object to a finished record, but do not wait for a silent one.
-    const OBJECTIONS: Duration = Duration::from_millis(300);
     let mut pending = JoinSet::new();
     for h in c.hosts(&[])? {
         pending.spawn(ask(c.ssh(&h, &script)?, c.endpoint(), h, id.to_owned()));
     }
     let mut found = None;
-    let mut skipped = Vec::new();
     let mut silent = Vec::new();
-    let mut deadline = None;
-    loop {
-        if deadline.is_none() && (all || found.is_some() || pending.is_empty()) {
-            for h in skipped.drain(..) {
-                let h: Box<HostConfig> = h;
-                pending.spawn(ask(c.ssh(&h, &script)?, None, *h, id.to_owned()));
-            }
-        }
-        let next = pending.join_next();
-        let next = match deadline {
-            Some(at) => timeout_at(at, next).await.unwrap_or_default(),
-            None => next.await,
+    let mut enough: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(std::future::pending());
+    while !pending.is_empty() {
+        let answer = tokio::select! {
+            biased;
+            Some(answer) = pending.join_next() => answer?,
+            () = &mut enough => break,
         };
-        let Some(answer) = next else { break };
-        match answer? {
+        match answer {
             Answer::Found { host, finished } => {
                 ensure!(
                     found.is_none(),
                     "Multiple workers know this ID. Specify a host."
                 );
+                if !all {
+                    let h = HostConfig::clone(&host);
+                    enough = Box::pin(objections(c.endpoint(), h, id.to_owned(), finished));
+                }
                 found = Some(*host);
-                deadline = (finished && !all).then(|| Instant::now() + OBJECTIONS);
             }
             Answer::Absent => {}
-            Answer::Skipped(h) => skipped.push(h),
             Answer::Silent(name) => silent.push(name),
         }
     }

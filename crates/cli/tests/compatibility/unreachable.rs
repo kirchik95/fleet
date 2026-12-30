@@ -19,8 +19,25 @@ lost() { echo "ssh: connect to host $host port 22: Operation timed out" >&2; exi
 hold() { while [ ! -f "$dir/release" ]; do sleep 0.1; done; }
 how=$(cat "$dir/off/$host" 2>/dev/null)
 case "$how $kind" in
-  timeout\ *|'stream stream') lost;;
-  login\ *) echo "$host: Permission denied (publickey)." >&2; exit 255;;
+  timeout\ *|'stream stream'|'late stream'|'marked stream') lost;;
+  'late direct') sleep 1;;
+  'marked direct') "$dir/ssh-real" "$@"; code=$?; touch "$dir/confirmed"; exit $code;;
+  # The record of w1 comes after w2 has confirmed the ID, or after 1.5 s. The one of w2 never comes.
+  'record stream')
+    export HOME="$dir/workers/$host" FLEET_READ_RPC=1
+    while IFS= read -r line; do
+      case "$host $line" in
+        'w2 '*manifest*) continue;;
+        *manifest*) for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+          [ -f "$dir/confirmed" ] || sleep 0.1
+        done;;
+      esac
+      printf '%s\n' "$line"
+    done | "$HOME/.local/share/fleet/agent/fleet-agent" stream 1 | while IFS= read -r line; do
+      printf '%s\n' "$line"
+      case "$host $line" in 'w2 '*'"found":true'*) touch "$dir/confirmed";; esac
+    done
+    exit;;
   'greeting stream') echo '{"rpc":1,"stage":1}'; exec sleep 30;;
   'agent stream'|'held stream') echo 'connect: Connection refused (os error 61)' >&2; exit 1;;
   'held check') hold; lost;;
@@ -98,10 +115,7 @@ fn views_use_the_failed_attempt_of_the_daemon_and_launches_do_not() {
     let p = broken_pool();
     agent(&p, "w1");
     off(&p, "w2", "timeout");
-    p.ok(&["daemon", "start"]);
-    eventually(|| {
-        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
-    });
+    marked(&p);
     calls(&p);
     let begun = Instant::now();
     for _ in 0..20 {
@@ -300,10 +314,7 @@ fn a_search_by_id_returns_the_job_without_the_silent_workers() {
 
     // An unreachable worker is no proof that the job does not exist.
     off(&p, "w2", "timeout");
-    p.ok(&["daemon", "start"]);
-    eventually(|| {
-        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
-    });
+    marked(&p);
     p.ok(&["status"]);
     calls(&p);
     let absent = p.get(
@@ -435,10 +446,7 @@ fn a_stop_without_a_host_needs_an_answer_from_every_worker() {
 
     // The daemon could not reach this worker a moment ago, but a new connection works.
     off(&p, "w2", "stream");
-    p.ok(&["daemon", "start"]);
-    eventually(|| {
-        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
-    });
+    marked(&p);
     p.ok(&["status"]);
     calls(&p);
     let error = p.get(&["kill", id], 1)["error"].to_string();
@@ -464,22 +472,25 @@ fn a_stop_without_a_host_needs_an_answer_from_every_worker() {
     assert!(seen("stop w1") && !seen("stop w2"));
 }
 
+const TWICE: &str = "Multiple workers know this ID. Specify a host.";
+
+fn result(id: &str, code: u8) -> Value {
+    json!({"id":id,"exit_code":code,"started_at":1,"finished_at":2,"duration_s":1,"artifacts":[]})
+}
+
+/// Starts the daemon with one worker online and the other one marked as unreachable.
+fn marked(p: &Pool) {
+    p.ok(&["daemon", "start"]);
+    eventually(|| {
+        (feed(p, 0)["connected"] == true && feed(p, 1)["last_try_ms"].is_u64()).then_some(())
+    });
+}
+
 #[test]
 fn only_a_finished_record_ends_a_search_before_the_last_answer() {
     let p = broken_pool();
     agent(&p, "w1");
-    off(&p, "w2", "stream");
-    p.ok(&["daemon", "start"]);
-    eventually(|| {
-        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
-    });
-    let result = |id: &str, code: u8| {
-        json!({"id":id,"exit_code":code,"started_at":1,"finished_at":2,"duration_s":1,
-            "artifacts":[]})
-    };
     let search = |id: &str| {
-        // The view starts a new attempt, so the last failure is recent.
-        p.ok(&["status"]);
         let output = p.cmd(CLI).args(["--json", "wait", id]).output().unwrap();
         let data: Value = serde_json::from_slice(&output.stdout).unwrap();
         let text = data["error"].as_str().or(data["host"].as_str()).unwrap();
@@ -498,22 +509,86 @@ fn only_a_finished_record_ends_a_search_before_the_last_answer() {
     record(&p, "w1", "jobs", copy, running);
     record(&p, "w2", "results", copy, result(copy, 0));
 
-    // A stop on the copy writes a record of its own.
-    let stopped = "20990101-000000-stop-00000003";
-    record(&p, "w1", "results", stopped, result(stopped, 137));
+    // A stop belongs to one copy only. Its record comes from `fleet kill` or from the runner.
+    let killed = "20990101-000000-kill-00000003";
+    record(&p, "w1", "results", killed, result(killed, 137));
+    record(&p, "w2", "results", killed, result(killed, 0));
+    let stopped = "20990101-000000-stop-00000004";
+    let mut own = result(stopped, 143);
+    own["stopped"] = json!(true);
+    record(&p, "w1", "results", stopped, own);
     record(&p, "w2", "results", stopped, result(stopped, 0));
 
-    let twice = "Multiple workers know this ID. Specify a host.";
-    assert_eq!(
-        [search(back), search(copy), search(stopped)],
-        [(3, "w2".into()), (1, twice.into()), (1, twice.into())]
-    );
+    let finished = [
+        ("20990101-000000-done-00000005", 4),
+        // Only the runner of the job writes this code without the mark of a stop.
+        ("20990101-000000-term-00000006", 143),
+    ];
+    for (id, code) in finished {
+        record(&p, "w1", "results", id, result(id, code));
+    }
 
-    let done = "20990101-000000-done-00000004";
-    record(&p, "w1", "results", done, result(done, 4));
-    calls(&p);
-    assert_eq!(search(done), (4, "w1".into()));
-    assert_eq!(count(&calls(&p), "direct w2"), 0);
+    for daemon in [true, false] {
+        // This worker answers much later than the time for objections.
+        off(&p, "w2", "late");
+        if daemon {
+            marked(&p);
+        }
+        assert_eq!(
+            [search(back), search(copy), search(killed), search(stopped)],
+            [
+                (3, "w2".into()),
+                (1, TWICE.into()),
+                (1, TWICE.into()),
+                (1, TWICE.into())
+            ],
+            "{daemon}"
+        );
+        off(&p, "w2", "silent");
+        for (id, code) in finished {
+            calls(&p);
+            let begun = Instant::now();
+            assert_eq!(search(id), (code.into(), "w1".into()), "{daemon}");
+            assert!(begun.elapsed() < Duration::from_secs(4), "{daemon}");
+            assert_eq!(count(&calls(&p), "direct w2"), 1, "{daemon}");
+        }
+        if daemon {
+            p.ok(&["daemon", "stop"]);
+        }
+    }
+}
+
+#[test]
+fn two_confirmed_matches_need_a_host_before_their_records_arrive() {
+    let p = broken_pool();
+    let id = "20990101-000000-twin-00000001";
+    for (host, code) in [("w1", 0), ("w2", 23)] {
+        agent(&p, host);
+        off(&p, host, "record");
+        record(&p, host, "results", id, result(id, code));
+    }
+    p.ok(&["daemon", "start"]);
+    eventually(|| (feed(&p, 0)["rpc"] == true && feed(&p, 1)["rpc"] == true).then_some(()));
+    for command in ["wait", "logs", "pull"] {
+        let _ = fs::remove_file(p.root().join("confirmed"));
+        calls(&p);
+        assert_eq!(p.get(&[command, id], 1)["error"], TWICE, "{command}");
+        assert_eq!(calls(&p), [""; 0], "{command}");
+    }
+}
+
+#[test]
+fn a_worker_marked_as_unreachable_can_object_to_a_finished_record() {
+    let p = broken_pool();
+    agent(&p, "w1");
+    off(&p, "w1", "record");
+    off(&p, "w2", "marked");
+    let id = "20990101-000000-twin-00000001";
+    for (host, code) in [("w1", 0), ("w2", 23)] {
+        record(&p, host, "results", id, result(id, code));
+    }
+    marked(&p);
+    assert_eq!(p.get(&["wait", id], 1)["error"], TWICE);
 }
 
 #[test]
@@ -521,10 +596,7 @@ fn the_app_hears_that_a_worker_without_an_agent_is_back() {
     let p = broken_pool();
     agent(&p, "w1");
     off(&p, "w2", "timeout");
-    p.ok(&["daemon", "start"]);
-    eventually(|| {
-        (feed(&p, 0)["connected"] == true && feed(&p, 1)["last_try_ms"].is_u64()).then_some(())
-    });
+    marked(&p);
     assert_eq!(p.ok(&["status"])["hosts"][1]["transport"], "daemon");
     let events = Events::new(&p);
     on(&p, "w2");

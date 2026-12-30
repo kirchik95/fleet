@@ -240,7 +240,7 @@ If you interrupt a distributed run, Fleet stops submitting new targets. Only a f
 With only the job ID, Fleet first looks in its record of launches from this computer. If the ID is not there, Fleet asks every machine:
 
 - `kill` waits for an answer from every machine. If one does not answer, Fleet stops nothing and prints the command with the machine and the ID.
-- `wait`, `logs` and `pull` accept the record of a finished job at once. They give the other machines 0.3 seconds to report the same ID. If the job has no result yet, they wait for every machine.
+- `wait`, `logs` and `pull` give the other machines 0.3 seconds to report the same ID when they find the record of a finished job. If the job has no result yet or somebody stopped it, they wait for every machine.
 - If two machines report the ID, name the machine. A copy of a machine keeps the IDs of its jobs.
 
 | Command | What it does |
