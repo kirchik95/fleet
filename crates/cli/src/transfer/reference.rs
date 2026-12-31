@@ -693,7 +693,7 @@ impl CopyPlan {
             remote.strip_prefix("~/").unwrap_or(remote)
         ));
         self.check_destination(c, h)?;
-        copy(c, h, cmd, None).await
+        capture(cmd, None, 3600).await
     }
 
     /// Clone a base of another commit and send only the files that differ.
@@ -936,92 +936,6 @@ fn chunks(paths: &[String]) -> Vec<Vec<&str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn the_time_limit_ends_the_ssh_of_a_ref_copy() {
-        use std::os::unix::fs::PermissionsExt;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let project = root.join("project");
-        std::fs::create_dir(&project).unwrap();
-        let program = |name: &str, script: &str| {
-            let path = root.join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
-            path
-        };
-        let ssh = program(
-            "ssh",
-            "echo 'No ControlPath specified for \"-O\"' >&2; exit 255",
-        );
-        let rsync = program(
-            "rsync",
-            "[ \"$1\" = --version ] && exit; sleep 300 & echo $! > \"$(dirname \"$0\")/pid\"; wait",
-        );
-        let catalog = root.join("hosts.json");
-        std::fs::write(&catalog, r#"[{"name":"w1","ssh":"w1"}]"#).unwrap();
-        let monitor = fleet_core::monitor::Monitor::read_only(catalog, ssh.clone(), None);
-        let mut words = vec!["fleet".to_owned()];
-        for (option, path) in [("--ssh", &ssh), ("--rsync-bin", &rsync)] {
-            words.extend([option.to_owned(), path.to_str().unwrap().to_owned()]);
-        }
-        words.extend(["sync", ".", "w1"].map(str::to_owned));
-        let words = crate::args::command().try_get_matches_from(words).unwrap();
-        let mut c = Client {
-            mode: crate::Mode::Fleet,
-            monitor: &monitor,
-            a: words.subcommand().unwrap().1,
-            json: true,
-            stage: "validate",
-            code: 1,
-            extra: json!({}),
-        };
-        let host = c.host("w1").unwrap();
-        let plan = CopyPlan {
-            pinned: Default::default(),
-            tracked: false,
-            local: project.clone(),
-            remote: String::new(),
-            git: false,
-            reference: "HEAD".into(),
-            isolated: true,
-            include_env: false,
-            excludes: vec![],
-            delete: false,
-            no_defaults: false,
-            cache: true,
-        };
-        let filter = Filter::new(&[]).unwrap();
-        let reuse = Reuse {
-            tree: Tree::parse(&"0".repeat(40), 1, "", &filter).unwrap(),
-            filter,
-            excludes: &[],
-            check: Check {
-                own: String::new(),
-                shared: String::new(),
-                settings: String::new(),
-            },
-        };
-        let copy = plan.push_commit(&mut c, &host, &project, "~/x", &reuse, &[]);
-        let done = tokio::time::timeout(Duration::from_secs(12), copy).await;
-        let pid = std::fs::read_to_string(root.join("pid")).unwrap();
-        let pid = pid.trim().parse::<i32>().unwrap();
-        // SAFETY: the fake rsync started this process.
-        let alive = || unsafe { libc::kill(pid, 0) } == 0;
-        // The system needs a moment to reap a process that has ended.
-        for _ in 0..30 {
-            if alive() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
-        let alive = alive();
-        if alive {
-            // SAFETY: as above.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
-        assert!(is_timeout(&done.expect("no time limit").unwrap_err()));
-        assert!(!alive);
-    }
 
     /// Fleet must know which files the rsync of this computer sends.
     #[test]

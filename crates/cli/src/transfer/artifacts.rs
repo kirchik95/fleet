@@ -1,5 +1,5 @@
 //! Download only manifest entries. Publish a directory only after verifying every file.
-use super::{Direction, copy, hex, nul_list, rsync};
+use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
 use fleet_core::HostConfig;
@@ -150,7 +150,7 @@ pub async fn pull(
             ])
             .arg(format!("{}:.local/state/fleet/out/{id}/", h.ssh))
             .arg(format!("{}/", dir.display()));
-            checked(copy(c, h, cmd, Some(&nul_list(&names))).await?)
+            checked(capture(cmd, Some(&nul_list(&names)), 3600).await?)
                 .context("rsync pull failed")?;
             verify(dir, &items)?;
         }

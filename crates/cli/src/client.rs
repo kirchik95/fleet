@@ -12,11 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::time::Duration;
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    time::timeout,
-};
+use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 pub type Writer<'a> = &'a mut dyn Write;
 pub fn value<'a>(a: &'a ArgMatches, k: &str) -> &'a str {
@@ -168,19 +164,7 @@ impl Client<'_> {
     }
 }
 
-pub async fn capture(cmd: Command, input: Option<&[u8]>, secs: u64) -> Result<Output> {
-    capture_or(cmd, input, secs, async |_| ()).await
-}
-
-/// `late` gets the process ID when the time is over. Until `late` returns, Fleet neither stops nor
-/// reaps this process, so the ID stays its own. `late` does not run for a process that has already
-/// ended while something else keeps its output open: the system can reuse such an ID.
-pub async fn capture_or(
-    mut cmd: Command,
-    input: Option<&[u8]>,
-    secs: u64,
-    late: impl AsyncFnOnce(u32),
-) -> Result<Output> {
+pub async fn capture(mut cmd: Command, input: Option<&[u8]>, secs: u64) -> Result<Output> {
     cmd.kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -190,39 +174,23 @@ pub async fn capture_or(
             Stdio::null()
         });
     let mut child = cmd.spawn()?;
-    let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+    let stdin = child.stdin.take();
     let write = async {
         if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
             pipe.write_all(bytes).await?;
         }
         Ok::<(), std::io::Error>(())
     };
-    let work = async { tokio::join!(child.wait(), read_all(stdout), read_all(stderr), write) };
-    let done = timeout(Duration::from_secs(secs), work).await;
-    // There is no ID any more if `wait` has reaped the process.
-    if done.is_err()
-        && let Some(pid) = child.id()
-    {
-        late(pid).await;
-    }
-    let (status, stdout, stderr, sent) = done.context("Command timed out")?;
-    let status = status?;
-    if status.success() {
+    let (result, sent) = timeout(Duration::from_secs(secs), async {
+        tokio::join!(child.wait_with_output(), write)
+    })
+    .await
+    .context("Command timed out")?;
+    let result = result?;
+    if result.status.success() {
         sent?;
     }
-    Ok(Output {
-        status,
-        stdout: stdout?,
-        stderr: stderr?,
-    })
-}
-
-async fn read_all(pipe: Option<impl AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    if let Some(mut pipe) = pipe {
-        pipe.read_to_end(&mut bytes).await?;
-    }
-    Ok(bytes)
+    Ok(result)
 }
 
 pub async fn dispatch(

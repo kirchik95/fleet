@@ -4658,12 +4658,23 @@ fn copies_work_with_the_rsync_of_macos_on_either_side() {
     }
 }
 
+/// Fleet starts rsync in four places. Each one needs the keepalive.
 #[test]
 fn copies_notice_a_silent_connection() {
     let p = Pool::new();
-    let src = p.root().join("dir");
-    fs::create_dir(&src).unwrap();
-    fs::write(src.join("f"), "x").unwrap();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    // A smaller project gets no base on the worker.
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i}")), "one").unwrap();
+    }
+    let git = |args: &[&str]| {
+        let done = p.cmd("git").current_dir(&repo).args(args).status().unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
     let log = p.root().join("rsync.log");
     let shim = p.root().join("bin/local-rsync");
     executable(
@@ -4673,18 +4684,33 @@ fn copies_notice_a_silent_connection() {
             log.display()
         ),
     );
-    let bin = shim.to_str().unwrap();
-    p.ok(&["--rsync-bin", bin, "sync", "dir", "w1"]);
+    let run = |args: &[&str]| {
+        let mut c = p.cmd(CLI);
+        c.env("FLEET_RSYNC", &shim).env("FLEET_REF_CALL_MS", "0");
+        let out = c.arg("--json").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let calls = fs::read_to_string(&log).unwrap();
+        fs::remove_file(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.contains(" -o ServerAliveInterval=15 "), "{calls}");
+        // The command line beats ~/.ssh/config. The user keeps control of the patience.
+        assert!(!calls.contains("ServerAliveCountMax"), "{calls}");
+        calls
+    };
+    let copy = ["sync", "repo", "w1:~/fleet-work/repo", "--isolated"];
+    let whole = run(&[&copy[..], &["--git"]].concat());
+    assert!(whole.contains(" --stats --files-from=- "), "{whole}");
+    assert!(!whole.contains(" -I "), "{whole}");
+    fs::write(repo.join("f0"), "two").unwrap();
+    let changed = run(&[&copy[..], &["--git"]].concat());
+    assert!(changed.contains(" -I --stats --files-from=- "), "{changed}");
+    git(&["commit", "-qam", "two"]);
+    let commit = run(&[&copy[..], &["--ref", "HEAD"]].concat());
+    assert!(commit.contains(" --stats -I --exclude "), "{commit}");
     let id = p.launch("echo report > \"$FLEET_OUT/report.txt\"");
     p.raw(&["wait", "w1", &id], 0);
-    p.ok(&["--rsync-bin", bin, "pull", "w1", &id, "--to", "pulled"]);
-    let calls = fs::read_to_string(&log).unwrap();
-    assert_eq!(calls.lines().count(), 2, "{calls}");
-    for call in calls.lines() {
-        assert!(call.contains(" -o ServerAliveInterval=15 "), "{call}");
-        // The command line beats ~/.ssh/config. The user keeps control of the patience.
-        assert!(!call.contains("ServerAliveCountMax"), "{call}");
-    }
+    let pull = run(&["pull", "w1", &id, "--to", "pulled"]);
+    assert!(pull.contains(" w1:.local/state/fleet/out/"), "{pull}");
 }
 
 #[test]
