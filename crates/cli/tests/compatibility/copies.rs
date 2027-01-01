@@ -70,6 +70,64 @@ fn a_cut_list_of_removed_files_leaves_none_of_them_in_the_copy() {
     }
 }
 
+/// Two launches in one second can choose the same name. The directory belongs to the first one.
+#[test]
+fn an_isolated_copy_takes_another_name_if_somebody_has_the_directory() {
+    for (reference, names, ok) in [
+        (false, 1, true),
+        (true, 1, true),
+        (true, 3, true),
+        (false, 99, false),
+    ] {
+        let r = SyncRepo::new();
+        let ssh = include_str!("../fixtures/ssh.sh");
+        let take = format!(
+            r#"name=$(printf %s "$*" | grep -o 'fleet-work/repo-[0-9]*-[0-9a-f]*' | head -n 1)
+case "$*" in *ISOLATED=1*)
+  echo x >> "$FLEET_FAKE_ROOT/asked"
+  if [ $(wc -l < "$FLEET_FAKE_ROOT/asked") -le {names} ]; then
+    mkdir -p "$HOME/$name"; echo mine > "$HOME/$name/keep"
+  fi ;;
+esac
+exec /bin/sh"#
+        );
+        executable(
+            &r.pool.root().join("ssh"),
+            &ssh.replace("exec /bin/sh", &take),
+        );
+        let mut cmd = r.pool.cmd(CLI);
+        cmd.env("FLEET_RSYNC", &r.rsync)
+            .args(["--json", "sync", r.repo.to_str().unwrap()])
+            .args(["w1:~/fleet-work/repo", "--isolated"])
+            .args(if reference {
+                ["--ref", "HEAD"].as_slice()
+            } else {
+                &["--git"]
+            });
+        let out = cmd.output().unwrap();
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(reply["ok"], ok, "{reply}");
+        let work = r.pool.root().join("workers/w1/fleet-work");
+        let dirs: Vec<_> = fs::read_dir(work)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        let (taken, copies): (Vec<_>, Vec<_>) = dirs.iter().partition(|d| d.join("keep").exists());
+        for dir in &taken {
+            assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "{dir:?}");
+        }
+        if ok {
+            assert_eq!((taken.len(), copies.len()), (names, 1), "{dirs:?}");
+            assert_eq!(reply["remote"], copies[0].to_str().unwrap());
+            assert!(copies[0].join("root255").is_file());
+        } else {
+            assert!(copies.is_empty() && taken.len() < 10, "{dirs:?}");
+            let error = reply["error"].as_str().unwrap();
+            assert!(error.starts_with("Directory already exists"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn a_cut_list_of_files_removes_nothing_from_a_shared_copy() {
     let r = SyncRepo::new();

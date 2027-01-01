@@ -30,7 +30,7 @@ The relay accepts job IDs and fixed operations. It cannot run commands or read a
 
 ### Workers without an answer
 
-On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1200}}` instead of a snapshot or a read if its own SSH could not reach the worker. A client that shows the state of the pool uses this answer. An older client cannot read it and falls back to direct SSH, as it does for a missing snapshot. A newer client treats the empty answer of an older daemon the same way. The agent and the SSH stream do not change. [Rules for this answer](monitoring.md#when-a-worker-does-not-answer)
+On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1200}}` instead of a snapshot or a read if its own SSH could not reach the worker. Commands that show the state of the pool or look for a job by its ID use this answer. An older client cannot read it and falls back to direct SSH, as it does for a missing snapshot. A newer client treats the empty answer of an older daemon the same way. The agent and the SSH stream do not change. [Rules for this answer](monitoring.md#when-a-worker-does-not-answer)
 
 ## Optional stream compression
 
