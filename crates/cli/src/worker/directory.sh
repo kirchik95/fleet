@@ -112,14 +112,21 @@ if [ -n "${BKEY:-}" ]; then
           src="$broot/$bdir"
           directory "$RDIR" && directory "$src" || exit 1
           tmp="$RDIR.base.$$"
-          mkdir "$tmp" || exit 1
-          cleanup() { rm -rf -- "$tmp" 2>/dev/null || true; }
+          mkdir "$tmp" || exit 1; own=1
+          cleanup() {
+            [ "$own" ] || return 0; own=
+            rm -rf -- "$tmp" || { find "$tmp" -type d -exec chflags 0 {} \; -exec chmod 700 {} \;; rm -rf -- "$tmp"; }
+          } 2>/dev/null
           trap cleanup EXIT
-          trap 'cleanup; trap - EXIT; exit 1' HUP INT TERM
+          trap 'exit 1' HUP INT TERM
           case "$(uname -s)" in
             Darwin)
               mode() { stat -f %Lp "$1"; }
-              cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1 ;;
+              "$HOME/.local/share/fleet/agent/fleet-agent" clone-tree "$src" "$tmp" </dev/null >/dev/null 2>&1 || {
+                cleanup
+                mkdir "$tmp" || exit 1; own=1
+                cp -cRPp "$src/." "$tmp/" 2>/dev/null || cp -RPp "$src/." "$tmp/" || exit 1
+              } ;;
             *)
               mode() { stat -c %a "$1"; }
               cp -a --reflink=auto "$src/." "$tmp/" 2>/dev/null || cp -a "$src/." "$tmp/" || exit 1 ;;
@@ -193,6 +200,7 @@ if [ -n "${BKEY:-}" ]; then
             done
           done
           rmdir "$RDIR" || exit 1
+          own=
           mv "$tmp" "$RDIR" || exit 1
           touch "$RDIR" 2>/dev/null || true
           touch "$bmeta" 2>/dev/null || true
