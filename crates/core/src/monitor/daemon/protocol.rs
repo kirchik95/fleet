@@ -44,7 +44,6 @@ pub enum ReadQuery {
     Exists { id: String },
     Tail { id: String, lines: u64 },
     Manifest { id: String },
-    Files { id: String },
     Watch(WatchRequest),
 }
 
@@ -68,21 +67,10 @@ impl ReadQuery {
                 validate_id(id)?;
                 ensure!(*wait_ms <= MAX_WAIT_MS, "Watch window too long");
             }
-            Self::Tail { id, .. }
-            | Self::Manifest { id }
-            | Self::Files { id }
-            | Self::Exists { id } => validate_id(id)?,
+            Self::Tail { id, .. } | Self::Manifest { id } | Self::Exists { id } => validate_id(id)?,
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FileInfo {
-    pub mode: u32,
-    pub mtime: u64,
-    pub nsec: u32,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -102,12 +90,6 @@ pub enum ReadReply {
     Manifest {
         job: Value,
     },
-    /// The manifest, the attributes of its files and their contents, all in one order.
-    Files {
-        job: Value,
-        files: Vec<FileInfo>,
-        base64: String,
-    },
     Progress {
         job: Option<Value>,
         base64: String,
@@ -115,12 +97,6 @@ pub enum ReadReply {
         elapsed_s: Option<i64>,
     },
     Unavailable,
-}
-
-impl ReadReply {
-    pub fn available(&self) -> bool {
-        !matches!(self, Self::Unavailable)
-    }
 }
 
 #[cfg(test)]
@@ -133,8 +109,6 @@ mod tests {
             r#"{"op":"run","command":"true"}"#,
             r#"{"op":"tail","id":"a","lines":1,"path":"/tmp/test"}"#,
             r#"{"op":"manifest","id":"../x"}"#,
-            r#"{"op":"files","id":"../x"}"#,
-            r#"{"op":"files","id":"a","path":"b"}"#,
             r#"{"op":"jobs","history":999999}"#,
         ] {
             assert!(!serde_json::from_str::<ReadQuery>(input).is_ok_and(|q| q.validate().is_ok()));

@@ -2,18 +2,15 @@
 use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::HostConfig;
-use fleet_core::monitor::daemon::protocol::{FileInfo, ReadQuery, ReadReply};
+use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File, Permissions};
-use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::fs::{self, File};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Deserialize)]
 struct Artifact {
@@ -79,28 +76,13 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     }
     Ok(())
 }
-/// Write the files that came with the manifest into the empty staging directory.
-/// They keep their permissions and times, as with rsync.
-fn unpack(dir: &Path, items: &[Artifact], files: &[FileInfo], base64: &str) -> Result<()> {
-    let data = STANDARD.decode(base64)?;
-    ensure!(files.len() == items.len(), "Incomplete reply with files");
-    let mut rest = &data[..];
-    for (item, info) in items.iter().zip(files) {
-        let (contents, next) = usize::try_from(item.size)
-            .ok()
-            .and_then(|size| rest.split_at_checked(size))
-            .context("Incomplete reply with files")?;
-        rest = next;
-        let path = dir.join(&item.path);
-        fs::create_dir_all(path.parent().context("Missing artifact directory")?)?;
-        let mut file = File::create_new(path)?;
-        file.write_all(contents)?;
-        file.set_permissions(Permissions::from_mode(info.mode & 0o777))?;
-        let time = UNIX_EPOCH.checked_add(Duration::new(info.mtime, info.nsec.min(999_999_999)));
-        file.set_modified(time.context("Invalid file time")?)?;
-    }
-    ensure!(rest.is_empty(), "Unexpected data after the files");
-    Ok(())
+
+/// `serde_json` writes every token on its own, so an unbuffered file costs one system call each.
+fn write_receipt(out: impl Write, manifest: &Value) -> Result<()> {
+    let mut out = BufWriter::new(out);
+    serde_json::to_writer_pretty(&mut out, manifest)?;
+    // A drop of the buffer would hide the error of the last write.
+    out.flush().context("Cannot save the job receipt")
 }
 
 pub async fn pull(
@@ -118,26 +100,16 @@ pub async fn pull(
         !h.name.contains('/') && !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
-    // A repeated pull only compares the existing files with the manifest.
-    let repeated = !overwrite && expand(dest)?.join(&h.name).join(id).exists();
-    let reply = match c.endpoint() {
-        Some(endpoint) if repeated => {
-            endpoint
-                .read(h, ReadQuery::Manifest { id: id.into() })
-                .await
-        }
-        Some(endpoint) => endpoint.files(h, id).await,
-        None => None,
-    };
-    let (manifest, small): (Value, _) = match reply {
-        Some(ReadReply::Manifest { job }) => (job, None),
-        Some(ReadReply::Files { job, files, base64 }) => (job, Some((files, base64))),
-        _ => {
-            let script = crate::stage::artifacts()
-                + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
-            let manifest = checked(c.remote(h, &script, 20).await?)?;
-            (serde_json::from_str(&manifest)?, None)
-        }
+    let manifest: Value = if let Some(endpoint) = c.endpoint()
+        && let Some(ReadReply::Manifest { job }) = endpoint
+            .read(h, ReadQuery::Manifest { id: id.into() })
+            .await
+    {
+        job
+    } else {
+        let script = crate::stage::artifacts()
+            + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
+        serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?
     };
     ensure!(
         manifest["artifact_error"] != true,
@@ -176,10 +148,7 @@ pub async fn pull(
     } else {
         let staging = tempfile::tempdir_in(&parent)?;
         let dir = staging.path();
-        if let Some((files, base64)) = small {
-            unpack(dir, &items, &files, &base64)?;
-            verify(dir, &items)?;
-        } else if !items.is_empty() {
+        if !items.is_empty() {
             let mut cmd = rsync(c, h, Direction::Pull).await?;
             cmd.args([
                 "--files-from=-",
@@ -194,8 +163,7 @@ pub async fn pull(
                 .context("rsync pull failed")?;
             verify(dir, &items)?;
         }
-        let receipt = File::create_new(dir.join(&filename))?;
-        serde_json::to_writer_pretty(receipt, &manifest)?;
+        write_receipt(File::create_new(dir.join(&filename))?, &manifest)?;
         if target.try_exists()? {
             ensure!(
                 overwrite && target.is_dir() && !target.is_symlink(),
@@ -247,6 +215,29 @@ mod tests {
             size: 3,
             sha256: hex(Sha256::digest(b"abc")),
         }
+    }
+    struct Counter(Vec<u8>, usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn receipt_needs_few_writes_and_reports_a_full_disk() {
+        let files = vec![json!({"path":"dir/a","size":3,"sha256":"0".repeat(64)}); 1000];
+        let manifest = json!({"id":"job","artifacts":files});
+        let expected = serde_json::to_vec_pretty(&manifest).unwrap();
+        let mut file = Counter(vec![], 0);
+        write_receipt(&mut file, &manifest).unwrap();
+        assert_eq!(file.0, expected);
+        assert!(file.1 <= expected.len() / 4096, "{} writes", file.1);
+        // Only the last flush can find that one byte is missing.
+        let mut disk = vec![0; expected.len() - 1];
+        assert!(write_receipt(&mut disk[..], &manifest).is_err());
     }
     #[test]
     fn rejects_traversal_duplicates_wrong_hash_and_linked_parents() {
