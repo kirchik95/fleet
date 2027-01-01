@@ -3119,6 +3119,249 @@ fn gc_counts_only_what_it_removed() {
 }
 
 #[test]
+fn gc_measures_many_items_with_few_processes() {
+    let p = Pool::new();
+    for program in ["basename", "du"] {
+        executable(
+            &p.root().join("bin").join(program),
+            &format!(
+                "#!/bin/sh\necho {program} >> \"$FLEET_FAKE_ROOT/calls\"\nexec /usr/bin/{program} \"$@\"\n"
+            ),
+        );
+    }
+    let state = p.state();
+    for i in 0..250 {
+        let out = state.join(format!("out/job-{i}"));
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("file"), "x").unwrap();
+        for (dir, ext) in [("logs", "log"), ("results", "json")] {
+            fs::create_dir_all(state.join(dir)).unwrap();
+            fs::write(state.join(format!("{dir}/job-{i}.{ext}")), "x").unwrap();
+        }
+    }
+    for args in [
+        &["gc", "w1", "--older-than", "0"][..],
+        &["gc", "w1", "--older-than", "0", "--apply"],
+    ] {
+        let row = p.ok(args)["hosts"][0].clone();
+        for kind in ["logs", "results", "out_dirs"] {
+            assert_eq!(row[kind], 250, "{row}");
+        }
+        let calls = p.root().join("workers/calls");
+        let count = fs::read_to_string(&calls).unwrap().lines().count();
+        assert!(count < 20, "{count} processes for 750 items");
+        fs::remove_file(calls).unwrap();
+    }
+    for dir in ["logs", "results", "out"] {
+        assert_eq!(fs::read_dir(state.join(dir)).unwrap().count(), 0);
+    }
+}
+
+/// The paths and sizes in KB that the cleanup script reports for all ages.
+fn gc_rows(p: &Pool) -> Vec<(PathBuf, u64)> {
+    let script = include_str!("../src/worker/gc.sh");
+    let script = format!("GC_DAYS=0\nGC_APPLY=0\nGC_KEEP_HIST=500\n{script}");
+    let mut sh = p.cmd("/bin/sh");
+    let out = sh.env("HOME", p.worker()).args(["-c", &script]).output();
+    let mut rows: Vec<_> = String::from_utf8(out.unwrap().stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let row: Vec<_> = line.splitn(3, '\t').collect();
+            (row[2].into(), row[1].parse().unwrap())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The same from one `du` per item. An unreadable directory can have no size at all.
+fn real_sizes(items: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|path| {
+            let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let size = text.split('\t').next().unwrap().parse().unwrap_or(0);
+            (path.clone(), size)
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn gc_measures_each_item_alone_if_the_group_fails() {
+    let p = Pool::new();
+    let out = p.state().join("out");
+    let items: Vec<_> = (1..=3).map(|i| out.join(format!("job-{i}"))).collect();
+    for (i, item) in items.iter().enumerate() {
+        fs::create_dir_all(item).unwrap();
+        fs::write(item.join("file"), vec![1; 50_000 * (i + 1)]).unwrap();
+    }
+    let sizes = real_sizes(&items);
+    assert!(sizes[0].1 > 0 && sizes[0].1 < sizes[1].1);
+    let group = "[ $# -gt 2 ] || exec /usr/bin/du \"$@\"\nshift\n";
+    for (program, script) in [
+        // All paths and no sizes.
+        (
+            "du",
+            format!("{group}for i; do printf '0\\t%s\\n' \"$i\"; done\nexit 1"),
+        ),
+        (
+            "du",
+            format!("{group}for i; do printf '?\\t%s\\n' \"$i\"; done"),
+        ),
+        // The search for files with several names. Now two items share such a file.
+        (
+            "find",
+            "case \"$*\" in *-links*) exit 1 ;; esac\nexec /usr/bin/find \"$@\"".into(),
+        ),
+    ] {
+        let fake = p.root().join("bin").join(program);
+        executable(&fake, &format!("#!/bin/sh\n{script}\n"));
+        if program == "find" {
+            fs::hard_link(items[0].join("file"), items[1].join("same")).unwrap();
+        }
+        assert_eq!(gc_rows(&p), real_sizes(&items), "{script}");
+        fs::remove_file(fake).unwrap();
+    }
+}
+
+/// `find` prints an old `a` + line break + `b` as two lines. The first one is the path of `a`.
+#[test]
+fn gc_does_not_take_a_part_of_a_name_for_another_item() {
+    let p = Pool::new();
+    let state = p.state();
+    let work = p.worker().join("fleet-work");
+    let mut kept = vec![];
+    let mut gone = vec![];
+    for (dir, fresh, other) in [
+        (state.join("logs"), "fresh.log", "other.log"),
+        (state.join("results"), "fresh.json", "other.json"),
+        (state.join("out"), "fresh", "other"),
+        (work, "fresh-010203-aaaa", "other-010203-bbbb"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        let create = |name: &std::ffi::OsStr| {
+            let path = dir.join(name);
+            if dir.ends_with("logs") || dir.ends_with("results") {
+                fs::write(&path, "x").unwrap();
+            } else {
+                fs::create_dir(&path).unwrap();
+            }
+            path
+        };
+        kept.push(create(fresh.as_ref()));
+        let mut old = vec![format!("{fresh}\n{other}").into_bytes()];
+        if cfg!(target_os = "linux") {
+            // A name with invalid characters. macOS does not allow it.
+            old.push([fresh.as_bytes(), b"\n\xff", other.as_bytes()].concat());
+        }
+        for name in old {
+            kept.push(create(std::os::unix::ffi::OsStrExt::from_bytes(&name[..])));
+        }
+        gone.push(create(other.as_ref()));
+        let mut touch = Command::new("touch");
+        touch
+            .args(["-t", "202001010000"])
+            .arg(&gone[gone.len() - 1]);
+        let odd = kept.iter().filter(|path| {
+            path.starts_with(&dir) && path.as_os_str().as_encoded_bytes().contains(&b'\n')
+        });
+        assert!(touch.args(odd).status().unwrap().success());
+    }
+    for apply in [false, true] {
+        let mut c = p.cmd(CLI);
+        c.env("LC_ALL", "C.UTF-8").args(["--json", "gc", "w1"]);
+        let out = c.args(apply.then_some("--apply")).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &row["hosts"][0];
+        for kind in ["logs", "results", "out_dirs"] {
+            assert_eq!(row[kind], 1, "{row}");
+        }
+        assert_eq!(row["work_dirs"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["failed"], json!([]));
+        for path in &kept {
+            assert!(path.exists(), "{path:?}");
+        }
+        assert!(gone.iter().all(|path| path.exists() != apply));
+    }
+}
+
+#[test]
+fn gc_measures_each_item_alone_and_treats_names_as_paths() {
+    let p = Pool::new();
+    let (logs, out) = (p.state().join("logs"), p.state().join("out"));
+    let outside = p.root().join("outside");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("kept"), "x").unwrap();
+    let names = ["one", "two words", "tab\t", "-delete", "\"'*$(id)"];
+    let create = |name: &str, size| {
+        fs::create_dir_all(out.join(name)).unwrap();
+        fs::write(out.join(name).join("file"), vec![1; 30 * size]).unwrap();
+        fs::write(logs.join(name), vec![1; size]).unwrap();
+    };
+    for (i, name) in names.iter().enumerate() {
+        create(name, 9_000 * i);
+    }
+    for dir in [&logs, &out] {
+        symlink(&outside, dir.join("link")).unwrap();
+    }
+    let mut items: Vec<_> = names.iter().map(|name| out.join(name)).collect();
+    items.extend(names.iter().map(|name| logs.join(name)));
+    let check = |items: &[PathBuf], apply: bool| {
+        if !apply {
+            assert_eq!(gc_rows(&p), real_sizes(items));
+        }
+        // An unreadable directory can have no size at all.
+        let size = |path: &PathBuf| {
+            let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            text.split('\t').next().unwrap().parse().unwrap_or(0.0)
+        };
+        let expected = (items.iter().map(size).sum::<f64>() / 102.4).round() / 10.0;
+        let gc = ["gc", "w1", "--older-than", "0", "--apply"];
+        let row = p.ok(&gc[..if apply { 5 } else { 4 }])["hosts"][0].clone();
+        assert_eq!(row["freed_mb"], expected, "{row}");
+        let dirs = items.iter().filter(|path| path.starts_with(&out)).count();
+        assert_eq!(row["out_dirs"], dirs, "{row}");
+        assert_eq!(row["logs"], items.len() - dirs, "{row}");
+        assert_eq!(row["failed"], json!([]), "{row}");
+        assert!(items.iter().all(|path| path.exists() != apply));
+    };
+    check(&items, false);
+    let mode = |bits| {
+        fs::set_permissions(&items[0], fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o000);
+    check(&items, false);
+    mode(0o755);
+    // One `du` for all items would count a shared file only once.
+    fs::hard_link(items[1].join("file"), items[2].join("same")).unwrap();
+    fs::hard_link(logs.join(names[4]), logs.join("same")).unwrap();
+    items.push(logs.join("same"));
+    check(&items, false);
+    // `du` on macOS can print another name for this one.
+    create("\u{44f}", 9_000);
+    items.extend([out.join("\u{44f}"), logs.join("\u{44f}")]);
+    // Each of these names takes several lines.
+    let odd = ["part\n-delete", "\nfirst"];
+    for name in odd {
+        create(name, 9_000);
+    }
+    check(&items, false);
+    check(&items, true);
+    // Names with a line break and links stay, as does everything behind a link.
+    for name in odd.iter().chain(&["link"]) {
+        assert!(out.join(name).symlink_metadata().is_ok(), "{name:?}");
+        assert!(logs.join(name).symlink_metadata().is_ok(), "{name:?}");
+    }
+    assert!(outside.join("kept").exists() && out.join(odd[0]).join("file").exists());
+}
+
+#[test]
 fn lost_rex_acknowledgment_does_not_duplicate_jobs() {
     let p = Pool::new();
     p.catalog(json!([{"name":"w1","ssh":"w1","rex":"Mock Mac mini"}]));
