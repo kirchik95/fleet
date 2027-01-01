@@ -56,7 +56,6 @@ pub struct MainWindowView {
     machine_filter: filters::MachineFilter,
     history_filters: history::Filters,
     history_rows: RowList,
-    machine_rows: RowList,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
     project_check: Option<Task<()>>,
@@ -217,7 +216,6 @@ impl MainWindowView {
             this.sync_palette_focus(window, cx);
             // New data can change the height of a row that is not in view.
             this.history_rows.remeasure();
-            this.machine_rows.remeasure();
             cx.notify();
         }));
         subscriptions.push(cx.subscribe_in(
@@ -360,9 +358,8 @@ impl MainWindowView {
             service_port,
             machine_filter: filters::MachineFilter::All,
             history_filters: history::Filters::default(),
-            // Heights of a failed job and of a machine card.
-            history_rows: RowList::new(px(50.)),
-            machine_rows: RowList::new(px(110.)),
+            // The height of a successful job.
+            history_rows: RowList::new(px(33.)),
             dock_height: None,
             add_host_form,
             rename_form,

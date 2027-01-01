@@ -1,19 +1,18 @@
 //! A long list that builds, lays out and paints only the rows in view.
 use gpui_kit::*;
-use std::cell::Cell;
+#[cfg(all(test, feature = "screenshots"))]
+use std::{cell::Cell, rc::Rc};
 
 /// Rows this far above and below the visible part are measured in advance.
 const MARGIN: Pixels = px(200.);
-/// GPUI moves a list by this much for one line of a mouse wheel.
-const WHEEL_LINE: Pixels = px(20.);
 
 /// The scroll position and the known row heights. Keep it in the view between frames.
 pub(super) struct RowList {
     state: ListState,
-    /// The assumed height of a row that was never in view. Prefer a high estimate:
-    /// the list stops at its last row, but it cannot scroll past rows without a height.
+    /// The assumed height of a row that was never in view at the current width.
     row: Pixels,
-    width: Cell<Pixels>,
+    #[cfg(all(test, feature = "screenshots"))]
+    pub(super) built: Rc<Cell<usize>>,
 }
 
 impl RowList {
@@ -21,7 +20,8 @@ impl RowList {
         Self {
             state: ListState::new(0, ListAlignment::Top, MARGIN),
             row,
-            width: Cell::default(),
+            #[cfg(all(test, feature = "screenshots"))]
+            built: Rc::default(),
         }
     }
 
@@ -38,40 +38,42 @@ impl RowList {
     pub(super) fn render(
         &self,
         count: usize,
-        row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        mut row: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Div {
         let state = self.state.clone();
-        let resized = {
-            let width = state.viewport_bounds().size.width;
-            self.width.replace(width) != width
-        };
-        let changed = state.item_count() != count;
-        if changed {
+        if state.item_count() != count {
             // Stay at the same place, like a plain scroll area.
             let top = state.logical_scroll_top();
             state.reset(count);
             state.scroll_to(top);
         }
-        // The list forgets all heights when its width changes.
-        if changed || resized {
-            let _ = state.clone().with_uniform_item_height(self.row);
-        }
-        div()
-            .on_scroll(move |event, window, _| {
-                // A plain scroll area takes the line height of the window for a wheel line
-                // and accepts a sideways swipe. The list has already moved by its own share.
-                let wanted = event.delta.pixel_delta(window.line_height());
-                let wanted = if wanted.y.is_zero() {
-                    wanted.x
-                } else {
-                    wanted.y
-                };
-                let rest = event.delta.pixel_delta(WHEEL_LINE).y - wanted;
-                if !rest.is_zero() {
-                    state.scroll_by(rest);
-                    window.refresh();
+        #[cfg(all(test, feature = "screenshots"))]
+        let built = self.built.clone();
+        let rows = list(state.clone(), move |index, window, cx| {
+            #[cfg(all(test, feature = "screenshots"))]
+            built.set(built.get() + 1);
+            row(index, window, cx)
+        });
+        let assumed = self.row;
+        // This area is in front of the list and takes its scroll events. The list has another
+        // wheel speed, ignores a sideways swipe and stops at a row without a height.
+        let wheel = div()
+            .absolute()
+            .inset_0()
+            .on_scroll(move |event, window, cx| {
+                cx.stop_propagation();
+                let delta = event.delta.pixel_delta(window.line_height());
+                let delta = if delta.y.is_zero() { delta.x } else { delta.y };
+                if delta.is_zero() {
+                    return;
                 }
-            })
-            .child(list(self.state.clone(), row).size_full())
+                // The list forgets all heights when its width changes.
+                if state.is_scrolled_to_end().is_none() {
+                    let _ = state.clone().with_uniform_item_height(assumed);
+                }
+                state.scroll_by(-delta);
+                window.refresh();
+            });
+        div().relative().child(rows.size_full()).child(wheel)
     }
 }

@@ -201,6 +201,7 @@ impl MainWindowView {
             DockTab::Queue => self.queue_list(theme, cx),
             DockTab::History => {
                 if visible == 0 {
+                    self.history_rows.restart();
                     div()
                         .debug_selector(|| "history-empty".into())
                         .font_family(MONO_FONT)

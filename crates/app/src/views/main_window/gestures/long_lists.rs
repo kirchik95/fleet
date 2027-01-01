@@ -1,11 +1,10 @@
-//! A long history and a long sidebar scroll like a short one, but build only the rows in view.
+//! A long history scrolls like a short one, but builds only the rows in view.
 use super::*;
 use crate::controller::DockTab;
 use fleet_core::{HistoryJob, Language, ThemePreference};
-use gpui_kit::Bounds;
+use gpui_kit::{Bounds, InputEvent};
 
 const JOBS: usize = 600;
-const MACHINES: usize = 60;
 
 fn find(cx: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(name.leak())
@@ -29,12 +28,9 @@ fn wheel(cx: &mut VisualTestContext, at: Point<Pixels>, y: f32) {
     scroll(cx, at, ScrollDelta::Pixels(point(px(0.), px(y))));
 }
 
-/// The first event after a resize may stop early, because the list knows only the rows near it.
-pub(super) fn wheel_to_the_end(cx: &mut VisualTestContext, name: &'static str) {
-    let at = area(cx, name).center();
-    for _ in 0..3 {
-        wheel(cx, at, -1e6);
-    }
+pub(super) fn wheel_to_the_end(cx: &mut VisualTestContext) {
+    let at = area(cx, "dock-body").center();
+    wheel(cx, at, -1e6);
 }
 
 fn near(a: Pixels, b: Pixels) -> bool {
@@ -82,16 +78,18 @@ fn history<'a>(
 
 #[gpui_kit::test]
 fn a_long_history_builds_only_the_rows_in_view(cx: &mut TestAppContext) {
-    let (_b, cx) = history("history-cost", (0..JOBS).map(job).collect(), cx);
-    let built = |cx: &mut VisualTestContext| {
-        (0..JOBS)
-            .filter(|n| find(cx, format!("history-row-{n}")).is_some())
-            .count()
-    };
-    for _ in 0..2 {
-        let count = built(cx);
-        assert!((1..20).contains(&count), "{count} of {JOBS} rows");
-        wheel_to_the_end(cx, "dock-body");
+    let (b, cx) = history("history-cost", (0..JOBS).map(job).collect(), cx);
+    let dock = area(cx, "dock-body");
+    let row = find(cx, "history-row-0".into()).unwrap().size.height + px(2.);
+    // New data also measures the rows up to 200 px above and below the panel.
+    let limit = (dock.size.height + px(400.)) / row + 3.;
+    for step in [0., -900., -1e6] {
+        wheel(cx, dock.center(), step);
+        b.view.read_with(cx, |v, _| v.history_rows.built.set(0));
+        b.ctrl.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        let built = b.view.read_with(cx, |v, _| v.history_rows.built.get());
+        assert!(built > 0 && built as f32 <= limit, "{built} of {JOBS} rows");
     }
 }
 
@@ -145,7 +143,7 @@ fn a_long_history_scrolls_to_both_ends_and_opens_the_job_under_the_pointer(
     // The other tab did not move the rows.
     assert_eq!(rows_in_view(cx), rows);
 
-    wheel_to_the_end(cx, "dock-body");
+    wheel_to_the_end(cx);
     let (n, last) = *rows_in_view(cx).last().unwrap();
     assert_eq!(n, JOBS - 1);
     assert!(near(last.bottom(), dock.bottom() - px(8.)));
@@ -162,9 +160,7 @@ fn a_long_history_scrolls_to_both_ends_and_opens_the_job_under_the_pointer(
     assert_eq!(n, JOBS - 1);
     assert!(near(last.bottom(), taller.bottom() - px(8.)));
 
-    for _ in 0..3 {
-        wheel(cx, taller.center(), 1e6);
-    }
+    wheel(cx, taller.center(), 1e6);
     let first = find(cx, "history-row-0".into()).unwrap();
     assert!(near(first.top(), taller.top() + px(8.)));
 }
@@ -286,95 +282,66 @@ fn a_mouse_wheel_moves_a_long_history_by_whole_text_lines(cx: &mut TestAppContex
     }
 }
 
-fn sidebar<'a>(
-    tag: &str,
-    count: usize,
-    cx: &'a mut TestAppContext,
-) -> (Bench, &'a mut VisualTestContext) {
-    let names: Vec<_> = (0..count).map(|n| format!("m{n:02}")).collect();
-    let names: Vec<_> = names.iter().map(String::as_str).collect();
-    let (b, cx) = Bench::with_machines(tag, &names, cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    b.view
-        .update(cx, |v, cx| v.set_dashboard(Dashboard::Machines, cx));
-    cx.run_until_parked();
-    (b, cx)
-}
-
-fn card(cx: &mut VisualTestContext, n: usize) -> Option<Bounds<Pixels>> {
-    find(cx, format!("host-card-m{n:02}"))
-}
-
 #[gpui_kit::test]
-fn a_long_sidebar_builds_only_the_cards_in_view(cx: &mut TestAppContext) {
-    let (_b, cx) = sidebar("sidebar-cost", MACHINES, cx);
-    let count = (0..MACHINES).filter(|&n| card(cx, n).is_some()).count();
-    assert!((1..20).contains(&count), "{count} of {MACHINES} cards");
-}
-
-#[gpui_kit::test]
-fn a_long_sidebar_scrolls_selects_and_reorders_machines(cx: &mut TestAppContext) {
-    let (b, cx) = sidebar("sidebar-long", MACHINES, cx);
-    let button = area(cx, "add-machine");
-    let first = card(cx, 0).unwrap();
-    let at = first.center();
-    wheel(cx, at, -150.);
-    let second = card(cx, 1).unwrap();
-    assert!(near(second.top(), first.bottom() + px(4.) - px(150.)));
-    for _ in 0..3 {
-        wheel(cx, at, -1e6);
+fn wheel_events_of_one_frame_add_up(cx: &mut TestAppContext) {
+    let (_b, cx) = history("history-frame", (0..JOBS).map(job).collect(), cx);
+    let dock = area(cx, "dock-body");
+    let line = cx.update(|window, _| window.line_height());
+    // The last series turns back within the frame.
+    for lines in [&[-1., -1., -1.][..], &[-3., 1., -1.]] {
+        let (n, before) = rows_in_view(cx)[3];
+        cx.update(|window, cx| {
+            for &y in lines {
+                let event = ScrollEvent {
+                    position: dock.center(),
+                    delta: ScrollDelta::Lines(point(0., y)),
+                    ..Default::default()
+                };
+                window.dispatch_event(event.to_platform_input(), cx);
+            }
+        });
+        cx.run_until_parked();
+        let after = find(cx, format!("history-row-{n}")).unwrap();
+        assert!(near(before.top() - line * 3., after.top()), "{lines:?}");
     }
-    // The button stays below the cards, and nothing covers the last one.
-    assert_eq!(area(cx, "add-machine"), button);
-    let last = card(cx, MACHINES - 1).unwrap();
-    assert!(near(last.bottom(), button.top() - px(5.)));
-    let previous = card(cx, MACHINES - 2).unwrap();
-    assert!(near(previous.bottom() + px(4.), last.top()));
-    assert_eq!(last.size, first.size);
-
-    cx.simulate_click(last.center(), Modifiers::default());
-    cx.run_until_parked();
-    b.ctrl
-        .read_with(cx, |c, _| assert_eq!(c.selected_host, "m59"));
-    // The choice and the next poll leave the cards in place.
-    b.ctrl.update(cx, |_, cx| {
-        cx.emit(AppEvent::StatusUpdated);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert_eq!(card(cx, MACHINES - 1), Some(last));
-
-    b.drag(last.center(), previous.center(), cx);
-    b.eventually(cx, |b| b.order().ends_with("m57m59m58"));
-    assert_eq!(card(cx, 59), Some(previous));
-    assert_eq!(card(cx, 58), Some(last));
-
-    // A search leaves a short list. It takes its own height again.
-    b.view.update_in(cx, |v, window, cx| {
-        v.machine_search
-            .update(cx, |input, cx| input.set_value("m5", window, cx));
-        v.machine_filter = super::super::filters::MachineFilter::All;
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(card(cx, 49).is_none());
-    for _ in 0..3 {
-        wheel(cx, at, 1e6);
-    }
-    assert_eq!(card(cx, 50).map(|c| c.top()), Some(first.top()));
-    b.view.update_in(cx, |v, window, cx| {
-        v.machine_search
-            .update(cx, |input, cx| input.set_value("m58", window, cx));
-    });
-    cx.run_until_parked();
-    let only = card(cx, 58).unwrap();
-    assert!(near(only.top(), first.top()));
-    assert!(near(area(cx, "add-machine").top(), only.bottom() + px(5.)));
 }
 
 #[gpui_kit::test]
-fn a_short_sidebar_takes_only_the_height_of_its_cards(cx: &mut TestAppContext) {
-    let (_b, cx) = sidebar("sidebar-short", 3, cx);
-    let last = card(cx, 2).unwrap();
-    assert!(near(area(cx, "add-machine").top(), last.bottom() + px(5.)));
+fn the_first_steps_after_a_resize_keep_their_length(cx: &mut TestAppContext) {
+    let (_b, cx) = history("history-resize", (0..JOBS).map(job).collect(), cx);
+    let rows = rows_in_view(cx);
+    let height = |n: usize| rows[if n % 5 == 3 { 3 } else { 0 }].1.size.height + px(2.);
+    assert!(height(3) > height(0));
+    for (width, step) in [(1250., -600.), (1160., 600.)] {
+        let at = area(cx, "dock-body").center();
+        if step > 0. {
+            wheel_to_the_end(cx);
+        }
+        let before = rows_in_view(cx)[0];
+        cx.simulate_resize(size(px(width), px(800.)));
+        cx.run_until_parked();
+        wheel(cx, at, step);
+        let after = rows_in_view(cx)[0];
+        // The heights of the passed rows give the real length of the step.
+        let passed = before.0.min(after.0)..before.0.max(after.0);
+        let length: Pixels = passed.map(height).sum();
+        assert!((length - px(600.)).abs() < px(80.), "{length:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_history_starts_at_the_top_after_it_was_empty(cx: &mut TestAppContext) {
+    let (b, cx) = history("history-empty", (0..60).map(job).collect(), cx);
+    let at = area(cx, "dock-body").center();
+    let first = rows_in_view(cx)[0];
+    wheel(cx, at, -900.);
+    assert!(rows_in_view(cx)[0].0 > 5);
+    for jobs in [0, 60] {
+        b.ctrl.update(cx, |c, cx| {
+            c.history = (0..jobs).map(job).collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(rows_in_view(cx)[0], first);
 }

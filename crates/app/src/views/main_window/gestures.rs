@@ -39,22 +39,13 @@ impl Drop for Bench {
 impl Bench {
     /// Six demo workers in a temporary catalog. No SSH and no user settings are involved.
     fn new<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Self, &'a mut VisualTestContext) {
-        Self::with_machines(tag, &["a", "b", "c", "d", "e", "f"], cx)
-    }
-
-    fn with_machines<'a>(
-        tag: &str,
-        names: &[&str],
-        cx: &'a mut TestAppContext,
-    ) -> (Self, &'a mut VisualTestContext) {
         cx.executor().allow_parking();
         let dir = std::env::temp_dir().join(format!("fleet-gestures-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let rows: Vec<_> = names
-            .iter()
+        let rows: Vec<_> = ["a", "b", "c", "d", "e", "f"]
             .map(|name| serde_json::json!({"name": name, "short_name": name, "os": "macos"}))
-            .collect();
+            .to_vec();
         std::fs::write(dir.join("hosts.json"), serde_json::to_vec(&rows).unwrap()).unwrap();
         let client = FleetClient::configured(
             Monitor::demo_at(dir.clone()),
@@ -85,7 +76,7 @@ impl Bench {
                     ..serde_json::from_value(row.clone()).unwrap()
                 })
                 .collect();
-            ctrl.selected_host = names[0].into();
+            ctrl.selected_host = "a".into();
             ctrl
         });
         let shown = ctrl.clone();
@@ -1151,7 +1142,7 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
     });
     cx.run_until_parked();
     if newer > 0 {
-        long_lists::wheel_to_the_end(cx, "dock-body");
+        long_lists::wheel_to_the_end(cx);
     }
     let button: &str = format!("history-rerun-{newer}").leak();
     let foreign: &str = format!("history-rerun-{}", newer + 1).leak();
