@@ -218,37 +218,19 @@ impl WorkerRow<'_> {
         let theme = self.theme;
         let lang = self.ctrl.language;
         let open = self.ctrl.agent.host.as_deref() == Some(self.name);
-        let (mode, ink) = match worker {
-            Some(w) if w.connected && w.rpc => (
-                L10n::pick(lang, "Общий канал", "Shared channel"),
-                theme.green.fg,
-            ),
-            Some(w) if w.connected => (
-                L10n::pick(lang, "Только опрос", "Monitoring only"),
-                theme.blue.fg,
-            ),
-            Some(w) if w.retries == 0 && w.age_ms.is_none() => (
-                L10n::pick(lang, "Подключение…", "Connecting…"),
-                theme.text_muted,
-            ),
-            _ => (L10n::pick(lang, "Прямой SSH", "Direct SSH"), theme.amber.fg),
+        let mode = mode(lang, worker);
+        let ink = match worker {
+            Some(w) if w.connected && w.rpc => theme.green.fg,
+            Some(w) if w.connected => theme.blue.fg,
+            Some(w) if connecting(w) => theme.text_muted,
+            _ => theme.amber.fg,
         };
         let version = worker
             .filter(|w| w.connected)
             .and_then(|w| w.agent_version.as_deref())
             .map(|v| format!("v{v}"))
             .unwrap_or_default();
-        let age = worker
-            .filter(|w| w.connected)
-            .and_then(|w| w.age_ms)
-            .map(|ms| {
-                format!(
-                    "{} {}",
-                    decimal(lang, ms as f64 / 1000.),
-                    L10n::pick(lang, "с назад", "s ago")
-                )
-            })
-            .unwrap_or_default();
+        let age = worker.map(|w| age(lang, w)).unwrap_or_default();
         let header = div()
             .flex()
             .items_center()
@@ -495,5 +477,62 @@ impl WorkerRow<'_> {
             }
         }
         area.child(buttons)
+    }
+}
+
+fn mode(lang: Language, worker: Option<&WorkerStatus>) -> &'static str {
+    match worker {
+        Some(w) if w.connected && w.rpc => L10n::pick(lang, "Общий канал", "Shared channel"),
+        Some(w) if w.connected => L10n::pick(lang, "Только опрос", "Monitoring only"),
+        Some(w) if connecting(w) => L10n::pick(lang, "Подключение…", "Connecting…"),
+        Some(w) if w.last_try_ms.is_some() => L10n::pick(lang, "Нет связи", "Offline"),
+        _ => L10n::pick(lang, "Прямой SSH", "Direct SSH"),
+    }
+}
+
+fn connecting(w: &WorkerStatus) -> bool {
+    w.retries == 0 && w.age_ms.is_none() && w.last_try_ms.is_none()
+}
+
+/// The time since the last reading, or since the last attempt to reach the worker.
+fn age(lang: Language, w: &WorkerStatus) -> String {
+    let (ms, tried) = match (w.age_ms, w.last_try_ms) {
+        (Some(ms), _) if w.connected => (ms, ""),
+        (_, Some(ms)) => (ms, L10n::pick(lang, "попытка ", "tried ")),
+        _ => return String::new(),
+    };
+    let seconds = decimal(lang, ms as f64 / 1000.);
+    format!("{tried}{seconds} {}", L10n::pick(lang, "с назад", "s ago"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Language, WorkerStatus, age, mode};
+
+    #[test]
+    fn an_unreachable_worker_shows_its_last_attempt() {
+        let mut row = serde_json::json!({"name":"w1","connected":false,"updates":1,"retries":2,
+            "age_ms":null,"agent_version":null,"error":"no answer","last_try_ms":1500});
+        let w: WorkerStatus = serde_json::from_value(row.clone()).unwrap();
+        for (lang, text, tried) in [
+            (Language::Ru, "Нет связи", "попытка 1,5 с назад"),
+            (Language::En, "Offline", "tried 1.5 s ago"),
+        ] {
+            assert_eq!(
+                (mode(lang, Some(&w)), age(lang, &w).as_str()),
+                (text, tried)
+            );
+        }
+        // The first stream can go silent after the greeting of the agent.
+        row["retries"] = 0.into();
+        let w: WorkerStatus = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(mode(Language::En, Some(&w)), "Offline");
+        row["last_try_ms"] = serde_json::Value::Null;
+        for (retries, text) in [(0, "Connecting…"), (2, "Direct SSH")] {
+            row["retries"] = retries.into();
+            let w: WorkerStatus = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(mode(Language::En, Some(&w)), text);
+            assert_eq!(age(Language::En, &w), "");
+        }
     }
 }
