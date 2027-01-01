@@ -36,6 +36,8 @@ const BASE_REFRESH_DELTA: usize = 32;
 const BASE_MAX_RESTORED_FILES: usize = 16;
 const BASE_INLINE_PREPARE_TIMEOUT_S: u64 = 120;
 const DIRECTORY_NO_PACK_MARKER: &str = "FLEET_NO_PACK";
+/// From worker/directory.sh.
+const NAME_TAKEN: &str = "Directory already exists";
 const GNU_SKIP_COMPRESS: &str =
     "gz/tgz/bz2/xz/zst/zip/png/jpg/jpeg/webp/mp4/woff2/icns/dylib/so/jar/whl/parquet/pdf";
 
@@ -80,6 +82,18 @@ fn inline_prepare_timeout_secs() -> u64 {
 fn is_timeout(err: &anyhow::Error) -> bool {
     err.chain()
         .any(|cause| cause.is::<tokio::time::error::Elapsed>())
+}
+
+/// The name of an isolated copy has only 65,536 variants per second, and the cleanup on the
+/// workers expects this form. directory.sh changes nothing before it reports a taken name, so
+/// Fleet can try another one.
+fn is_name_taken(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause
+            .to_string()
+            .lines()
+            .any(|line| line.starts_with(NAME_TAKEN))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1501,10 +1515,17 @@ impl CopyPlan {
             if last && mode == BaseMode::Inline {
                 mode = BaseMode::Disabled;
             }
-            match self
-                .send_attempt(c, h, start, mode, previous.as_deref())
-                .await?
-            {
+            let mut taken = 0;
+            let attempt = loop {
+                match self
+                    .send_attempt(c, h, start, mode, previous.as_deref())
+                    .await
+                {
+                    Err(error) if self.isolated && taken < 5 && is_name_taken(&error) => taken += 1,
+                    result => break result?,
+                }
+            };
+            match attempt {
                 SendAttempt::Done(sent) => return Ok(sent),
                 SendAttempt::Retry {
                     mode: next,
