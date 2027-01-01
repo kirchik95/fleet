@@ -615,6 +615,9 @@ impl Endpoint {
             return Ok(None);
         };
         let db = conn.transaction()?;
+        if has_no_records(&db)? {
+            return Ok(None);
+        }
         let now = timestamp();
         let from = now - days as i64 * DAY;
         let hash = key(&host.name, &host.ssh);

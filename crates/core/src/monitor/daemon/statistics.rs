@@ -6,8 +6,6 @@ mod forecast;
 mod forecast_accuracy;
 mod forecast_observations;
 mod forecast_result;
-#[cfg(target_os = "linux")]
-mod journal;
 mod offload;
 mod pick_comparison;
 #[cfg(test)]
@@ -44,6 +42,12 @@ const CLOCK_SKEW_SECONDS: i64 = 5;
 /// worker. Never use this as a look-ahead window for local report periods.
 pub fn latest_worker_finish(now: i64) -> i64 {
     now.saturating_add(CLOCK_SKEW_SECONDS)
+}
+
+/// The file exists before its first write is complete. It has no tables until then.
+fn has_no_records(db: &Connection) -> Result<bool> {
+    let sql = "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)";
+    Ok(db.query_row(sql, [], |r| r.get(0))?)
 }
 
 /// Bind the worker hash to ?1, exclusive start to ?2 and inclusive end to ?3.
@@ -226,12 +230,8 @@ impl Endpoint {
         } else {
             OpenFlags::SQLITE_OPEN_READ_ONLY
         };
-        let db = Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        let db = Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         db.busy_timeout(LOCK_WAIT)?;
-        #[cfg(target_os = "linux")]
-        if !write {
-            return Ok(Some(journal::reader(db, &path)?));
-        }
         Ok(Some(db))
     }
 
@@ -268,10 +268,6 @@ impl Endpoint {
         save: impl FnOnce(&Connection) -> Result<()>,
     ) -> Result<()> {
         let mut db = self.stats_db(true)?.context("Open statistics")?;
-        #[cfg(target_os = "linux")]
-        let store = self.socket.with_extension("sqlite3");
-        #[cfg(target_os = "linux")]
-        let log = journal::prepare(&db, &store)?;
         // CLI and monitor writers share the DB. Acquire the write lock before reading its schema.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(include_str!("statistics/schema.sql"))?;
@@ -306,10 +302,6 @@ impl Endpoint {
             tx.execute("DELETE FROM usage WHERE at<? AND span=60", [cutoff])?;
         }
         tx.commit()?;
-        #[cfg(target_os = "linux")]
-        if log {
-            journal::trim(&db, &store);
-        }
         Ok(())
     }
 
@@ -377,9 +369,7 @@ impl Endpoint {
         all: bool,
     ) -> Result<Report> {
         let mut report = Report::empty(days);
-        // The file exists before the first write is complete.
-        let ready = "SELECT count(*)>0 FROM sqlite_master WHERE name='usage'";
-        if !db.query_row(ready, [], |r| r.get::<_, bool>(0))? {
+        if has_no_records(db)? {
             return Ok(report);
         }
         let from = now - days as i64 * DAY;
@@ -518,7 +508,6 @@ mod tests {
         );
     }
 
-    /// The file exists before the first write is complete. A report must not fail then.
     #[test]
     fn a_report_during_the_first_write_is_empty() {
         let dir = tempfile::tempdir().unwrap();
@@ -526,8 +515,6 @@ mod tests {
         let hosts = [HostConfig::default()];
         let json = |report: Report| serde_json::to_value(report).unwrap();
         let mut db = ep.stats_db(true).unwrap().unwrap();
-        #[cfg(target_os = "linux")]
-        journal::prepare(&db, &ep.socket.with_extension("sqlite3")).unwrap();
         let tx = db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
@@ -537,5 +524,6 @@ mod tests {
         assert_eq!(json(ep.report_at(&hosts, 7, 0).unwrap()), empty);
         let (before, now) = ep.compare_at(&hosts, 7, 0, true).unwrap();
         assert_eq!((json(before), json(now)), (empty.clone(), empty));
+        assert!(ep.job_timing(&hosts[0], "job", 7).unwrap().is_none());
     }
 }

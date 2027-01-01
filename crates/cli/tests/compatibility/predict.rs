@@ -318,8 +318,6 @@ fn unreadable_local_statistics_do_not_change_auto_or_leak_details() {
         .unwrap();
     // This fixture owns the database. A damaged header makes the read error
     // deterministic without a race between a lock holder and a child process.
-    // On Linux the log can hold every record of a small store. Leave nothing readable.
-    let _ = fs::remove_file(db.with_extension("sqlite3-wal"));
     fs::write(&db, "private-invalid-header".repeat(20)).unwrap();
     let report = p.ok(&predict);
     assert_eq!(report["host"], empty["host"]);
