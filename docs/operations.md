@@ -144,7 +144,7 @@ Fleet subtracts the recommended worker’s measured phase sum from the Auto work
 
 ### Optional SSH connection reuse
 
-OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first.
+OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first. For workers behind a slow link, also read [Commands during a copy](#commands-during-a-copy).
 
 ```sshconfig
 Host linux-box mac-worker
@@ -154,6 +154,12 @@ Host linux-box mac-worker
   ServerAliveInterval 15
   ServerAliveCountMax 2
 ```
+
+Fleet itself sets `ServerAliveInterval=15` for commands and copies. This value takes precedence over your SSH config, but `ServerAliveCountMax` stays yours. If a worker stops answering during a copy, the copy fails after about a minute.
+
+Fleet also stops each copy after one hour. It then ends only rsync, and the SSH process of rsync can stay behind. The keepalive makes this rare.
+
+A shared connection keeps the settings of the process that opened it. Without a keepalive there, a silent copy waits for the limit of one hour. So keep both lines in your config.
 
 ## Choose the files to run
 
@@ -174,9 +180,27 @@ Fleet excludes `.git`, `.env*`, `*.pem`, `*.key` and `*.p12` by default. Rust ke
 
 From Fleet 0.13.0, `fleet run --sync --isolated` and `fleet sync DIR HOST --git --isolated` can reuse a base copy on the worker. This applies to syncs from a Git repository root with at least 256 selected files. Each job still gets its own directory. On a cache hit, Fleet copies the base locally on the worker, removes deleted paths and transfers only missing or changed files. The sync result includes `"base_hit": true`.
 
-In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field. The `--ref` option still sends the selected revision separately.
+In Fleet 0.31.0, the worker can copy the base while creating the isolated directory if both use the same Git commit. The client checks local changes again before sending files. Look for `"base_applied_in_prepare": true` in the sync result. Older clients omit this field.
+
+A copy made with `--ref` can start from a base too. The worker keeps a separate base for these copies, so an old commit never replaces the base of your working tree. The worker reads every new copy completely before a job gets it. It compares the contents, names, types and permissions of all files with the commit. So a damaged or changed base cannot change your copy. If anything differs, Fleet sends the whole commit to a new directory and saves a new base. The rejected copy stays in `~/fleet-work` until `fleet gc HOST --apply` removes old copies.
+
+Fleet sends the whole commit in these cases:
+
+- The commit has fewer than 256 files, or you copy a subdirectory of the repository.
+- The commit has submodules, or Git attributes that change files in `git archive`: `text`, `eol`, `crlf`, `ident`, `filter`, `working-tree-encoding`, `export-ignore` or `export-subst`.
+- `core.autocrlf` or `tar.umask` is set, or the repository uses `git replace`.
+- Your Git settings define a filter named `unset` or `unspecified`.
+- Two paths differ only by letter case, or a path has control characters. On a Mac, names that differ only by the Unicode form of a letter count too.
+- An exclusion pattern uses `?`, `[`, `**` or `\`.
+- You use `--include-env`, `--delete` or a destination outside `~/fleet-work`.
+- The worker has no `git`, or more than half of the files differ from the base.
+- The base has another commit, and the unchanged files are so small that sending them takes less time than two more SSH calls.
+
+Fleet 0.35.1 and earlier always send the whole commit with `--ref`.
 
 This can save one SSH call. Fleet compresses the directory setup script for transfer. If the worker cannot unpack it with `base64` and `gzip`, Fleet sends the plain script in a separate request.
+
+On a macOS worker, `fleet-agent` 0.36.0 or later copies the base faster than `cp`. It clones up to 1,000 files and directories with one system call. Fleet uses `cp` if the agent is missing or older, if the agent cannot clone the base, or if a file appears, moves or disappears during the copy. Examples are a job directory on another volume and a directory with an access control list. To get the faster copy, [update the agent](worker-agent.md#upgrade-or-stop) on the worker.
 
 When Fleet creates a base, it leaves out tracked files with local edits. After you restore those files to `HEAD` on the same commit, the next clean sync to that worker transfers them again.
 
@@ -191,6 +215,28 @@ For `fleet sync --json`, read these fields at the top level. For `fleet run --sy
 If the Git commit changes repeatedly during a snapshot, wait for the commits to finish and try again. A timeout during base preparation can leave an unused isolated directory. Fleet retries once in a new directory.
 
 Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. Fleet creates a base while the working tree has up to 4096 modified and untracked files. A change set larger than half of the project bypasses the base. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
+
+### Commands during a copy
+
+A [shared SSH connection](#optional-ssh-connection-reuse) sends everything through one queue. During a large copy, every other command to the same worker waits behind the copied data. In a test at 1 MB/s, `fleet logs` took 2.5 seconds instead of 0.05, and a launch took 6.3 seconds. At 300 KB/s a launch took 23 seconds. On a LAN the wait is too short to notice.
+
+You can give rsync a connection of its own for workers behind a slow link. This needs OpenSSH 10.0 or later in every SSH client that reads `~/.ssh/config`. An older client rejects the whole file and then connects to no host at all. Check each client first:
+
+- `ssh -V` shows the version that your terminal and the `fleet` command use.
+- On a Mac, also run `/usr/bin/ssh -V`. Fleet Next Live uses this client, even if your terminal finds a newer one from Homebrew.
+- If you set `FLEET_SSH`, run that program with `-V` too.
+
+If one of them is older than 10.0, do not add the block. Otherwise put it above the `Host` block of these workers in `~/.ssh/config`:
+
+```sshconfig
+Match originalhost linux-box command "rsync --server *"
+  ControlPath ~/.ssh/cm/copy-%C
+```
+
+In the same test at 1 MB/s, `fleet logs` then took 0.5 seconds and a launch 1.3 seconds. The copy itself took as long as before.
+
+- The first copy after a pause longer than `ControlPersist` opens one more connection. This took 0.15 to 0.3 seconds on a LAN, so leave out fast workers.
+- Leave out workers that ask for a password or a code at every login. Fleet cannot answer the request, and the copy fails.
 
 ## Project defaults
 

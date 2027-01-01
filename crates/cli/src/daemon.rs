@@ -144,6 +144,8 @@ pub async fn dispatch(out: &mut impl Write, monitor: &Monitor, cmd: &ArgMatches)
                 "streaming + RPC"
             } else if worker.connected {
                 "streaming"
+            } else if worker.last_try_ms.is_some() {
+                "unreachable"
             } else {
                 "direct SSH fallback"
             };
