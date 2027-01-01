@@ -18,6 +18,8 @@ const ACTIVE_SECONDS: u64 = 3;
 const IDLE_SECONDS: u64 = 15;
 const REX_SECONDS: u64 = 9;
 const MUTAGEN_SECONDS: u64 = 60;
+/// One frame of a 60 Hz screen.
+const FRAME: Duration = Duration::from_millis(16);
 
 struct FailedProbe {
     ssh: String,
@@ -214,7 +216,7 @@ impl PollOrder {
         index: usize,
         mut host: HostStatus,
         no_rex: bool,
-    ) -> bool {
+    ) {
         self.0.insert(host.name.clone(), index);
         if let Some(old) = hosts.iter_mut().find(|h| h.name == host.name) {
             if host.transport == "deferred" && !old.reachable && host.ssh == old.ssh {
@@ -224,7 +226,6 @@ impl PollOrder {
                 host.rex_blocks = std::mem::take(&mut old.rex_blocks);
             }
             *old = host;
-            false
         } else {
             // On the first poll, insert new cards in configuration order.
             let position = hosts
@@ -232,7 +233,6 @@ impl PollOrder {
                 .position(|other| self.0.get(&other.name).is_some_and(|&n| n > index))
                 .unwrap_or(hosts.len());
             hosts.insert(position, host);
-            true
         }
     }
 
@@ -257,6 +257,13 @@ impl FleetController {
             && self.hosts.is_empty()
             && self.last_error.is_none()
             && !self.is_polling
+    }
+
+    /// Every worker has answered, although the window may not show it yet.
+    #[cfg(all(test, feature = "screenshots"))]
+    pub(crate) fn all_answered(&self) -> bool {
+        let task = self.monitor.task.as_ref();
+        task.is_some_and(AbortHandle::is_finished)
     }
 
     #[cfg(feature = "screenshots")]
@@ -423,7 +430,7 @@ impl FleetController {
         self.refresh_status(cx);
     }
 
-    fn refresh_status_opts(
+    pub(crate) fn refresh_status_opts(
         &mut self,
         no_rex: bool,
         deferred: Vec<(String, String)>,
@@ -438,8 +445,9 @@ impl FleetController {
         }
         let generation = self.monitor.generation;
         let cold_load = self.hosts.is_empty();
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let (tx, mut rx) = mpsc::channel(256);
         let client = self.client.clone();
+        let runtime = self.runtime.clone();
         let initial_ready = self.monitor.initial_ready.take();
         let task = self.runtime.spawn(async move {
             if let Some(ready) = initial_ready {
@@ -449,31 +457,35 @@ impl FleetController {
             client.stream_status(no_rex, &deferred, tx).await
         });
         self.monitor.task = Some(task.abort_handle());
-        if explicit
-            || (cold_load && !self.monitor.empty_catalog)
-            || self.active_modal != ActiveModal::None
-        {
+        // The invitation to add a worker would blink at each poll of an empty catalog.
+        if explicit || !self.monitor.empty_catalog || self.active_modal != ActiveModal::None {
             cx.notify();
         }
 
         cx.spawn(async move |this, cx| {
             let mut order = PollOrder::default();
-            while let Some((index, host)) = rx.recv().await {
+            let mut answers = Vec::new();
+            // The map keeps its last drawing until a notification, so show each answer without
+            // waiting for a slow worker. The answers of one frame share a notification.
+            while rx.recv_many(&mut answers, usize::MAX).await > 0 {
                 let keep = this
                     .update(cx, |ctrl, cx| {
                         if ctrl.monitor.generation != generation {
                             return false;
                         }
-                        let inserted = order.apply(&mut ctrl.hosts, index, host, no_rex);
-                        if cold_load || inserted {
-                            cx.notify();
+                        for (index, host) in answers.drain(..) {
+                            order.apply(&mut ctrl.hosts, index, host, no_rex);
                         }
+                        cx.notify();
                         true
                     })
                     .unwrap_or(false);
                 if !keep {
                     return;
                 }
+                let _ = runtime
+                    .spawn(async { tokio::time::sleep(FRAME).await })
+                    .await;
             }
             let result = task.await.unwrap_or_else(|e| Err(e.into()));
             let _ = this.update(cx, |ctrl, cx| {
@@ -852,15 +864,5 @@ mod tests {
         retries.record(&[a, b], now);
         let deferred = retries.deferred_except(now + Duration::from_secs(1), &["a".into()]);
         assert_eq!(deferred, vec![("b".into(), "b".into())]);
-    }
-
-    #[test]
-    fn poll_order_distinguishes_initial_insertions_from_in_place_updates() {
-        let mut hosts = vec![];
-        let mut order = PollOrder::default();
-        assert!(order.apply(&mut hosts, 0, host("a"), true));
-        let mut next = PollOrder::default();
-        assert!(!next.apply(&mut hosts, 0, host("a"), true));
-        assert!(next.apply(&mut hosts, 1, host("b"), true));
     }
 }

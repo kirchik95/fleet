@@ -1,8 +1,10 @@
 //! The markers on the map move 24 times a second. The rest of the window keeps its last
 //! drawing for these frames, so the tests also look for a drawing that is out of date.
+use super::queue::{configure, settle};
 use super::*;
 use crate::controller::activity::SIGNAL_TIME;
 use fleet_core::{FleetJob, HistoryJob, HostState, Language, ThemePreference, cli::LaunchStep};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt, rc::Rc};
 
 /// One frame of a 120 Hz screen.
 const FRAME: Duration = Duration::from_nanos(8_333_333);
@@ -251,4 +253,95 @@ fn each_change_draws_every_layer_again(cx: &mut TestAppContext) {
         let kept = before.iter().zip(&after).any(|(old, new)| old == new);
         assert!(!kept, "{name}: {before:?} -> {after:?}");
     }
+}
+
+/// Each worker stays silent until [`fail`] names it. Then its connection fails.
+fn silent_workers(bench: &Bench, cx: &mut VisualTestContext) {
+    let fleet = bench.dir.join("fleet");
+    fs::write(&fleet, "#!/bin/sh\nexit 1\n").unwrap();
+    configure(bench, cx, fleet);
+    // The last two arguments are the worker and the probe. The script also ends with the bench.
+    let ssh = bench.dir.join("missing-ssh");
+    let script = r#"#!/bin/sh
+shift $(($# - 2))
+while [ -e "$0" ] && [ ! -e "$0-$1" ]; do sleep 0.02; done
+exit 255
+"#;
+    fs::write(&ssh, script).unwrap();
+    fs::set_permissions(&ssh, fs::Permissions::from_mode(0o700)).unwrap();
+    bench.set(cx, |c| c.auto_refresh = true);
+}
+
+fn fail(bench: &Bench, workers: &[&str]) {
+    for name in workers {
+        fs::write(bench.dir.join(format!("missing-ssh-{name}")), "").unwrap();
+    }
+}
+
+fn poll_in_background(bench: &Bench, cx: &mut VisualTestContext) {
+    bench.ctrl.update(cx, |c, cx| {
+        c.refresh_status_opts(true, Vec::new(), false, cx)
+    });
+}
+
+#[gpui_kit::test]
+fn the_map_shows_a_lost_worker_while_the_others_are_silent(cx: &mut TestAppContext) {
+    let (bench, cx) = running("lost", cx);
+    silent_workers(&bench, cx);
+    let drawn_again = |before: &[usize], cx: &mut VisualTestContext| {
+        let after = bench.counts(cx).0;
+        before.iter().zip(&after).all(|(old, new)| old < new)
+    };
+    frames(cx, 60);
+    let before = bench.counts(cx).0;
+    poll_in_background(&bench, cx);
+    cx.run_until_parked();
+    assert!(drawn_again(&before, cx), "the start of a poll is not shown");
+
+    frames(cx, 60);
+    let (layers, markers) = bench.draws(cx, 60);
+    assert!(layers == 0 && markers > 0, "{layers} {markers}");
+    assert!(cx.debug_bounds("map-job-0").is_some());
+    let before = bench.counts(cx).0;
+    fail(&bench, &["a"]);
+    settle(&bench, cx, |c| !c.hosts[0].reachable);
+    assert!(bench.ctrl.read_with(cx, |c, _| c.is_polling));
+    assert!(drawn_again(&before, cx), "the lost worker is not shown");
+    assert!(cx.debug_bounds("map-job-0").is_none());
+    frames(cx, 60);
+    assert_eq!(bench.draws(cx, 120), (0, 0), "its marker still moves");
+
+    fail(&bench, &["b", "c", "d", "e", "f"]);
+    settle(&bench, cx, |c| !c.is_polling);
+    let offline = |c: &FleetController, _: &_| c.hosts.iter().all(|host| !host.reachable);
+    assert!(bench.ctrl.read_with(cx, offline));
+}
+
+#[gpui_kit::test]
+fn the_answers_of_one_frame_share_a_notification(cx: &mut TestAppContext) {
+    let (bench, cx) = Bench::new("answers", cx);
+    silent_workers(&bench, cx);
+    fail(&bench, &["a", "b", "c", "d", "e", "f"]);
+    let count = Rc::new(Cell::new(0));
+    let seen = count.clone();
+    let _watch = cx.update(|_, cx| cx.observe(&bench.ctrl, move |_, _| seen.set(seen.get() + 1)));
+    poll_in_background(&bench, cx);
+    assert_eq!(count.get(), 1, "the start of the poll");
+    // The window takes no answers here, so they wait for it together.
+    let end = Instant::now() + Duration::from_secs(8);
+    while !bench.ctrl.read_with(cx, |c, _| c.all_answered()) {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    settle(&bench, cx, |c| !c.is_polling);
+    assert_eq!(count.get(), 3, "the start, six answers and the end");
+
+    // The invitation to add the first worker must not blink at each poll.
+    bench.set(cx, |c| {
+        c.hosts.clear();
+        c.show_demo_onboarding();
+    });
+    count.set(0);
+    poll_in_background(&bench, cx);
+    assert_eq!(count.get(), 0);
 }

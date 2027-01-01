@@ -630,6 +630,7 @@ impl MainWindowView {
             let can_stop = can_stop_job(ctrl, host, &id);
             body = body.child(
                 div()
+                    .debug_selector(move || format!("map-job-{i}"))
                     .flex_shrink_0()
                     .p(px(if compact { 11. } else { 16. }))
                     .flex()
