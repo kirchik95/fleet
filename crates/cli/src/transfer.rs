@@ -201,7 +201,10 @@ async fn rsync(c: &Client<'_>, h: &HostConfig, direction: Direction) -> Result<C
             cmd.arg("-az");
         }
     }
-    cmd.args(["-e", &format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5")]);
+    // The same options as in `Client::ssh`. Without the interval a silent link holds a copy until
+    // its time limit of one hour. ServerAliveCountMax stays with the user's SSH config.
+    let ssh = format!("{ssh} -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15");
+    cmd.args(["-e", &ssh]);
     Ok(cmd)
 }
 pub(super) fn nul_list(files: &[String]) -> Vec<u8> {
