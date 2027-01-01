@@ -62,6 +62,9 @@ pub struct HostStatus {
     pub transport: String,
     pub probe_ms: u64,
     pub error: Option<String>,
+    /// The daemon reported a failed attempt instead of a new one. Its age in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_try_s: Option<u64>,
     pub cores: u32,
     pub cpu_pct: Option<f64>,
     pub load: Vec<f64>,

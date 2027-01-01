@@ -5,6 +5,8 @@ chmod 700 "$MDIR" 2>/dev/null || true
 OLD="$MDIR/$MKEY.list"
 NEW="$MDIR/$MKEY.new.$$"
 LC_ALL=C sort -u > "$NEW"
+# After a lost connection the list is cut. Files that are missing in it must stay.
+[ "$(wc -c < "$NEW")" -eq "$MBYTES" ] || { rm -f "$NEW"; exit 1; }
 REMOVED=0
 if [ -f "$OLD" ] && [ -d "$RDIR" ]; then
   LC_ALL=C comm -23 "$OLD" "$NEW" > "$NEW.gone"

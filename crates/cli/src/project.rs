@@ -434,22 +434,28 @@ pub async fn resolve(dir: &Path, reference: &str) -> Result<String> {
     );
     Ok(sha)
 }
-pub async fn archive(dir: &Path, reference: &str, dest: &Path) -> Result<String> {
-    let sha = resolve(dir, reference).await?;
+/// Unpack the files of a commit, all of them without `paths`.
+pub async fn unpack(dir: &Path, commit: &str, paths: &[&str], dest: &Path) -> Result<()> {
     let file = tempfile::NamedTempFile::new()?;
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(["archive", "--format=tar", "--output"])
+    cmd.arg("-C").arg(dir);
+    if !paths.is_empty() {
+        cmd.arg("--literal-pathspecs");
+        for kind in ["GLOB", "NOGLOB", "ICASE"] {
+            cmd.env_remove(format!("GIT_{kind}_PATHSPECS"));
+        }
+    }
+    cmd.args(["archive", "--format=tar", "--output"])
         .arg(file.path())
-        .args([&sha, "--", "."]);
+        .args([commit, "--"])
+        .args(if paths.is_empty() { &["."] } else { paths });
     checked(capture(cmd, None, 180).await?).context("git archive failed")?;
     let mut tar = Command::new("tar");
     tar.arg("-xf").arg(file.path()).arg("-C").arg(dest);
     if let Err(e) = checked(capture(tar, None, 180).await?) {
         bail!("Cannot unpack git archive: {e}")
     }
-    Ok(sha)
+    Ok(())
 }
 
 #[cfg(test)]

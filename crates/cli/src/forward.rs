@@ -75,18 +75,15 @@ pub async fn run(c: &mut Client<'_>, out: Writer<'_>) -> Result<u8> {
     validate_id(id)?;
     let port = *c.a.get_one::<u16>("port").unwrap();
     c.extra = json!({"host":host.name,"job_id":id,"remote_port":port});
-    let launch = crate::jobs::entries(c)?
-        .into_iter()
-        .rev()
-        .find(|row| {
-            row["host"] == host.name
-                && row["ssh"] == host.ssh
-                && row["id"] == id
-                && row["caller"].is_string()
-                && row["session"].is_string()
-                && row["joined"] != true
-        })
-        .context("Only the computer that launched this job can forward its port")?;
+    let launch = crate::jobs::newest(c, id, |row| {
+        row["host"] == host.name
+            && row["ssh"] == host.ssh
+            && row["id"] == id
+            && row["caller"].is_string()
+            && row["session"].is_string()
+            && row["joined"] != true
+    })?
+    .context("Only the computer that launched this job can forward its port")?;
 
     c.stage = "forward";
     let local = c.a.get_one::<u16>("local-port").copied().unwrap_or(0);
