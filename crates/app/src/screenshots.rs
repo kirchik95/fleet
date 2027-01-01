@@ -524,6 +524,7 @@ pub fn export(out: PathBuf, only: Vec<String>) -> anyhow::Result<()> {
                                             saved_bytes,
                                             tx_bytes,
                                             error: None,
+                                            last_try_ms: None,
                                         },
                                     )
                                     .collect(),

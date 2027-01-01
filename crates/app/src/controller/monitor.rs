@@ -23,6 +23,8 @@ struct FailedProbe {
     ssh: String,
     delay: Duration,
     retry_at: Instant,
+    /// The start of the poll that reported the failure.
+    seen: Instant,
 }
 
 #[derive(Default)]
@@ -54,15 +56,29 @@ impl Retries {
                 }
                 continue;
             }
-            let delay = last.map_or(Duration::from_secs(15), |p| {
-                (p.delay * 2).min(Duration::from_secs(60))
-            });
+            // The daemon can report an attempt that an earlier poll has already shown.
+            let old = host
+                .last_try_s
+                .zip(last.as_ref())
+                .is_some_and(|(age, last)| {
+                    started.duration_since(last.seen) < Duration::from_secs(age + 1)
+                });
+            let delay = match last {
+                Some(last) if old && started < last.retry_at => {
+                    self.0.insert(host.name.clone(), last);
+                    continue;
+                }
+                Some(last) if old => last.delay,
+                Some(last) => (last.delay * 2).min(Duration::from_secs(60)),
+                None => Duration::from_secs(15),
+            };
             self.0.insert(
                 host.name.clone(),
                 FailedProbe {
                     ssh: host.ssh.clone(),
                     delay,
                     retry_at: started + delay,
+                    seen: started,
                 },
             );
         }
@@ -773,6 +789,36 @@ mod tests {
         assert!(sent);
         assert_eq!(first, Some(Some("a".into())));
         assert_eq!(rx.try_recv().unwrap(), None);
+    }
+
+    #[test]
+    fn an_old_failure_of_the_daemon_does_not_extend_the_pause() {
+        let mut retries = Retries::default();
+        let mut now = Instant::now();
+        let mut worker = host("test");
+        worker.reachable = false;
+        worker.transport = "daemon".into();
+        // Every poll asks the daemon for a new attempt, but gets the last one.
+        for (age, pause) in [
+            (1, 15),
+            (16, 15),
+            (31, 15),
+            (3, 30),
+            (33, 30),
+            (2, 60),
+            (1, 60),
+        ] {
+            worker.last_try_s = Some(age);
+            retries.record(&[worker.clone()], now);
+            now += Duration::from_secs(pause);
+            assert_eq!(retries.deferred(now - Duration::from_secs(1)).len(), 1);
+            assert!(retries.deferred(now).is_empty(), "{age} {pause}");
+        }
+        // A refresh by hand in the middle of the pause shows the same failure again.
+        retries.record(&[worker.clone()], now);
+        worker.last_try_s = Some(4);
+        retries.record(&[worker], now + Duration::from_secs(3));
+        assert!(retries.deferred(now + Duration::from_secs(60)).is_empty());
     }
 
     #[test]

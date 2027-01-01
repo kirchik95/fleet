@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -76,6 +76,15 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     }
     Ok(())
 }
+
+/// `serde_json` writes every token on its own, so an unbuffered file costs one system call each.
+fn write_receipt(out: impl Write, manifest: &Value) -> Result<()> {
+    let mut out = BufWriter::new(out);
+    serde_json::to_writer_pretty(&mut out, manifest)?;
+    // A drop of the buffer would hide the error of the last write.
+    out.flush().context("Cannot save the job receipt")
+}
+
 pub async fn pull(
     c: &Client<'_>,
     h: &HostConfig,
@@ -154,8 +163,7 @@ pub async fn pull(
                 .context("rsync pull failed")?;
             verify(dir, &items)?;
         }
-        let receipt = File::create_new(dir.join(&filename))?;
-        serde_json::to_writer_pretty(receipt, &manifest)?;
+        write_receipt(File::create_new(dir.join(&filename))?, &manifest)?;
         if target.try_exists()? {
             ensure!(
                 overwrite && target.is_dir() && !target.is_symlink(),
@@ -207,6 +215,29 @@ mod tests {
             size: 3,
             sha256: hex(Sha256::digest(b"abc")),
         }
+    }
+    struct Counter(Vec<u8>, usize);
+    impl Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.1 += 1;
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    #[test]
+    fn receipt_needs_few_writes_and_reports_a_full_disk() {
+        let files = vec![json!({"path":"dir/a","size":3,"sha256":"0".repeat(64)}); 1000];
+        let manifest = json!({"id":"job","artifacts":files});
+        let expected = serde_json::to_vec_pretty(&manifest).unwrap();
+        let mut file = Counter(vec![], 0);
+        write_receipt(&mut file, &manifest).unwrap();
+        assert_eq!(file.0, expected);
+        assert!(file.1 <= expected.len() / 4096, "{} writes", file.1);
+        // Only the last flush can find that one byte is missing.
+        let mut disk = vec![0; expected.len() - 1];
+        assert!(write_receipt(&mut disk[..], &manifest).is_err());
     }
     #[test]
     fn rejects_traversal_duplicates_wrong_hash_and_linked_parents() {
