@@ -2,6 +2,20 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.36.1](https://github.com/kirchik95/fleet/releases/tag/v0.36.1) · 2027-01-02
+
+### Faster job lookup and cleanup, no long wait after a lost connection
+
+- `fleet logs JOB_ID`, `fleet wait JOB_ID` and other commands without a worker find a job faster in a long local history. With 7,500 records the lookup took 8 ms instead of 14, with one million records 9 ms instead of 808.
+- If a worker stops answering while Fleet copies files, the copy fails after about a minute. Before, Fleet waited up to an hour.
+- `fleet gc` measures old logs, results and artifacts in groups. In our tests the report was 6 to 21 times faster.
+- `fleet gc` skips names with a line break. Before, a part of such a name could look like the path of another item, and the cleanup could remove a recent directory.
+- `fleet pull` handles thousands of small files about 1.2 times faster.
+- `fleet run --sync --isolated` and `fleet sync --isolated` take another name if the directory of the copy already exists. Before, the command stopped with "Directory already exists".
+- The guide to jobs has a new section, "Commands during a copy". It describes a separate SSH connection, so that a large copy over a slow link does not hold up other commands.
+
+[Compare with v0.36.0](https://github.com/kirchik95/fleet/compare/v0.36.0...v0.36.1) · [#168](https://github.com/kirchik95/fleet/pull/168) · [#169](https://github.com/kirchik95/fleet/pull/169) · [#179](https://github.com/kirchik95/fleet/pull/179) · [#181](https://github.com/kirchik95/fleet/pull/181) · [#182](https://github.com/kirchik95/fleet/pull/182) · [#190](https://github.com/kirchik95/fleet/pull/190)
+
 ## [v0.36.0](https://github.com/kirchik95/fleet/releases/tag/v0.36.0) · 2026-12-31
 
 ### Quick answers when a worker is down, faster copies of commits

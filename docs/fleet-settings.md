@@ -4,7 +4,7 @@
 
 ## Machines and Map
 
-Fleet Next Live 0.36.0 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
+Fleet Next Live 0.36.1 gives you two views of the same workers. Switch between them in the title bar. The screenshots use demo data.
 
 | [Machines](screenshots/main-light.png) · [Dark](screenshots/main-dark.png) | [Map](screenshots/map-light.png) · [Dark](screenshots/map-dark.png) |
 | --- | --- |
@@ -268,7 +268,7 @@ New background jobs then start over SSH. The window hides **Rex Tabs**, **Open R
 
 Fleet saves the choice in `settings.json` next to `hosts.json`. Without the app, set `"rex": false` in `~/.config/fleet/settings.json`. Preserve the other keys. To skip Rex for one job, use `--no-rex`.
 
-Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.35.1, use [Updates](#update-fleet) to install 0.36.0. From 0.7.0 or earlier, install the [0.36.0 archive](https://github.com/kirchik95/fleet/releases/tag/v0.36.0) directly. Replace `builder` with a name from `fleet hosts`.
+Diagnostics, statistics and updates are available from 0.8.0. On versions 0.8.0 through 0.36.0, use [Updates](#update-fleet) to install 0.36.1. From 0.7.0 or earlier, install the [0.36.1 archive](https://github.com/kirchik95/fleet/releases/tag/v0.36.1) directly. Replace `builder` with a name from `fleet hosts`.
 
 ## Check a worker
 
