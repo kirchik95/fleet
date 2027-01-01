@@ -17,12 +17,14 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 use tokio::task::JoinSet;
 use tokio::time::sleep;
+
+mod scan;
 
 pub async fn list(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut names = args::strings(c.a, "hosts");
@@ -171,10 +173,9 @@ pub(crate) fn joinable(
     max_age_s: i64,
 ) -> Result<Option<(HostConfig, String)>> {
     let oldest = timestamp() - max_age_s;
-    let Some(entry) = entries(c)?
-        .into_iter()
-        .rev()
-        .find(|j| j["join"] == key && j["ts"].as_i64().is_some_and(|ts| ts >= oldest))
+    let Some(entry) = newest(c, key, |j| {
+        j["join"] == key && j["ts"].as_i64().is_some_and(|ts| ts >= oldest)
+    })?
     else {
         return Ok(None);
     };
@@ -188,28 +189,30 @@ pub(crate) fn joinable(
         .map(|h| (h, id.to_owned())))
 }
 
-pub(crate) fn entries(c: &Client<'_>) -> Result<Vec<Value>> {
+/// The newest record of this catalog that `wanted` accepts.
+/// `text` is a string that every such record holds, for example its ID.
+pub(crate) fn newest(
+    c: &Client<'_>,
+    text: &str,
+    wanted: impl Fn(&Value) -> bool,
+) -> Result<Option<Value>> {
     if c.monitor.is_demo() {
         let mut state = demo::state(c)?;
-        return Ok(std::mem::take(state["jobs"].as_array_mut().unwrap()));
+        let jobs = std::mem::take(state["jobs"].as_array_mut().unwrap());
+        return Ok(jobs.into_iter().rev().find(wanted));
     }
     let file = match File::open(index(c)?) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let config = json!(c.monitor.path().canonicalize()?);
-    let mut rows = Vec::new();
-    for line in BufReader::new(file).lines() {
-        if let Ok(entry) = serde_json::from_str::<Value>(&line?)
-            && entry["id"].is_string()
+    Ok(scan::last(file, text, |entry| {
+        entry["id"].is_string()
             && entry["host"].is_string()
-            && (entry["config"] == config || legacy_entry(c, &entry))
-        {
-            rows.push(entry);
-        }
-    }
-    Ok(rows)
+            && (entry["config"] == config || legacy_entry(c, entry))
+            && wanted(entry)
+    })?)
 }
 
 // The legacy index does not store the catalog path or the SSH alias. Never apply this
@@ -354,11 +357,11 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
             action != "kill" || !c.session().is_empty(),
             "kill --last requires --session"
         );
-        let entry = entries(c)?
-            .into_iter()
-            .rev()
-            .find(|j| c.session().is_empty() || j["session"] == c.session())
-            .context("No recent job for this session")?;
+        let session = c.session();
+        let entry = newest(c, session, |j| {
+            session.is_empty() || j["session"] == session
+        })?
+        .context("No recent job for this session")?;
         let host = c.host(entry["host"].as_str().context("Missing host")?)?;
         ensure!(
             c.monitor.is_demo() || legacy_entry(c, &entry) || entry["ssh"] == host.ssh,
@@ -378,15 +381,11 @@ async fn resolve(c: &Client<'_>, action: &str) -> Result<(HostConfig, String, Op
                 "Unknown host: {first}"
             );
             validate_id(&first)?;
-            let found = entries(c)?
-                .into_iter()
-                .rev()
-                .find(|j| j["id"] == first)
-                .and_then(|e| {
-                    c.host(e["host"].as_str()?)
-                        .ok()
-                        .filter(|h| c.monitor.is_demo() || legacy_entry(c, &e) || e["ssh"] == h.ssh)
-                });
+            let found = newest(c, &first, |j| j["id"] == first)?.and_then(|e| {
+                c.host(e["host"].as_str()?)
+                    .ok()
+                    .filter(|h| c.monitor.is_demo() || legacy_entry(c, &e) || e["ssh"] == h.ssh)
+            });
             (
                 match found {
                     Some(h) => h,
