@@ -2832,6 +2832,74 @@ fn old_job_index_resolves_results_and_does_not_authorize_kill_in_another_session
 }
 
 #[test]
+fn a_lookup_takes_the_newest_record_of_this_catalog() {
+    let p = Pool::new();
+    p.catalog(json!([{"name":"w1","ssh":"w1"},{"name":"w2","ssh":"w2"}]));
+    // Both workers have a job with this ID. Without the index the lookup is ambiguous.
+    for host in ["w1", "w2"] {
+        let state = p
+            .root()
+            .join("workers")
+            .join(host)
+            .join(".local/state/fleet");
+        fs::create_dir_all(state.join("results")).unwrap();
+        fs::create_dir_all(state.join("logs")).unwrap();
+        fs::write(
+            state.join("results/same.json"),
+            r#"{"id":"same","exit_code":0}"#,
+        )
+        .unwrap();
+        fs::write(state.join("logs/same.log"), format!("{host}\n")).unwrap();
+    }
+    fs::create_dir_all(p.root().join("state")).unwrap();
+    let index = p.root().join("state/client-jobs.jsonl");
+    let config = p.root().join("hosts.json");
+    let row = |host: &str, changes: Value| {
+        let mut row = json!({"id":"same","host":host,"ssh":host,"session":"test-one",
+            "caller":"user","label":"a \"quoted\" label","config":config});
+        for (key, value) in changes.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        format!("{row}\n")
+    };
+    let own = |host| row(host, json!({}));
+    let legacy = "{\"id\":\"same\",\"host\":\"w1\",\"session\":\"test-one\"}\n";
+    let filler = row("w1", json!({"id":"filler","session":"filler"})).repeat(10_000);
+    let foreign = row("w1", json!({"config":"/other/hosts.json"}));
+    for (rows, expected) in [
+        ([own("w1"), own("w2")].concat(), "w2\n"),
+        ([own("w1"), own("w2"), foreign].concat(), "w2\n"),
+        ([own("w2"), legacy.into()].concat(), "w1\n"),
+        ([own("w1"), own("w2"), filler].concat(), "w2\n"),
+        // The last row can be half-written, or complete without its line end.
+        ([&own("w2"), &own("w1")[..40]].concat(), "w2\n"),
+        ([&own("w2"), own("w1").trim_end()].concat(), "w1\n"),
+        (own("w2").replace('\n', "\r\n"), "w2\n"),
+    ] {
+        fs::write(&index, &rows).unwrap();
+        for id in ["same", "--last"] {
+            let output = p.raw(&["logs", id], 0);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{id}");
+        }
+    }
+    // The newest record decides, also when its worker has since been replaced.
+    let replaced = row("w1", json!({"ssh":"former"}));
+    fs::write(&index, [own("w2"), replaced].concat()).unwrap();
+    let error = |args: &[&str]| p.get(args, 1)["error"].as_str().unwrap().to_owned();
+    assert!(error(&["logs", "same"]).contains("Multiple workers"));
+    assert!(error(&["logs", "--last"]).contains("alias changed"));
+    fs::write(&index, [own("w2").as_bytes(), b"\xff\n"].concat()).unwrap();
+    for id in ["same", "--last"] {
+        assert!(error(&["logs", id]).contains("valid UTF-8"));
+    }
+    fs::write(&index, row("w2", json!({"session":"other"}))).unwrap();
+    assert!(error(&["logs", "--last"]).contains("No recent job"));
+    fs::remove_file(&index).unwrap();
+    assert!(error(&["logs", "same"]).contains("Multiple workers"));
+    assert!(error(&["logs", "--last"]).contains("No recent job"));
+}
+
+#[test]
 fn sync_filter_includes_only_opted_in_environment_files() {
     let p = Pool::new();
     let src = p.root().join("source");
@@ -3048,6 +3116,249 @@ fn gc_counts_only_what_it_removed() {
         "{text}"
     );
     mode(0o755);
+}
+
+#[test]
+fn gc_measures_many_items_with_few_processes() {
+    let p = Pool::new();
+    for program in ["basename", "du"] {
+        executable(
+            &p.root().join("bin").join(program),
+            &format!(
+                "#!/bin/sh\necho {program} >> \"$FLEET_FAKE_ROOT/calls\"\nexec /usr/bin/{program} \"$@\"\n"
+            ),
+        );
+    }
+    let state = p.state();
+    for i in 0..250 {
+        let out = state.join(format!("out/job-{i}"));
+        fs::create_dir_all(&out).unwrap();
+        fs::write(out.join("file"), "x").unwrap();
+        for (dir, ext) in [("logs", "log"), ("results", "json")] {
+            fs::create_dir_all(state.join(dir)).unwrap();
+            fs::write(state.join(format!("{dir}/job-{i}.{ext}")), "x").unwrap();
+        }
+    }
+    for args in [
+        &["gc", "w1", "--older-than", "0"][..],
+        &["gc", "w1", "--older-than", "0", "--apply"],
+    ] {
+        let row = p.ok(args)["hosts"][0].clone();
+        for kind in ["logs", "results", "out_dirs"] {
+            assert_eq!(row[kind], 250, "{row}");
+        }
+        let calls = p.root().join("workers/calls");
+        let count = fs::read_to_string(&calls).unwrap().lines().count();
+        assert!(count < 20, "{count} processes for 750 items");
+        fs::remove_file(calls).unwrap();
+    }
+    for dir in ["logs", "results", "out"] {
+        assert_eq!(fs::read_dir(state.join(dir)).unwrap().count(), 0);
+    }
+}
+
+/// The paths and sizes in KB that the cleanup script reports for all ages.
+fn gc_rows(p: &Pool) -> Vec<(PathBuf, u64)> {
+    let script = include_str!("../src/worker/gc.sh");
+    let script = format!("GC_DAYS=0\nGC_APPLY=0\nGC_KEEP_HIST=500\n{script}");
+    let mut sh = p.cmd("/bin/sh");
+    let out = sh.env("HOME", p.worker()).args(["-c", &script]).output();
+    let mut rows: Vec<_> = String::from_utf8(out.unwrap().stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let row: Vec<_> = line.splitn(3, '\t').collect();
+            (row[2].into(), row[1].parse().unwrap())
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The same from one `du` per item. An unreadable directory can have no size at all.
+fn real_sizes(items: &[PathBuf]) -> Vec<(PathBuf, u64)> {
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|path| {
+            let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout).into_owned();
+            let size = text.split('\t').next().unwrap().parse().unwrap_or(0);
+            (path.clone(), size)
+        })
+        .collect();
+    rows.sort();
+    rows
+}
+
+#[test]
+fn gc_measures_each_item_alone_if_the_group_fails() {
+    let p = Pool::new();
+    let out = p.state().join("out");
+    let items: Vec<_> = (1..=3).map(|i| out.join(format!("job-{i}"))).collect();
+    for (i, item) in items.iter().enumerate() {
+        fs::create_dir_all(item).unwrap();
+        fs::write(item.join("file"), vec![1; 50_000 * (i + 1)]).unwrap();
+    }
+    let sizes = real_sizes(&items);
+    assert!(sizes[0].1 > 0 && sizes[0].1 < sizes[1].1);
+    let group = "[ $# -gt 2 ] || exec /usr/bin/du \"$@\"\nshift\n";
+    for (program, script) in [
+        // All paths and no sizes.
+        (
+            "du",
+            format!("{group}for i; do printf '0\\t%s\\n' \"$i\"; done\nexit 1"),
+        ),
+        (
+            "du",
+            format!("{group}for i; do printf '?\\t%s\\n' \"$i\"; done"),
+        ),
+        // The search for files with several names. Now two items share such a file.
+        (
+            "find",
+            "case \"$*\" in *-links*) exit 1 ;; esac\nexec /usr/bin/find \"$@\"".into(),
+        ),
+    ] {
+        let fake = p.root().join("bin").join(program);
+        executable(&fake, &format!("#!/bin/sh\n{script}\n"));
+        if program == "find" {
+            fs::hard_link(items[0].join("file"), items[1].join("same")).unwrap();
+        }
+        assert_eq!(gc_rows(&p), real_sizes(&items), "{script}");
+        fs::remove_file(fake).unwrap();
+    }
+}
+
+/// `find` prints an old `a` + line break + `b` as two lines. The first one is the path of `a`.
+#[test]
+fn gc_does_not_take_a_part_of_a_name_for_another_item() {
+    let p = Pool::new();
+    let state = p.state();
+    let work = p.worker().join("fleet-work");
+    let mut kept = vec![];
+    let mut gone = vec![];
+    for (dir, fresh, other) in [
+        (state.join("logs"), "fresh.log", "other.log"),
+        (state.join("results"), "fresh.json", "other.json"),
+        (state.join("out"), "fresh", "other"),
+        (work, "fresh-010203-aaaa", "other-010203-bbbb"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        let create = |name: &std::ffi::OsStr| {
+            let path = dir.join(name);
+            if dir.ends_with("logs") || dir.ends_with("results") {
+                fs::write(&path, "x").unwrap();
+            } else {
+                fs::create_dir(&path).unwrap();
+            }
+            path
+        };
+        kept.push(create(fresh.as_ref()));
+        let mut old = vec![format!("{fresh}\n{other}").into_bytes()];
+        if cfg!(target_os = "linux") {
+            // A name with invalid characters. macOS does not allow it.
+            old.push([fresh.as_bytes(), b"\n\xff", other.as_bytes()].concat());
+        }
+        for name in old {
+            kept.push(create(std::os::unix::ffi::OsStrExt::from_bytes(&name[..])));
+        }
+        gone.push(create(other.as_ref()));
+        let mut touch = Command::new("touch");
+        touch
+            .args(["-t", "202001010000"])
+            .arg(&gone[gone.len() - 1]);
+        let odd = kept.iter().filter(|path| {
+            path.starts_with(&dir) && path.as_os_str().as_encoded_bytes().contains(&b'\n')
+        });
+        assert!(touch.args(odd).status().unwrap().success());
+    }
+    for apply in [false, true] {
+        let mut c = p.cmd(CLI);
+        c.env("LC_ALL", "C.UTF-8").args(["--json", "gc", "w1"]);
+        let out = c.args(apply.then_some("--apply")).output().unwrap();
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let row = &row["hosts"][0];
+        for kind in ["logs", "results", "out_dirs"] {
+            assert_eq!(row[kind], 1, "{row}");
+        }
+        assert_eq!(row["work_dirs"].as_array().unwrap().len(), 1, "{row}");
+        assert_eq!(row["failed"], json!([]));
+        for path in &kept {
+            assert!(path.exists(), "{path:?}");
+        }
+        assert!(gone.iter().all(|path| path.exists() != apply));
+    }
+}
+
+#[test]
+fn gc_measures_each_item_alone_and_treats_names_as_paths() {
+    let p = Pool::new();
+    let (logs, out) = (p.state().join("logs"), p.state().join("out"));
+    let outside = p.root().join("outside");
+    fs::create_dir_all(&logs).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("kept"), "x").unwrap();
+    let names = ["one", "two words", "tab\t", "-delete", "\"'*$(id)"];
+    let create = |name: &str, size| {
+        fs::create_dir_all(out.join(name)).unwrap();
+        fs::write(out.join(name).join("file"), vec![1; 30 * size]).unwrap();
+        fs::write(logs.join(name), vec![1; size]).unwrap();
+    };
+    for (i, name) in names.iter().enumerate() {
+        create(name, 9_000 * i);
+    }
+    for dir in [&logs, &out] {
+        symlink(&outside, dir.join("link")).unwrap();
+    }
+    let mut items: Vec<_> = names.iter().map(|name| out.join(name)).collect();
+    items.extend(names.iter().map(|name| logs.join(name)));
+    let check = |items: &[PathBuf], apply: bool| {
+        if !apply {
+            assert_eq!(gc_rows(&p), real_sizes(items));
+        }
+        // An unreadable directory can have no size at all.
+        let size = |path: &PathBuf| {
+            let output = Command::new("du").arg("-sk").arg(path).output().unwrap();
+            let text = String::from_utf8(output.stdout).unwrap();
+            text.split('\t').next().unwrap().parse().unwrap_or(0.0)
+        };
+        let expected = (items.iter().map(size).sum::<f64>() / 102.4).round() / 10.0;
+        let gc = ["gc", "w1", "--older-than", "0", "--apply"];
+        let row = p.ok(&gc[..if apply { 5 } else { 4 }])["hosts"][0].clone();
+        assert_eq!(row["freed_mb"], expected, "{row}");
+        let dirs = items.iter().filter(|path| path.starts_with(&out)).count();
+        assert_eq!(row["out_dirs"], dirs, "{row}");
+        assert_eq!(row["logs"], items.len() - dirs, "{row}");
+        assert_eq!(row["failed"], json!([]), "{row}");
+        assert!(items.iter().all(|path| path.exists() != apply));
+    };
+    check(&items, false);
+    let mode = |bits| {
+        fs::set_permissions(&items[0], fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o000);
+    check(&items, false);
+    mode(0o755);
+    // One `du` for all items would count a shared file only once.
+    fs::hard_link(items[1].join("file"), items[2].join("same")).unwrap();
+    fs::hard_link(logs.join(names[4]), logs.join("same")).unwrap();
+    items.push(logs.join("same"));
+    check(&items, false);
+    // `du` on macOS can print another name for this one.
+    create("\u{44f}", 9_000);
+    items.extend([out.join("\u{44f}"), logs.join("\u{44f}")]);
+    // Each of these names takes several lines.
+    let odd = ["part\n-delete", "\nfirst"];
+    for name in odd {
+        create(name, 9_000);
+    }
+    check(&items, false);
+    check(&items, true);
+    // Names with a line break and links stay, as does everything behind a link.
+    for name in odd.iter().chain(&["link"]) {
+        assert!(out.join(name).symlink_metadata().is_ok(), "{name:?}");
+        assert!(logs.join(name).symlink_metadata().is_ok(), "{name:?}");
+    }
+    assert!(outside.join("kept").exists() && out.join(odd[0]).join("file").exists());
 }
 
 #[test]
@@ -4656,6 +4967,61 @@ fn copies_work_with_the_rsync_of_macos_on_either_side() {
         let report = Path::new(pulled["dest"].as_str().unwrap()).join("report.txt");
         assert_eq!(fs::read_to_string(report).unwrap(), "report\n");
     }
+}
+
+/// Fleet starts rsync in four places. Each one needs the keepalive.
+#[test]
+fn copies_notice_a_silent_connection() {
+    let p = Pool::new();
+    let repo = p.root().join("repo");
+    fs::create_dir(&repo).unwrap();
+    // A smaller project gets no base on the worker.
+    for i in 0..260 {
+        fs::write(repo.join(format!("f{i}")), "one").unwrap();
+    }
+    let git = |args: &[&str]| {
+        let done = p.cmd("git").current_dir(&repo).args(args).status().unwrap();
+        assert!(done.success(), "{args:?}");
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "one"]);
+    let log = p.root().join("rsync.log");
+    let shim = p.root().join("bin/local-rsync");
+    executable(
+        &shim,
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] || echo \"$*\" >> '{}'\nexec rsync \"$@\"\n",
+            log.display()
+        ),
+    );
+    let run = |args: &[&str]| {
+        let mut c = p.cmd(CLI);
+        c.env("FLEET_RSYNC", &shim).env("FLEET_REF_CALL_MS", "0");
+        let out = c.arg("--json").args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let calls = fs::read_to_string(&log).unwrap();
+        fs::remove_file(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
+        assert!(calls.contains(" -o ServerAliveInterval=15 "), "{calls}");
+        // The command line beats ~/.ssh/config. The user keeps control of the patience.
+        assert!(!calls.contains("ServerAliveCountMax"), "{calls}");
+        calls
+    };
+    let copy = ["sync", "repo", "w1:~/fleet-work/repo", "--isolated"];
+    let whole = run(&[&copy[..], &["--git"]].concat());
+    assert!(whole.contains(" --stats --files-from=- "), "{whole}");
+    assert!(!whole.contains(" -I "), "{whole}");
+    fs::write(repo.join("f0"), "two").unwrap();
+    let changed = run(&[&copy[..], &["--git"]].concat());
+    assert!(changed.contains(" -I --stats --files-from=- "), "{changed}");
+    git(&["commit", "-qam", "two"]);
+    let commit = run(&[&copy[..], &["--ref", "HEAD"]].concat());
+    assert!(commit.contains(" --stats -I --exclude "), "{commit}");
+    let id = p.launch("echo report > \"$FLEET_OUT/report.txt\"");
+    p.raw(&["wait", "w1", &id], 0);
+    let pull = run(&["pull", "w1", &id, "--to", "pulled"]);
+    assert!(pull.contains(" w1:.local/state/fleet/out/"), "{pull}");
 }
 
 #[test]

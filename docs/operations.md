@@ -144,7 +144,7 @@ Fleet subtracts the recommended worker’s measured phase sum from the Auto work
 
 ### Optional SSH connection reuse
 
-OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first.
+OpenSSH can reuse a connection for short commands and rsync transfers. Create `~/.ssh/cm` with mode `0700` and apply the following settings only to your worker aliases in `~/.ssh/config`. Replace the sample aliases first. For workers behind a slow link, also read [Commands during a copy](#commands-during-a-copy).
 
 ```sshconfig
 Host linux-box mac-worker
@@ -154,6 +154,12 @@ Host linux-box mac-worker
   ServerAliveInterval 15
   ServerAliveCountMax 2
 ```
+
+Fleet itself sets `ServerAliveInterval=15` for commands and copies. This value takes precedence over your SSH config, but `ServerAliveCountMax` stays yours. If a worker stops answering during a copy, the copy fails after about a minute.
+
+Fleet also stops each copy after one hour. It then ends only rsync, and the SSH process of rsync can stay behind. The keepalive makes this rare.
+
+A shared connection keeps the settings of the process that opened it. Without a keepalive there, a silent copy waits for the limit of one hour. So keep both lines in your config.
 
 While Fleet waits for a job, it can open one more connection if the shared one stops answering. [Lost connections](agent-protocol.md#a-lost-connection-during-a-direct-read)
 
@@ -211,6 +217,28 @@ For `fleet sync --json`, read these fields at the top level. For `fleet run --sy
 If the Git commit changes repeatedly during a snapshot, wait for the commits to finish and try again. A timeout during base preparation can leave an unused isolated directory. Fleet retries once in a new directory.
 
 Fleet falls back to copying all selected files for partial Git indexes, Git filters such as LFS, or line ending conversions. Including environment files also bypasses this cache. Fleet creates a base while the working tree has up to 4096 modified and untracked files. A change set larger than half of the project bypasses the base. The `--cache` flag controls package caches separately. The cleanup estimate from `fleet gc HOST` includes the size of stale base copies.
+
+### Commands during a copy
+
+A [shared SSH connection](#optional-ssh-connection-reuse) sends everything through one queue. During a large copy, every other command to the same worker waits behind the copied data. In a test at 1 MB/s, `fleet logs` took 2.5 seconds instead of 0.05, and a launch took 6.3 seconds. At 300 KB/s a launch took 23 seconds. On a LAN the wait is too short to notice.
+
+You can give rsync a connection of its own for workers behind a slow link. This needs OpenSSH 10.0 or later in every SSH client that reads `~/.ssh/config`. An older client rejects the whole file and then connects to no host at all. Check each client first:
+
+- `ssh -V` shows the version that your terminal and the `fleet` command use.
+- On a Mac, also run `/usr/bin/ssh -V`. Fleet Next Live uses this client, even if your terminal finds a newer one from Homebrew.
+- If you set `FLEET_SSH`, run that program with `-V` too.
+
+If one of them is older than 10.0, do not add the block. Otherwise put it above the `Host` block of these workers in `~/.ssh/config`:
+
+```sshconfig
+Match originalhost linux-box command "rsync --server *"
+  ControlPath ~/.ssh/cm/copy-%C
+```
+
+In the same test at 1 MB/s, `fleet logs` then took 0.5 seconds and a launch 1.3 seconds. The copy itself took as long as before.
+
+- The first copy after a pause longer than `ControlPersist` opens one more connection. This took 0.15 to 0.3 seconds on a LAN, so leave out fast workers.
+- Leave out workers that ask for a password or a code at every login. Fleet cannot answer the request, and the copy fails.
 
 ## Project defaults
 

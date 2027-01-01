@@ -51,6 +51,14 @@ is_active_dir() {
     exit 1
   }
 }
+TAB="$(printf '\t')"
+NL="
+"
+# Items pass from `find` as lines. Each line of a name with a line break could be the path of
+# another item, so `find` leaves out such names. It compares bytes for that, because in another
+# locale a name with invalid characters matches no pattern.
+ODD="*$NL*"
+# Arguments: type, path and the size in KB if it is known.
 gc_item() {
   [ ! -L "$2" ] || return 0
   case "$1" in
@@ -60,7 +68,8 @@ gc_item() {
     RESULT) [ "${2%/*}" = "$STATE/results" ] && [ -f "$2" ] || return 0 ;;
     *) return 0 ;;
   esac
-  KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
+  KB="${3:-}"
+  [ -n "$KB" ] || KB="$(du -sk "$2" 2>/dev/null | awk '{print $1}')"
   if [ "$GC_APPLY" = "1" ]; then
     case "$2" in
       "$STATE/logs/"?*|"$STATE/results/"?*) rm -f -- "$2" ;;
@@ -74,28 +83,66 @@ gc_item() {
   fi
   printf '%s\t%s\t%s\n' "$1" "${KB:-0}" "$2"
 }
-if [ -d "$STATE/logs" ]; then
-  find "$STATE/logs" -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
-    b="$(basename "$p")"; id="${b%.log}"; id="${id%.rc}"; id="${id%.run.sh}"
+# Pass the items in $LIST to `gc_item`, which still checks each one right before its removal.
+gc_items() {
+  set -- $LIST
+  SIZES=""
+  MEASURED=""
+  # One `du` measures all items, because a worker keeps thousands of small ones. It counts a
+  # file with several names only once, so such a file rules it out. So does a search that
+  # failed. The search prints "." at the end, and only if it could read everything.
+  if [ $# -gt 1 ] && [ "$(find "$@" ! -type d -links +1 -print 2>/dev/null && echo .)" = . ] \
+    && SIZES="$(du -sk "$@" 2>/dev/null)"; then
+    for line in $SIZES; do
+      case "${line%%"$TAB"*}" in ""|*[!0-9]*) MEASURED=""; break ;; esac
+      MEASURED="$MEASURED${line#*"$TAB"}$NL"
+    done
+  fi
+  if [ "$MEASURED" = "$LIST" ]; then
+    for line in $SIZES; do gc_item "$KIND" "${line#*"$TAB"}" "${line%%"$TAB"*}"; done
+  else
+    # `du` can also leave out an unreadable directory or print another name for an item.
+    for item; do gc_item "$KIND" "$item"; done
+  fi
+}
+# Read the paths in directory $2 from stdin and leave out the files of active jobs.
+gc_list() (
+  # Split lists only at line breaks, and do not expand patterns in names.
+  set -f
+  IFS="$NL"
+  KIND="$1"
+  LIST=""
+  COUNT=0
+  while IFS= read -r p; do
+    # `find` leaves out names with a line break. Skip any other line that is not a path of
+    # an item, because `find` and `du` could take it for an option or for the whole directory.
+    case "$p" in "$2"/?*) ;; *) continue ;; esac
+    id="${p##*/}"
+    case "$KIND" in
+      LOG) id="${id%.log}"; id="${id%.rc}"; id="${id%.run.sh}" ;;
+      RESULT) id="${id%.json}" ;;
+    esac
     is_active_id "$id" && continue
-    gc_item LOG "$p"
+    LIST="$LIST$p$NL"
+    COUNT=$((COUNT + 1))
+    [ "$COUNT" -lt 100 ] || { gc_items; LIST=""; COUNT=0; }
   done
+  [ "$COUNT" = 0 ] || gc_items
+)
+if [ -d "$STATE/logs" ]; then
+  LC_ALL=C find "$STATE/logs" -maxdepth 1 -type f ! -name "$ODD" $AGE 2>/dev/null \
+    | gc_list LOG "$STATE/logs"
 fi
 if [ -d "$STATE/results" ]; then
-  find "$STATE/results" -maxdepth 1 -type f -name '*.json' $AGE 2>/dev/null | while IFS= read -r p; do
-    b="$(basename "$p")"
-    is_active_id "${b%.json}" && continue
-    gc_item RESULT "$p"
-  done
+  LC_ALL=C find "$STATE/results" -maxdepth 1 -type f -name '*.json' ! -name "$ODD" $AGE 2>/dev/null \
+    | gc_list RESULT "$STATE/results"
 fi
 if [ -d "$STATE/out" ]; then
-  find "$STATE/out" -mindepth 1 -maxdepth 1 -type d $AGE 2>/dev/null | while IFS= read -r p; do
-    is_active_id "$(basename "$p")" && continue
-    gc_item OUT "$p"
-  done
+  LC_ALL=C find "$STATE/out" -mindepth 1 -maxdepth 1 -type d ! -name "$ODD" $AGE 2>/dev/null \
+    | gc_list OUT "$STATE/out"
 fi
 if [ -d "$WORK" ] && [ "$STARTING" = 0 ]; then
-  find "$WORK" -mindepth 1 -maxdepth 1 -type d \
+  LC_ALL=C find "$WORK" -mindepth 1 -maxdepth 1 -type d ! -name "$ODD" \
     -name '*-[0-9][0-9][0-9][0-9][0-9][0-9]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]' $AGE 2>/dev/null | while IFS= read -r p; do
     # Recheck the basename after reading the newline-delimited find stream.
     case "${p%/*}" in "$WORK") ;; *) continue ;; esac
@@ -137,7 +184,7 @@ if [ -d "$IMAGES" ] && [ "$STARTING" = 0 ] && [ "$ACTIVE_IDS" = " " ] && command
   if [ "$GC_APPLY" = "1" ]; then
     find "$IMAGES" -mindepth 1 -maxdepth 1 -type d -name 'context.*' -mmin +120 -exec rm -rf -- {} + 2>/dev/null || true
   fi
-  find "$IMAGES" -mindepth 1 -maxdepth 1 -type f $AGE 2>/dev/null | while IFS= read -r p; do
+  LC_ALL=C find "$IMAGES" -mindepth 1 -maxdepth 1 -type f ! -name "$ODD" $AGE 2>/dev/null | while IFS= read -r p; do
     [ ! -L "$p" ] || continue
     tag="$(head -n 1 "$p" 2>/dev/null)"
     case "$tag" in ""|*[!a-z0-9._:-]*|*:*:*) continue ;; ?*:fleet-?*) ;; *) continue ;; esac

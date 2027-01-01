@@ -4,6 +4,12 @@ On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [t
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 
+## From 0.36.0 to 0.36.1
+
+Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers.
+
+If a worker stops answering during a copy, the command now fails after about a minute instead of an hour. The limit depends on `ServerAliveCountMax` in your SSH config. If you share SSH connections, [check their settings](../../../docs/operations.md#optional-ssh-connection-reuse).
+
 ## From 0.35.1 to 0.36.0
 
 Update the app and CLI together. You can keep your settings. Running jobs continue on the workers.
