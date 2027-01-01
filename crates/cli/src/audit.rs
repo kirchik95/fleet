@@ -233,8 +233,7 @@ fn reclaimable_gb(s: &str) -> f64 {
 }
 /// The worker ends the scan itself after `secs`. The limit on this side ends only SSH.
 fn storage_script(secs: u64) -> String {
-    let script = include_str!("worker/storage.sh");
-    format!("SCAN_MAX={secs} exec bash -c {}", quote(script))
+    format!("SCAN_MAX={secs}\n{}", include_str!("worker/storage.sh"))
 }
 
 struct Storage {
@@ -255,9 +254,15 @@ fn storage(host: &str, text: &str) -> Result<Storage> {
         };
         match (kind, rest.split_once('\t')) {
             ("end", None) => expected = rest.parse().ok(),
-            ("docker", Some((kind, rest))) => {
-                let (size, free) = rest.split_once('\t').context(INCOMPLETE)?;
-                docker.push(json!({"host":host,"type":kind,"size":size,"reclaimable":free,"reclaimable_gb":reclaimable_gb(free)}));
+            ("docker", Some((_, table))) => {
+                rows += 1;
+                let cells: Vec<_> = table.split_terminator('\t').collect();
+                for row in cells.chunks(3) {
+                    let &[kind, size, free] = row else {
+                        bail!(INCOMPLETE);
+                    };
+                    docker.push(json!({"host":host,"type":kind,"size":size,"reclaimable":free,"reclaimable_gb":reclaimable_gb(free)}));
+                }
             }
             ("total" | "logs" | "out" | "work", Some((size, path))) => {
                 rows += 1;
@@ -399,7 +404,7 @@ mod tests {
     fn a_disk_scan_without_all_its_rows_has_no_result() {
         let text = "Welcome\tto w1\n\ntotal\t2048\t/h/s\nlogs\t-\t/h/s/logs\nout\t0\t/h/s/out\n\
             work\t1024\t/h/fleet-work/a\tb\nwork\t2048\t/h/fleet-work/c\n\
-            docker\tImages\t10GB\t8GB (80%)\nend\t5\n";
+            docker\t-\tImages\t10GB\t8GB (80%)\tContainers\t1GB\t0B\nend\t6\n";
         let found = storage("w1", text).unwrap();
         assert_eq!(
             json!(found.work),
@@ -410,12 +415,16 @@ mod tests {
         );
         assert_eq!(found.state.unwrap()["total_mb"], 2.0);
         assert_eq!(found.docker[0]["reclaimable_gb"], 8.0);
-        for line in text.lines().skip(2).filter(|l| !l.starts_with("docker")) {
+        assert_eq!(found.docker[1]["type"], "Containers");
+        for line in text.lines().skip(2) {
             let part = text.replace(&format!("{line}\n"), "");
             assert!(storage("w1", &part).is_err(), "{line}");
         }
         assert!(storage("w1", &text.replace("work\t1024", "work\tx")).is_err());
         assert!(storage("w1", &text.replace("\t8GB (80%)", "")).is_err());
         assert!(storage("w1", "").is_err());
+        // A worker without Docker.
+        let text = "total\t-\t/s\nlogs\t-\t/l\nout\t-\t/o\ndocker\t-\t\nend\t4\n";
+        assert!(storage("w1", text).unwrap().docker.is_empty());
     }
 }

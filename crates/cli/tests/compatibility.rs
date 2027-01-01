@@ -2,8 +2,8 @@
 
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
@@ -257,8 +257,11 @@ exec /bin/sh"#,
         });
     }
 }
-fn eventually<T>(mut action: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(14);
+fn eventually<T>(action: impl FnMut() -> Option<T>) -> T {
+    eventually_within(14, action)
+}
+fn eventually_within<T>(secs: u64, mut action: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(secs);
     loop {
         if let Some(v) = action() {
             return v;
@@ -4939,7 +4942,7 @@ case "$path" in */fleet-work/*) ;; *) exit 1 ;; esac
 i=0
 while [ "$(ls "$HOME/active" | wc -l)" -lt 2 ]; do
   i=$((i + 1))
-  [ "$i" -lt 100 ] || { rm "$HOME/active/$name"; exit 1; }
+  [ "$i" -lt 600 ] || { rm "$HOME/active/$name"; exit 1; }
   sleep 0.05
 done
 printf '2048\t%s\n' "$path"
@@ -5026,7 +5029,7 @@ fn clean_names_a_worker_whose_answer_lost_a_part() {
     }
     fs::create_dir_all(p.state()).unwrap();
     fs::rename(p.root().join("ssh"), p.root().join("ssh-real")).unwrap();
-    for lost in ["/fleet-work.two$/d", "$d"] {
+    for lost in ["/fleet-work.two$/d", "/^docker/d", "$d"] {
         executable(
             &p.root().join("ssh"),
             &format!(
@@ -5046,100 +5049,164 @@ fn clean_names_a_worker_whose_answer_lost_a_part() {
     }
 }
 
-/// Starts the scan of `fleet clean` on 12 directories. Every `du` takes a minute.
-fn slow_scan(p: &Pool) -> Command {
-    for i in 0..12 {
-        fs::create_dir_all(p.worker().join(format!("fleet-work/{i}"))).unwrap();
-    }
-    fs::create_dir(p.worker().join("du")).unwrap();
-    executable(
-        &p.root().join("bin/du"),
-        "#!/bin/sh\n: > \"$HOME/du/$$\"\nexec sleep 60\n",
-    );
-    p.cmd(CLI)
+/// The disk scan of `fleet clean` with a `du` that answers only after a line from `gate`.
+/// Every process of the scan ends by itself when the test closes `gate`, also after a panic.
+struct SlowScan {
+    shell: std::process::Child,
+    gate: (fs::File, fs::File),
+    /// Each `du` writes a byte here and keeps the pipe open until it ends.
+    running: fs::File,
+    started: usize,
 }
-
-/// Waits until some `du` run. Then calls `stop` and checks that all of them end, that no new
-/// ones start and that the scan does not touch another `sleep`.
-fn check_the_end_of_a_scan(p: &Pool, stop: impl FnOnce()) {
-    let mut other = Command::new("sleep").arg("300").spawn().unwrap();
-    let started = || -> Vec<i32> {
-        let names = fs::read_dir(p.worker().join("du")).unwrap();
-        names
-            .map(|e| e.unwrap().file_name().to_str().unwrap().parse().unwrap())
-            .collect()
-    };
-    // SAFETY: signal 0 only checks that the process exists.
-    let alive = || {
-        started()
-            .iter()
-            .any(|&id| unsafe { libc::kill(id, 0) } == 0)
-    };
-    eventually(|| (!started().is_empty()).then_some(()));
-    stop();
-    let begin = Instant::now();
-    while alive() && begin.elapsed() < Duration::from_secs(15) {
-        thread::sleep(Duration::from_millis(100));
-    }
-    let left = alive();
-    for id in started() {
-        if left {
-            // SAFETY: these are the `sleep` processes of this test that still run.
-            unsafe { libc::kill(id, libc::SIGKILL) };
+impl SlowScan {
+    fn new(p: &Pool, secs: u32, path: &str, stdout: Stdio, stderr: Stdio) -> Self {
+        let home = p.worker();
+        for i in 0..12 {
+            fs::create_dir_all(home.join(format!("fleet-work/{i}"))).unwrap();
+        }
+        let pipe = |name| fifo(&home.join(name));
+        let (running, gate) = (pipe("running").0, pipe("gate"));
+        let wait = "read -r _ < \"$HOME/gate\"";
+        for (name, script) in [
+            ("getconf", "echo 2"),
+            ("sleep", wait),
+            (
+                "du",
+                &format!("exec 3> \"$HOME/running\"\nprintf . >&3\n{wait}\necho 1"),
+            ),
+        ] {
+            executable(
+                &p.root().join("bin").join(name),
+                &format!("#!/bin/sh\n{script}\n"),
+            );
+        }
+        let script = include_str!("../src/worker/storage.sh");
+        let shell = p
+            .cmd("/bin/sh")
+            .env("HOME", home)
+            .env("PATH", format!("{}/bin:{path}", p.root().display()))
+            .args(["-c", &format!("SCAN_MAX={secs}\n{script}")])
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap();
+        Self {
+            shell,
+            gate,
+            running,
+            started: 0,
         }
     }
-    let count = started().len();
-    let untouched = other.try_wait().unwrap().is_none();
-    other.kill().unwrap();
-    other.wait().unwrap();
-    assert!(!left, "the scan goes on");
-    assert!(count <= 6, "{count}");
-    assert!(untouched);
+    /// Counts the `du` that started so far. Tells whether one of them still runs.
+    fn runs(&mut self) -> bool {
+        let mut bytes = [0; 64];
+        loop {
+            match self.running.read(&mut bytes) {
+                Ok(0) => return false,
+                Ok(n) => self.started += n,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                Err(e) => panic!("{e}"),
+            }
+        }
+    }
+}
+/// Both ends of a new named pipe. Only reading never waits.
+fn fifo(path: &Path) -> (fs::File, fs::File) {
+    let made = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(made.success());
+    let mut options = fs::File::options();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    let reader = options.open(path).unwrap();
+    (reader, fs::File::options().write(true).open(path).unwrap())
 }
 
 #[test]
-fn the_disk_scan_ends_with_its_client() {
+fn the_disk_scan_starts_nothing_more_without_its_reader() {
     let p = Pool::new();
-    let mut client = slow_scan(&p)
-        .args(["--json", "clean"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    check_the_end_of_a_scan(&p, || {
-        client.kill().unwrap();
-        client.wait().unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let mut scan = SlowScan::new(&p, 600, &path, Stdio::piped(), Stdio::null());
+    eventually(|| {
+        scan.runs();
+        (scan.started == 2).then_some(())
     });
+    drop(scan.shell.stdout.take());
+    // Enough for every directory.
+    scan.gate.1.write_all(&[b'\n'; 100]).unwrap();
+    let status = eventually(|| scan.shell.try_wait().unwrap());
+    assert!(!status.success());
+    eventually(|| (!scan.runs()).then_some(()));
+    assert_eq!(scan.started, 2);
 }
 
+/// The scan must end even if its reader takes nothing or its shell is gone.
 #[test]
-fn the_disk_scan_ends_at_its_time_limit() {
+fn every_process_of_the_disk_scan_ends_at_the_time_limit() {
+    for tool in ["timeout", "perl"] {
+        for killed in [false, true] {
+            let p = Pool::new();
+            // A worker has one of the two programs for the limit, or both.
+            let tools = p.root().join("tools");
+            fs::create_dir(&tools).unwrap();
+            for name in ["sh", "date", "nice", "xargs", "tr", tool] {
+                let found = Command::new("sh")
+                    .args(["-c", &format!("command -v {name}")])
+                    .output()
+                    .unwrap();
+                let found = String::from_utf8(found.stdout).unwrap();
+                if !found.is_empty() {
+                    symlink(found.trim(), tools.join(name)).unwrap();
+                }
+            }
+            if !tools.join(tool).exists() {
+                continue;
+            }
+            // The state directories come first, so `du` runs before the first row.
+            for dir in ["logs", "out"] {
+                fs::create_dir_all(p.state().join(dir)).unwrap();
+            }
+            let (_unread, stdout) = fifo(&p.root().join("stdout"));
+            let mut filler = fs::File::options()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(p.root().join("stdout"))
+                .unwrap();
+            for size in [4096, 1] {
+                while filler.write(&vec![b'\n'; size]).is_ok() {}
+            }
+            let (mut errors, stderr) = fifo(&p.root().join("stderr"));
+            let mut scan =
+                SlowScan::new(&p, 2, tools.to_str().unwrap(), stdout.into(), stderr.into());
+            eventually(|| {
+                scan.runs();
+                (scan.started > 0 || scan.shell.try_wait().unwrap().is_some()).then_some(())
+            });
+            if killed {
+                scan.shell.kill().unwrap();
+            }
+            let status = eventually_within(60, || scan.shell.try_wait().unwrap());
+            eventually_within(60, || (!scan.runs()).then_some(()));
+            if !killed {
+                assert_eq!(status.code(), Some(1), "{tool}");
+                let mut text = String::new();
+                errors.read_to_string(&mut text).unwrap();
+                assert_eq!(text, "The disk scan stopped halfway\n", "{tool}");
+            }
+        }
+    }
+}
+
+/// SSH waits until every process of the scan has closed its output.
+#[test]
+fn the_disk_scan_leaves_no_process_behind() {
     let p = Pool::new();
-    drop(slow_scan(&p));
-    let script = include_str!("../src/worker/storage.sh");
-    let mut scan = p.cmd("bash");
-    scan.env("HOME", p.worker()).env("SCAN_MAX", "2");
-    let mut scan = scan
-        .args(["-c", script])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    check_the_end_of_a_scan(&p, || {
-        let begin = Instant::now();
-        while scan.try_wait().unwrap().is_none() && begin.elapsed() < Duration::from_secs(10) {
-            thread::sleep(Duration::from_millis(100));
-        }
-        if scan.try_wait().unwrap().is_none() {
-            // `check_the_end_of_a_scan` reports the processes that go on.
-            return;
-        }
-        let out = scan.wait_with_output().unwrap();
-        assert!(!out.status.success(), "{out:?}");
-        let error = String::from_utf8(out.stderr).unwrap();
-        assert_eq!(error.trim(), "The disk scan stopped halfway");
-        assert!(!String::from_utf8(out.stdout).unwrap().contains("end"));
-    });
+    let (mut errors, stderr) = fifo(&p.root().join("stderr"));
+    let path = std::env::var("PATH").unwrap();
+    let mut scan = SlowScan::new(&p, 600, &path, Stdio::null(), stderr.into());
+    scan.gate.1.write_all(&[b'\n'; 12]).unwrap();
+    assert!(eventually_within(60, || scan.shell.try_wait().unwrap()).success());
+    let mut text = String::new();
+    eventually(|| errors.read_to_string(&mut text).ok());
+    assert_eq!(text, "");
 }
 
 #[test]
