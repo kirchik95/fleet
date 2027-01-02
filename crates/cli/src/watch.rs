@@ -1,10 +1,8 @@
 //! Worker protocol. stdout is log data. Only stderr can contain control frames.
-mod attempt;
 mod hints;
 
 use crate::{client::*, jobs};
 use anyhow::{Result, bail, ensure};
-use attempt::{Attempt, Event, Window};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::{
     HostConfig,
@@ -17,20 +15,19 @@ use fleet_core::{
 };
 use regex::Regex;
 use serde_json::{Value, json};
-use std::process::ExitStatus;
-use std::time::Duration;
-use tokio::time::{Instant, sleep, sleep_until, timeout};
+use std::cell::Cell;
+use std::future::pending;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::{
+    io::AsyncReadExt,
+    time::{sleep, timeout},
+};
 
-/// The script sends a frame every second. A longer silence means a lost connection.
-const SILENCE: Duration = Duration::from_secs(3);
-/// A new SSH connection needs about ten round trips before the first frame.
-const FIRST_ANSWER: Duration = Duration::from_secs(5);
-/// The daemon waits this long for the answer of a worker.
-const AGENT_SILENCE: Duration = Duration::from_secs(2);
-const RIVAL_PAUSE: Duration = Duration::from_secs(1);
-const MAX_REFUSALS: u32 = 5;
-/// If this many connections in a row brought nothing new, the worker itself is slow.
-const MAX_REPLACED: u32 = 2;
+/// The script sends a line every second. SSH itself needs up to a minute to notice a loss.
+const SILENCE: Duration = Duration::from_secs(5);
+/// SSH reports a failed connection on its own within this time.
+const CONNECT: Duration = Duration::from_secs(5);
 
 /// `--until` found its line. The watcher stops without waiting for the job.
 #[derive(Debug)]
@@ -191,7 +188,7 @@ async fn direct_tests(
     id: &str,
     size: usize,
     tail: &[u8],
-    own: bool,
+    separate: bool,
 ) -> Option<TestSummary> {
     if !(1..=MAX_LOG_BYTES).contains(&size) || tail.len() > size {
         return None;
@@ -207,12 +204,8 @@ log="$logs/{id}.log"
 head -c {} "$log""#,
         size + 1
     );
-    let ssh = if own {
-        c.own_ssh(h, &script).await
-    } else {
-        c.ssh(h, &script)
-    };
-    let output = capture(ssh.ok()?, None, 3).await.ok()?;
+    let ssh = c.watch_ssh(h, &script, separate).ok()?;
+    let output = capture(ssh, None, 3).await.ok()?;
     if !output.status.success() || output.stdout.len() != size || !output.stdout.ends_with(tail) {
         return None;
     }
@@ -311,16 +304,6 @@ struct Watcher {
     pending_line: Vec<u8>,
     verbose: bool,
     until: bool,
-    /// The daemon got no answer over its connection, so the shared one is probably lost too.
-    agent_silent: bool,
-    /// The next window starts on a separate connection.
-    own: bool,
-    /// Separate connections that the worker or this computer did not allow.
-    refusals: u32,
-    /// The first connection answered after a rival had started.
-    false_alarms: u32,
-    /// Connections in a row that gave way to a rival without new data.
-    replaced: u32,
 }
 impl Watcher {
     fn emit_chunk(&mut self, out: Writer<'_>, mut bytes: &[u8], eof: bool) -> Result<()> {
@@ -386,7 +369,6 @@ impl Watcher {
                 wait_ms: window.as_millis() as u64,
                 final_window,
             });
-            let asked = Instant::now();
             let Some(ReadReply::Progress {
                 job,
                 base64,
@@ -394,7 +376,6 @@ impl Watcher {
                 elapsed_s,
             }) = endpoint.read(h, query).await
             else {
-                self.agent_silent = asked.elapsed() >= AGENT_SILENCE;
                 return Ok(None);
             };
             let Ok(bytes) = STANDARD.decode(base64) else {
@@ -456,33 +437,137 @@ impl Watcher {
             return Ok(result);
         }
         self.rollback_pending();
-        let mut retries = 0;
-        let mut waiting = None;
+        let limit = self.limit;
+        let over = || limit != 0 && start.elapsed().as_secs() >= limit;
+        let (mut failures, mut retries) = (0, 0);
+        let mut patience = SILENCE;
+        // A silent connection can be a shared one. The next attempt then avoids it.
+        let (mut separate, mut refused) = (false, false);
+        // Until then, the connection that was stopped for its silence could have recovered.
+        let mut spared = start;
         loop {
-            let next = match waiting.take() {
-                Some(rival) => rival,
+            let remaining = if self.limit == 0 {
+                u64::MAX
+            } else {
+                self.limit.saturating_sub(start.elapsed().as_secs())
+            };
+            let chunk = remaining.clamp(1, 45);
+            let final_chunk = remaining <= chunk;
+            let script = format!(
+                "JOB_ID={id}\nW_STREAM={}\nW_OFF={}\nW_START_TAIL={}\nW_TAIL_DONE={}\nW_TAIL_RUN={}\nW_MAX={chunk}\nW_TEST_MAX={}\nW_TEST_HINT={}\n{}",
+                u8::from(self.stream),
+                self.offset,
+                self.start_tail,
+                self.tail,
+                if final_chunk { self.tail } else { 0 },
+                if self.tests { MAX_LOG_BYTES } else { 0 },
+                quote(hints::PATTERN),
+                include_str!("worker/watch.sh")
+            );
+            let begin = Instant::now();
+            let mut watchdog = Duration::from_secs(chunk + 12);
+            if over() && begin < spared {
+                // A retry after the time limit must not extend the wait.
+                watchdog = watchdog.min(spared - begin);
+            }
+            let mut child = c
+                .watch_ssh(h, &script, separate)?
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()?;
+            let mut stdout = child.stdout.take().unwrap();
+            let mut stderr = child.stderr.take().unwrap();
+            // Both outlive a window that the watchdog stops.
+            let mut control = Vec::new();
+            let mut received = 0;
+            // The last sign of life, or nothing after the complete answer: then only the exit
+            // of SSH is missing.
+            let heard = Cell::new(Some(begin + CONNECT));
+            let slow = Cell::new(false);
+            let receive = async {
+                let mut tail = Vec::new();
+                let mut buf = vec![0; 16384];
+                loop {
+                    let count = stdout.read(&mut buf).await?;
+                    if count == 0 {
+                        break;
+                    }
+                    if self.stream {
+                        // One SSH window may end while the job is mid-line.
+                        self.emit_chunk(out, &buf[..count], false)?;
+                        self.offset += count as u64;
+                        received += count as u64;
+                    } else {
+                        tail.extend_from_slice(&buf[..count]);
+                    }
+                    // Only now: a reader of the output can block it for long.
+                    heard.set(heard.get().map(|_| Instant::now()));
+                }
+                Ok::<_, anyhow::Error>(tail)
+            };
+            let finish = async {
+                while stderr.read_buf(&mut control).await? > 0 {
+                    let complete = memchr::memmem::find(&control, b"__FLEET__ OFF ").is_some();
+                    heard.set((!complete).then(Instant::now));
+                }
+                Ok::<_, anyhow::Error>(child.wait().await?)
+            };
+            let silence = async {
+                while let Some(last) = heard.get() {
+                    let quiet = last.elapsed();
+                    slow.set(slow.get() || quiet >= SILENCE);
+                    let next = if quiet < SILENCE { SILENCE } else { patience };
+                    if quiet < next {
+                        sleep(next - quiet).await;
+                    } else if over() {
+                        // No time for a retry. The watchdog decides.
+                        break;
+                    } else {
+                        return;
+                    }
+                }
+                pending().await
+            };
+            let (reply, silent) = tokio::select! {
+                biased;
+                reply = timeout(watchdog, async { tokio::try_join!(receive, finish) }) => (reply.ok(), false),
+                () = silence => (None, true),
+            };
+            let (bytes, stopped, success) = match reply {
+                Some(r) => {
+                    let (bytes, status) = r?;
+                    (bytes, false, status.success())
+                }
                 None => {
-                    self.connect(c, h, id, self.next_window(start), self.own)
-                        .await?
+                    // One connection at a time.
+                    let _ = child.kill().await;
+                    (Vec::new(), true, false)
                 }
             };
-            let (attempt, status, rival) = self.window(c, h, id, out, next).await?;
-            // A rival that is still connecting continues as the next window.
-            waiting = rival;
-            let mut errors = attempt.errors;
-            if status.is_none() {
-                errors.push("SSH watchdog timed out".into());
+            if silent {
+                spared = begin + watchdog;
+                // A connection that is only slow gets more time.
+                patience *= 2;
             }
-            let success = status.is_some_and(|status| status.success());
+            let control = text(&control);
+            let (frames, mut errors): (Vec<_>, Vec<_>) = control
+                .lines()
+                .partition(|line| line.starts_with("__FLEET__ "));
+            if stopped {
+                errors.push("SSH watchdog timed out");
+            }
             let mut test_log_size = None;
-            let tail = String::from_utf8_lossy(&attempt.output);
+            let tail = String::from_utf8_lossy(&bytes);
             let tail = tail.trim_end_matches('\n');
             let mut running = None;
-            // Without an exit status the end of the output can be missing. Read it again
-            // before its result.
-            let frames = status.map(|_| attempt.frames).unwrap_or_default();
-            for frame in &frames {
-                if let Some(raw) = frame.strip_prefix("TEST_LOG ") {
+            for frame in frames.iter().filter_map(|l| l.strip_prefix("__FLEET__ ")) {
+                if let Some(raw) = frame.strip_prefix("FROM ") {
+                    self.offset = raw.parse::<u64>()? + received;
+                    self.start_tail = 0;
+                } else if stopped {
+                    // The end of the output can be missing. Read it again before its result.
+                    break;
+                } else if let Some(raw) = frame.strip_prefix("TEST_LOG ") {
                     test_log_size = raw.parse().ok();
                 } else if let Some(raw) = frame.strip_prefix("DONE ") {
                     self.emit_chunk(out, &[], true)?;
@@ -492,34 +577,37 @@ impl Watcher {
                         && success
                         && let Some(size) = test_log_size
                     {
-                        let tests =
-                            direct_tests(c, h, id, size, &attempt.output, attempt.own).await;
+                        let tests = direct_tests(c, h, id, size, &bytes, separate).await;
                         include_tests(&mut result, tests);
                     }
                     return Ok(result);
                 } else if let Some(raw) = frame.strip_prefix("OFF ") {
                     let end = raw.parse()?;
                     if self.stream && !success && self.offset < end {
-                        // The connection broke before the last bytes arrived.
+                        // The connection broke before the last bytes. Read them again.
                         break;
                     }
                     self.offset = end;
                     self.start_tail = 0;
                 } else if let Some(fields) = frame.strip_prefix("RUNNING ") {
                     running = Some(fields);
-                } else if matches!(frame.as_str(), "LOST" | "UNKNOWN" | "STUCK") {
+                } else if matches!(frame, "LOST" | "UNKNOWN" | "STUCK") {
                     self.emit_chunk(out, &[], true)?;
                     bail!("Job {id} on {}: {frame}", h.name)
                 }
             }
-            // After a loss, stay with the connection that works.
-            self.own = attempt.own && running.is_some();
+            refused |= SshFailure::find(&errors.join("\n")) == Some(SshFailure::Login);
+            separate = if separate {
+                !frames.is_empty()
+            } else {
+                stopped && !refused
+            };
             if let Some(fields) = running {
-                retries = 0;
-                self.replaced = 0;
-                if attempt.window.is_final
-                    || (self.limit > 0 && start.elapsed().as_secs() >= self.limit)
-                {
+                (failures, retries) = (0, 0);
+                if !slow.get() {
+                    patience = SILENCE;
+                }
+                if final_chunk || over() {
                     let get = |key: &str| {
                         fields
                             .split_whitespace()
@@ -533,194 +621,22 @@ impl Watcher {
                     );
                 }
             } else {
-                retries += 1;
-                if retries > 4 || (self.limit != 0 && start.elapsed().as_secs() >= self.limit) {
-                    return Err(
-                        anyhow::anyhow!(errors.join("\n")).context(ConnectionLost(h.name.clone()))
-                    );
+                if self.offset > 0 {
+                    self.start_tail = 0;
                 }
-                sleep(Duration::from_secs(retries)).await;
+                failures += 1;
+                let pause = Duration::from_secs(failures.min(5));
+                if Instant::now() + pause >= spared {
+                    retries += 1;
+                    if retries > 4 || over() {
+                        return Err(anyhow::anyhow!(errors.join("\n"))
+                            .context(ConnectionLost(h.name.clone())));
+                    }
+                }
+                sleep(pause).await;
             }
         }
     }
-
-    fn next_window(&self, start: Instant) -> Window {
-        let remaining = if self.limit == 0 {
-            u64::MAX
-        } else {
-            self.limit.saturating_sub(start.elapsed().as_secs())
-        };
-        let secs = remaining.clamp(1, 45);
-        Window {
-            end: Instant::now() + Duration::from_secs(secs),
-            is_final: remaining <= secs,
-        }
-    }
-
-    async fn connect(
-        &self,
-        c: &Client<'_>,
-        h: &HostConfig,
-        id: &str,
-        window: Window,
-        own: bool,
-    ) -> Result<Attempt> {
-        let rest = window.end.saturating_duration_since(Instant::now());
-        // The script counts whole seconds.
-        let chunk = rest.as_secs_f64().ceil().max(1.0) as u64;
-        let script = format!(
-            "JOB_ID={id}\nW_STREAM={}\nW_OFF={}\nW_START_TAIL={}\nW_TAIL_DONE={}\nW_TAIL_RUN={}\nW_MAX={chunk}\nW_TEST_MAX={}\nW_TEST_HINT={}\n{}",
-            u8::from(self.stream),
-            self.offset,
-            self.start_tail,
-            self.tail,
-            if window.is_final { self.tail } else { 0 },
-            if self.tests { MAX_LOG_BYTES } else { 0 },
-            quote(hints::PATTERN),
-            include_str!("worker/watch.sh")
-        );
-        let ssh = if own {
-            c.own_ssh(h, &script).await?
-        } else {
-            c.ssh(h, &script)?
-        };
-        // The script needs more time than its window: for the login and the last answer.
-        Attempt::spawn(ssh, own, window, Duration::from_secs(chunk + 12))
-    }
-
-    /// Run the script until its window ends. Returns no status if the watchdog stopped it.
-    ///
-    /// SSH notices a silent loss only after 30–45 seconds, and a new session over the same
-    /// shared connection is silent too. So a silent script gets a rival on a separate
-    /// connection. The first one that answers stays. Only its bytes count, and a rival starts
-    /// at the last delivered byte, so the output has neither repeats nor gaps.
-    ///
-    /// A rival gets only the rest of the window. If the script has announced its last answer,
-    /// the silence can also mean a long log. Then the first complete answer counts.
-    async fn window(
-        &mut self,
-        c: &Client<'_>,
-        h: &HostConfig,
-        id: &str,
-        out: Writer<'_>,
-        mut main: Attempt,
-    ) -> Result<(Attempt, Option<ExitStatus>, Option<Attempt>)> {
-        let mut rival = None;
-        // A rival that takes over does not get more time.
-        let (window, deadline) = (main.window, main.deadline);
-        let first_answer = if std::mem::take(&mut self.agent_silent) {
-            SILENCE - AGENT_SILENCE
-        } else {
-            FIRST_ANSWER
-        };
-        let mut due = Instant::now() + self.patience(first_answer);
-        loop {
-            let may_replace = self.refusals < MAX_REFUSALS && self.replaced < MAX_REPLACED;
-            let event = tokio::select! {
-                biased;
-                event = main.next() => {
-                    let event = event?;
-                    if !matches!(event, Event::End(_)) && let Some(rival) = rival.take() {
-                        self.false_alarms += 1;
-                        retire(c, h, rival);
-                    }
-                    event
-                }
-                () = sleep_until(deadline) => return Ok((main, None, rival)),
-                event = attempt::next(&mut rival) => {
-                    let mut next = rival.take().unwrap();
-                    let answered = !next.frames.is_empty();
-                    let event = match event {
-                        Ok(Event::End(status)) if status.success() && answered => Event::End(status),
-                        Ok(Event::End(_)) => {
-                            self.count_refusal(&next.errors.join("\n"));
-                            due = Instant::now() + RIVAL_PAUSE * (1 << self.refusals);
-                            continue;
-                        }
-                        Err(_) => {
-                            self.refusals = MAX_REFUSALS;
-                            continue;
-                        }
-                        Ok(event) => event,
-                    };
-                    let waits = main.last && match &event {
-                        Event::End(_) => false,
-                        Event::Output => !self.stream,
-                        Event::Frame(_) => true,
-                    };
-                    if waits {
-                        if let Event::Frame(frame) = event {
-                            next.take(frame);
-                        }
-                        rival = Some(next);
-                        continue;
-                    }
-                    self.replaced += 1;
-                    retire(c, h, std::mem::replace(&mut main, next));
-                    event
-                }
-                () = sleep_until(due), if rival.is_none() && may_replace => {
-                    match self.connect(c, h, id, window, true).await {
-                        Ok(next) => rival = Some(next),
-                        // This computer cannot start one more SSH. The first one goes on.
-                        Err(_) => self.refusals = MAX_REFUSALS,
-                    }
-                    continue;
-                }
-            };
-            let mut end = None;
-            match event {
-                Event::End(status) => end = Some(status),
-                Event::Frame(frame) => {
-                    if let Some(raw) = frame.strip_prefix("FROM ") {
-                        self.offset = raw.parse()?;
-                        self.start_tail = 0;
-                    } else {
-                        main.take(frame);
-                    }
-                }
-                Event::Output => {}
-            }
-            // A followed log can begin in the middle. Its first bytes wait for their offset or
-            // for the complete answer. Otherwise a rival could not continue after them.
-            let complete = end.is_some_and(|status| status.success());
-            if self.stream && !main.output.is_empty() && (self.start_tail == 0 || complete) {
-                // One SSH window may end while the job is mid-line.
-                self.emit_chunk(out, &main.output, false)?;
-                self.offset += main.output.len() as u64;
-                self.replaced = 0;
-                main.output.clear();
-            }
-            if end.is_some() {
-                return Ok((main, end, rival));
-            }
-            due = Instant::now() + self.patience(SILENCE);
-        }
-    }
-
-    /// A lost network costs nothing. Repeated logins can make the worker block this computer.
-    fn count_refusal(&mut self, errors: &str) {
-        match SshFailure::find(errors) {
-            Some(SshFailure::NoAnswer | SshFailure::Unresolved) => {}
-            None if errors.contains("timed out") => {}
-            None => self.refusals += 1,
-            Some(_) => self.refusals = MAX_REFUSALS,
-        }
-    }
-
-    /// Wait twice as long after each false alarm. A slow link thus gets a few extra
-    /// connections during the whole wait. Parallel waits must not log in at the same moment,
-    /// because `sshd` drops some of many simultaneous logins.
-    fn patience(&self, base: Duration) -> Duration {
-        // Neighbouring process numbers give distant values.
-        let spread = Duration::from_millis(u64::from(std::process::id()) * 617 % 1000);
-        base * (1 << self.false_alarms.min(5)) + spread
-    }
-}
-
-fn retire(c: &Client<'_>, h: &HostConfig, loser: Attempt) {
-    let check = c.ssh_with(h, "", &["-Ocheck"]);
-    tokio::spawn(loser.discard(check.ok()));
 }
 
 #[cfg(test)]
@@ -766,26 +682,6 @@ mod tests {
         w.emit_chunk(&mut out, b"", true).unwrap();
         assert_eq!(out.len(), long.len());
         assert!(out == long);
-    }
-
-    #[test]
-    fn only_a_lost_network_allows_unlimited_rivals() {
-        let count = |errors: &str| {
-            let mut w = Watcher::default();
-            w.count_refusal(errors);
-            w.refusals
-        };
-        assert_eq!(
-            count("ssh: connect to host w1 port 22: Network is unreachable"),
-            0
-        );
-        assert_eq!(count("Connection timed out during banner exchange"), 0);
-        assert_eq!(count("Connection closed by 192.0.2.1 port 22"), 1);
-        assert_eq!(
-            count("dev@w1: Permission denied (publickey)."),
-            MAX_REFUSALS
-        );
-        assert_eq!(count("Host key verification failed."), MAX_REFUSALS);
     }
 
     #[test]

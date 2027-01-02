@@ -34,15 +34,22 @@ On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1
 
 ## A lost connection during a direct read
 
-A network can fail without closing the connection. SSH notices this only after 30 to 45 seconds. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. The daemon path does not need these lines.
+A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. A client up to 0.36.1 does not send such a script, and it ignores unknown control lines. The daemon path does not need these lines.
 
-If the worker stays silent for three to four seconds, the CLI opens one more SSH connection. A read that has just started has five to six seconds for its first answer. If the daemon has already waited two seconds in vain, one to two seconds remain. The new connection ignores `ControlMaster` and leaves the shared connection alone. It also reaches the last host in `ProxyJump` over a new connection. The CLI keeps the connection that answers first and continues after the last delivered byte. If the first connection answers after all, the CLI doubles this limit until the end of the command.
+If nothing arrives for five seconds, the CLI ends its SSH process. A new connection has five more seconds for the login. The CLI then retries as it does after any lost connection and continues after the last delivered byte. There is only one connection at a time.
 
-The new connection gets only the rest of the time that the first one had, so it does not extend `--timeout`. After two replacements without new data the CLI keeps the third connection until its time is over. Before its last answer the worker sends a separate control line, because `tail` can read a long log without a sign of life. From then on the CLI takes the first complete answer from either connection.
+| Situation | What the CLI does |
+| --- | --- |
+| The first retry after a silence | Opens a separate connection, because a shared one can be dead. It ignores `ControlMaster` and the forwarded ports from your SSH config. The wait stays with separate connections while they answer. |
+| The separate connection brings no answer | Uses the ordinary connection for the next retry. After a refused login it does not open a separate one again during this command. |
+| The connection is slow but works | Waits twice as long after each silence. A quick connection for a whole window of 45 seconds resets this limit. |
+| The time of `--timeout` is over, or the result has arrived | Does not end the connection early. |
 
-The CLI reads the replaced connection to its end and drops the data. After 20 seconds, or when the command ends, it ends that SSH process. It leaves the process alone if other SSH sessions can share its connection. The CLI asks `ssh -O check` about that and does not act on an unclear answer.
+Retries after a silence do not count until the time when the stopped connection would have ended by itself, at most 57 seconds after its start. So a longer outage does not lose the job earlier than before. These retries do not extend `--timeout` either.
 
-The new connection needs a login without a prompt. If the worker refuses the login, the CLI does not try again during this command and waits for SSH to report the loss. It does the same if this computer cannot start one more SSH process.
+The SSH process of a wait never becomes a shared connection, so its end does not cut other sessions. It uses a shared connection that is already open. If none is open, each window of 45 seconds needs its own login, and the next command does too.
+
+With `ProxyJump`, the separate connection still uses the SSH config of the jump host. If that host has its own shared connection and it is dead, the wait goes on only after SSH closes it. Set `ServerAliveInterval` and `ServerAliveCountMax` for the jump host too.
 
 ## Optional stream compression
 

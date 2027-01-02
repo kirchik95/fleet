@@ -43,8 +43,6 @@ fl_test_log() {
   fl_mark "TEST_LOG $W_SIZE"
 }
 fl_finish() {
-  # The last answer can take long, because `tail` and `grep` read the whole log.
-  fl_mark LAST
   fl_emit
   fl_tail "$W_TAIL_DONE"
   if [ "${1%% *}" = "DONE" ]; then
@@ -104,14 +102,13 @@ while :; do
   fi
   fl_emit
   if [ "${W_MAX:-0}" -gt 0 ] && [ $((W_NOW - W_T0)) -ge "$W_MAX" ]; then
-    fl_mark LAST
     fl_tail "$W_TAIL_RUN"
     fl_mark "OFF $W_OFF"
     fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
     exit 0
   fi
   if [ "$W_NOW" != "$W_BEAT" ]; then
-    # Once a second. Silence tells the client that the connection is lost.
+    # Once a second. A long silence tells the client that the connection is lost.
     W_BEAT="$W_NOW"
     fl_mark UP
   fi
