@@ -104,14 +104,21 @@ impl MainWindowView {
                                 .justify_center()
                                 .min_w(px(layout.size.0 * scale))
                                 .h(px(height.max(layout.size.1 * scale)))
-                                .child(self.network(
-                                    ctrl,
-                                    Scene::Forecast(&f),
-                                    theme,
-                                    scale,
-                                    window,
-                                    cx,
-                                )),
+                                .child(
+                                    stage(ctrl.hosts.len(), scale)
+                                        .child(routes(
+                                            self.links(ctrl, Some(&f), scale),
+                                            scale,
+                                            theme,
+                                        ))
+                                        .child(self.machines(
+                                            ctrl,
+                                            Scene::Forecast(&f),
+                                            theme,
+                                            scale,
+                                            cx,
+                                        )),
+                                ),
                         ),
                 )
                 .child(comparison(&f, ctrl, theme));

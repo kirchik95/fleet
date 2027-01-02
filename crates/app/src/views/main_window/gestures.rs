@@ -1,7 +1,9 @@
 //! Real pointer and keyboard events against the views. They need the GPUI test support, so run
 //! them with `cargo test -p fleet-app --features screenshots gestures`.
 mod analytics;
+mod animation;
 mod history;
+mod long_lists;
 mod onboarding;
 mod palette;
 mod parallel;
@@ -1054,11 +1056,21 @@ fn inspecting_a_busy_candidate_closes_the_sheet_and_reveals_the_worker(cx: &mut 
 
 #[gpui_kit::test]
 fn history_reruns_only_the_local_request_and_keeps_the_log_closed(cx: &mut TestAppContext) {
+    rerun_from_history(0, cx);
+}
+
+#[gpui_kit::test]
+fn a_job_far_down_the_history_runs_again_after_scrolling(cx: &mut TestAppContext) {
+    rerun_from_history(300, cx);
+}
+
+/// Repeat a local job that has this many newer jobs above it.
+fn rerun_from_history(newer: usize, cx: &mut TestAppContext) {
     use crate::controller::DockTab;
     use fleet_core::{HistoryJob, Language, ThemePreference};
     use std::os::unix::fs::PermissionsExt;
 
-    let (bench, cx) = Bench::new("rerun", cx);
+    let (bench, cx) = Bench::new(&format!("rerun-{newer}"), cx);
     let script = bench.dir.join("fleet");
     let recorded = bench.dir.join("requests");
     std::fs::write(
@@ -1117,13 +1129,9 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         };
         b.history.push(job.clone());
         c.hosts = vec![b];
-        c.history = vec![
-            job.clone(),
-            HistoryJob {
-                id: "foreign".into(),
-                ..job
-            },
-        ];
+        let foreign = |id: String| HistoryJob { id, ..job.clone() };
+        c.history = (0..newer).map(|n| foreign(format!("newer-{n}"))).collect();
+        c.history.extend([job.clone(), foreign("foreign".into())]);
         c.last_error = None;
         c.toast = None;
         // A tab switch normally polls again and would replace the fixture.
@@ -1134,6 +1142,12 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
         view.dashboard = Dashboard::Machines;
         cx.notify();
     });
+    cx.run_until_parked();
+    if newer > 0 {
+        long_lists::wheel_to_the_end(cx);
+    }
+    let button: &str = format!("history-rerun-{newer}").leak();
+    let foreign: &str = format!("history-rerun-{}", newer + 1).leak();
     for lang in [Language::Ru, Language::En] {
         for theme in [ThemePreference::Dark, ThemePreference::Light] {
             bench.ctrl.update(cx, |c, cx| {
@@ -1142,11 +1156,11 @@ printf '{"ok":true,"host":"b","job_id":"%s"}\n' "$id"
                 cx.notify();
             });
             cx.run_until_parked();
-            assert!(cx.debug_bounds("history-rerun-0").is_some());
-            assert!(cx.debug_bounds("history-rerun-1").is_none());
+            assert!(cx.debug_bounds(button).is_some());
+            assert!(cx.debug_bounds(foreign).is_none());
         }
     }
-    let at = cx.debug_bounds("history-rerun-0").unwrap().center();
+    let at = cx.debug_bounds(button).unwrap().center();
     cx.simulate_click(at, Modifiers::default());
     wait(cx);
     bench

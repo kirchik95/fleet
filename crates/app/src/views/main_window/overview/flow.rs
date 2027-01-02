@@ -1,8 +1,9 @@
-use super::{FlowPath, Position};
+use super::{FlowPath, Links, MainWindowView, Position, centred, stage};
 use crate::controller::activity::{Flow, SIGNAL_TIME};
 use crate::theme::{FleetTheme, StatePalette};
 use fleet_core::{L10n, Language, cli::JobIssue};
 use gpui_kit::*;
+use std::rc::Rc;
 use std::time::Instant;
 
 impl Flow {
@@ -62,14 +63,114 @@ fn position(trunk: &FlowPath, route: &FlowPath, t: f32) -> Position {
     }
 }
 
-pub(super) struct Signal {
+/// The markers of the map between two changes of its state.
+pub(super) struct Signals {
+    trunk: FlowPath,
+    signals: Vec<Signal>,
+    /// The number of workers sets the size of the stage.
+    count: usize,
+    scale: f32,
+    surface: Hsla,
+}
+
+impl Signals {
+    pub(super) fn new(links: &Links, scale: f32, theme: &FleetTheme) -> Self {
+        let mut signals = links
+            .workers
+            .iter()
+            .filter_map(|link| Some(Signal::new(link.step?, Some(&link.route), theme)))
+            .collect::<Vec<_>>();
+        if let Some(step @ (Flow::Selecting | Flow::Submitting)) = links.local {
+            signals.push(Signal::new(step, None, theme));
+        }
+        Self {
+            trunk: FlowPath::new(&links.cable),
+            signals,
+            count: links.workers.len(),
+            scale,
+            surface: theme.surface,
+        }
+    }
+
+    fn markers(&self, phase: f32) -> impl Iterator<Item = Div> {
+        let now = Instant::now();
+        self.signals.iter().enumerate().map(move |(i, signal)| {
+            let t = (phase + i as f32 * 0.19).fract();
+            signal.marker(&self.trunk, t, now, self.scale, self.surface)
+        })
+    }
+
+    /// The map changes at the end of a short signal, although no data arrives then.
+    fn first_end(&self) -> Option<std::time::Duration> {
+        let now = Instant::now();
+        let ages = self.signals.iter().filter_map(|s| s.step.elapsed(now));
+        ages.map(|age| SIGNAL_TIME.saturating_sub(age)).min()
+    }
+}
+
+/// Only this view renders for a step of the animation. See [`super::layers`].
+pub(super) struct Markers {
+    view: WeakEntity<MainWindowView>,
+    signals: Option<Rc<Signals>>,
+    end: Option<Task<()>>,
+    #[cfg(all(test, feature = "screenshots"))]
+    pub(super) draws: usize,
+}
+
+impl Markers {
+    pub(super) fn new(view: WeakEntity<MainWindowView>) -> Self {
+        Self {
+            view,
+            signals: None,
+            end: None,
+            #[cfg(all(test, feature = "screenshots"))]
+            draws: 0,
+        }
+    }
+
+    pub(super) fn set(&mut self, signals: Option<Signals>, cx: &mut Context<Self>) {
+        let end = signals.as_ref().and_then(Signals::first_end);
+        self.end = end.map(|time| {
+            let view = self.view.clone();
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(time).await;
+                let _ = view.update(cx, |_, cx| cx.notify());
+            })
+        });
+        self.signals = signals.map(Rc::new);
+    }
+}
+
+impl Render for Markers {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(all(test, feature = "screenshots"))]
+        {
+            self.draws += 1;
+        }
+        // Share a single clock and frame budget across all active routes.
+        div()
+            .size_full()
+            .children(self.signals.clone().map(|signals| {
+                let layer = div().absolute().size_full();
+                centred(
+                    stage(signals.count, signals.scale).child(layer.with_animation(
+                        "map-flow",
+                        Animation::new(SIGNAL_TIME).repeat().with_max_fps(24.),
+                        move |layer, phase| layer.children(signals.markers(phase)),
+                    )),
+                )
+            }))
+    }
+}
+
+struct Signal {
     step: Flow,
     route: Option<FlowPath>,
     color: Hsla,
 }
 
 impl Signal {
-    pub(super) fn new(step: Flow, route: Option<&[Position]>, theme: &FleetTheme) -> Self {
+    fn new(step: Flow, route: Option<&[Position]>, theme: &FleetTheme) -> Self {
         Self {
             step,
             route: route.map(FlowPath::new),
@@ -77,14 +178,7 @@ impl Signal {
         }
     }
 
-    pub(super) fn marker(
-        &self,
-        trunk: &FlowPath,
-        cycle: f32,
-        now: Instant,
-        scale: f32,
-        surface: Hsla,
-    ) -> Div {
+    fn marker(&self, trunk: &FlowPath, cycle: f32, now: Instant, scale: f32, surface: Hsla) -> Div {
         let pulse = (1. - (cycle * std::f32::consts::TAU).cos()) / 2.;
         let ((x, y), radius, opacity) = match &self.route {
             // No assigned worker yet. Pulse on the local link only.

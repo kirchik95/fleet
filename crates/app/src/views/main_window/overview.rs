@@ -1,11 +1,14 @@
 mod flow;
 mod forecast;
+mod layers;
 mod queue;
+
+pub(super) use layers::{Layers, Part};
 
 use super::sidebar::{capacity, free_slots, summary};
 use super::{Dashboard, MainWindowView};
 use crate::assets::icons;
-use crate::controller::activity::{Flow, SIGNAL_TIME};
+use crate::controller::activity::Flow;
 use crate::controller::{ActiveModal, DockTab, FleetController};
 use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::{can_stop_job, movable, stop_job_if_current};
@@ -63,12 +66,9 @@ impl MainWindowView {
         cx: &Context<Self>,
     ) -> Div {
         let ctrl = self.controller.read(cx);
-        let lang = ctrl.language;
         let size = window.viewport_size();
-        let compact = size.width < px(1060.) || size.height < px(710.);
         let width = map_width(size);
         let scale = self.map_scale(size, ctrl.hosts.len());
-        let queue = queue::Load::new(&ctrl.queue);
         div()
             .flex()
             .size_full()
@@ -81,46 +81,90 @@ impl MainWindowView {
                     .flex_col()
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(26.))
-                            .h(px(if compact { 60. } else { 76. }))
-                            .flex_shrink_0()
-                            .child(
-                                div()
-                                    .text_size(px(23.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(L10n::pick(lang, "Мои машины", "My machines")),
-                            )
-                            .child(
-                                self.add_machine(theme, lang)
-                                    .border_1()
-                                    .border_color(theme.border),
-                            ),
-                    )
+                    .child(self.layers.show(Part::Heading, window))
                     .child(
                         div()
                             .relative()
                             .flex_1()
                             .min_h_0()
                             .flex()
-                            .child(self.map_pane(ctrl, &queue, theme, scale, window, cx))
+                            .child(self.map_pane(ctrl, theme, scale, window, cx))
                             .when(!ctrl.hosts.is_empty(), |el| {
-                                el.child(self.zoom_controls(
-                                    lang,
-                                    theme,
-                                    scale,
-                                    ctrl.hosts.len() > 4,
-                                    cx,
-                                ))
+                                el.child(self.layers.show(Part::Zoom, window))
                             }),
                     )
                     .child(div().mx(px(26.)).child(summary(ctrl, theme, true))),
             )
-            .child(self.activity(ctrl, &queue, theme, compact, cx))
+            .child(self.layers.show(Part::Activity, window))
+    }
+
+    /// The current state of one layer.
+    fn draw(&self, part: Part, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let ctrl = self.controller.read(cx);
+        let theme = &FleetTheme::resolve(window, ctrl.theme_preference);
+        let size = window.viewport_size();
+        let count = ctrl.hosts.len();
+        let scale = self.map_scale(size, count);
+        let queue = || queue::Load::new(&ctrl.queue);
+        match part {
+            Part::Titlebar => self
+                .render_titlebar(size.width < px(1100.), theme, cx)
+                .into_any_element(),
+            Part::Heading => self.heading(ctrl.language, theme).into_any_element(),
+            Part::Links => {
+                let links = self.links(ctrl, None, scale);
+                let signals = self
+                    .animated(&links, window, cx)
+                    .then(|| flow::Signals::new(&links, scale, theme));
+                let routes = routes(links, scale, theme);
+                // The markers are drawn after this layer, so they always follow these links.
+                self.layers
+                    .markers
+                    .update(cx, |markers, cx| markers.set(signals, cx));
+                centred(stage(count, scale).child(routes)).into_any_element()
+            }
+            Part::Machines => {
+                let machines = self.machines(ctrl, Scene::Activity(&queue()), theme, scale, cx);
+                centred(stage(count, scale).child(machines)).into_any_element()
+            }
+            Part::Zoom => self
+                .zoom_controls(ctrl.language, theme, scale, count > 4, cx)
+                .into_any_element(),
+            Part::Activity => self
+                .activity(ctrl, &queue(), theme, compact(size), cx)
+                .into_any_element(),
+        }
+    }
+
+    fn heading(&self, lang: Language, theme: &FleetTheme) -> Div {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(26.))
+            .child(
+                div()
+                    .text_size(px(23.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(L10n::pick(lang, "Мои машины", "My machines")),
+            )
+            .child(
+                self.add_machine(theme, lang)
+                    .border_1()
+                    .border_color(theme.border),
+            )
+    }
+
+    fn animated(&self, links: &Links, window: &Window, cx: &App) -> bool {
+        let ctrl = self.controller.read(cx);
+        (links.workers.iter().any(|link| link.step.is_some())
+            || matches!(links.local, Some(Flow::Selecting | Flow::Submitting)))
+            && window.is_window_active()
+            && !cx.reduce_motion()
+            && ctrl.auto_refresh
+            && ctrl.active_modal == ActiveModal::None
+            && ctrl.last_error.is_none()
     }
 
     /// Show the whole map by default. A pinch, ⌘ + scroll or the buttons set another scale.
@@ -130,7 +174,7 @@ impl MainWindowView {
     }
 
     /// Keep the point under the pointer in place. Buttons use the centre of the pane.
-    fn zoom_map(
+    pub(super) fn zoom_map(
         &mut self,
         factor: f32,
         at: Option<Point<Pixels>>,
@@ -163,7 +207,6 @@ impl MainWindowView {
     fn map_pane(
         &self,
         ctrl: &FleetController,
-        queue: &queue::Load<'_>,
         theme: &FleetTheme,
         scale: f32,
         window: &Window,
@@ -199,7 +242,17 @@ impl MainWindowView {
                         this.zoom_map(factor, Some(event.position), window, cx);
                     }
                 }))
-                .child(self.network(ctrl, Scene::Activity(queue), theme, scale, window, cx)),
+                .map(|el| {
+                    if ctrl.hosts.is_empty() {
+                        let queue = queue::Load::new(&ctrl.queue);
+                        let auto =
+                            queue.badge(None, &self.controller, ctrl.language, theme, scale.sqrt());
+                        return el.child(no_machines(ctrl, theme).children(auto));
+                    }
+                    el.child(self.layers.show(Part::Links, window))
+                        .child(self.layers.show_markers())
+                        .child(self.layers.show(Part::Machines, window))
+                }),
         )
     }
 
@@ -269,10 +322,7 @@ impl MainWindowView {
             .child(step("map-zoom-in", "+", scale < MAX_SCALE, 1.2));
         // Use the free space of the layout: below the hub or below the right machines.
         div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom(px(12.))
+            .size_full()
             .px(px(26.))
             .flex()
             .map(|el| {
@@ -285,178 +335,57 @@ impl MainWindowView {
             .child(bar)
     }
 
-    fn network(
+    fn links(
+        &self,
+        ctrl: &FleetController,
+        forecast: Option<&MapForecast<'_>>,
+        scale: f32,
+    ) -> Links {
+        let layout = Layout::new(ctrl.hosts.len());
+        let now = Instant::now();
+        let mut workers = ctrl
+            .hosts
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let step = ctrl.map.worker(h, now).filter(|_| forecast.is_none());
+                let gap = if step.is_some() { ARROW_GAP } else { 0. };
+                Link {
+                    route: layout.route(i, gap, |to| self.art.reach(ctrl, h, to)),
+                    online: h.reachable,
+                    step,
+                    suggested: forecast.is_some_and(|f| f.recommended == h.name),
+                }
+            })
+            .collect::<Vec<_>>();
+        // Shared segments show the most important state.
+        workers.sort_by_key(|link| (link.online, link.step.map(Flow::priority), link.suggested));
+        Links {
+            cable: layout.cable(scale),
+            local: ctrl.map.local().filter(|_| forecast.is_none()),
+            workers,
+        }
+    }
+
+    fn machines(
         &self,
         ctrl: &FleetController,
         scene: Scene<'_>,
         theme: &FleetTheme,
         scale: f32,
-        window: &Window,
         cx: &Context<Self>,
     ) -> Div {
         let (queue, comparison) = match scene {
             Scene::Activity(queue) => (Some(queue), None),
             Scene::Forecast(comparison) => (None, Some(comparison)),
         };
-        let count = ctrl.hosts.len();
         let auto =
             queue.and_then(|q| q.badge(None, &self.controller, ctrl.language, theme, scale.sqrt()));
-        if count == 0 {
-            return div()
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(8.))
-                .text_color(theme.text_secondary)
-                .text_size(px(14.))
-                .child(ctrl.last_error.clone().unwrap_or_else(|| {
-                    L10n::pick(
-                        ctrl.language,
-                        "Нет подключённых машин",
-                        "No machines connected",
-                    )
-                    .into()
-                }))
-                .children(auto);
-        }
-        let layout = Layout::new(count);
+        let layout = Layout::new(ctrl.hosts.len());
         let selected = queue.and_then(|_| ctrl.selected_host_data());
         let now = Instant::now();
         let local = queue.and_then(|_| ctrl.map.local());
-        let steps: Vec<_> = ctrl
-            .hosts
-            .iter()
-            .map(|h| queue.and_then(|_| ctrl.map.worker(h, now)))
-            .collect();
-        let mut links = ctrl
-            .hosts
-            .iter()
-            .enumerate()
-            .map(|(i, h)| {
-                let gap = if steps[i].is_some() { ARROW_GAP } else { 0. };
-                let route = layout.route(i, gap, |to| self.art.reach(ctrl, h, to));
-                let suggested = comparison.is_some_and(|f| f.recommended == h.name);
-                (route, h.reachable, steps[i], suggested)
-            })
-            .collect::<Vec<_>>();
-        // Shared segments show the most important state.
-        links.sort_by_key(|&(_, online, step, suggested)| {
-            (online, step.map(Flow::priority), suggested)
-        });
-        let hub = layout.hub;
-        let laptop = layout.laptop;
-        let cable = layout.cable(scale);
-        let trunk_step = local.or_else(|| links.last().and_then(|link| link.2));
-        let colors = *theme;
-        let neutral = theme.text_muted;
-        let muted = theme.border_strong;
-        let animate = (links.iter().any(|link| link.2.is_some())
-            || matches!(local, Some(Flow::Selecting | Flow::Submitting)))
-            && window.is_window_active()
-            && !cx.reduce_motion()
-            && ctrl.auto_refresh
-            && ctrl.active_modal == ActiveModal::None
-            && ctrl.last_error.is_none();
-        let surface = theme.surface;
-        let flow = animate.then(|| {
-            let trunk = FlowPath::new(&cable);
-            let mut signals = links
-                .iter()
-                .filter_map(|(points, _, step, _)| {
-                    Some(flow::Signal::new((*step)?, Some(points), theme))
-                })
-                .collect::<Vec<_>>();
-            if let Some(step @ (Flow::Selecting | Flow::Submitting)) = local {
-                signals.push(flow::Signal::new(step, None, theme));
-            }
-            // Share a single clock and frame budget across all active routes.
-            div().absolute().size_full().with_animation(
-                "map-flow",
-                Animation::new(SIGNAL_TIME).repeat().with_max_fps(24.),
-                move |layer, phase| {
-                    let now = Instant::now();
-                    layer.children(signals.iter().enumerate().map(|(i, signal)| {
-                        let t = (phase + i as f32 * 0.19).fract();
-                        signal.marker(&trunk, t, now, scale, surface)
-                    }))
-                },
-            )
-        });
-
-        let routes = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let pos = |(x, y): (f32, f32)| bounds.origin + point(px(x * scale), px(y * scale));
-                let line = |window: &mut Window, points: &[(f32, f32)], color, width, dashed| {
-                    let mut path = PathBuilder::stroke(px(width));
-                    if dashed {
-                        path = path.dash_array(&[px(4.), px(5.)]);
-                    }
-                    path.move_to(pos(points[0]));
-                    for (i, &at) in points.iter().enumerate().skip(1) {
-                        if let Some(&next) = points.get(i + 1) {
-                            path.line_to(pos(towards(at, points[i - 1], BEND)));
-                            path.curve_to(pos(towards(at, next, BEND)), pos(at));
-                        } else {
-                            path.line_to(pos(at));
-                        }
-                    }
-                    if let Ok(path) = path.build() {
-                        window.paint_path(path, color);
-                    }
-                };
-                line(
-                    window,
-                    &cable,
-                    trunk_step.map_or(neutral, |s| s.palette(&colors).bar),
-                    2.4,
-                    false,
-                );
-                for (points, online, step, suggested) in &links {
-                    let color = if !online {
-                        muted
-                    } else if *suggested {
-                        colors.green.bar
-                    } else {
-                        step.map_or(neutral, |s| s.palette(&colors).bar)
-                    };
-                    let weight = if step.is_some() || *suggested {
-                        2.4
-                    } else {
-                        1.5
-                    };
-                    line(window, points, color, weight, !online);
-                    // Draw both directions near the worker, away from shared lanes.
-                    if let [.., from, tip] = points[..]
-                        && let Some(step) = step
-                        && *step != Flow::Running
-                    {
-                        let (from, tip) = if step.inbound() {
-                            (tip, towards(tip, from, 18.))
-                        } else {
-                            (from, tip)
-                        };
-                        let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
-                        let len = dx.hypot(dy);
-                        let wing = |sign: f32| {
-                            pos((
-                                tip.0 - (10. * dx + sign * 5. * dy) / len,
-                                tip.1 - (10. * dy - sign * 5. * dx) / len,
-                            ))
-                        };
-                        let mut path = PathBuilder::stroke(px(weight));
-                        path.move_to(wing(-1.));
-                        path.line_to(pos(tip));
-                        path.line_to(wing(1.));
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    }
-                }
-            },
-        )
-        .absolute()
-        .size_full();
+        let (hub, laptop) = (layout.hub, layout.laptop);
         let place = |(x, y): (f32, f32), w: f32, h: f32| {
             div()
                 .absolute()
@@ -471,13 +400,9 @@ impl MainWindowView {
         // Text grows slower than the drawings, so names stay readable on a small map.
         let text = scale.sqrt();
         let name_size = px(15. * text);
-        let mut stage = div()
-            .relative()
-            .flex_shrink_0()
-            .w(px(layout.size.0 * scale))
-            .h(px(layout.size.1 * scale))
-            .child(routes)
-            .children(flow)
+        let mut machines = div()
+            .absolute()
+            .size_full()
             .child(
                 place(laptop, 216., layout.laptop_side)
                     .child(img(self.art.laptop()).size(px(layout.laptop_side * scale)))
@@ -523,7 +448,7 @@ impl MainWindowView {
             let top = at.1 < hub.1 && layout.lanes.is_none();
             let side = layout.node_side(i);
             let blocked = L10n::admission_hint(lang, h);
-            let step = match steps[i] {
+            let step = match ctrl.map.worker(h, now).filter(|_| comparison.is_none()) {
                 Some(Flow::Result(_, _)) if !h.jobs.is_empty() => Some(Flow::Running),
                 step => step,
             };
@@ -634,13 +559,13 @@ impl MainWindowView {
                             cx.notify();
                         }))
                 });
-            stage = stage.child(if top {
+            machines = machines.child(if top {
                 node.mt(-px(cap_height)).child(caption).child(image)
             } else {
                 node.child(image).child(caption)
             });
         }
-        stage
+        machines
     }
 
     fn activity(
@@ -705,6 +630,7 @@ impl MainWindowView {
             let can_stop = can_stop_job(ctrl, host, &id);
             body = body.child(
                 div()
+                    .debug_selector(move || format!("map-job-{i}"))
                     .flex_shrink_0()
                     .p(px(if compact { 11. } else { 16. }))
                     .flex()
@@ -932,9 +858,7 @@ impl MainWindowView {
             .unwrap_or_else(|| L10n::pick(lang, "Автовыбор машины", "Automatic selection").into());
         let cwd = compact_cmd(self.run_form.cwd_input.read(cx).value().trim());
         div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
             .p(px(if compact { 15. } else { 25. }))
@@ -1020,10 +944,158 @@ impl MainWindowView {
     }
 }
 
+/// The connection of a worker with the hub.
+struct Link {
+    route: Vec<Position>,
+    online: bool,
+    step: Option<Flow>,
+    suggested: bool,
+}
+
+struct Links {
+    /// Between the laptop and the hub.
+    cable: [Position; 2],
+    local: Option<Flow>,
+    workers: Vec<Link>,
+}
+
+/// The area of the drawing. Its children use the coordinates of [`Layout`].
+fn stage(count: usize, scale: f32) -> Div {
+    let (width, height) = Layout::new(count).size;
+    div()
+        .relative()
+        .flex_shrink_0()
+        .w(px(width * scale))
+        .h(px(height * scale))
+}
+
+fn centred(stage: Div) -> Div {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(stage)
+}
+
+fn no_machines(ctrl: &FleetController, theme: &FleetTheme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(8.))
+        .text_color(theme.text_secondary)
+        .text_size(px(14.))
+        .child(ctrl.last_error.clone().unwrap_or_else(|| {
+            L10n::pick(
+                ctrl.language,
+                "Нет подключённых машин",
+                "No machines connected",
+            )
+            .into()
+        }))
+}
+
+fn routes(links: Links, scale: f32, theme: &FleetTheme) -> impl IntoElement + use<> {
+    let Links {
+        cable,
+        local,
+        workers,
+    } = links;
+    let trunk = local.or_else(|| workers.last().and_then(|link| link.step));
+    let colors = *theme;
+    let neutral = theme.text_muted;
+    let muted = theme.border_strong;
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let pos = |(x, y): (f32, f32)| bounds.origin + point(px(x * scale), px(y * scale));
+            let line = |window: &mut Window, points: &[(f32, f32)], color, width, dashed| {
+                let mut path = PathBuilder::stroke(px(width));
+                if dashed {
+                    path = path.dash_array(&[px(4.), px(5.)]);
+                }
+                path.move_to(pos(points[0]));
+                for (i, &at) in points.iter().enumerate().skip(1) {
+                    if let Some(&next) = points.get(i + 1) {
+                        path.line_to(pos(towards(at, points[i - 1], BEND)));
+                        path.curve_to(pos(towards(at, next, BEND)), pos(at));
+                    } else {
+                        path.line_to(pos(at));
+                    }
+                }
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color);
+                }
+            };
+            line(
+                window,
+                &cable,
+                trunk.map_or(neutral, |s| s.palette(&colors).bar),
+                2.4,
+                false,
+            );
+            for Link {
+                route,
+                online,
+                step,
+                suggested,
+            } in &workers
+            {
+                let color = if !online {
+                    muted
+                } else if *suggested {
+                    colors.green.bar
+                } else {
+                    step.map_or(neutral, |s| s.palette(&colors).bar)
+                };
+                let weight = if step.is_some() || *suggested {
+                    2.4
+                } else {
+                    1.5
+                };
+                line(window, route, color, weight, !online);
+                // Draw both directions near the worker, away from shared lanes.
+                if let [.., from, tip] = route[..]
+                    && let Some(step) = step
+                    && *step != Flow::Running
+                {
+                    let (from, tip) = if step.inbound() {
+                        (tip, towards(tip, from, 18.))
+                    } else {
+                        (from, tip)
+                    };
+                    let (dx, dy) = (tip.0 - from.0, tip.1 - from.1);
+                    let len = dx.hypot(dy);
+                    let wing = |sign: f32| {
+                        pos((
+                            tip.0 - (10. * dx + sign * 5. * dy) / len,
+                            tip.1 - (10. * dy - sign * 5. * dx) / len,
+                        ))
+                    };
+                    let mut path = PathBuilder::stroke(px(weight));
+                    path.move_to(wing(-1.));
+                    path.line_to(pos(tip));
+                    path.line_to(wing(1.));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, color);
+                    }
+                }
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+}
+
 const MIN_SCALE: f32 = 0.55;
 const MAX_SCALE: f32 = 2.4;
 /// The space between the tip of an arrow and the drawing of a machine.
 const ARROW_GAP: f32 = 6.;
+
+fn compact(window: Size<Pixels>) -> bool {
+    window.width < px(1060.) || window.height < px(710.)
+}
 
 fn map_width(window: Size<Pixels>) -> f32 {
     (f32::from(window.width) * 0.565).min(960.)

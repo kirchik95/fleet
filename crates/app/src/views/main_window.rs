@@ -31,6 +31,7 @@ use crate::views::hosts_sheet::{
     subscribe_add_host_inputs,
 };
 use crate::views::parallel_sheet::{self, ParallelForm};
+use crate::views::row_list::RowList;
 use crate::views::run_task_sheet::{RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -54,7 +55,7 @@ pub struct MainWindowView {
     service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     history_filters: history::Filters,
-    history_scroll: ScrollHandle,
+    history_rows: RowList,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
     project_check: Option<Task<()>>,
@@ -64,6 +65,7 @@ pub struct MainWindowView {
     /// The map fits its pane until the user picks a scale.
     map_zoom: Option<f32>,
     map_scroll: ScrollHandle,
+    layers: overview::Layers,
     map_run_pending: bool,
     resume_after_palette: bool,
     _subscriptions: Vec<Subscription>,
@@ -213,6 +215,8 @@ impl MainWindowView {
         subscriptions.push(events);
         subscriptions.push(cx.observe_in(&controller, window, |this, _, window, cx| {
             this.sync_palette_focus(window, cx);
+            // New data can change the height of a row that is not in view.
+            this.history_rows.remeasure();
             cx.notify();
         }));
         subscriptions.push(cx.subscribe_in(
@@ -337,6 +341,12 @@ impl MainWindowView {
             },
         ));
 
+        // The map reads these fields of the closed task form.
+        for input in [&run_form.cwd_input, &run_form.locks_input] {
+            subscriptions.push(cx.observe(input, |this, _, cx| this.layers.refresh(cx)));
+        }
+        subscriptions.push(cx.observe_self(|this, cx| this.layers.refresh(cx)));
+
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let init_pref = controller.read(cx).theme_preference;
@@ -355,13 +365,15 @@ impl MainWindowView {
             service_port,
             machine_filter: filters::MachineFilter::All,
             history_filters: history::Filters::default(),
-            history_scroll: ScrollHandle::new(),
+            // A failed job has a second line.
+            history_rows: RowList::new([px(33.), px(51.)]),
             dock_height: None,
             add_host_form,
             rename_form,
             comparison_form,
             map_zoom: None,
             map_scroll: ScrollHandle::new(),
+            layers: overview::Layers::new(cx),
             map_run_pending: false,
             resume_after_palette: false,
             _subscriptions: subscriptions,
@@ -764,7 +776,7 @@ impl Render for MainWindowView {
             .text_color(theme.text)
             .flex()
             .flex_col()
-            .child(self.render_titlebar(window.viewport_size().width < px(1100.), &theme, cx))
+            .child(self.layers.show(overview::Part::Titlebar, window))
             .when(stale, |el| el.child(stale_banner(lang, &theme)))
             .child(
                 div()

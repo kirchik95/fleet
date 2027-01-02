@@ -44,6 +44,12 @@ pub fn latest_worker_finish(now: i64) -> i64 {
     now.saturating_add(CLOCK_SKEW_SECONDS)
 }
 
+/// The file exists before its first write is complete. It has no tables until then.
+fn has_no_records(db: &Connection) -> Result<bool> {
+    let sql = "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)";
+    Ok(db.query_row(sql, [], |r| r.get(0))?)
+}
+
 /// Bind the worker hash to ?1, exclusive start to ?2 and inclusive end to ?3.
 fn completed_in_period(db: &Connection) -> Result<String> {
     let history = completed_history(db)?;
@@ -363,6 +369,9 @@ impl Endpoint {
         all: bool,
     ) -> Result<Report> {
         let mut report = Report::empty(days);
+        if has_no_records(db)? {
+            return Ok(report);
+        }
         let from = now - days as i64 * DAY;
         let step = match days {
             1 => 3600,
@@ -497,5 +506,24 @@ mod tests {
                 .workers
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_report_during_the_first_write_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let ep = Endpoint::new(dir.path(), "hosts".as_ref(), "/bin/ssh".as_ref());
+        let hosts = [HostConfig::default()];
+        let json = |report: Report| serde_json::to_value(report).unwrap();
+        let mut db = ep.stats_db(true).unwrap().unwrap();
+        let tx = db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute_batch(include_str!("statistics/schema.sql"))
+            .unwrap();
+        let empty = json(Report::empty(7));
+        assert_eq!(json(ep.report_at(&hosts, 7, 0).unwrap()), empty);
+        let (before, now) = ep.compare_at(&hosts, 7, 0, true).unwrap();
+        assert_eq!((json(before), json(now)), (empty.clone(), empty));
+        assert!(ep.job_timing(&hosts[0], "job", 7).unwrap().is_none());
     }
 }
