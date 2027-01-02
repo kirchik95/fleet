@@ -5,8 +5,10 @@ use crate::{
     ssh_failure::SshFailure,
 };
 use anyhow::{Context, Result, bail, ensure};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -17,9 +19,27 @@ pub(super) struct Ssh {
     pub ssh: PathBuf,
     pub rex: Option<PathBuf>,
     pub daemon: Option<super::daemon::Endpoint>,
+    pub reachable_hosts: Arc<Mutex<HashSet<(String, String)>>>,
 }
 
 impl Ssh {
+    pub fn was_reachable(&self, name: &str, ssh: &str) -> bool {
+        self.reachable_hosts
+            .lock()
+            .ok()
+            .is_some_and(|hosts| hosts.contains(&(name.to_owned(), ssh.to_owned())))
+    }
+
+    pub fn set_reachable(&self, name: &str, ssh: &str, reachable: bool) {
+        if let Ok(mut hosts) = self.reachable_hosts.lock() {
+            let key = (name.to_owned(), ssh.to_owned());
+            if reachable {
+                hosts.insert(key);
+            } else {
+                hosts.remove(&key);
+            }
+        }
+    }
     pub async fn probe(&self, host: &HostConfig, query: &Query) -> Result<String> {
         validate_ssh_target(&host.ssh)?;
         let timeout = query.timeout.as_secs().min(5);

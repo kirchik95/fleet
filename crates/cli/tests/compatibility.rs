@@ -10006,3 +10006,53 @@ fn both_command_references_name_every_command_and_every_option_of_a_run() {
         }
     }
 }
+
+#[test]
+fn shared_sync_prepare_skips_docker_probe() {
+    let p = Pool::new();
+    let src = p.root().join("project");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("file.txt"), "hello\n").unwrap();
+    let real_ssh = p.root().join("ssh");
+    let spy_ssh = p.root().join("spy-ssh");
+    let probe_log = p.root().join("probes.log");
+    executable(
+        &spy_ssh,
+        &format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"===META==="*)
+    case "$*" in
+      *"SKIP_DOCKER=1"*) echo "skip_docker=1" >> '{}' ;;
+      *) echo "skip_docker=0" >> '{}' ;;
+    esac
+    ;;
+esac
+exec '{}' "$@"
+"#,
+            probe_log.display(),
+            probe_log.display(),
+            real_ssh.display()
+        ),
+    );
+    let out = p
+        .cmd(CLI)
+        .env("FLEET_SSH", &spy_ssh)
+        .args([
+            "sync",
+            src.to_str().unwrap(),
+            "w1:fleet-work/shared",
+            "--delete",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let log = fs::read_to_string(&probe_log).unwrap();
+    assert!(!log.is_empty(), "expected snapshot_for_launch probe");
+    assert!(
+        log.lines().all(|line| line == "skip_docker=1"),
+        "expected SKIP_DOCKER=1 in prepare probes:\n{log}"
+    );
+}

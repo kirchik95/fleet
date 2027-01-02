@@ -402,3 +402,110 @@ mod cargo_cache {
         assert_eq!(hint(home), "");
     }
 }
+
+#[tokio::test]
+async fn rex_overlaps_only_for_previously_reachable_hosts_and_cancels_on_ssh_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let events = dir.path().join("events.log");
+    let fail_flag = dir.path().join("fail-ssh");
+    let rex_marker = dir.path().join("rex-ran");
+    let ssh = dir.path().join("ssh");
+    let rex = dir.path().join("rex");
+    let write_exec = |path: &Path, body: &str| {
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    write_exec(
+        &ssh,
+        &format!(
+            r#"#!/bin/sh
+echo "ssh-start" >> '{events}'
+if [ -f '{fail_flag}' ]; then
+  sleep 0.1
+  echo "ssh-fail" >> '{events}'
+  echo "connection refused" >&2
+  exit 255
+fi
+sleep 0.35
+echo "ssh-end" >> '{events}'
+printf '===META===\nCORES=4\nMemTotal: 8388608\nMemAvailable: 6291456\nDISK=100000000 0 80000000 20%%\n===JOBS===\nSTARTING_COUNT=0\n===PROCS===\n'
+"#,
+            events = events.display(),
+            fail_flag = fail_flag.display()
+        ),
+    );
+    write_exec(
+        &rex,
+        &format!(
+            r#"#!/bin/sh
+echo "rex-start" >> '{events}'
+: > '{rex_marker}'
+sleep 0.35
+echo "rex-end" >> '{events}'
+printf 'SESSION  WINDOW  ID  LABEL\ns1       w1      7   build\n'
+"#,
+            events = events.display(),
+            rex_marker = rex_marker.display()
+        ),
+    );
+
+    let catalog = dir.path().join("hosts.json");
+    fs::write(&catalog, r#"[{"name":"w1","ssh":"w1","rex":"w1"}]"#).unwrap();
+    let monitor = Monitor::read_only(catalog, ssh, Some(rex));
+    let query = || Query {
+        include_rex: true,
+        ..Default::default()
+    };
+
+    // 1st poll: host not yet known reachable, so rex runs after ssh finishes.
+    let rows = monitor.snapshot(query()).await.unwrap();
+    assert!(rows[0].host.reachable);
+    assert_eq!(rows[0].host.rex_blocks.len(), 1);
+    let first_log: Vec<_> = fs::read_to_string(&events)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(first_log, ["ssh-start", "ssh-end", "rex-start", "rex-end"]);
+
+    // 2nd poll: host was reachable, so ssh and rex overlap.
+    fs::write(&events, "").unwrap();
+    let started = Instant::now();
+    let rows = monitor.snapshot(query()).await.unwrap();
+    let elapsed = started.elapsed();
+    assert!(rows[0].host.reachable);
+    assert_eq!(rows[0].host.rex_blocks.len(), 1);
+    assert!(elapsed < Duration::from_millis(620), "elapsed={elapsed:?}");
+    assert!(
+        rows[0].host.probe_ms >= 300,
+        "probe_ms={}",
+        rows[0].host.probe_ms
+    );
+    let second_log = fs::read_to_string(&events).unwrap();
+    let ssh_end = second_log.find("ssh-end").unwrap();
+    let rex_start = second_log.find("rex-start").unwrap();
+    assert!(rex_start < ssh_end, "expected overlap:\n{second_log}");
+
+    // 3rd poll: ssh fails -> rex cancelled promptly and host marked unreachable.
+    fs::write(&events, "").unwrap();
+    fs::write(&fail_flag, "1").unwrap();
+    let rows = monitor.snapshot(query()).await.unwrap();
+    assert!(!rows[0].host.reachable);
+    let third_log = fs::read_to_string(&events).unwrap();
+    assert!(
+        !third_log.contains("rex-end"),
+        "rex should be cancelled:\n{third_log}"
+    );
+
+    // 4th poll: host is now known unreachable, so rex must not be spawned at all.
+    fs::write(&events, "").unwrap();
+    let _ = fs::remove_file(&rex_marker);
+    let rows = monitor.snapshot(query()).await.unwrap();
+    assert!(!rows[0].host.reachable);
+    assert!(
+        !rex_marker.exists(),
+        "rex must not run for unreachable host"
+    );
+}

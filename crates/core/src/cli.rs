@@ -139,6 +139,20 @@ impl StatusSnapshot {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExecutableStamp {
+    pub(super) path: PathBuf,
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) len: u64,
+    pub(super) mtime: i64,
+    pub(super) mtime_nsec: i64,
+    pub(super) ctime: i64,
+    pub(super) ctime_nsec: i64,
+    pub(super) enriched_path: String,
+    pub(super) extra_env: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct FleetClient {
     monitor: Monitor,
@@ -146,6 +160,7 @@ pub struct FleetClient {
     enriched_path: String,
     /// Extra variables for every `fleet` call. Contract tests use them to point at fake workers.
     extra_env: Vec<(String, String)>,
+    measured_support: std::sync::Arc<std::sync::Mutex<Option<(ExecutableStamp, bool)>>>,
 }
 
 /// Log followers own a local process group containing only the CLI and its SSH reader.
@@ -219,6 +234,7 @@ impl FleetClient {
             fleet_bin: crate::next::next_cli(),
             enriched_path: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin".into(),
             extra_env: Vec::new(),
+            measured_support: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -234,6 +250,7 @@ impl FleetClient {
             fleet_bin,
             enriched_path,
             extra_env,
+            measured_support: std::sync::Arc::new(std::sync::Mutex::new(None)),
         }
     }
     pub fn fleet_cmd(&self) -> Command {

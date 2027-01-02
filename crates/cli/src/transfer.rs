@@ -1344,6 +1344,7 @@ impl CopyPlan {
                 .snapshot_for_launch(
                     Query {
                         project_dir: Some(self.local.clone()),
+                        skip_docker: true,
                         ..Default::default()
                     },
                     &[h],

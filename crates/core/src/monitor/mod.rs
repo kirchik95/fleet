@@ -193,6 +193,7 @@ impl Monitor {
                 ssh,
                 rex,
                 daemon: None,
+                reachable_hosts: Arc::new(std::sync::Mutex::new(HashSet::new())),
             }),
         }
     }
@@ -427,6 +428,7 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
             match answer {
                 daemon::Answer::Fresh(mut row) => {
                     row.host.probe_ms = start.elapsed().as_millis() as u64;
+                    ssh.set_reachable(&row.host.name, &row.host.ssh, row.host.reachable);
                     if query.include_rex
                         && let Some(alias) = &row.host.rex
                     {
@@ -436,6 +438,7 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
                 }
                 // The daemon has just made this attempt. Another one would only wait again.
                 daemon::Answer::Unreachable { unreachable } => {
+                    ssh.set_reachable(&h.name, &h.ssh, false);
                     h.transport = "daemon".into();
                     h.probe_ms = start.elapsed().as_millis() as u64;
                     h.error = Some(unreachable.error);
@@ -445,6 +448,54 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
                 daemon::Answer::Unknown => {}
             }
             h.transport = "ssh".into();
+            let overlap_alias =
+                (query.include_rex && ssh.rex.is_some() && ssh.was_reachable(&h.name, &h.ssh))
+                    .then(|| {
+                        h.rex
+                            .as_deref()
+                            .filter(|a| crate::hosts_config::valid_rex_alias(a))
+                            .map(str::to_owned)
+                    })
+                    .flatten();
+            if let Some(alias) = overlap_alias {
+                let mut probe_fut = std::pin::pin!(ssh.probe(&worker.config, query));
+                let mut rex_fut = std::pin::pin!(ssh.blocks(&alias));
+                let (res, early_blocks) = tokio::select! {
+                    res = &mut probe_fut => {
+                        h.probe_ms = start.elapsed().as_millis() as u64;
+                        (res, None)
+                    }
+                    blocks = &mut rex_fut => {
+                        let res = probe_fut.await;
+                        h.probe_ms = start.elapsed().as_millis() as u64;
+                        (res, Some(blocks))
+                    }
+                };
+                let data = match res {
+                    Ok(data) => data,
+                    Err(e) => {
+                        ssh.set_reachable(&h.name, &h.ssh, false);
+                        h.error = Some(e.to_string());
+                        return Reading::new(h);
+                    }
+                };
+                let mut row = match parse::reading(h, worker, &data) {
+                    Ok(row) => row,
+                    Err(error) => {
+                        ssh.set_reachable(&worker.config.name, &worker.config.ssh, false);
+                        let mut failed = worker.initial();
+                        failed.transport = "ssh".into();
+                        failed.error = Some(format!("probe failed: {error}"));
+                        return Reading::new(failed);
+                    }
+                };
+                ssh.set_reachable(&row.host.name, &row.host.ssh, true);
+                row.host.rex_blocks = match early_blocks {
+                    Some(blocks) => blocks,
+                    None => rex_fut.await,
+                };
+                return row;
+            }
             ssh.probe(&worker.config, query).await
         }
     };
@@ -452,6 +503,9 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
     let data = match result {
         Ok(data) => data,
         Err(e) => {
+            if let Source::Remote(ssh) = source {
+                ssh.set_reachable(&h.name, &h.ssh, false);
+            }
             h.error = Some(e.to_string());
             return Reading::new(h);
         }
@@ -459,6 +513,9 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
     let mut row = match parse::reading(h, worker, &data) {
         Ok(row) => row,
         Err(error) => {
+            if let Source::Remote(ssh) = source {
+                ssh.set_reachable(&worker.config.name, &worker.config.ssh, false);
+            }
             let mut failed = worker.initial();
             failed.transport = if matches!(source, Source::Demo(_)) {
                 "simulation"
@@ -470,11 +527,13 @@ async fn probe(worker: &Machine, source: &Source, query: &Query, jobs_only: bool
             return Reading::new(failed);
         }
     };
-    if query.include_rex
-        && let Source::Remote(ssh) = source
-        && let Some(alias) = &row.host.rex
-    {
-        row.host.rex_blocks = ssh.blocks(alias).await;
+    if let Source::Remote(ssh) = source {
+        ssh.set_reachable(&row.host.name, &row.host.ssh, true);
+        if query.include_rex
+            && let Some(alias) = &row.host.rex
+        {
+            row.host.rex_blocks = ssh.blocks(alias).await;
+        }
     }
     row
 }
