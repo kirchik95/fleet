@@ -280,7 +280,8 @@ impl MainWindowView {
                 .child(age(&c.status))
                 .child(
                     div()
-                        .id(("stop-temp-container", idx))
+                        .id(format!("stop-temp-container-{}/{}", host.name, c.id))
+                        .debug_selector(move || format!("stop-temp-container-{idx}"))
                         .w(px(88.0))
                         .flex_shrink_0()
                         .text_right()
@@ -294,13 +295,17 @@ impl MainWindowView {
                         })
                         .child(L10n::pick(lang, "Остановить", "Stop"))
                         .when(can_stop, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.text_color(theme.orange.fg))
-                                .on_click(move |_, _, cx| {
-                                    ctrl_stop.update(cx, |c, cx| {
-                                        c.stop_container(ssh.clone(), id.clone(), cx)
-                                    });
-                                })
+                            el.cursor_pointer().hover(|s| s.text_color(theme.orange.fg))
+                        })
+                        .map(|el| crate::views::design::full_click(el, can_stop))
+                        // Keep the handler during a poll, so that GPUI forgets a press on any
+                        // release. The controller checks the worker and the container again.
+                        .on_click(move |event, _, cx| {
+                            if event.standard_click() {
+                                ctrl_stop.update(cx, |c, cx| {
+                                    c.stop_container(ssh.clone(), id.clone(), cx)
+                                });
+                            }
                         }),
                 )
                 .into_any_element(),

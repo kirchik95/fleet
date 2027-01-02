@@ -221,14 +221,14 @@ fn containers(
                 .flex()
                 .flex_col()
                 .gap(px(7.))
-                .children(stale.iter().enumerate().map(|(idx, item)| {
+                .children(stale.iter().map(|item| {
                     let key = item.key();
                     let checked = ctrl.cleanup.selected.contains(&key);
                     let ctrl_item = controller.clone();
-                    let key_click = key;
+                    let key_click = key.clone();
 
                     div()
-                        .id(("clean-stale-row", idx))
+                        .id(format!("clean-stale-row-{key}"))
                         .px(px(15.))
                         .rounded(px(7.))
                         .bg(if checked {
@@ -417,7 +417,7 @@ fn mutagen_sessions(
                             )
                             .child(
                                 div()
-                                    .id(("mutagen-inspect", idx))
+                                    .id(format!("mutagen-inspect-{idx}-{}", m.name))
                                     .cursor_pointer()
                                     .font_family(MONO_FONT)
                                     .text_size(px(12.))
@@ -754,10 +754,12 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
                 },
                 theme,
             )
+            .debug_selector(|| "clean-apply-btn".into())
             .when(reason.is_none(), |el| {
-                el.on_click(move |_, _, cx| {
+                el.on_click(move |event, _, cx| {
                     apply.update(cx, |c, cx| {
-                        if c.cleanup.confirm_delete == confirm
+                        if event.standard_click()
+                            && c.cleanup.confirm_delete == confirm
                             && c.cleanup.selected == selected
                             && c.can_change_containers()
                         {

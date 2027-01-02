@@ -75,7 +75,7 @@ impl MainWindowView {
                     L10n::pick(lang, "Найти в журнале", "Show in log")
                 );
                 div()
-                    .id(("failed-test", index))
+                    .id(format!("failed-test-{index}-{name}"))
                     .debug_selector(move || format!("failed-test-{index}"))
                     .flex_shrink_0()
                     .max_w(px(280.))

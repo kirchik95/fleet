@@ -190,6 +190,7 @@ impl MainWindowView {
             .gap(px(10.))
             .child(
                 div()
+                    .id(format!("active-job-{}/{}", host.name, job.id))
                     .flex()
                     .gap(px(10.))
                     .items_center()
@@ -245,6 +246,7 @@ impl MainWindowView {
                             },
                             theme,
                         )
+                        .debug_selector(|| "active-job-kill-btn".into())
                         .h(px(32.))
                         .child(div().size(px(9.)).bg(if can_stop {
                             theme.orange.fg
@@ -269,7 +271,7 @@ impl MainWindowView {
             .when(!cmd_text.is_empty(), |el| {
                 el.child(
                     div()
-                        .id("active-job-cmd-box")
+                        .id(format!("active-job-cmd-box-{}/{}", host.name, job.id))
                         .px(px(11.0))
                         .py(px(7.0))
                         .rounded(px(7.0))

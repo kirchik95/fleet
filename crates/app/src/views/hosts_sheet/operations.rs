@@ -72,10 +72,9 @@ fn action(
     label: impl Into<String>,
     primary: bool,
     callback: impl Fn(&mut FleetController, &mut Context<FleetController>) + 'static,
-) -> Stateful<Div> {
+) -> crate::views::design::FullClick {
     let owner = owner.clone();
-    div()
-        .id(id)
+    crate::views::design::full_click(div().id(id), true)
         .px(px(11.))
         .py(px(6.))
         .rounded(px(7.))

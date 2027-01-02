@@ -380,6 +380,7 @@ fn removal_prompt(
         )
         .child(
             design::button("host-confirm-del", Action::ConfirmDanger, theme)
+                .debug_selector(|| "host-confirm-del".into())
                 .child(L10n::pick(lang, "Удалить", "Remove"))
                 .on_click(move |_, _, cx| {
                     remove.update(cx, |c, cx| c.request_remove_host(name.clone(), cx))
