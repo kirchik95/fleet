@@ -34,7 +34,7 @@ On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1
 
 ## A lost connection during a direct read
 
-A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. A client up to 0.36.1 does not send such a script, and it ignores unknown control lines. The daemon path does not need these lines.
+A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. Clients up to 0.36.1 do not ask for these lines and would ignore them. The daemon path does not need these lines.
 
 If nothing arrives for five seconds, the CLI ends its SSH process. A new connection has five more seconds for the login. The CLI then retries as it does after any lost connection and continues after the last delivered byte. There is only one connection at a time.
 
