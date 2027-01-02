@@ -9,29 +9,37 @@ __fleet_image() (
   command -v docker >/dev/null 2>&1 || { echo "fleet: image $name needs Docker on this worker" >&2; exit 127; }
   if command -v sha256sum >/dev/null 2>&1; then
     sum() { sha256sum; }
-    sum_files() { xargs -0 sha256sum; }
+    sum_files() { xargs -0 sha256sum --; }
   else
     sum() { shasum -a 256; }
-    sum_files() { xargs -0 shasum -a 256; }
+    sum_files() { xargs -0 shasum -a 256 --; }
   fi
-  trees=
-  for path in "$dockerfile" "$@"; do
-    [ -e "$path" ] || { echo "fleet: image $name: missing $path" >&2; exit 2; }
-    [ ! -d "$path" ] || trees=1
-  done
+  present() {
+    for path in "$@"; do
+      [ -e "$path" ] || { echo "fleet: image $name: missing $path" >&2; exit 2; }
+    done
+  }
+  present "$dockerfile" "$@"
   [ -f "$dockerfile" ] || { echo "fleet: image $name: $dockerfile is not a file" >&2; exit 2; }
-  inputs() { find "$dockerfile" "$@" -type f -print | LC_ALL=C sort -u; }
+  # List the files only once. A part of them would give the tag of another image. The dot keeps
+  # the newlines at the end of the last name.
+  list=$(find "$dockerfile" "$@" -type f -print && echo .) ||
+    { echo "fleet: image $name: cannot list inputs" >&2; exit 2; }
+  list=$(printf %s "${list%.}" | LC_ALL=C sort -u)
   hash_each() {
-    inputs "$@" | while IFS= read -r path; do
+    [ -z "$list" ] || printf '%s\n' "$list" | while IFS= read -r path; do
       printf '%s\n' "$path"
       sum < "$path"
     done
   }
   # Print the same lines with a few processes for all files, or nothing on any doubt, such as
-  # an unreadable file or a newline in a name. Checksum tools change some names in their output,
-  # so take the names from the list. In the loop bash can lose the bytes \001 and \177 of a name.
+  # an unreadable file. A name with a newline takes several lines of the list. Each of them could
+  # name another file or an option, so look for such a name first. Checksum tools change some names
+  # in their output, so take the names from the list. In the loop bash can lose the bytes \001 and
+  # \177 of a name.
   hash_all() {
-    list=$(inputs "$@")
+    [ -z "$(LC_ALL=C find "$dockerfile" "$@" -path '*
+*' -print)" ] || return 1
     {
       printf '%s\n' "$list" | LC_ALL=C tr '\n' '\0' | sum_files 2>/dev/null
       echo "$?"
@@ -45,11 +53,9 @@ __fleet_image() (
         for (i = 1; i <= files; i++) print path[i] "\n" hash[i] "  -"
       }'
   }
-  hash=$({
-    uname -m
-    # Only a directory can hold many files. For a few files the loop is faster.
-    { [ -n "$trees" ] && hash_all "$@"; } || hash_each "$@"
-  } | sum | cut -c1-16)
+  hash=$({ uname -m; hash_all "$@" || hash_each; } | sum | cut -c1-16)
+  # An input that is gone has no hash.
+  present "$dockerfile" "$@"
   [ "${#hash}" = 16 ] || { echo "fleet: image $name: cannot hash inputs" >&2; exit 2; }
   tag="$name:fleet-$hash"
   dir="${FLEET_OUT%/out/*}/images"
