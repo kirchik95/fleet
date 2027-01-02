@@ -20,9 +20,9 @@
   <link rel="icon" href="../fleet.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="../fleet.css?v=0.36.1">
-  <link rel="stylesheet" href="changelog.css?v=0.36.1">
-  <script defer src="changelog.js?v=0.36.1"></script>
+  <link rel="stylesheet" href="../fleet.css?v=0.37.0">
+  <link rel="stylesheet" href="changelog.css?v=0.37.0">
+  <script defer src="changelog.js?v=0.37.0"></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -74,6 +74,7 @@
         <span data-ru="Показать изменения с">Show changes since</span>
         <select id="since">
           <option value="" data-ru="Все версии">All versions</option>
+<option value="v0.36.1">v0.36.1</option>
 <option value="v0.36.0">v0.36.0</option>
 <option value="v0.35.1">v0.35.1</option>
 <option value="v0.35.0">v0.35.0</option>
@@ -120,10 +121,25 @@
       <a id="comparison-link" class="line" href="https://github.com/kirchik95/fleet/compare"></a>
       <button id="reset" type="button" data-ru="Все версии">Show all versions</button>
     </div>
-    <div id="entries" data-latest="0.36.1">
+    <div id="entries" data-latest="0.37.0">
+<article id="v0.37.0" class="release" aria-labelledby="title-v0.37.0">
+<div class="stamp"><a href="#v0.37.0">v0.37.0</a>
+<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
+<time datetime="2027-01-02">2027-01-02</time></div>
+<div class="notes"><h2 id="title-v0.37.0"><span lang="ru">Точные нажатия в меняющемся списке, быстрые образы проекта</span><span lang="en">Safe clicks in a changing list, faster project images</span></h2><ul>
+<li><span lang="ru">Если список изменился, пока вы нажимали «Остановить» у временного контейнера, приложение могло остановить другой контейнер без подтверждения. Теперь нажатие относится только к тому контейнеру или задаче, на которые вы нажали. Так же исправлены очистка старых контейнеров, кнопки задач и журналов, схема и строка меню.</span><span lang="en">If the list changed while you pressed <strong>Stop</strong> next to a temporary container, the app could stop another container without a confirmation. Now a click acts only on the container or job you pressed. The same fix covers the cleanup of old containers, the buttons for jobs and logs, the map and the menu bar.</span></li>
+<li><span lang="ru">Кнопка «Повторить» в истории всегда запускает ту задачу, на которую вы нажали, даже если в этот момент сверху появилась новая. Вкладка истории строит только видимые строки. При 600 задачах перерисовка заняла 0,8 мс вместо 10.</span><span lang="en"><strong>Run again</strong> in the history always starts the job you pressed, even if a new job appears above it at that moment. The History tab also builds only the visible rows. With 600 jobs a redraw took 0.8 ms instead of 10.</span></li>
+<li><span lang="ru">Пока задача работает, схема перерисовывает только движущиеся метки. При семи машинах на это уходит примерно четверть прежнего времени процессора. Схема также сразу показывает ответ каждой машины и не ждёт самую медленную.</span><span lang="en">While a job runs, the map redraws only its moving markers. With seven workers this takes about a quarter of the CPU time. The map also shows the answer of each worker at once and does not wait for the slowest one.</span></li>
+<li><span lang="ru">Задача с образом проекта запускается быстрее, если у образа много входных файлов. При 500 файлах проверка на Mac заняла 35 мс вместо 627. Если Fleet не может прочитать входной файл или в его имени есть перенос строки, задача остановится. Раньше Fleet мог пропустить такой файл и взять старый образ.</span><span lang="en">A job with a project image starts faster if the image has many input files. With 500 files the check took 35 ms instead of 627 on a Mac. If Fleet cannot read an input file, or its name has a line break, the job stops. Before, Fleet could skip the file and use an old image.</span></li>
+<li><span lang="ru"><code>fleet clean</code> измеряет каталоги машины параллельно, примерно вдвое быстрее. Если часть ответа потеряна или проверка длится дольше 40 секунд, машина попадёт в <code>unchecked</code>.</span><span lang="en"><code>fleet clean</code> measures the directories of a worker in parallel, about twice as fast. If a part of the answer is lost or the scan takes longer than 40 seconds, the worker appears in <code>unchecked</code>.</span></li>
+<li><span lang="ru">Машина без агента быстрее считает контрольные суммы небольших результатов. При 500 файлах это заняло 37 мс вместо 1,6 секунды.</span><span lang="en">A worker without the agent needs less time for the checksums of small results. With 500 files it took 37 ms instead of 1.6 seconds.</span></li>
+<li><span lang="ru"><code>fleet stats</code> показывает пустой отчёт, пока Fleet записывает первую статистику. Раньше команда могла завершиться ошибкой <code>no such table</code>.</span><span lang="en"><code>fleet stats</code> shows an empty report while the first statistics are written. Before, it could stop with "no such table".</span></li>
+</ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.37.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
+<a class="line" href="https://github.com/kirchik95/fleet/compare/v0.36.1...v0.37.0"><span lang="ru">Сравнить с v0.36.1</span><span lang="en">Compare with v0.36.1</span></a>
+</div></div>
+</article>
 <article id="v0.36.1" class="release" aria-labelledby="title-v0.36.1">
 <div class="stamp"><a href="#v0.36.1">v0.36.1</a>
-<span class="latest"><span lang="ru">Новая версия</span><span lang="en">Latest</span></span>
 <time datetime="2027-01-02">2027-01-02</time></div>
 <div class="notes"><h2 id="title-v0.36.1"><span lang="ru">Быстрый поиск задач и очистка, короткое ожидание после потери связи</span><span lang="en">Faster job lookup and cleanup, no long wait after a lost connection</span></h2><ul>
 <li><span lang="ru"><code>fleet logs JOB_ID</code>, <code>fleet wait JOB_ID</code> и другие команды без имени машины быстрее находят задачу в длинной локальной истории. При 7500 записях поиск занял 8 мс вместо 14, при миллионе записей — 9 мс вместо 808.</span><span lang="en"><code>fleet logs JOB_ID</code>, <code>fleet wait JOB_ID</code> and other commands without a worker find a job faster in a long local history. With 7,500 records the lookup took 8 ms instead of 14, with one million records 9 ms instead of 808.</span></li>
@@ -586,7 +602,7 @@
 </ul><div class="more"><a class="line" href="https://github.com/kirchik95/fleet/releases/tag/v0.10.0"><span lang="ru">Выпуск на GitHub ↗</span><span lang="en">GitHub release ↗</span></a>
 <a class="line" href="https://github.com/kirchik95/fleet/compare/v0.9.0...v0.10.0"><span lang="ru">Сравнить с v0.9.0</span><span lang="en">Compare with v0.9.0</span></a>
 </div></div>
-<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.36.1" alt="Fleet jobs grouped by project in the macOS menu">
+<figure class="menu-preview"><img id="menu-shot" width="1158" height="1728" src="../docs/screenshots/menu-bar-popover-light.webp?v=0.37.0" alt="Fleet jobs grouped by project in the macOS menu">
 <figcaption><span lang="ru">Меню macOS · по проектам</span><span lang="en">macOS menu · by project</span></figcaption></figure>
 </article>
 <article id="v0.9.0" class="release" aria-labelledby="title-v0.9.0">
