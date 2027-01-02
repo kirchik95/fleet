@@ -683,6 +683,9 @@ impl MenuBarPopoverView {
             .child(
                 div()
                     .id(format!("pop-kill-btn-{}/{}", host.name, job.id))
+                    .debug_selector(move || format!("pop-kill-btn-{idx}"))
+                    // The same rule as in `design::button`.
+                    .on_click(|_, _, _| {})
                     .text_size(px(12.))
                     .text_color(if can_stop { t.orange.fg } else { t.text_muted })
                     .child(L10n::pick(l, "Стоп", "Stop"))

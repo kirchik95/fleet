@@ -295,13 +295,16 @@ impl MainWindowView {
                         })
                         .child(L10n::pick(lang, "Остановить", "Stop"))
                         .when(can_stop, |el| {
-                            el.cursor_pointer()
-                                .hover(|s| s.text_color(theme.orange.fg))
-                                .on_click(move |_, _, cx| {
-                                    ctrl_stop.update(cx, |c, cx| {
-                                        c.stop_container(ssh.clone(), id.clone(), cx)
-                                    });
-                                })
+                            el.cursor_pointer().hover(|s| s.text_color(theme.orange.fg))
+                        })
+                        // Keep the handler during a poll, so that GPUI forgets a press on any
+                        // release. The controller checks the worker and the container again.
+                        .on_click(move |event, _, cx| {
+                            if event.standard_click() {
+                                ctrl_stop.update(cx, |c, cx| {
+                                    c.stop_container(ssh.clone(), id.clone(), cx)
+                                });
+                            }
                         }),
                 )
                 .into_any_element(),

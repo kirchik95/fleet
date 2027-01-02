@@ -754,10 +754,12 @@ fn footer(controller: &Entity<FleetController>, ctrl: &FleetController, theme: &
                 },
                 theme,
             )
+            .debug_selector(|| "clean-apply-btn".into())
             .when(reason.is_none(), |el| {
-                el.on_click(move |_, _, cx| {
+                el.on_click(move |event, _, cx| {
                     apply.update(cx, |c, cx| {
-                        if c.cleanup.confirm_delete == confirm
+                        if event.standard_click()
+                            && c.cleanup.confirm_delete == confirm
                             && c.cleanup.selected == selected
                             && c.can_change_containers()
                         {

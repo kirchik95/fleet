@@ -854,13 +854,19 @@ impl MainWindowView {
             ));
         }
         let now = fleet_core::monitor::timestamp();
-        for job in ctrl.history.iter().take(3) {
+        for (i, job) in ctrl.history.iter().take(3).enumerate() {
+            // Two stops at the same time can leave two records of one job.
+            let newer = ctrl.history[..i].iter();
+            let copy = newer
+                .filter(|o| o.id == job.id && o.host == job.host)
+                .count();
             let open = self.controller.clone();
             let host = job.host.clone();
             let id = job.id.clone();
             body = body.child(
                 div()
-                    .id(format!("map-history-{host}/{id}"))
+                    .id(format!("map-history-{host}/{id}/{copy}"))
+                    .debug_selector(move || format!("map-history-{i}"))
                     .flex()
                     .flex_shrink_0()
                     .items_center()

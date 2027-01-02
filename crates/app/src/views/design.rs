@@ -52,6 +52,9 @@ pub(super) fn button(id: impl Into<ElementId>, action: Action, t: &FleetTheme) -
     };
     div()
         .id(id)
+        // GPUI forgets a press on a release only if the element has a click handler. Without
+        // one, a press from before a poll would act on a later release over this button.
+        .on_click(|_, _, _| {})
         .flex()
         .items_center()
         .justify_center()

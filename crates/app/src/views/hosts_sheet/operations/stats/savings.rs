@@ -344,7 +344,12 @@ fn recent(
                         },
                     )),
             )
-            .children(jobs.into_iter().enumerate().map(|(index, job)| {
+            .children(jobs.iter().enumerate().map(|(index, job)| {
+                // Two stops at the same time can leave two records of one job.
+                let newer = jobs[..index].iter();
+                let copy = newer
+                    .filter(|o| o.id == job.id && o.host == job.host)
+                    .count();
                 let select = |side| {
                     let owner = owner.clone();
                     let form = form.clone();
@@ -375,7 +380,7 @@ fn recent(
                     }
                 };
                 row()
-                    .id(format!("comparison-recent-{}/{}", job.host, job.id))
+                    .id(format!("comparison-recent-{}/{}/{copy}", job.host, job.id))
                     .debug_selector(move || format!("comparison-recent-{index}"))
                     .px(px(8.))
                     .py(px(5.))
