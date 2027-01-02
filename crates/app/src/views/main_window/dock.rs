@@ -476,10 +476,13 @@ impl MainWindowView {
         let ctrl_open = self.controller.clone();
         let host_c = j.host.clone();
         let id_c = j.id.clone();
+        // Two stops at the same time can leave two records of one job.
+        let newer = ctrl.history[..idx].iter();
+        let copy = newer.filter(|o| o.id == j.id && o.host == j.host).count();
         div()
             // A poll can move the rows between a press and a release of the mouse. With an ID of
             // the job, the click cannot pass to another job. The buttons inherit this ID.
-            .id(format!("history-{}/{}", j.host, j.id))
+            .id(format!("history-{}/{}/{copy}", j.host, j.id))
             .debug_selector(move || format!("history-row-{idx}"))
             .py(px(5.0))
             .px(px(6.0))

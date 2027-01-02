@@ -355,8 +355,26 @@ fn a_history_starts_at_the_top_after_it_was_empty(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn each_of_two_records_of_one_job_opens_its_log(cx: &mut TestAppContext) {
+    let jobs = [0, 1, 0, 2].map(job).into();
+    let (b, cx) = history("history-copies", jobs, cx);
+    for row in [0, 2] {
+        let at = find(cx, format!("history-row-{row}")).unwrap().center();
+        cx.simulate_click(at, Modifiers::default());
+        cx.run_until_parked();
+        b.ctrl.update(cx, |c, cx| {
+            let job = job(0);
+            assert_eq!(c.log.key.take(), Some((job.host, job.id)), "row {row}");
+            c.dock_tab = DockTab::History;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    }
+}
+
+#[gpui_kit::test]
 fn opposite_steps_of_one_frame_cancel_out_at_both_ends(cx: &mut TestAppContext) {
-    let (_b, cx) = history("history-ends", (0..JOBS).map(job).collect(), cx);
+    let (_b, cx) = history("history-opposite", (0..JOBS).map(job).collect(), cx);
     let at = area(cx, "dock-body").center();
     let steps = [20., -20.].map(|y| ScrollDelta::Pixels(point(px(0.), px(y))));
     for end in [1e6, -1e6] {
