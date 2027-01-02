@@ -402,8 +402,8 @@ mod tests {
 
     #[test]
     fn a_disk_scan_without_all_its_rows_has_no_result() {
-        let text = "Welcome\tto w1\n\ntotal\t2048\t/h/s\nlogs\t-\t/h/s/logs\nout\t0\t/h/s/out\n\
-            work\t1024\t/h/fleet-work/a\tb\nwork\t2048\t/h/fleet-work/c\n\
+        let text = "Welcome\tto w1\n\ntotal\t2048\tfleet\nlogs\t-\tlogs\nout\t0\tout\n\
+            work\t1024\ta\tb\nwork\t2048\tc\n\
             docker\t-\tImages\t10GB\t8GB (80%)\tContainers\t1GB\t0B\nend\t6\n";
         let found = storage("w1", text).unwrap();
         assert_eq!(
@@ -424,7 +424,7 @@ mod tests {
         assert!(storage("w1", &text.replace("\t8GB (80%)", "")).is_err());
         assert!(storage("w1", "").is_err());
         // A worker without Docker.
-        let text = "total\t-\t/s\nlogs\t-\t/l\nout\t-\t/o\ndocker\t-\t\nend\t4\n";
+        let text = "total\t-\tfleet\nlogs\t-\tlogs\nout\t-\tout\ndocker\t-\t\nend\t4\n";
         assert!(storage("w1", text).unwrap().docker.is_empty());
     }
 }

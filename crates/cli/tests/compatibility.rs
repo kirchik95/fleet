@@ -5029,7 +5029,7 @@ fn clean_names_a_worker_whose_answer_lost_a_part() {
     }
     fs::create_dir_all(p.state()).unwrap();
     fs::rename(p.root().join("ssh"), p.root().join("ssh-real")).unwrap();
-    for lost in ["/fleet-work.two$/d", "/^docker/d", "$d"] {
+    for lost in ["/^work.*two$/d", "/^docker/d", "$d"] {
         executable(
             &p.root().join("ssh"),
             &format!(
@@ -5072,7 +5072,10 @@ impl SlowScan {
             ("sleep", wait),
             (
                 "du",
-                &format!("exec 3> \"$HOME/running\"\nprintf . >&3\n{wait}\necho 1"),
+                // Docker also cancels an alarm that it inherits.
+                &format!(
+                    "trap '' ALRM TERM\nexec 3> \"$HOME/running\"\nprintf . >&3\n{wait}\necho 1"
+                ),
             ),
         ] {
             executable(
@@ -5080,12 +5083,8 @@ impl SlowScan {
                 &format!("#!/bin/sh\n{script}\n"),
             );
         }
-        let script = include_str!("../src/worker/storage.sh");
-        let shell = p
-            .cmd("/bin/sh")
-            .env("HOME", home)
+        let shell = disk_scan(p, &home, secs)
             .env("PATH", format!("{}/bin:{path}", p.root().display()))
-            .args(["-c", &format!("SCAN_MAX={secs}\n{script}")])
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -5109,6 +5108,13 @@ impl SlowScan {
             }
         }
     }
+}
+fn disk_scan(p: &Pool, home: &Path, secs: u32) -> Command {
+    let script = include_str!("../src/worker/storage.sh");
+    let mut scan = p.cmd("/bin/sh");
+    scan.env("HOME", home)
+        .args(["-c", &format!("SCAN_MAX={secs}\n{script}")]);
+    scan
 }
 /// Both ends of a new named pipe. Only reading never waits.
 fn fifo(path: &Path) -> (fs::File, fs::File) {
@@ -5207,6 +5213,61 @@ fn the_disk_scan_leaves_no_process_behind() {
     let mut text = String::new();
     eventually(|| errors.read_to_string(&mut text).ok());
     assert_eq!(text, "");
+}
+
+/// Two processes cannot mix their rows if each row is one short write. A datagram is one write.
+#[test]
+fn each_row_of_the_disk_scan_is_one_short_write() {
+    let p = Pool::new();
+    let home = p.root().join(["h"; 3].map(|c| c.repeat(200)).join("/"));
+    let name = format!("work\t9\tX\nwork\t9\t{}", "n".repeat(200));
+    for name in [name.as_str(), "b"] {
+        fs::create_dir_all(home.join("fleet-work").join(name)).unwrap();
+    }
+    let (reader, writer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    let limit = Some(Duration::from_secs(60));
+    reader.set_read_timeout(limit).unwrap();
+    let writer = std::os::fd::OwnedFd::from(writer);
+    let status = disk_scan(&p, &home, 600).stdout(writer).status().unwrap();
+    assert!(status.success());
+    let mut names = vec![];
+    for _ in 0..7 {
+        let mut bytes = [0; 4096];
+        let n = reader.recv(&mut bytes).unwrap();
+        // The smallest limit of POSIX for a write that stays in one piece.
+        assert!(n <= 512, "{n}");
+        let row = String::from_utf8(bytes[..n].to_vec()).unwrap();
+        assert_eq!(row.find('\n'), Some(n - 1), "{row:?}");
+        if let Some(row) = row.strip_prefix("work\t") {
+            names.push(row.trim_end().split_once('\t').unwrap().1.to_owned());
+        }
+    }
+    names.sort();
+    assert_eq!(names, ["b", &name.replace('\n', "?")]);
+}
+
+#[test]
+fn a_disk_scan_that_cannot_print_a_row_has_no_result() {
+    for (program, script) in [
+        ("du", "printf '%0600d' 1"),
+        ("du", "echo x"),
+        ("tr", "exit 1"),
+        ("tr", "echo part; exit 1"),
+        ("date", "exit 1"),
+    ] {
+        let p = Pool::new();
+        fs::create_dir_all(p.worker().join("fleet-work/two\nlines")).unwrap();
+        let good = disk_scan(&p, &p.worker(), 600).output().unwrap();
+        assert!(good.status.success(), "{good:?}");
+        executable(
+            &p.root().join("bin").join(program),
+            &format!("#!/bin/sh\n{script}\n"),
+        );
+        let out = disk_scan(&p, &p.worker(), 600).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{program} {script} {out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(!text.contains("end\t"), "{program} {script} {text}");
+    }
 }
 
 #[test]
