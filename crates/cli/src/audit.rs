@@ -231,6 +231,68 @@ fn reclaimable_gb(s: &str) -> f64 {
     }
     0.
 }
+/// The worker ends the scan itself after `secs`. The limit on this side ends only SSH.
+fn storage_script(secs: u64) -> String {
+    format!("SCAN_MAX={secs}\n{}", include_str!("worker/storage.sh"))
+}
+
+struct Storage {
+    state: Option<serde_json::Value>,
+    work: Vec<serde_json::Value>,
+    docker: Vec<serde_json::Value>,
+}
+
+/// Reads the answer of `worker/storage.sh`. An answer without all its rows is an error.
+fn storage(host: &str, text: &str) -> Result<Storage> {
+    let mut usage = json!({"host":host,"total_mb":0,"logs_mb":0,"out_mb":0});
+    let (mut copies, mut docker) = (vec![], vec![]);
+    let (mut rows, mut expected) = (0, None);
+    for line in text.lines() {
+        // A login shell can print lines of its own.
+        let Some((kind, rest)) = line.split_once('\t') else {
+            continue;
+        };
+        match (kind, rest.split_once('\t')) {
+            ("end", None) => expected = rest.parse().ok(),
+            ("docker", Some((_, table))) => {
+                rows += 1;
+                let cells: Vec<_> = table.split_terminator('\t').collect();
+                for row in cells.chunks(3) {
+                    let &[kind, size, free] = row else {
+                        bail!(INCOMPLETE);
+                    };
+                    docker.push(json!({"host":host,"type":kind,"size":size,"reclaimable":free,"reclaimable_gb":reclaimable_gb(free)}));
+                }
+            }
+            ("total" | "logs" | "out" | "work", Some((size, path))) => {
+                rows += 1;
+                if size == "-" {
+                    continue;
+                }
+                let size: u64 = size.parse().ok().context(INCOMPLETE)?;
+                if kind == "work" {
+                    copies.push((size, path));
+                } else {
+                    usage[format!("{kind}_mb")] = mb(size).into();
+                }
+            }
+            _ => {}
+        }
+    }
+    ensure!(expected == Some(rows), INCOMPLETE);
+    copies.sort_unstable_by(|a, b| b.cmp(a));
+    copies.truncate(10);
+    Ok(Storage {
+        state: (usage["total_mb"] != 0).then_some(usage),
+        work: copies
+            .iter()
+            .map(|(size, path)| json!({"host":host,"path":work_path(path),"size_mb":mb(*size)}))
+            .collect(),
+        docker,
+    })
+}
+const INCOMPLETE: &str = "The answer of the disk scan is incomplete";
+
 async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let names = args::strings(c.a, "hosts");
     let timeout = number(c.a, "timeout", 6);
@@ -291,49 +353,18 @@ async fn clean(c: &Client<'_>, out: Writer<'_>) -> Result<u8> {
     let mut work = vec![];
     let mut docker = vec![];
     if !live.is_empty() && !c.monitor.is_demo() {
-        let script = concat!(
-            include_str!("worker/storage.sh"),
-            r#"
-echo "===DF==="
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null || true
-"#
-        );
-        for (h, result) in batch(c, &live, script, timeout.max(20)).await? {
-            let text = match result {
-                Ok(text) => text,
+        // Next to other jobs a scan takes several times longer. A part of it has no value.
+        let secs = timeout.max(40);
+        for (h, result) in batch(c, &live, &storage_script(secs), secs).await? {
+            match result.and_then(|text| storage(&h, &text)) {
+                Ok(found) => {
+                    state.extend(found.state);
+                    work.extend(found.work);
+                    docker.extend(found.docker);
+                }
                 Err(e) => {
                     unchecked.push(json!({"host":h,"scope":"storage","error":e.to_string()}));
-                    continue;
                 }
-            };
-            let mut section = "";
-            let mut usage = json!({"host":h,"total_mb":0,"logs_mb":0,"out_mb":0});
-            for line in text.lines() {
-                if line.starts_with("===") {
-                    section = line;
-                    continue;
-                }
-                let Some((k, v)) = line.split_once('\t') else {
-                    continue;
-                };
-                match section {
-                    "===STATE_DU===" => {
-                        usage[format!("{k}_mb")] = mb(v.parse().unwrap_or(0)).into()
-                    }
-                    "===WORK_DU===" => work.push(
-                        json!({"host":h,"path":work_path(v),"size_mb":mb(k.parse().unwrap_or(0))}),
-                    ),
-                    "===DF===" => {
-                        if let Some((size, free)) = v.split_once('\t') {
-                            docker.push(json!({"host":h,"type":k,"size":size,"reclaimable":free,"reclaimable_gb":reclaimable_gb(free)}));
-                        }
-                    }
-                    _ => (),
-                }
-            }
-            if usage["total_mb"] != 0 {
-                state.push(usage);
             }
         }
     }
@@ -363,4 +394,37 @@ docker system df --format '{{.Type}}\t{{.Size}}\t{{.Reclaimable}}' 2>/dev/null |
         }
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_scan_without_all_its_rows_has_no_result() {
+        let text = "Welcome\tto w1\n\ntotal\t2048\tfleet\nlogs\t-\tlogs\nout\t0\tout\n\
+            work\t1024\ta\tb\nwork\t2048\tc\n\
+            docker\t-\tImages\t10GB\t8GB (80%)\tContainers\t1GB\t0B\nend\t6\n";
+        let found = storage("w1", text).unwrap();
+        assert_eq!(
+            json!(found.work),
+            json!([
+                {"host":"w1","path":"~/fleet-work/c","size_mb":2.0},
+                {"host":"w1","path":"~/fleet-work/a\tb","size_mb":1.0},
+            ])
+        );
+        assert_eq!(found.state.unwrap()["total_mb"], 2.0);
+        assert_eq!(found.docker[0]["reclaimable_gb"], 8.0);
+        assert_eq!(found.docker[1]["type"], "Containers");
+        for line in text.lines().skip(2) {
+            let part = text.replace(&format!("{line}\n"), "");
+            assert!(storage("w1", &part).is_err(), "{line}");
+        }
+        assert!(storage("w1", &text.replace("work\t1024", "work\tx")).is_err());
+        assert!(storage("w1", &text.replace("\t8GB (80%)", "")).is_err());
+        assert!(storage("w1", "").is_err());
+        // A worker without Docker.
+        let text = "total\t-\tfleet\nlogs\t-\tlogs\nout\t-\tout\ndocker\t-\t\nend\t4\n";
+        assert!(storage("w1", text).unwrap().docker.is_empty());
+    }
 }
