@@ -354,13 +354,15 @@ mod tests {
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
             std::fs::set_permissions(&file, mode).unwrap();
         };
-        let list = |change: &str| {
+        let bytes = b"\xc3\xa9\r\n\xff";
+        let list = |change: &str, (key, value): (&str, &str)| {
             let out = home.path().join("out");
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir(&out).unwrap();
             for i in 0..9 {
                 std::fs::write(out.join(format!("f{i}")), "old").unwrap();
             }
+            std::fs::write(out.join("\u{e9}"), bytes).unwrap();
             std::fs::write(out.join("edge"), vec![1; 1 << 20]).unwrap();
             std::fs::write(out.join("large \\ \"\t\n"), vec![1; (1 << 20) + 1]).unwrap();
             // The change comes between the list and the first file.
@@ -372,6 +374,7 @@ mod tests {
                 .args(["-c", include_str!("worker/artifacts.sh"), "fleet"])
                 .arg(&out)
                 .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+                .env(key, value)
                 .stdout(std::process::Stdio::piped())
                 .spawn()
                 .unwrap();
@@ -396,18 +399,25 @@ mod tests {
             if !perl {
                 program("perl", "exit 1");
             }
-            for (change, text) in [(":", "old"), ("echo newer > f5", "newer\n")] {
-                let files = list(change).unwrap();
-                assert_eq!(files.len(), 11);
+            for (change, text, env) in [
+                (":", "old", ("PERL_UNICODE", "D")),
+                (":", "old", ("PERL_UNICODE", "SDA")),
+                (":", "old", ("PERL5OPT", "-CSD")),
+                (":", "old", ("PERLIO", ":crlf")),
+                ("echo newer > f5", "newer\n", ("LANG", "en_US.UTF-8")),
+            ] {
+                let files = list(change, env).unwrap();
+                assert_eq!(files.len(), 12);
                 for (path, data) in [
                     ("edge", vec![1; 1 << 20]),
                     ("f5", text.into()),
                     ("f8", "old".into()),
+                    ("\u{e9}", bytes.to_vec()),
                     ("large \\ \"\t\n", vec![1; (1 << 20) + 1]),
                 ] {
                     let sum = hex(Sha256::digest(&data));
                     let file = json!({"path":path,"size":data.len(),"sha256":sum});
-                    assert!(files.contains(&file), "{perl} {change} {file}");
+                    assert!(files.contains(&file), "{perl} {change} {env:?} {file}");
                 }
             }
             for change in [
@@ -417,7 +427,7 @@ mod tests {
                 "rm f5; ln -s f1 f5",
                 "rm f5; ln -s /dev/zero f5",
             ] {
-                assert!(list(change).is_none(), "{perl} {change}");
+                assert!(list(change, ("LANG", "C")).is_none(), "{perl} {change}");
             }
         }
     }

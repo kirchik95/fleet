@@ -10,6 +10,8 @@ if command -v sha256sum >/dev/null 2>&1; then hash=(sha256sum); fi
 # One perl reads all small files. Bash would wait forever in a file that became a named pipe, so
 # perl opens without waiting, follows no link and takes only a regular file. The answer is a pair
 # of a name and "SIZE HASH". The second part is empty for a large file: the tools are faster there.
+# Each of these variables can make perl read characters or other line ends instead of bytes.
+unset PERL_UNICODE PERL5OPT PERLIO
 small='use Fcntl; use Digest::SHA "sha256_hex"; $/ = "\0"; $max = 1 << 20;
 while (defined($name = <STDIN>)) {
   chomp $name;
