@@ -34,18 +34,24 @@ On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1
 
 ## A lost connection during a direct read
 
-A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends a short control line every second. Clients up to 0.36.1 do not ask for these lines and would ignore them. The daemon path does not need these lines.
+A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends the control line `UP` once a second while it only waits for the job. Before it reads the log, it sends `BUSY`. Clients up to 0.36.1 do not ask for these lines and would ignore them. The daemon path does not need them.
 
-If nothing arrives for five seconds, the CLI ends its SSH process. A new connection has five more seconds for the login. The CLI then retries as it does after any lost connection and continues after the last delivered byte. There is only one connection at a time.
+The CLI ends its SSH process early in two cases:
 
-| Situation | What the CLI does |
-| --- | --- |
-| The first retry after a silence | Opens a separate connection, because a shared one can be dead. It ignores `ControlMaster` and the forwarded ports from your SSH config. The wait stays with separate connections while they answer. |
-| The separate connection brings no answer | Uses the ordinary connection for the next retry. After a refused login it does not open a separate one again during this command. |
-| The connection is slow but works | Waits twice as long after each silence. A quick connection for a whole window of 45 seconds resets this limit. |
-| The time of `--timeout` is over, or the result has arrived | Does not end the connection early. |
+- The last control line was `UP`, and nothing arrived for five seconds.
+- Nothing at all arrived within ten seconds after the start of SSH.
 
-Retries after a silence do not count until the time when the stopped connection would have ended by itself, at most 57 seconds after its start. So a longer outage does not lose the job earlier than before. These retries do not extend `--timeout` either.
+It then retries as after any lost connection and continues after the last delivered byte. There is only one connection at a time. After each early end the CLI waits twice as long before the next one in the same command.
+
+In all other cases the CLI waits as long as before, up to 57 seconds per connection:
+
+- The worker reads the log, or its last answer is on the way.
+- Less than 72 seconds are left until the end of `--timeout`. A retry there could change the result.
+- `logs -f` has not yet received the position of its first line. A retry would count the last lines again from the new end of the log.
+
+The first retry after an early end uses a separate connection, because a shared one can be dead. It ignores `ControlMaster` and the forwarded ports from your SSH config. The wait stays with separate connections while they answer. If one brings no answer, the next retry goes the ordinary way. After a refused login the CLI does not open a separate connection again during this command.
+
+Retries do not count until the time when the stopped connection would have ended by itself. So a longer outage does not lose the job earlier than before.
 
 The SSH process of a wait never becomes a shared connection, so its end does not cut other sessions. It uses a shared connection that is already open. If none is open, each window of 45 seconds needs its own login, and the next command does too.
 

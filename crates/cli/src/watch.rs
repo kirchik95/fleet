@@ -16,18 +16,20 @@ use fleet_core::{
 use regex::Regex;
 use serde_json::{Value, json};
 use std::cell::Cell;
-use std::future::pending;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::{
     io::AsyncReadExt,
+    process::Child,
     time::{sleep, timeout},
 };
 
-/// The script sends a line every second. SSH itself needs up to a minute to notice a loss.
+/// A waiting script sends a line every second. SSH needs up to a minute to notice a loss.
 const SILENCE: Duration = Duration::from_secs(5);
 /// SSH reports a failed connection on its own within this time.
 const CONNECT: Duration = Duration::from_secs(5);
+/// The retries after a silence need these seconds before the end of `--timeout`.
+const MARGIN: u64 = 15;
 
 /// `--until` found its line. The watcher stops without waiting for the job.
 #[derive(Debug)]
@@ -290,6 +292,16 @@ fn last_lines(log: &[u8], lines: u64) -> &[u8] {
     &log[start..]
 }
 
+/// On SIGTERM, SSH also ends the process that it started for `ProxyJump`. If it does not end
+/// in time, the drop of `Child` kills it.
+async fn stop(ssh: &mut Child) {
+    if let Some(pid) = ssh.id() {
+        // SAFETY: nobody has collected this child yet, so the number still belongs to it.
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    let _ = timeout(Duration::from_secs(1), ssh.wait()).await;
+}
+
 #[derive(Default)]
 struct Watcher {
     stream: bool,
@@ -437,13 +449,11 @@ impl Watcher {
             return Ok(result);
         }
         self.rollback_pending();
-        let limit = self.limit;
-        let over = || limit != 0 && start.elapsed().as_secs() >= limit;
         let (mut failures, mut retries) = (0, 0);
         let mut patience = SILENCE;
         // A silent connection can be a shared one. The next attempt then avoids it.
         let (mut separate, mut refused) = (false, false);
-        // Until then, the connection that was stopped for its silence could have recovered.
+        // The silent connection would have had this time. Failures before it do not count.
         let mut spared = start;
         loop {
             let remaining = if self.limit == 0 {
@@ -465,11 +475,6 @@ impl Watcher {
                 include_str!("worker/watch.sh")
             );
             let begin = Instant::now();
-            let mut watchdog = Duration::from_secs(chunk + 12);
-            if over() && begin < spared {
-                // A retry after the time limit must not extend the wait.
-                watchdog = watchdog.min(spared - begin);
-            }
             let mut child = c
                 .watch_ssh(h, &script, separate)?
                 .stdout(Stdio::piped())
@@ -480,75 +485,68 @@ impl Watcher {
             // Both outlive a window that the watchdog stops.
             let mut control = Vec::new();
             let mut received = 0;
-            // The last sign of life, or nothing after the complete answer: then only the exit
-            // of SSH is missing.
-            let heard = Cell::new(Some(begin + CONNECT));
-            let slow = Cell::new(false);
+            // The last byte, if a silence after it means a loss: the script waits, or nothing
+            // has arrived at all. Without `FROM` a retry could begin at another line.
+            let heard = Cell::new((self.start_tail == 0).then(|| begin + CONNECT));
+            let waits = Cell::new(false);
+            let alive = || heard.set(waits.get().then(Instant::now));
             let receive = async {
                 let mut tail = Vec::new();
-                let mut buf = vec![0; 16384];
-                loop {
-                    let count = stdout.read(&mut buf).await?;
-                    if count == 0 {
-                        break;
-                    }
-                    if self.stream {
+                if self.stream {
+                    let mut buf = vec![0; 16384];
+                    loop {
+                        let count = stdout.read(&mut buf).await?;
+                        if count == 0 {
+                            break;
+                        }
                         // One SSH window may end while the job is mid-line.
                         self.emit_chunk(out, &buf[..count], false)?;
                         self.offset += count as u64;
                         received += count as u64;
-                    } else {
-                        tail.extend_from_slice(&buf[..count]);
+                        alive();
                     }
-                    // Only now: a reader of the output can block it for long.
-                    heard.set(heard.get().map(|_| Instant::now()));
+                } else {
+                    stdout.read_to_end(&mut tail).await?;
                 }
                 Ok::<_, anyhow::Error>(tail)
             };
             let finish = async {
                 while stderr.read_buf(&mut control).await? > 0 {
-                    let complete = memchr::memmem::find(&control, b"__FLEET__ OFF ").is_some();
-                    heard.set((!complete).then(Instant::now));
+                    waits.set(control.ends_with(b"__FLEET__ UP\n"));
+                    alive();
                 }
                 Ok::<_, anyhow::Error>(child.wait().await?)
             };
             let silence = async {
-                while let Some(last) = heard.get() {
-                    let quiet = last.elapsed();
-                    slow.set(slow.get() || quiet >= SILENCE);
-                    let next = if quiet < SILENCE { SILENCE } else { patience };
-                    if quiet < next {
-                        sleep(next - quiet).await;
-                    } else if over() {
-                        // No time for a retry. The watchdog decides.
+                loop {
+                    let quiet = heard.get().map_or(Duration::ZERO, |last| last.elapsed());
+                    if quiet >= patience {
                         break;
-                    } else {
-                        return;
                     }
+                    sleep(patience - quiet).await;
                 }
-                pending().await
             };
+            let watchdog = Duration::from_secs(chunk + 12);
             let (reply, silent) = tokio::select! {
                 biased;
                 reply = timeout(watchdog, async { tokio::try_join!(receive, finish) }) => (reply.ok(), false),
-                () = silence => (None, true),
-            };
-            let (bytes, stopped, success) = match reply {
-                Some(r) => {
-                    let (bytes, status) = r?;
-                    (bytes, false, status.success())
-                }
-                None => {
-                    // One connection at a time.
-                    let _ = child.kill().await;
-                    (Vec::new(), true, false)
-                }
+                () = silence, if remaining > chunk + 12 + MARGIN => (None, true),
             };
             if silent {
                 spared = begin + watchdog;
                 // A connection that is only slow gets more time.
                 patience *= 2;
             }
+            let (bytes, stopped, success) = match reply {
+                Some(r) => {
+                    let (bytes, status) = r?;
+                    (bytes, false, status.success())
+                }
+                None => {
+                    stop(&mut child).await;
+                    (Vec::new(), true, false)
+                }
+            };
             let control = text(&control);
             let (frames, mut errors): (Vec<_>, Vec<_>) = control
                 .lines()
@@ -582,12 +580,7 @@ impl Watcher {
                     }
                     return Ok(result);
                 } else if let Some(raw) = frame.strip_prefix("OFF ") {
-                    let end = raw.parse()?;
-                    if self.stream && !success && self.offset < end {
-                        // The connection broke before the last bytes. Read them again.
-                        break;
-                    }
-                    self.offset = end;
+                    self.offset = raw.parse()?;
                     self.start_tail = 0;
                 } else if let Some(fields) = frame.strip_prefix("RUNNING ") {
                     running = Some(fields);
@@ -600,14 +593,11 @@ impl Watcher {
             separate = if separate {
                 !frames.is_empty()
             } else {
-                stopped && !refused
+                silent && !refused
             };
             if let Some(fields) = running {
                 (failures, retries) = (0, 0);
-                if !slow.get() {
-                    patience = SILENCE;
-                }
-                if final_chunk || over() {
+                if final_chunk || (self.limit > 0 && start.elapsed().as_secs() >= self.limit) {
                     let get = |key: &str| {
                         fields
                             .split_whitespace()
@@ -621,17 +611,16 @@ impl Watcher {
                     );
                 }
             } else {
+                failures += 1;
+                let pause = Duration::from_secs(failures.min(5));
+                retries += u64::from(Instant::now() + pause >= spared);
                 if self.offset > 0 {
                     self.start_tail = 0;
                 }
-                failures += 1;
-                let pause = Duration::from_secs(failures.min(5));
-                if Instant::now() + pause >= spared {
-                    retries += 1;
-                    if retries > 4 || over() {
-                        return Err(anyhow::anyhow!(errors.join("\n"))
-                            .context(ConnectionLost(h.name.clone())));
-                    }
+                if retries > 4 || (self.limit != 0 && start.elapsed().as_secs() >= self.limit) {
+                    return Err(
+                        anyhow::anyhow!(errors.join("\n")).context(ConnectionLost(h.name.clone()))
+                    );
                 }
                 sleep(pause).await;
             }

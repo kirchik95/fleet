@@ -5637,8 +5637,8 @@ fn watch_steps(p: &Pool, steps: &[&str]) {
             "#!/bin/sh\nexport FLEET_FAKE_ROOT='{root}/workers'\n\
             real() {{ '{root}/real' \"$@\"; }}\n\
             mark() {{ printf '__FLEET__ %s\\n' \"$@\" >&2; }}\n\
-            # The connection looks open, and nothing arrives any more.\n\
-            silent() {{ exec sleep 120; }}\n\
+            # The connection looks open, and nothing arrives any more. It also ignores SIGTERM.\n\
+            silent() {{ trap '' TERM; exec sleep 120; }}\n\
             kind=shared\n\
             case \"$*\" in *'ControlPath=none'*) kind=separate ;; esac\n\
             case \"$*\" in\n*W_STREAM=*) ;;\n\
@@ -5661,9 +5661,6 @@ fn finished_job(p: &Pool, command: &str, code: i32) -> String {
     p.get(&["wait", "w1", &id], code);
     id
 }
-
-const UNREACHABLE: &str =
-    "echo 'ssh: connect to host w1 port 22: Operation timed out' >&2; exit 255";
 
 #[test]
 fn a_silent_connection_is_replaced_without_repeats_or_gaps() {
@@ -5722,8 +5719,8 @@ fn a_silent_connection_is_replaced_without_repeats_or_gaps() {
         s.spawn(|| {
             // The shared connection is dead by now. The test report also needs the new one.
             replaced("mark UP; printf 'half a'", &|p: &Pool, id: &str| {
-                // SSH alone would need more than the time limit to notice the loss.
-                let done = p.get(&["wait", "w1", id, "--tail", "1", "--timeout", "40"], 3);
+                // There is enough time for a retry before the end of `--timeout`.
+                let done = p.get(&["wait", "w1", id, "--tail", "1", "--timeout", "90"], 3);
                 assert_eq!(done["status"], "finished");
                 assert_eq!(done["tail"], "last");
                 assert_eq!(done["tests"]["passed"], 1, "{done}");
@@ -5732,41 +5729,138 @@ fn a_silent_connection_is_replaced_without_repeats_or_gaps() {
     });
 }
 
+/// A wait or a log reader with one connection. Any other one fails, so nobody repeats its answer.
+fn one_connection(p: &Pool, first: &str, args: &[&str], code: i32) -> Output {
+    watch_steps(p, &[&[first], &["exit 255"; 30][..]].concat());
+    let output = p.raw(args, code);
+    assert_eq!(connections(p), ["shared"], "{args:?}");
+    output
+}
+
 #[test]
 fn a_working_connection_stays_until_its_last_answer() {
     thread::scope(|s| {
         s.spawn(|| {
             let p = Pool::new();
             let id = p.launch("sleep 13; exit 3");
-            watch_steps(&p, &[]);
-            p.get(&["wait", "w1", &id], 3);
-            assert_eq!(connections(&p), ["shared"]);
+            one_connection(&p, "real \"$@\"", &["wait", "w1", &id], 3);
         });
         s.spawn(|| {
-            // The time limit is over, and the job ends while the script still reads the log.
-            let p = Pool::new();
-            executable(
-                &p.root().join("bin/tail"),
-                "#!/bin/sh\n[ \"$1 $2\" != '-n 7' ] || { touch \"$HOME/go\"; sleep 7; }\n\
-                exec /usr/bin/tail \"$@\"\n",
-            );
-            let id = p.launch("while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done; exit 3");
-            watch_steps(&p, &[]);
-            let late = p.get(&["wait", "w1", &id, "--timeout", "1", "--tail", "7"], 124);
-            assert_eq!(late["status"], "timeout");
-            assert_eq!(connections(&p), ["shared"]);
-        });
-        s.spawn(|| {
-            // Only the exit of SSH is missing. Nobody could repeat this answer.
+            // Only the exit of SSH is missing.
             let p = Pool::new();
             let id = finished_job(&p, "echo last; exit 3", 3);
-            let refused = ["exit 255"; 30];
-            let steps = [&["real \"$@\"; sleep 7; exit 255"], &refused[..]].concat();
-            watch_steps(&p, &steps);
-            assert_eq!(p.get(&["wait", "w1", &id], 3)["tail"], "last");
-            assert_eq!(connections(&p), ["shared"]);
+            let first = "real \"$@\"; sleep 7; exit 255";
+            let done = one_connection(&p, first, &["--json", "wait", "w1", &id], 3);
+            assert!(String::from_utf8_lossy(&done.stdout).contains(r#""tail":"last""#));
         });
     });
+}
+
+#[test]
+fn a_slow_read_of_the_log_is_not_a_silent_connection() {
+    // The script already waits for the job. Then one read takes longer than the limit.
+    let slow = |program: &str, option: &str, args: &[&str], expected: &str| {
+        let p = Pool::new();
+        executable(
+            &p.root().join("bin").join(program),
+            &format!(
+                "#!/bin/sh\ncase \"$1 $2\" in '{option}'*) sleep 7 ;; esac\nexec /usr/bin/{program} \"$@\"\n"
+            ),
+        );
+        let id = p.launch("while [ ! -f \"$HOME/go\" ]; do sleep 0.05; done; echo last; exit 3");
+        let go = p.worker().join("go");
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            fs::write(go, "")
+        });
+        let args: Vec<_> = args
+            .iter()
+            .map(|&a| if a == "ID" { &*id } else { a })
+            .collect();
+        let code = if args[0] == "logs" { 0 } else { 3 };
+        let output = one_connection(&p, "real \"$@\"", &args, code);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(expected), "{args:?}: {text}");
+    };
+    thread::scope(|s| {
+        s.spawn(|| slow("tail", "-n 7", &["wait", "w1", "ID", "--tail", "7"], "last"));
+        s.spawn(|| slow("tail", "-c", &["logs", "w1", "ID", "-f"], "last"));
+        s.spawn(|| {
+            // Without a tail, the search for a test report is the only read.
+            let args = ["--json", "wait", "w1", "ID", "--tail", "0"];
+            slow("grep", "-Eq", &args, r#""exit_code":3"#)
+        });
+    });
+}
+
+/// Each answer pauses for longer than the limit. A retry would give another result.
+#[test]
+fn a_late_answer_counts_if_a_retry_could_change_the_result() {
+    let late = |job: &str, first: &str, args: &[&str], code: i32, expected: &str| {
+        let p = Pool::new();
+        let id = finished_job(&p, job, 3);
+        let args: Vec<_> = args
+            .iter()
+            .map(|&a| if a == "ID" { &*id } else { a })
+            .collect();
+        watch_steps(&p, &[&first.replace("ID", &id)]);
+        let output = p.raw(&args, code);
+        let text = String::from_utf8(output.stdout).unwrap();
+        if args[0] == "logs" {
+            assert_eq!(text, expected, "{args:?}");
+        } else {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert_eq!(connections(&p), ["shared"], "{args:?}");
+    };
+    let late = &late;
+    // The job ended after the time limit. The script had seen it running.
+    let running = "mark UP; sleep 9; mark 'OFF 0' 'RUNNING started_at=1 now=8'";
+    let job = "printf 'old\\nREADY\\n'; exit 3";
+    let timeout = r#""status":"timeout""#;
+    thread::scope(|s| {
+        s.spawn(move || {
+            let args = ["--json", "wait", "w1", "ID", "--timeout", "7"];
+            late(job, running, &args, 124, timeout);
+        });
+        s.spawn(move || {
+            let args = ["logs", "w1", "ID", "--until", "READY", "--timeout", "7"];
+            late(job, running, &args, 124, "");
+        });
+        s.spawn(move || {
+            // The window ends before the time limit, but too late for a few retries.
+            let first = "mark UP; sleep 7; mark 'OFF 0' 'DONE {\"id\":\"ID\",\"exit_code\":4}'";
+            let args = ["wait", "w1", "ID", "--timeout", "65"];
+            late(job, first, &args, 4, "exit=4");
+        });
+        s.spawn(move || {
+            // The log grew after the script had measured it.
+            let first = "sleep 11; mark 'FROM 2'; printf '2\\n3\\n4\\n5\\n'\n\
+                mark 'OFF 10' 'DONE {\"id\":\"ID\",\"exit_code\":3}'";
+            let args = ["logs", "w1", "ID", "-f", "-n", "2"];
+            late("seq 5; exit 3", first, &args, 0, "2\n3\n4\n5\n");
+        });
+        s.spawn(move || {
+            // The position of the output arrives after the output.
+            let first = "printf '4\\n5\\n'; sleep 7; mark 'FROM 6' UP\n\
+                mark 'OFF 10' 'DONE {\"id\":\"ID\",\"exit_code\":3}'";
+            let args = ["logs", "w1", "ID", "-f", "-n", "2"];
+            late("seq 5; exit 3", first, &args, 0, "4\n5\n");
+        });
+    });
+}
+
+#[test]
+fn a_silent_ssh_can_end_its_proxy_process() {
+    let p = Pool::new();
+    let id = finished_job(&p, "exit 3", 3);
+    // SSH ends `ssh -W` when it receives SIGTERM. After SIGKILL nobody would do it.
+    let first = "trap 'kill $!; touch \"$FLEET_FAKE_ROOT/ended\"; exit 143' TERM\n\
+        mark UP; sleep 120 & wait";
+    watch_steps(&p, &[first]);
+    p.get(&["wait", "w1", &id], 3);
+    assert_eq!(connections(&p), ["shared", "separate"]);
+    assert!(p.root().join("workers/ended").exists());
 }
 
 #[test]
@@ -5785,44 +5879,17 @@ fn a_slow_connection_gets_more_time_instead_of_endless_retries() {
 /// SSH alone would wait for the worker during this time, so these failures do not count.
 #[test]
 fn an_outage_after_a_silent_connection_does_not_lose_the_job() {
-    thread::scope(|s| {
-        s.spawn(|| {
-            let p = Pool::new();
-            let id = finished_job(&p, "echo last; exit 3", 3);
-            let refused = "echo 'dev@w1: Permission denied (publickey).' >&2; exit 255";
-            let silent = "mark UP; silent";
-            watch_steps(&p, &[silent, refused, silent, UNREACHABLE, UNREACHABLE]);
-            assert_eq!(p.get(&["wait", "w1", &id], 3)["tail"], "last");
-            // After a refused login the CLI uses only the ordinary way.
-            let mut expected = ["shared"; 6];
-            expected[1] = "separate";
-            assert_eq!(connections(&p), expected);
-        });
-        // The first connection alone would have 12 + 12 seconds.
-        for (last, code) in [("real \"$@\"", 3), ("sleep 10; real \"$@\"", 1)] {
-            s.spawn(move || {
-                let p = Pool::new();
-                let id = finished_job(&p, "echo last; exit 3", 3);
-                watch_steps(&p, &["silent", UNREACHABLE, UNREACHABLE, last]);
-                let result = p.get(&["wait", "w1", &id, "--timeout", "12"], code);
-                if code == 1 {
-                    assert_eq!(result["diagnostic"]["kind"], "connection_lost");
-                }
-                assert_eq!(connections(&p).len(), 4);
-            });
-        }
-    });
-}
-
-#[test]
-fn a_result_that_overtakes_the_output_does_not_cut_it() {
     let p = Pool::new();
-    let id = finished_job(&p, "echo first; echo last", 0);
-    // The control lines arrive, and the connection breaks before the rest of the output.
-    watch_steps(&p, &["real \"$@\" | head -c 3; exit 255"]);
-    let log = p.raw(&["logs", "w1", &id, "-f"], 0);
-    assert_eq!(log.stdout, b"first\nlast\n");
-    assert_eq!(connections(&p), ["shared", "shared"]);
+    let id = finished_job(&p, "echo last; exit 3", 3);
+    let refused = "echo 'dev@w1: Permission denied (publickey).' >&2; exit 255";
+    let lost = "echo 'ssh: connect to host w1 port 22: Operation timed out' >&2; exit 255";
+    let silent = "mark UP; silent";
+    watch_steps(&p, &[silent, refused, silent, lost, lost]);
+    assert_eq!(p.get(&["wait", "w1", &id], 3)["tail"], "last");
+    // After a refused login the CLI uses only the ordinary way.
+    let mut expected = ["shared"; 6];
+    expected[1] = "separate";
+    assert_eq!(connections(&p), expected);
 }
 
 #[test]
