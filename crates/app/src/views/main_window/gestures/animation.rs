@@ -54,9 +54,16 @@ impl Bench {
     }
 }
 
+/// An active window reads "Reduce motion" from macOS. The tests need motion on any Mac.
+fn activate(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+}
+
 fn running<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Bench, &'a mut VisualTestContext) {
     let (bench, cx) = Bench::new(tag, cx);
-    cx.update(|window, _| window.activate_window());
+    activate(cx);
     bench.set(cx, |c| work(c, 0));
     frames(cx, 60);
     (bench, cx)
@@ -78,7 +85,7 @@ fn the_markers_stop_and_start_with_the_same_conditions(cx: &mut TestAppContext) 
         (
             "inactive window",
             |_, cx| cx.deactivate_window(),
-            |_, cx| cx.update(|window, _| window.activate_window()),
+            |_, cx| activate(cx),
         ),
         (
             "reduced motion",
