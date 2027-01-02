@@ -35,7 +35,9 @@ pub(super) fn membership(
         ))
         .children(["home", "office"].into_iter().map(|group| {
             let checked = worker_groups(&cfg.capabilities).any(|g| g == group);
-            design::full_click(div().id((group, idx)), editable)
+            // The list can change its order during a click.
+            design::full_click(div().id(format!("{group}-{}", cfg.name)), editable)
+                .debug_selector(move || format!("{group}-{idx}"))
                 .flex()
                 .items_center()
                 .gap(px(5.))

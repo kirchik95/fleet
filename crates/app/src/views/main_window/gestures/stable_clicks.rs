@@ -863,3 +863,33 @@ fn a_release_with_control_does_not_turn_monitoring_off(cx: &mut TestAppContext) 
     b.eventually(cx, |b| commands(b).is_some());
     assert!(commands(&b).unwrap().starts_with("daemon stop"));
 }
+
+/// The list of workers can load again with another order while the button is down.
+#[gpui_kit::test]
+fn a_click_on_a_group_never_changes_another_worker(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("groups", cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
+    let at = press("home-1", cx);
+    let mut workers = b.saved();
+    workers.as_array_mut().unwrap().swap(1, 2);
+    let catalog = b.dir.join("hosts.json");
+    std::fs::write(&catalog, workers.to_string()).unwrap();
+    b.ctrl.update(cx, |c, cx| {
+        c.editor.configs = fleet_core::load_host_configs_from(&catalog).unwrap();
+        assert_eq!(c.editor.configs[1].name, "c");
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("home-1").unwrap().contains(&at));
+    release(at, cx);
+    queue::settle(&b, cx, |c| !c.editor.saving);
+    assert_eq!(b.saved(), workers);
+
+    let at = press("home-1", cx);
+    release(at, cx);
+    queue::settle(&b, cx, |c| !c.editor.saving);
+    assert_eq!(b.saved()[1]["capabilities"], json!(["group:home"]));
+}
