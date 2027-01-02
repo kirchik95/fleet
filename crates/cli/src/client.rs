@@ -132,6 +132,21 @@ impl Client<'_> {
         Ok(host.clone())
     }
     pub fn ssh(&self, h: &HostConfig, script: &str) -> Result<Command> {
+        self.ssh_with(h, script, &[])
+    }
+
+    /// An SSH process that never becomes the shared connection of other processes, so it can be
+    /// stopped at any time. A `separate` one also ignores the connection that they share now.
+    pub fn watch_ssh(&self, h: &HostConfig, script: &str, separate: bool) -> Result<Command> {
+        let mut options = vec!["-o", "ControlMaster=no"];
+        if separate {
+            // The shared connection can still hold the forwarded ports.
+            options.extend(["-o", "ControlPath=none", "-o", "ClearAllForwardings=yes"]);
+        }
+        self.ssh_with(h, script, &options)
+    }
+
+    fn ssh_with(&self, h: &HostConfig, script: &str, options: &[&str]) -> Result<Command> {
         validate_ssh_target(&h.ssh)?;
         let mut cmd = Command::new(
             self.path("ssh")
@@ -147,6 +162,7 @@ impl Client<'_> {
                 "-o",
                 "ServerAliveInterval=15",
             ])
+            .args(options)
             .arg(&h.ssh)
             .arg(format!("sh -c {}", quote(script)));
         Ok(cmd)

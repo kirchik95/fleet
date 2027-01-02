@@ -10,16 +10,26 @@ use fleet_core::{
         Endpoint,
         protocol::{MAX_WAIT_MS, ReadQuery, ReadReply, WatchRequest},
     },
+    ssh_failure::SshFailure,
     test_summary::{MAX_LOG_BYTES, TestSummary, parse_tests},
 };
 use regex::Regex;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::{
     io::AsyncReadExt,
+    process::Child,
     time::{sleep, timeout},
 };
+
+/// A waiting script sends a line every second. SSH needs up to a minute to notice a loss.
+const SILENCE: Duration = Duration::from_secs(5);
+/// SSH reports a failed connection on its own within this time.
+const CONNECT: Duration = Duration::from_secs(5);
+/// The retries after a silence need these seconds before the end of `--timeout`.
+const MARGIN: u64 = 15;
 
 /// `--until` found its line. The watcher stops without waiting for the job.
 #[derive(Debug)]
@@ -180,6 +190,7 @@ async fn direct_tests(
     id: &str,
     size: usize,
     tail: &[u8],
+    separate: bool,
 ) -> Option<TestSummary> {
     if !(1..=MAX_LOG_BYTES).contains(&size) || tail.len() > size {
         return None;
@@ -195,7 +206,8 @@ log="$logs/{id}.log"
 head -c {} "$log""#,
         size + 1
     );
-    let output = c.remote(h, &script, 3).await.ok()?;
+    let ssh = c.watch_ssh(h, &script, separate).ok()?;
+    let output = capture(ssh, None, 3).await.ok()?;
     if !output.status.success() || output.stdout.len() != size || !output.stdout.ends_with(tail) {
         return None;
     }
@@ -278,6 +290,16 @@ fn last_lines(log: &[u8], lines: u64) -> &[u8] {
         .nth(usize::try_from(lines - 1).unwrap_or(usize::MAX))
         .map_or(0, |index| index + 1);
     &log[start..]
+}
+
+/// On SIGTERM, SSH also ends the process that it started for `ProxyJump`. If it does not end
+/// in time, the drop of `Child` kills it.
+async fn stop(ssh: &mut Child) {
+    if let Some(pid) = ssh.id() {
+        // SAFETY: nobody has collected this child yet, so the number still belongs to it.
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+    let _ = timeout(Duration::from_secs(1), ssh.wait()).await;
 }
 
 #[derive(Default)]
@@ -427,7 +449,12 @@ impl Watcher {
             return Ok(result);
         }
         self.rollback_pending();
-        let mut retries = 0;
+        let (mut failures, mut retries) = (0, 0);
+        let mut patience = SILENCE;
+        // A silent connection can be a shared one. The next attempt then avoids it.
+        let (mut separate, mut refused) = (false, false);
+        // The silent connection would have had this time. Failures before it do not count.
+        let mut spared = start;
         loop {
             let remaining = if self.limit == 0 {
                 u64::MAX
@@ -447,8 +474,9 @@ impl Watcher {
                 quote(hints::PATTERN),
                 include_str!("worker/watch.sh")
             );
+            let begin = Instant::now();
             let mut child = c
-                .ssh(h, &script)?
+                .watch_ssh(h, &script, separate)?
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()?;
@@ -457,6 +485,11 @@ impl Watcher {
             // Both outlive a window that the watchdog stops.
             let mut control = Vec::new();
             let mut received = 0;
+            // The last byte, if a silence after it means a loss: the script waits, or nothing
+            // has arrived at all. Without `FROM` a retry could begin at another line.
+            let heard = Cell::new((self.start_tail == 0).then(|| begin + CONNECT));
+            let waits = Cell::new(false);
+            let alive = || heard.set(waits.get().then(Instant::now));
             let receive = async {
                 let mut tail = Vec::new();
                 if self.stream {
@@ -470,6 +503,7 @@ impl Watcher {
                         self.emit_chunk(out, &buf[..count], false)?;
                         self.offset += count as u64;
                         received += count as u64;
+                        alive();
                     }
                 } else {
                     stdout.read_to_end(&mut tail).await?;
@@ -477,19 +511,41 @@ impl Watcher {
                 Ok::<_, anyhow::Error>(tail)
             };
             let finish = async {
-                stderr.read_to_end(&mut control).await?;
+                while stderr.read_buf(&mut control).await? > 0 {
+                    waits.set(control.ends_with(b"__FLEET__ UP\n"));
+                    alive();
+                }
                 Ok::<_, anyhow::Error>(child.wait().await?)
             };
-            let reply = timeout(Duration::from_secs(chunk + 12), async {
-                tokio::try_join!(receive, finish)
-            })
-            .await;
+            let silence = async {
+                loop {
+                    let quiet = heard.get().map_or(Duration::ZERO, |last| last.elapsed());
+                    if quiet >= patience {
+                        break;
+                    }
+                    sleep(patience - quiet).await;
+                }
+            };
+            let watchdog = Duration::from_secs(chunk + 12);
+            let (reply, silent) = tokio::select! {
+                biased;
+                reply = timeout(watchdog, async { tokio::try_join!(receive, finish) }) => (reply.ok(), false),
+                () = silence, if remaining > chunk + 12 + MARGIN => (None, true),
+            };
+            if silent {
+                spared = begin + watchdog;
+                // A connection that is only slow gets more time.
+                patience *= 2;
+            }
             let (bytes, stopped, success) = match reply {
-                Ok(r) => {
+                Some(r) => {
                     let (bytes, status) = r?;
                     (bytes, false, status.success())
                 }
-                Err(_) => (Vec::new(), true, false),
+                None => {
+                    stop(&mut child).await;
+                    (Vec::new(), true, false)
+                }
             };
             let control = text(&control);
             let (frames, mut errors): (Vec<_>, Vec<_>) = control
@@ -519,7 +575,7 @@ impl Watcher {
                         && success
                         && let Some(size) = test_log_size
                     {
-                        let tests = direct_tests(c, h, id, size, &bytes).await;
+                        let tests = direct_tests(c, h, id, size, &bytes, separate).await;
                         include_tests(&mut result, tests);
                     }
                     return Ok(result);
@@ -533,8 +589,14 @@ impl Watcher {
                     bail!("Job {id} on {}: {frame}", h.name)
                 }
             }
+            refused |= SshFailure::find(&errors.join("\n")) == Some(SshFailure::Login);
+            separate = if separate {
+                !frames.is_empty()
+            } else {
+                silent && !refused
+            };
             if let Some(fields) = running {
-                retries = 0;
+                (failures, retries) = (0, 0);
                 if final_chunk || (self.limit > 0 && start.elapsed().as_secs() >= self.limit) {
                     let get = |key: &str| {
                         fields
@@ -549,7 +611,9 @@ impl Watcher {
                     );
                 }
             } else {
-                retries += 1;
+                failures += 1;
+                let pause = Duration::from_secs(failures.min(5));
+                retries += u64::from(Instant::now() + pause >= spared);
                 if self.offset > 0 {
                     self.start_tail = 0;
                 }
@@ -558,7 +622,7 @@ impl Watcher {
                         anyhow::anyhow!(errors.join("\n")).context(ConnectionLost(h.name.clone()))
                     );
                 }
-                sleep(Duration::from_secs(retries)).await;
+                sleep(pause).await;
             }
         }
     }

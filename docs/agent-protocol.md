@@ -32,6 +32,31 @@ The relay accepts job IDs and fixed operations. It cannot run commands or read a
 
 On the local socket the daemon answers `{"unreachable":{"error":"...","age_ms":1200}}` instead of a snapshot or a read if its own SSH could not reach the worker. Commands that show the state of the pool or look for a job by its ID use this answer. An older client cannot read it and falls back to direct SSH, as it does for a missing snapshot. A newer client treats the empty answer of an older daemon the same way. The agent and the SSH stream do not change. [Rules for this answer](monitoring.md#when-a-worker-does-not-answer)
 
+## A lost connection during a direct read
+
+A network can fail without closing the connection. SSH needs up to a minute to notice this. During a direct read for `wait`, `logs -f` or a foreground `run`, the worker therefore sends the control line `UP` once a second while it only waits for the job. Before it reads the log, it sends `BUSY`. Clients up to 0.36.1 do not ask for these lines and would ignore them. The daemon path does not need them.
+
+The CLI ends its SSH process early in two cases:
+
+- The last control line was `UP`, and nothing arrived for five seconds.
+- Nothing at all arrived within ten seconds after the start of SSH.
+
+It then retries as after any lost connection and continues after the last delivered byte. There is only one connection at a time. After each early end the CLI waits twice as long before the next one in the same command.
+
+In all other cases the CLI waits as long as before, up to 57 seconds per connection:
+
+- The worker reads the log, or its last answer is on the way.
+- Less than 72 seconds are left until the end of `--timeout`. A retry there could change the result.
+- `logs -f` has not yet received the position of its first line. A retry would count the last lines again from the new end of the log.
+
+The first retry after an early end uses a separate connection, because a shared one can be dead. It ignores `ControlMaster` and the forwarded ports from your SSH config. The wait stays with separate connections while they answer. If one brings no answer, the next retry goes the ordinary way. After a refused login the CLI does not open a separate connection again during this command.
+
+Retries do not count until the time when the stopped connection would have ended by itself. So a longer outage does not lose the job earlier than before.
+
+The SSH process of a wait never becomes a shared connection, so its end does not cut other sessions. It uses a shared connection that is already open. If none is open, each window of 45 seconds needs its own login, and the next command does too.
+
+With `ProxyJump`, the separate connection still uses the SSH config of the jump host. If that host has its own shared connection and it is dead, the wait goes on only after SSH closes it. Set `ServerAliveInterval` and `ServerAliveCountMax` for the jump host too.
+
 ## Optional stream compression
 
 The daemon requests compression with `FLEET_READ_RPC=1`, `FLEET_WIRE_ZLIB=1` and `FLEET_WIRE_LZ4=1`. A 0.5.0 peer on either end keeps the stream in plain JSON. A development peer that only supports zlib uses the existing `z1:` format for eligible messages. Requests and heartbeats keep their original format.

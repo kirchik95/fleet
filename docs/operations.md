@@ -161,6 +161,8 @@ Fleet also stops each copy after one hour. It then ends only rsync, and the SSH 
 
 A shared connection keeps the settings of the process that opened it. Without a keepalive there, a silent copy waits for the limit of one hour. So keep both lines in your config.
 
+If the shared connection stops answering while Fleet waits for a job, Fleet continues over a separate one. [Lost connections](agent-protocol.md#a-lost-connection-during-a-direct-read)
+
 ## Choose the files to run
 
 | Command | Source and lifetime |

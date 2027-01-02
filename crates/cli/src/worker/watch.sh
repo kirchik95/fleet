@@ -12,13 +12,20 @@ W_DEAD_SINCE=""
 W_START_SINCE=""
 W_UNK_SINCE=""
 W_ITER=0
+W_BEAT=""
 fl_mark() { printf '__FLEET__ %s\n' "$*" >&2; }
+fl_busy() {
+  # Reading the log can take long. The client takes a silence for a loss only after UP.
+  W_BEAT=""
+  fl_mark BUSY
+}
 fl_emit() {
   [ "$W_STREAM" = "1" ] || return 0
   [ -f "$LF" ] || return 0
   W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
   [ -n "$W_SIZE" ] || return 0
   if [ "$W_SIZE" -gt "$W_OFF" ]; then
+    fl_busy
     tail -c "+$((W_OFF + 1))" "$LF" 2>/dev/null | head -c "$((W_SIZE - W_OFF))"
     W_OFF="$W_SIZE"
   fi
@@ -26,6 +33,7 @@ fl_emit() {
 fl_tail() {
   [ "$W_STREAM" = "1" ] && return 0
   [ "$1" -gt 0 ] 2>/dev/null || return 0
+  fl_busy
   tail -n "$1" "$LF" 2>/dev/null || true
 }
 fl_started() {
@@ -37,6 +45,7 @@ fl_test_log() {
   [ -f "$LF" ] && [ ! -L "$LF" ] && [ ! -L "$STATE/logs" ] || return 1
   W_SIZE="$(wc -c < "$LF" 2>/dev/null | tr -d ' ')"
   [ "${W_SIZE:-0}" -gt 0 ] && [ "$W_SIZE" -le "$W_TEST_MAX" ] || return 1
+  fl_busy
   # Cheap hints only. Rust verifies the bytes and parses the report.
   LC_ALL=C grep -Eq "$W_TEST_HINT" "$LF" 2>/dev/null || return 1
   fl_mark "TEST_LOG $W_SIZE"
@@ -105,6 +114,11 @@ while :; do
     fl_mark "OFF $W_OFF"
     fl_mark "RUNNING started_at=$(fl_started) now=$W_NOW"
     exit 0
+  fi
+  if [ "$W_NOW" != "$W_BEAT" ]; then
+    # Once a second, and after each read: now the script only waits.
+    W_BEAT="$W_NOW"
+    fl_mark UP
   fi
   W_ITER=$((W_ITER + 1))
   # Poll fast at first (most jobs are short), then back off.
