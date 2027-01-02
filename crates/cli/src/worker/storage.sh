@@ -6,10 +6,11 @@ WORK="$HOME/fleet-work"
 cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
 [ "$cores" -le 6 ] || cores=6
 SCAN_END=$(($(date +%s) + SCAN_MAX))
-# Linux has `timeout`, older macOS only perl. Perl stays the parent and kills a program that still
-# runs, because Docker cancels an alarm of its own.
-SCAN_TIMER='$left = shift; defined($child = fork) or exit 125; $child or exec @ARGV or exit 127;
-$SIG{ALRM} = sub { waitpid($child, 1) or kill "KILL", $child; waitpid $child, 0; exit 124 };
+# Linux has `timeout`, older macOS only perl. Perl stays the parent, because Docker cancels an alarm
+# of its own. Parent and child both give the child a group, so the group exists before the alarm.
+SCAN_TIMER='$left = shift; defined($child = fork) or exit 125; setpgrp $child, $child;
+$child or exec @ARGV or exit 127;
+$SIG{ALRM} = sub { waitpid($child, 1) or kill "KILL", -$child; waitpid $child, 0; exit 124 };
 alarm $left; waitpid $child, 0; exit($? & 127 ? 125 : $? >> 8)'
 # The length of a row counts in bytes.
 LC_ALL=C

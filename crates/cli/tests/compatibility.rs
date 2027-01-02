@@ -5072,9 +5072,12 @@ impl SlowScan {
             ("sleep", wait),
             (
                 "du",
-                // Docker also cancels an alarm that it inherits.
+                // Docker also cancels an alarm that it inherits. Perl must end a program together
+                // with its children. Some versions of `timeout` end only the program.
                 &format!(
-                    "trap '' ALRM TERM\nexec 3> \"$HOME/running\"\nprintf . >&3\n{wait}\necho 1"
+                    "trap '' ALRM TERM\n\
+                     work() {{ exec 3> \"$HOME/running\"; printf . >&3; {wait}; echo 1; }}\n\
+                     if command -v timeout > /dev/null; then work; else work & wait; fi"
                 ),
             ),
         ] {
@@ -5147,58 +5150,69 @@ fn the_disk_scan_starts_nothing_more_without_its_reader() {
 /// The scan must end even if its reader takes nothing or its shell is gone.
 #[test]
 fn every_process_of_the_disk_scan_ends_at_the_time_limit() {
-    for tool in ["timeout", "perl"] {
+    let found = |name: &str| {
+        let script = format!("command -v {name}");
+        let out = Command::new("sh").args(["-c", &script]).output().unwrap();
+        let path = String::from_utf8(out.stdout).unwrap();
+        (!path.is_empty()).then(|| PathBuf::from(path.trim()))
+    };
+    // A worker has one of the two programs for the limit, or both.
+    let mut timers = ["timeout", "perl"].map(|name| (name, found(name))).to_vec();
+    timers.retain(|(_, path)| path.is_some());
+    assert!(!timers.is_empty());
+    for (timer, _) in timers {
+        let tools = ["sh", "date", "nice", "xargs", "tr", timer];
+        let tools = tools.map(|name| (name, found(name).unwrap()));
         for killed in [false, true] {
-            let p = Pool::new();
-            // A worker has one of the two programs for the limit, or both.
-            let tools = p.root().join("tools");
-            fs::create_dir(&tools).unwrap();
-            for name in ["sh", "date", "nice", "xargs", "tr", tool] {
-                let found = Command::new("sh")
-                    .args(["-c", &format!("command -v {name}")])
-                    .output()
-                    .unwrap();
-                let found = String::from_utf8(found.stdout).unwrap();
-                if !found.is_empty() {
-                    symlink(found.trim(), tools.join(name)).unwrap();
-                }
-            }
-            if !tools.join(tool).exists() {
-                continue;
-            }
-            // The state directories come first, so `du` runs before the first row.
-            for dir in ["logs", "out"] {
-                fs::create_dir_all(p.state().join(dir)).unwrap();
-            }
-            let (_unread, stdout) = fifo(&p.root().join("stdout"));
-            let mut filler = fs::File::options()
-                .write(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(p.root().join("stdout"))
-                .unwrap();
-            for size in [4096, 1] {
-                while filler.write(&vec![b'\n'; size]).is_ok() {}
-            }
-            let (mut errors, stderr) = fifo(&p.root().join("stderr"));
-            let mut scan =
-                SlowScan::new(&p, 2, tools.to_str().unwrap(), stdout.into(), stderr.into());
-            eventually(|| {
-                scan.runs();
-                (scan.started > 0 || scan.shell.try_wait().unwrap().is_some()).then_some(())
-            });
-            if killed {
-                scan.shell.kill().unwrap();
-            }
-            let status = eventually_within(60, || scan.shell.try_wait().unwrap());
-            eventually_within(60, || (!scan.runs()).then_some(()));
-            if !killed {
-                assert_eq!(status.code(), Some(1), "{tool}");
-                let mut text = String::new();
-                errors.read_to_string(&mut text).unwrap();
-                assert_eq!(text, "The disk scan stopped halfway\n", "{tool}");
-            }
+            // A loaded machine can use up a short limit before the first `du`.
+            let ran = [2, 10, 40]
+                .into_iter()
+                .any(|secs| scan_to_the_limit(&tools, secs, killed) > 0);
+            assert!(ran, "{timer}: no du started");
         }
     }
+}
+
+/// Returns how many `du` started.
+fn scan_to_the_limit(tools: &[(&str, PathBuf)], secs: u32, killed: bool) -> usize {
+    let p = Pool::new();
+    let path = p.root().join("tools");
+    fs::create_dir(&path).unwrap();
+    for (name, file) in tools {
+        symlink(file, path.join(name)).unwrap();
+    }
+    // The state directories come first, so `du` runs before the first row.
+    for dir in ["logs", "out"] {
+        fs::create_dir_all(p.state().join(dir)).unwrap();
+    }
+    let (_unread, stdout) = fifo(&p.root().join("stdout"));
+    let mut filler = fs::File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(p.root().join("stdout"))
+        .unwrap();
+    for size in [4096, 1] {
+        while filler.write(&vec![b'\n'; size]).is_ok() {}
+    }
+    let (mut errors, stderr) = fifo(&p.root().join("stderr"));
+    let path = path.to_str().unwrap();
+    let mut scan = SlowScan::new(&p, secs, path, stdout.into(), stderr.into());
+    eventually_within(60, || {
+        scan.runs();
+        (scan.started > 0 || scan.shell.try_wait().unwrap().is_some()).then_some(())
+    });
+    if killed {
+        scan.shell.kill().unwrap();
+    }
+    let status = eventually_within(60, || scan.shell.try_wait().unwrap());
+    eventually_within(60, || (!scan.runs()).then_some(()));
+    if !killed {
+        assert_eq!(status.code(), Some(1), "{tools:?}");
+        let mut text = String::new();
+        errors.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "The disk scan stopped halfway\n", "{tools:?}");
+    }
+    scan.started
 }
 
 /// SSH waits until every process of the scan has closed its output.
