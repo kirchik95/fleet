@@ -14,49 +14,28 @@ __fleet_image() (
     sum() { shasum -a 256; }
     sum_files() { xargs -0 shasum -a 256 --; }
   fi
-  present() {
-    for path in "$@"; do
-      [ -e "$path" ] || { echo "fleet: image $name: missing $path" >&2; exit 2; }
-    done
-  }
-  present "$dockerfile" "$@"
-  [ -f "$dockerfile" ] || { echo "fleet: image $name: $dockerfile is not a file" >&2; exit 2; }
-  # List the files only once. A part of them would give the tag of another image. The dot keeps
-  # the newlines at the end of the last name.
-  list=$(find "$dockerfile" "$@" -type f -print && echo .) ||
-    { echo "fleet: image $name: cannot list inputs" >&2; exit 2; }
-  list=$(printf %s "${list%.}" | LC_ALL=C sort -u)
-  hash_each() {
-    [ -z "$list" ] || printf '%s\n' "$list" | while IFS= read -r path; do
-      printf '%s\n' "$path"
-      sum < "$path"
-    done
-  }
-  # Print the same lines with a few processes for all files, or nothing on any doubt, such as
-  # an unreadable file. A name with a newline takes several lines of the list. Each of them could
-  # name another file or an option, so look for such a name first. Checksum tools change some names
-  # in their output, so take the names from the list. In the loop bash can lose the bytes \001 and
-  # \177 of a name.
-  hash_all() {
-    [ -z "$(LC_ALL=C find "$dockerfile" "$@" -path '*
-*' -print)" ] || return 1
-    {
-      printf '%s\n' "$list" | LC_ALL=C tr '\n' '\0' | sum_files 2>/dev/null
-      echo "$?"
-      printf '%s\n' "$list"
-    } | LC_ALL=C awk '
-      ended { path[++paths] = $0; if (/^-|[\001\177]/) bad = 1; next }
-      /^\\?[0-9a-f]+ / { sub(/^\\/, ""); hash[++files] = $1; if (length($1) != 64) bad = 1; next }
-      { ended = 1; if ($0 != "0") bad = 1 }
-      END {
-        if (bad || !files || files != paths) exit 1
-        for (i = 1; i <= files; i++) print path[i] "\n" hash[i] "  -"
-      }'
-  }
-  hash=$({ uname -m; hash_all "$@" || hash_each; } | sum | cut -c1-16)
-  # An input that is gone has no hash.
-  present "$dockerfile" "$@"
-  [ "${#hash}" = 16 ] || { echo "fleet: image $name: cannot hash inputs" >&2; exit 2; }
+  fail() { echo "fleet: image $name: $1" >&2; exit 2; }
+  for path in "$dockerfile" "$@"; do [ -e "$path" ] || fail "missing $path"; done
+  [ -f "$dockerfile" ] || fail "$dockerfile is not a file"
+  # Any failed step ends the job here: the tag of a part of the inputs can name another image.
+  # A profile can export these names. Then a long value would not fit into the environment.
+  unset list sums
+  list=$(LC_ALL=C find "$dockerfile" "$@" -path '*
+*' -print) || fail "cannot list inputs"
+  [ -z "$list" ] || fail "a name has a line break: $list"
+  list=$(find "$dockerfile" "$@" -type f -print) || fail "cannot list inputs"
+  list=$(printf '%s\n' "$list" | LC_ALL=C sort -u) && [ -n "$list" ] || fail "cannot list inputs"
+  sums=$(printf '%s\n' "$list" | { LC_ALL=C tr '\n' '\0' || printf '/cannot split the list\0'; } |
+    sum_files) || fail "cannot read inputs"
+  # Checksum tools change some names in their output, so take the names from the list.
+  sums=$(printf '%s\n\n%s\n' "$sums" "$list" | LC_ALL=C awk '
+    $0 == "" { names = 1; next }
+    !names { sub(/^\\/, ""); if (length($1) != 64) bad = 1; hash[++files] = $1; next }
+    { print $0 "\n" hash[++paths] "  -" }
+    END { exit bad || files != paths }') || fail "cannot hash inputs"
+  arch=$(uname -m) && hash=$(printf '%s\n' "$arch" "$sums" | sum) || fail "cannot hash inputs"
+  hash=$(printf %.16s "$hash")
+  [ "${#hash}" = 16 ] || fail "cannot hash inputs"
   tag="$name:fleet-$hash"
   dir="${FLEET_OUT%/out/*}/images"
   mkdir -p "$dir" && [ ! -L "$dir" ] || { echo "fleet: image $name: cannot use $dir" >&2; exit 2; }

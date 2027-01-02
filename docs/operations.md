@@ -303,7 +303,7 @@ From Fleet 0.15.0, a profile can list Docker images that the project needs. The 
 
 - `name` uses lowercase letters, digits, `.`, `_` and `-`. `dockerfile` defaults to `Dockerfile`. `inputs` lists the files and directories that the Dockerfile copies.
 - The build context contains only the Dockerfile and the inputs. A `COPY` of any other path fails, so list every path that the Dockerfile reads.
-- Fleet tags the image `NAME:fleet-HASH`. The hash covers the worker's CPU architecture, the Dockerfile and the inputs. A changed input gives a new tag and one new build on each worker. If a path is missing or Fleet cannot list a directory, the job stops before the build.
+- Fleet tags the image `NAME:fleet-HASH`. The hash covers the worker's CPU architecture, the Dockerfile and the inputs. A changed input gives a new tag and one new build on each worker. If a path is missing, Fleet cannot read a file or directory, or a name has a line break, the job stops before the build.
 - Read the tag from `FLEET_IMAGE_<NAME>`, with the name in upper case and other characters replaced by `_`. For `backend`, run `docker run --rm "$FLEET_IMAGE_BACKEND" ...`.
 - A profile with images adds the `docker` requirement. The images apply to `--sync` runs only. `--no-setup` does not skip them. Use `--no-profile` to skip them.
 - Two jobs on one worker do not build the same tag twice. The second job waits for the first.
