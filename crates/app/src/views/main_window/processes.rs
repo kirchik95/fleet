@@ -297,6 +297,7 @@ impl MainWindowView {
                         .when(can_stop, |el| {
                             el.cursor_pointer().hover(|s| s.text_color(theme.orange.fg))
                         })
+                        .map(|el| crate::views::design::full_click(el, can_stop))
                         // Keep the handler during a poll, so that GPUI forgets a press on any
                         // release. The controller checks the worker and the container again.
                         .on_click(move |event, _, cx| {

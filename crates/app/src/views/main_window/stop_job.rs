@@ -86,6 +86,7 @@ pub(super) fn render(
                                         },
                                         theme,
                                     )
+                                    .debug_selector(|| "confirm-stop".into())
                                     .child(L10n::pick(lang, "Остановить задачу", "Stop job"))
                                     .when(enabled, |el| {
                                         el.on_click(move |_, _, cx| {

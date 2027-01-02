@@ -1,5 +1,6 @@
 //! A poll between a press and a release must not hand the action to another record.
 use super::*;
+use crate::controller::DockTab;
 use fleet_core::monitor::timestamp;
 use fleet_core::{DockerContainer, HistoryJob};
 use serde_json::json;
@@ -55,6 +56,31 @@ fn containers<'a>(tag: &str, cx: &'a mut TestAppContext) -> (Bench, &'a mut Visu
         .update(cx, |v, cx| v.set_dashboard(Dashboard::Machines, cx));
     poll(&b, json!([]), cx);
     (b, cx)
+}
+
+/// A place without buttons.
+const OUTSIDE: Point<Pixels> = Point {
+    x: px(2.),
+    y: px(2.),
+};
+
+fn right_click(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_move(at, None, Modifiers::default());
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// Poll with a slow worker, so that the next events reach the container buttons while they are off.
+fn start_slow_poll(b: &Bench, cx: &mut VisualTestContext) {
+    let mut workers = b.saved();
+    workers[5]["ssh"] = "demo-slow".into();
+    std::fs::write(b.dir.join("hosts.json"), workers.to_string()).unwrap();
+    b.ctrl.update(cx, |c, cx| c.refresh_status(cx));
+    cx.run_until_parked();
+    b.ctrl.read_with(cx, |c, _| {
+        assert!(c.is_polling && !c.can_change_containers())
+    });
 }
 
 fn commands(b: &Bench) -> Option<String> {
@@ -135,23 +161,12 @@ fn release_during_a_poll(
     cx: &mut VisualTestContext,
 ) -> String {
     let left = |at: Point<Pixels>, x: f32| at - point(px(x), px(0.));
-    let right_click = |at: Point<Pixels>, cx: &mut VisualTestContext| {
-        cx.simulate_mouse_move(at, None, Modifiers::default());
-        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
-        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
-        cx.run_until_parked();
-    };
-    let mut workers = b.saved();
-    workers[5]["ssh"] = "demo-slow".into();
-    std::fs::write(b.dir.join("hosts.json"), workers.to_string()).unwrap();
     for (button, gesture) in [(before, "right click"), (after, "drag")] {
         let at = press(button, cx);
-        b.ctrl.update(cx, |c, cx| c.refresh_status(cx));
-        cx.run_until_parked();
+        start_slow_poll(b, cx);
         let shown = cx.debug_bounds(button).unwrap();
         assert_eq!(shown.contains(&left(at, away)), away == 0.);
         cx.simulate_mouse_move(left(at, away), MouseButton::Left, Modifiers::default());
-        b.ctrl.read_with(cx, |c, _| assert!(c.is_polling));
         release(left(at, away), cx);
         wait(b, cx);
         assert_eq!(commands(b), None);
@@ -167,13 +182,9 @@ fn release_during_a_poll(
         wait(b, cx);
         assert_eq!(commands(b), None, "{gesture}");
     }
-    // The right button cannot end a press of the left one.
-    let at = press(after, cx);
-    right_click(at, cx);
-    release(left(at, 270.), cx);
-    wait(b, cx);
-    assert_eq!(commands(b), None, "both buttons");
+    right_button_runs_nothing(b, after, cx);
 
+    let at = cx.debug_bounds(after).unwrap().center();
     cx.simulate_click(at, Modifiers::default());
     wait(b, cx);
     commands(b).unwrap()
@@ -200,9 +211,8 @@ fn a_stop_released_outside_a_moving_row_does_not_wait_for_the_next_release(
     assert_eq!(command, format!("container stop demo-a {id} --json\n"));
 }
 
-#[gpui_kit::test]
-fn a_removal_released_during_a_poll_does_not_wait_for_the_next_release(cx: &mut TestAppContext) {
-    let (b, cx) = containers("container-remove", cx);
+/// Open the confirmation for the first stale container and return the ID.
+fn ask_to_remove(b: &Bench, cx: &mut VisualTestContext) -> String {
     let id = b.ctrl.update(cx, |c, cx| {
         let item = c.cleanup.audit.stale_containers[0].clone();
         c.active_modal = ActiveModal::Clean;
@@ -212,6 +222,13 @@ fn a_removal_released_during_a_poll_does_not_wait_for_the_next_release(cx: &mut 
         item.id
     });
     cx.run_until_parked();
+    id
+}
+
+#[gpui_kit::test]
+fn a_removal_released_during_a_poll_does_not_wait_for_the_next_release(cx: &mut TestAppContext) {
+    let (b, cx) = containers("container-remove", cx);
+    let id = ask_to_remove(&b, cx);
     let button = "clean-apply-btn";
     let command = release_during_a_poll(&b, (button, button), 270., cx);
     assert_eq!(
@@ -220,8 +237,213 @@ fn a_removal_released_during_a_poll_does_not_wait_for_the_next_release(cx: &mut 
     );
 }
 
+/// Press a button during a poll and release it in the same place after the poll.
+/// Nothing may run before the plain click at the end.
+fn press_during_a_poll(b: &Bench, button: &'static str, cx: &mut VisualTestContext) -> String {
+    let shown = cx.debug_bounds(button).unwrap();
+    let edge = point(shown.left() + px(0.5), shown.center().y);
+    for at in [shown.center(), edge] {
+        start_slow_poll(b, cx);
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        wait(b, cx);
+        b.ctrl
+            .read_with(cx, |c, _| assert!(c.can_change_containers()));
+        assert!(cx.debug_bounds(button).unwrap().contains(&at));
+        release(at, cx);
+        wait(b, cx);
+        assert_eq!(commands(b), None, "{at:?}");
+    }
+    cx.simulate_click(shown.center(), Modifiers::default());
+    wait(b, cx);
+    commands(b).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_press_on_a_container_button_that_is_off_does_nothing(cx: &mut TestAppContext) {
+    let (b, view) = containers("container-off", cx);
+    let id = temporary(&b, 0, view);
+    let command = press_during_a_poll(&b, "stop-temp-container-0", view);
+    assert_eq!(command, format!("container stop demo-a {id} --json\n"));
+
+    let (b, view) = containers("removal-off", cx);
+    let id = ask_to_remove(&b, view);
+    let command = press_during_a_poll(&b, "clean-apply-btn", view);
+    assert_eq!(
+        command,
+        format!("container remove demo-a {id} --json --confirm\n")
+    );
+}
+
+#[gpui_kit::test]
+fn a_press_before_the_connection_returns_does_not_confirm_a_stop(cx: &mut TestAppContext) {
+    let (b, cx) = containers("confirm-off", cx);
+    let now = timestamp();
+    let job = json!({"host": "a", "id": "j-1", "label": "tests", "cmd": "make test", "started_at": now - 60, "stopped_at": now + 3600});
+    let connect = |ssh: &str, cx: &mut VisualTestContext| {
+        let mut workers = b.saved();
+        workers[0]["ssh"] = ssh.into();
+        std::fs::write(b.dir.join("hosts.json"), workers.to_string()).unwrap();
+        poll(&b, json!([job]), cx);
+        b.ctrl
+            .read_with(cx, |c, _| assert_eq!(c.hosts[0].reachable, ssh == "demo-a"));
+    };
+    connect("demo-a", cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.active_modal = ActiveModal::StopJob {
+            host: "a".into(),
+            job_id: "j-1".into(),
+        };
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for other_button in [false, true] {
+        connect("demo-offline", cx);
+        let at = press("confirm-stop", cx);
+        connect("demo-a", cx);
+        if other_button {
+            right_click(at, cx);
+        }
+        release(at, cx);
+        wait(&b, cx);
+        assert_eq!(commands(&b), None, "{other_button}");
+    }
+    right_button_runs_nothing(&b, "confirm-stop", cx);
+    let at = press("confirm-stop", cx);
+    release(at, cx);
+    wait(&b, cx);
+    assert_eq!(commands(&b).unwrap(), "kill a j-1 --json\n");
+}
+
+/// Click the right button while the left one is down, then release the left one outside.
+fn right_button_runs_nothing(b: &Bench, button: &'static str, cx: &mut VisualTestContext) {
+    let modal = b.ctrl.read_with(cx, |c, _| c.active_modal.clone());
+    let at = press(button, cx);
+    right_click(at, cx);
+    release(OUTSIDE, cx);
+    wait(b, cx);
+    assert_eq!(commands(b), None, "{button}");
+    b.ctrl
+        .read_with(cx, |c, _| assert_eq!(c.active_modal, modal, "{button}"));
+}
+
+#[gpui_kit::test]
+fn the_right_button_repeats_removes_and_cancels_nothing(cx: &mut TestAppContext) {
+    let (b, cx) = containers("right-button", cx);
+    let click = |button: &'static str, cx: &mut VisualTestContext| {
+        right_button_runs_nothing(&b, button, cx);
+        let at = press(button, cx);
+        release(at, cx);
+    };
+    finished_job(&b, cx);
+    click("history-rerun-0", cx);
+    b.eventually(cx, |b| commands(b).is_some());
+    wait(&b, cx);
+    let command = commands(&b).unwrap();
+    assert!(command.starts_with("run "), "{command}");
+    std::fs::remove_file(b.dir.join("requests")).unwrap();
+
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    let until = Instant::now() + Duration::from_secs(5);
+    while b.ctrl.read_with(cx, |c, _| c.editor.configs.len() < 6) {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    b.ctrl
+        .update(cx, |c, cx| c.request_remove_host("b".into(), cx));
+    cx.run_until_parked();
+    right_button_runs_nothing(&b, "host-confirm-del", cx);
+    assert_eq!(b.order(), "abcdef");
+    click("host-confirm-del", cx);
+    b.eventually(cx, |b| b.order() == "acdef");
+    wait(&b, cx);
+
+    // The buttons of these settings, also "Remove" for a cache, share one function.
+    let tab = b.ctrl.update(cx, |c, cx| {
+        c.editor.tab = HostsTab::Statistics;
+        cx.notify();
+        c.stats.tab
+    });
+    cx.run_until_parked();
+    right_button_runs_nothing(&b, "stats-performance", cx);
+    b.ctrl.read_with(cx, |c, _| assert!(c.stats.tab == tab));
+    click("stats-performance", cx);
+    b.ctrl.read_with(cx, |c, _| assert!(c.stats.tab != tab));
+
+    // The simulator cannot cancel a queued job.
+    queue::configure(&b, cx, b.dir.join("fleet"));
+    b.ctrl.update(cx, |c, cx| {
+        c.close_modal(cx);
+        let waiting = json!({"id": "q-aabbccdd00112233", "host": "a", "label": "build", "project": "catalog", "status": "waiting", "priority": "normal", "queued_at": timestamp(), "timeout_s": 600});
+        c.queue = vec![serde_json::from_value(waiting).unwrap()];
+        c.dock_tab = DockTab::Queue;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click("cancel-q-aabbccdd00112233", cx);
+    b.eventually(cx, |b| commands(b).is_some());
+    let command = commands(&b).unwrap();
+    assert!(command.starts_with("queue cancel q-aabb"), "{command}");
+}
+
+/// Show one finished job that this window can run again.
+fn finished_job(b: &Bench, cx: &mut VisualTestContext) {
+    b.ctrl.update(cx, |c, cx| {
+        let job = HistoryJob {
+            host: "a".into(),
+            id: "j-1".into(),
+            ..Default::default()
+        };
+        c.hosts[0].history = vec![job.clone()];
+        c.history = vec![job];
+        c.show_rerun_example(false);
+        c.toast = None;
+        c.dock_tab = DockTab::History;
+        assert!(c.rerun_button("a", "j-1").unwrap().enabled);
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_button_that_is_off_closes_a_menu_but_does_not_click_its_row(cx: &mut TestAppContext) {
+    let (b, cx) = containers("rerun-off", cx);
+    finished_job(&b, cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.busy_action = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    for press_the_button in [true, false] {
+        let filter = cx.debug_bounds("history-project").unwrap().center();
+        cx.simulate_click(filter, Modifiers::default());
+        cx.run_until_parked();
+        if press_the_button {
+            let at = press("history-rerun-0", cx);
+            release(at, cx);
+        }
+        // These keys choose a project only in an open menu.
+        cx.simulate_keystrokes("down down enter");
+        cx.run_until_parked();
+        let chosen = cx.debug_bounds("history-reset").is_some();
+        assert_eq!(chosen, !press_the_button);
+        b.ctrl.read_with(cx, |c, _| {
+            assert_eq!(c.dock_tab, DockTab::History);
+            assert_eq!(c.log.key, None);
+        });
+    }
+    let at = press("history-row-0", cx);
+    release(at, cx);
+    b.ctrl.read_with(cx, |c, _| {
+        assert_eq!(c.log.key, Some(("a".into(), "j-1".into())));
+    });
+}
+
 /// Press "Stop" of a job, turn the button off, release the mouse outside and turn it on again.
-/// A drag to the button must not open the dialog. A plain click opens it.
+/// A drag to the button must not open the dialog. Neither may a press from before the button is on,
+/// nor the right mouse button. A plain click opens it.
 fn release_while_off(b: &Bench, button: &'static str, cx: &mut VisualTestContext) {
     let set_busy = |busy: bool, cx: &mut VisualTestContext| {
         b.ctrl.update(cx, |c, cx| {
@@ -237,9 +459,14 @@ fn release_while_off(b: &Bench, button: &'static str, cx: &mut VisualTestContext
     release(outside, cx);
     set_busy(false, cx);
     b.drag(outside, at, cx);
+    set_busy(true, cx);
+    press(button, cx);
+    set_busy(false, cx);
+    release(at, cx);
     b.ctrl.read_with(cx, |c, _| {
         assert_eq!(c.active_modal, ActiveModal::None, "{button}");
     });
+    right_button_runs_nothing(b, button, cx);
     cx.simulate_click(at, Modifiers::default());
     cx.run_until_parked();
     b.ctrl.update(cx, |c, cx| {
