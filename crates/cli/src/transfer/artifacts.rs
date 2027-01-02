@@ -77,6 +77,25 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     Ok(())
 }
 
+/// rsync reads through a link in place of the result or of a directory in it. Before rsync
+/// starts, the worker prints every link below `out` on its own line.
+fn refuse_links(out: &str, names: &[String], links: &str) -> Result<()> {
+    let links: HashSet<_> = links.split('\n').collect();
+    for name in names {
+        let file = format!("{out}/{name}");
+        for (end, _) in file[out.len()..].match_indices('/') {
+            let dir = &file[..out.len() + end];
+            // A name with a line break takes several lines. The last one is enough to refuse it.
+            let line = dir.rsplit('\n').next().unwrap_or(dir);
+            ensure!(
+                !links.contains(line),
+                "Refusing a link in place of a directory on the worker: {dir}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// `serde_json` writes every token on its own, so an unbuffered file costs one system call each.
 fn write_receipt(out: impl Write, manifest: &Value) -> Result<()> {
     let mut out = BufWriter::new(out);
@@ -149,6 +168,7 @@ pub async fn pull(
         let staging = tempfile::tempdir_in(&parent)?;
         let dir = staging.path();
         if !items.is_empty() {
+            let out = format!(".local/state/fleet/out/{id}");
             let mut cmd = rsync(c, h, Direction::Pull).await?;
             cmd.args([
                 "--files-from=-",
@@ -157,10 +177,13 @@ pub async fn pull(
                 "--no-devices",
                 "--no-specials",
             ])
-            .arg(format!("{}:.local/state/fleet/out/{id}/", h.ssh))
+            // No quotes: openrsync splits this option into words, and GNU rsync does not.
+            .arg(format!("--rsync-path=find {out} -type l >&2; rsync"))
+            .arg(format!("{}:{out}/", h.ssh))
             .arg(format!("{}/", dir.display()));
-            checked(capture(cmd, Some(&nul_list(&names)), 3600).await?)
-                .context("rsync pull failed")?;
+            let output = capture(cmd, Some(&nul_list(&names)), 3600).await?;
+            refuse_links(&out, &names, &String::from_utf8_lossy(&output.stderr))?;
+            checked(output).context("rsync pull failed")?;
             verify(dir, &items)?;
         }
         write_receipt(File::create_new(dir.join(&filename))?, &manifest)?;
