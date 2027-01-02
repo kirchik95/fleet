@@ -1375,7 +1375,7 @@ fn verified_pull_ignores_links_preserves_conflicts_and_can_recover_manifest() {
 }
 
 #[test]
-fn a_worker_without_the_agent_hashes_many_files_in_groups() {
+fn a_worker_without_the_agent_reads_many_files_in_one_process() {
     let p = Pool::new();
     // The runner searches this directory first.
     let bin = p.worker().join(".local/share/mise/shims");
@@ -1402,7 +1402,9 @@ exec /usr/bin/shasum -a 256 "$@"
         : > empty; echo tab > "$(printf 'a\tb')"; ln -s empty link"#,
     ]);
     assert_eq!(job["artifacts_count"], 602);
-    assert_eq!(calls(), 2);
+    let perl = p.cmd("perl").args(["-MDigest::SHA", "-e", "1"]).status();
+    let perl = perl.is_ok_and(|status| status.success());
+    assert_eq!(calls(), if perl { 0 } else { 602 });
     let id = job["job_id"].as_str().unwrap();
     let result = p.state().join("results").join(format!("{id}.json"));
     // The second pull builds the list again.

@@ -343,47 +343,82 @@ mod tests {
         );
     }
 
-    // A process that outlives the job can still write to its results.
+    // A process that outlives the job can still replace its results.
     #[test]
-    fn the_fallback_list_of_files_reads_a_changed_file_again() {
+    fn the_fallback_list_of_files_never_waits_for_a_replaced_file() {
+        use sha2::{Digest, Sha256};
         let home = tempfile::tempdir().unwrap();
-        let out = home.path().join("out");
-        let tool = home.path().join("sha256sum");
+        let program = |name: &str, script: &str| {
+            let file = home.path().join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&file, mode).unwrap();
+        };
         let list = |change: &str| {
+            let out = home.path().join("out");
             let _ = std::fs::remove_dir_all(&out);
             std::fs::create_dir(&out).unwrap();
             for i in 0..9 {
                 std::fs::write(out.join(format!("f{i}")), "old").unwrap();
             }
-            // The first call changes the files after it has read them.
-            let script = format!(
-                "#!/bin/sh\n\
-                 if [ -x /usr/bin/sha256sum ]; then /usr/bin/sha256sum \"$@\"\n\
-                 else /usr/bin/shasum -a 256 \"$@\"; fi || exit\n\
-                 [ ! -f f0 ] || [ \"$(cat f0)\" != old ] || {{ {change}; }}\n"
+            std::fs::write(out.join("edge"), vec![1; 1 << 20]).unwrap();
+            std::fs::write(out.join("large \\ \"\t\n"), vec![1; (1 << 20) + 1]).unwrap();
+            // The change comes between the list and the first file.
+            program(
+                "find",
+                &format!("/usr/bin/find \"$@\" > ../list\n{change}\ncat ../list"),
             );
-            std::fs::write(&tool, script).unwrap();
-            std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-            Command::new("/bin/bash")
+            let mut child = Command::new("/bin/bash")
                 .args(["-c", include_str!("worker/artifacts.sh"), "fleet"])
                 .arg(&out)
                 .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
-                .output()
-                .unwrap()
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            for _ in 0..600 {
+                if child.try_wait().unwrap().is_some() {
+                    let output = child.wait_with_output().unwrap();
+                    return output.status.success().then(|| {
+                        let mut files: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+                        files.sort_by_key(|file| file["path"].as_str().unwrap().to_owned());
+                        files
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // A writer that leaves ends every process that waits for the pipe.
+            let mut pipe = std::fs::File::options();
+            drop(pipe.read(true).write(true).open(out.join("f5")));
+            panic!("The list waits after: {change}");
         };
-        // The new text has the size of the old one. Some file systems keep coarse times.
-        let output = list("sleep 0.1; for i in 0 1 2 3 4 5 6 7 8; do printf new > f$i; done");
-        assert!(output.status.success(), "{output:?}");
-        let files: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(files.len(), 9);
-        for file in files {
-            use sha2::{Digest, Sha256};
-            assert_eq!(file["size"], 3);
-            assert_eq!(file["sha256"], hex(Sha256::digest("new")), "{file}");
-        }
-        for change in ["rm f*", "rm f5; ln -s f1 f5"] {
-            assert!(!list(change).status.success(), "{change}");
+        // Without perl the script reads one file after another.
+        for perl in [true, false] {
+            if !perl {
+                program("perl", "exit 1");
+            }
+            for (change, text) in [(":", "old"), ("echo newer > f5", "newer\n")] {
+                let files = list(change).unwrap();
+                assert_eq!(files.len(), 11);
+                for (path, data) in [
+                    ("edge", vec![1; 1 << 20]),
+                    ("f5", text.into()),
+                    ("f8", "old".into()),
+                    ("large \\ \"\t\n", vec![1; (1 << 20) + 1]),
+                ] {
+                    let sum = hex(Sha256::digest(&data));
+                    let file = json!({"path":path,"size":data.len(),"sha256":sum});
+                    assert!(files.contains(&file), "{perl} {change} {file}");
+                }
+            }
+            for change in [
+                "rm f5",
+                "rm f5; mkfifo f5",
+                "rm f5; mkfifo pipe; ln -s pipe f5",
+                "rm f5; ln -s f1 f5",
+                "rm f5; ln -s /dev/zero f5",
+            ] {
+                assert!(list(change).is_none(), "{perl} {change}");
+            }
         }
     }
 
