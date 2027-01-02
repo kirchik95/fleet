@@ -3,6 +3,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::SystemTime;
 
 pub mod wire;
 
@@ -44,6 +45,7 @@ pub enum ReadQuery {
     Exists { id: String },
     Tail { id: String, lines: u64 },
     Manifest { id: String },
+    Files { id: String },
     Watch(WatchRequest),
 }
 
@@ -67,10 +69,22 @@ impl ReadQuery {
                 validate_id(id)?;
                 ensure!(*wait_ms <= MAX_WAIT_MS, "Watch window too long");
             }
-            Self::Tail { id, .. } | Self::Manifest { id } | Self::Exists { id } => validate_id(id)?,
+            Self::Tail { id, .. }
+            | Self::Manifest { id }
+            | Self::Files { id }
+            | Self::Exists { id } => validate_id(id)?,
         }
         Ok(())
     }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SmallFile {
+    pub mode: u32,
+    pub modified: SystemTime,
+    /// One character per byte. Any file fits into JSON this way, and text still compresses well.
+    pub contents: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -89,6 +103,11 @@ pub enum ReadReply {
     },
     Manifest {
         job: Value,
+    },
+    /// The files have the order of the manifest.
+    Files {
+        job: Value,
+        files: Vec<SmallFile>,
     },
     Progress {
         job: Option<Value>,
@@ -109,6 +128,8 @@ mod tests {
             r#"{"op":"run","command":"true"}"#,
             r#"{"op":"tail","id":"a","lines":1,"path":"/tmp/test"}"#,
             r#"{"op":"manifest","id":"../x"}"#,
+            r#"{"op":"files","id":"../x"}"#,
+            r#"{"op":"files","id":"a","path":"b"}"#,
             r#"{"op":"jobs","history":999999}"#,
         ] {
             assert!(!serde_json::from_str::<ReadQuery>(input).is_ok_and(|q| q.validate().is_ok()));

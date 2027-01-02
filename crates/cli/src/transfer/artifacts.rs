@@ -3,13 +3,14 @@ use super::{Direction, hex, nul_list, rsync};
 use crate::{client::*, project::expand};
 use anyhow::{Context, Result, bail, ensure};
 use fleet_core::HostConfig;
-use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply};
+use fleet_core::monitor::daemon::protocol::{ReadQuery, ReadReply, SmallFile};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::{BufWriter, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 #[derive(Deserialize)]
@@ -77,6 +78,23 @@ fn verify(dir: &Path, items: &[Artifact]) -> Result<()> {
     Ok(())
 }
 
+/// Write the files that came with the manifest into an empty directory. They have no subdirectories.
+fn unpack(dir: &Path, items: &[Artifact], files: &[SmallFile]) -> Result<()> {
+    ensure!(files.len() == items.len(), "Incomplete reply with files");
+    for (item, file) in items.iter().zip(files) {
+        let bytes: Result<Vec<u8>, _> = file.contents.chars().map(u8::try_from).collect();
+        let mut out = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join(&item.path))?;
+        out.write_all(&bytes?)?;
+        out.set_modified(file.modified)?;
+        out.set_permissions(Permissions::from_mode(file.mode & 0o777))?;
+    }
+    Ok(())
+}
+
 /// rsync reads through a link in place of the result or of a directory in it. Before rsync
 /// starts, the worker prints every link below `out` on its own line.
 fn refuse_links(out: &str, names: &[String], links: &str) -> Result<()> {
@@ -119,16 +137,24 @@ pub async fn pull(
         !h.name.contains('/') && !matches!(h.name.as_str(), "." | ".."),
         "Invalid destination host"
     );
-    let manifest: Value = if let Some(endpoint) = c.endpoint()
-        && let Some(ReadReply::Manifest { job }) = endpoint
-            .read(h, ReadQuery::Manifest { id: id.into() })
-            .await
-    {
-        job
-    } else {
-        let script = crate::stage::artifacts()
-            + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
-        serde_json::from_str(&checked(c.remote(h, &script, 20).await?)?)?
+    let reply = match c.endpoint() {
+        // A repeated pull only compares the existing files with the manifest.
+        Some(endpoint) if !overwrite && expand(dest)?.join(&h.name).join(id).exists() => {
+            let query = ReadQuery::Manifest { id: id.into() };
+            endpoint.read(h, query).await
+        }
+        Some(endpoint) => endpoint.files(h, id).await,
+        None => None,
+    };
+    let (manifest, small): (Value, _) = match reply {
+        Some(ReadReply::Manifest { job }) => (job, None),
+        Some(ReadReply::Files { job, files }) => (job, Some(files)),
+        _ => {
+            let script = crate::stage::artifacts()
+                + &include_str!("../worker/manifest.sh").replace("@@q_jid@@", &quote(id));
+            let manifest = checked(c.remote(h, &script, 20).await?)?;
+            (serde_json::from_str(&manifest)?, None)
+        }
     };
     ensure!(
         manifest["artifact_error"] != true,
@@ -165,9 +191,19 @@ pub async fn pull(
             "Destination differs. Use --overwrite to replace this job's directory"
         );
     } else {
-        let staging = tempfile::tempdir_in(&parent)?;
-        let dir = staging.path();
-        if !items.is_empty() {
+        // Nobody else can enter the outer directory before the files have their permissions.
+        // The inner one gets the usual permissions of a new directory.
+        let staging = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir_in(&parent)?;
+        let dir = &staging.path().join("files");
+        fs::create_dir(dir)?;
+        // For root, rsync also copies the owner of the files.
+        let root = dir.metadata()?.uid() == 0;
+        if let Some(files) = small.filter(|_| !root) {
+            unpack(dir, &items, &files)?;
+            verify(dir, &items)?;
+        } else if !items.is_empty() {
             let out = format!(".local/state/fleet/out/{id}");
             let mut cmd = rsync(c, h, Direction::Pull).await?;
             cmd.args([

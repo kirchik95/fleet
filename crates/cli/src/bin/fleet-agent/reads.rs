@@ -2,22 +2,31 @@
 #[path = "../../watch/hints.rs"]
 mod hints;
 
+use crate::{changes::Directory, runtime::Artifact};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use fleet_core::monitor::{
-    daemon::protocol::{ReadQuery, ReadReply, WatchRequest, validate_id},
+    daemon::protocol::{ReadQuery, ReadReply, SmallFile, WatchRequest, validate_id, wire},
     timestamp,
 };
 use fleet_core::test_summary::{MAX_LOG_BYTES, TestSummary, parse_tests};
+use serde::Deserialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 const RECORD_LIMIT: u64 = 1024 * 1024;
-const LOG_LIMIT: u64 = fleet_core::monitor::daemon::protocol::wire::MAX_TAIL as u64;
+const LOG_LIMIT: u64 = wire::MAX_TAIL as u64;
+/// Snapshots and logs wait behind the files of a job on the shared connection. A log read has two
+/// seconds. In this time a link with 12 KB/s must carry this frame and a snapshot on each side.
+const FILES_FRAME: usize = 8 * 1024;
+/// Text takes less space in the frame. These limits only bound the work on the worker.
+const FILES_TOTAL: u64 = 64 * 1024;
+const FILES_COUNT: usize = 256;
 
 fn open(path: &Path) -> Result<Option<File>> {
     ensure!(
@@ -261,6 +270,48 @@ fn watch(state: &Path, q: WatchRequest) -> Result<ReadReply> {
     }
 }
 
+/// The small files of a finished job. Any doubt is an error, and then the client uses rsync: a
+/// subdirectory, a link, a file that changed since the manifest or that has special permissions.
+fn files(state: &Path, id: &str, job: &Value) -> Result<ReadReply> {
+    let items = Vec::<Artifact>::deserialize(&job["artifacts"])?;
+    let total = items.iter().fold(0, |n: u64, f| n.saturating_add(f.size));
+    ensure!(
+        (1..=FILES_COUNT).contains(&items.len()) && total <= FILES_TOTAL,
+        "Not a small set"
+    );
+    let path = state.canonicalize()?.join("out").join(id);
+    let dir = Directory::open(&path)?;
+    let group = path.metadata()?.gid();
+    let mut files = Vec::with_capacity(items.len());
+    for item in &items {
+        // This refuses a name with a slash.
+        let file = dir.child(&item.path, false)?;
+        let info = file.metadata()?;
+        ensure!(
+            info.is_file() && info.mode() & 0o7000 == 0 && info.gid() == group,
+            "Special file"
+        );
+        let mut bytes = Vec::new();
+        file.take(item.size + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            crate::stage::hex(Sha256::digest(&bytes)) == item.sha256,
+            "Changed file"
+        );
+        files.push(SmallFile {
+            mode: info.mode() & 0o777,
+            modified: info.modified()?,
+            contents: bytes.into_iter().map(char::from).collect(),
+        });
+    }
+    let job = job.clone();
+    let reply = ReadReply::Files { job, files };
+    let mut frame = Vec::new();
+    let json = serde_json::to_vec(&reply)?;
+    wire::send(&mut frame, &json, wire::Compression::Adaptive)?;
+    ensure!(frame.len() <= FILES_FRAME, "Too long for a slow link");
+    Ok(reply)
+}
+
 pub enum Answer {
     Reply(ReadReply),
     Tail(Vec<u8>),
@@ -282,11 +333,15 @@ pub fn answer(state: &Path, query: ReadQuery) -> Result<Answer> {
             }
             Ok(ReadReply::Exists { found: false })
         }
-        ReadQuery::Manifest { id } => {
+        ReadQuery::Manifest { ref id } | ReadQuery::Files { ref id } => {
             let mut budget = RECORD_LIMIT;
-            let job = record(&state.join(format!("results/{id}.json")), &id, &mut budget)?
+            let job = record(&state.join(format!("results/{id}.json")), id, &mut budget)?
                 .context("Missing manifest")?;
-            Ok(ReadReply::Manifest { job })
+            let small = match query {
+                ReadQuery::Files { .. } => files(state, id, &job).ok(),
+                _ => None,
+            };
+            Ok(small.unwrap_or(ReadReply::Manifest { job }))
         }
         ReadQuery::Tail { id, lines } => {
             let file = open(&state.join(format!("logs/{id}.log")))?.context("Missing log")?;

@@ -301,6 +301,17 @@ impl Endpoint {
         }
     }
 
+    /// The manifest of a finished job, together with its files if they are small.
+    pub async fn files(&self, host: &crate::HostConfig, id: &str) -> Option<ReadReply> {
+        let id = id.to_owned();
+        let reply = self.read(host, ReadQuery::Files { id: id.clone() }).await;
+        if reply.is_some() {
+            return reply;
+        }
+        // An older daemon does not know the first query and closes the connection.
+        self.read(host, ReadQuery::Manifest { id }).await
+    }
+
     /// The same read for a view of the whole pool, which can show an unreachable worker as such,
     /// and for a search, which gives such a worker less time.
     pub async fn lookup(&self, host: &crate::HostConfig, query: ReadQuery) -> Answer<ReadReply> {
@@ -587,6 +598,32 @@ mod tests {
     async fn a_poll_of_unreachable_workers_does_not_take_the_daemon_for_silent() {
         let dead = r#"{"unreachable":{"error":"lost","age_ms":7}}"#;
         assert_eq!(poll_old_daemon(200, Some(dead)).await, (200, 200));
+    }
+
+    #[tokio::test]
+    async fn an_older_daemon_still_gives_the_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let endpoint = Endpoint::new(tmp.path(), Path::new("/catalog"), Path::new("/ssh"));
+        std::fs::create_dir(&endpoint.directory).unwrap();
+        let private = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(&endpoint.directory, private).unwrap();
+        let listener = tokio::net::UnixListener::bind(&endpoint.socket).unwrap();
+        let server = tokio::spawn(async move {
+            for op in ["files", "manifest"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let line = read_line(&mut BufReader::new(&mut socket), 1000).await;
+                let request: serde_json::Value = serde_json::from_slice(&line.unwrap()).unwrap();
+                assert_eq!(request["query"], serde_json::json!({"op":op,"id":"job"}));
+                if op == "manifest" {
+                    let reply = serde_json::json!({"kind":"manifest","job":{"id":"job"}});
+                    send(&mut socket, &reply).await.unwrap();
+                }
+            }
+        });
+        let host = serde_json::from_value(serde_json::json!({"name":"w1","ssh":"w1"})).unwrap();
+        let reply = endpoint.files(&host, "job").await;
+        assert!(matches!(reply, Some(ReadReply::Manifest { job }) if job["id"] == "job"));
+        server.await.unwrap();
     }
 
     #[test]

@@ -53,13 +53,13 @@ pub(super) async fn run(
     Ok(code)
 }
 
-struct Directory<'a> {
+pub(super) struct Directory<'a> {
     path: &'a Path,
     fd: File,
 }
 
 impl<'a> Directory<'a> {
-    fn open(path: &'a Path) -> Result<Self> {
+    pub(super) fn open(path: &'a Path) -> Result<Self> {
         let fd = File::options()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
@@ -106,7 +106,7 @@ impl<'a> Directory<'a> {
 
     // Open only one component relative to a pinned directory. A link substituted for
     // a file or one of its parents cannot redirect a read outside the copy.
-    fn child(&self, name: &str, directory: bool) -> Result<File> {
+    pub(super) fn child(&self, name: &str, directory: bool) -> Result<File> {
         ensure!(
             !name.contains('/') && !matches!(name, "" | "." | ".."),
             "Unsafe file name"
