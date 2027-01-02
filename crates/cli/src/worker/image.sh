@@ -7,19 +7,35 @@ __fleet_image() (
   shift 2
   cd "${FLEET_WORK_DIR:-.}" || exit 2
   command -v docker >/dev/null 2>&1 || { echo "fleet: image $name needs Docker on this worker" >&2; exit 127; }
-  if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum; }; else sum() { shasum -a 256; }; fi
-  for path in "$dockerfile" "$@"; do
-    [ -e "$path" ] || { echo "fleet: image $name: missing $path" >&2; exit 2; }
-  done
-  [ -f "$dockerfile" ] || { echo "fleet: image $name: $dockerfile is not a file" >&2; exit 2; }
-  hash=$({
-    uname -m
-    find "$dockerfile" "$@" -type f -print | LC_ALL=C sort -u | while IFS= read -r path; do
-      printf '%s\n' "$path"
-      sum < "$path"
-    done
-  } | sum | cut -c1-16)
-  [ "${#hash}" = 16 ] || { echo "fleet: image $name: cannot hash inputs" >&2; exit 2; }
+  if command -v sha256sum >/dev/null 2>&1; then
+    sum() { sha256sum; }
+    sum_files() { xargs -0 sha256sum --; }
+  else
+    sum() { shasum -a 256; }
+    sum_files() { xargs -0 shasum -a 256 --; }
+  fi
+  fail() { echo "fleet: image $name: $1" >&2; exit 2; }
+  for path in "$dockerfile" "$@"; do [ -e "$path" ] || fail "missing $path"; done
+  [ -f "$dockerfile" ] || fail "$dockerfile is not a file"
+  # Any failed step ends the job here: the tag of a part of the inputs can name another image.
+  # A profile can export these names. Then a long value would not fit into the environment.
+  unset list sums
+  list=$(LC_ALL=C find "$dockerfile" "$@" -path '*
+*' -print) || fail "cannot list inputs"
+  [ -z "$list" ] || fail "a name has a line break: $list"
+  list=$(find "$dockerfile" "$@" -type f -print) || fail "cannot list inputs"
+  list=$(printf '%s\n' "$list" | LC_ALL=C sort -u) && [ -n "$list" ] || fail "cannot list inputs"
+  sums=$(printf '%s\n' "$list" | { LC_ALL=C tr '\n' '\0' || printf '/cannot split the list\0'; } |
+    sum_files) || fail "cannot read inputs"
+  # Checksum tools change some names in their output, so take the names from the list.
+  sums=$(printf '%s\n\n%s\n' "$sums" "$list" | LC_ALL=C awk '
+    $0 == "" { names = 1; next }
+    !names { sub(/^\\/, ""); if (length($1) != 64) bad = 1; hash[++files] = $1; next }
+    { print $0 "\n" hash[++paths] "  -" }
+    END { exit bad || files != paths }') || fail "cannot hash inputs"
+  arch=$(uname -m) && hash=$(printf '%s\n' "$arch" "$sums" | sum) || fail "cannot hash inputs"
+  hash=$(printf %.16s "$hash")
+  [ "${#hash}" = 16 ] || fail "cannot hash inputs"
   tag="$name:fleet-$hash"
   dir="${FLEET_OUT%/out/*}/images"
   mkdir -p "$dir" && [ ! -L "$dir" ] || { echo "fleet: image $name: cannot use $dir" >&2; exit 2; }

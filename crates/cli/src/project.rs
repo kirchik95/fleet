@@ -560,4 +560,212 @@ mod tests {
         };
         assert!(missing.stamps(work.path(), None, &[arch.trim()]).is_none());
     }
+
+    /// A worker that finds only these programs. The checksum program writes down how many
+    /// arguments it got. Docker writes down its calls and has every image.
+    struct ImageWorker(tempfile::TempDir);
+    impl ImageWorker {
+        fn new(sum: &str) -> Self {
+            let worker = Self(tempfile::tempdir().unwrap());
+            std::fs::create_dir(worker.0.path().join("bin")).unwrap();
+            std::fs::create_dir_all(worker.work().join("src/deep")).unwrap();
+            for tool in [
+                "sh", "uname", "find", "sort", "tr", "xargs", "awk", "cut", "mkdir", "rm",
+            ] {
+                let real = ["/usr/bin", "/bin"].map(|dir| Path::new(dir).join(tool));
+                let real = real.iter().find(|file| file.exists()).unwrap();
+                std::os::unix::fs::symlink(real, worker.0.path().join("bin").join(tool)).unwrap();
+            }
+            worker.program("docker", "echo \"$*\" >> \"$HOME/docker\"");
+            // Either program stands in for the other one. Names come only after `--`.
+            worker.program(
+                sum,
+                if sum == "shasum" {
+                    "echo $(($# - 2)) >> \"$HOME/calls\"\n\
+                     [ $# = 2 ] || [ \"$3\" = -- ] || exit 9\n\
+                     [ ! -x /usr/bin/shasum ] || exec /usr/bin/shasum \"$@\"\n\
+                     shift 2\nexec /usr/bin/sha256sum \"$@\""
+                } else {
+                    "echo $# >> \"$HOME/calls\"\n\
+                     [ $# = 0 ] || [ \"$1\" = -- ] || exit 9\n\
+                     [ ! -x /usr/bin/sha256sum ] || exec /usr/bin/sha256sum \"$@\"\n\
+                     exec /usr/bin/shasum -a 256 \"$@\""
+                },
+            );
+            worker
+        }
+        fn work(&self) -> std::path::PathBuf {
+            self.0.path().join("work")
+        }
+        fn program(&self, name: &str, script: &str) {
+            let file = self.0.path().join("bin").join(name);
+            let _ = std::fs::remove_file(&file);
+            std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&file, mode).unwrap();
+        }
+        fn write(&self, name: &str) {
+            std::fs::write(self.work().join(name), name).unwrap();
+        }
+        fn run(&self, script: &str) -> std::process::Output {
+            let home = self.0.path();
+            Shell::new("/bin/sh")
+                .env_clear()
+                .env("HOME", home)
+                .env("FLEET_OUT", home.join("state/out/job"))
+                .env("PATH", home.join("bin"))
+                .current_dir(self.work())
+                .args(["-c", script])
+                .output()
+                .unwrap()
+        }
+        fn image(&self, inputs: &str) -> std::process::Output {
+            let script = include_str!("worker/image.sh");
+            // A profile can export any name that the script uses.
+            self.run(&format!(
+                "export list=1 sums=1 hash=1 arch=1 path=1\n{script}\n__fleet_image app {inputs}"
+            ))
+        }
+        /// The job must stop before it asks Docker for an image.
+        fn refuses(&self, inputs: &str, why: &str) {
+            let _ = std::fs::remove_file(self.0.path().join("docker"));
+            let out = self.image(inputs);
+            assert_eq!(out.status.code(), Some(2), "{why}: {out:?}");
+            assert!(out.stdout.is_empty() && !out.stderr.is_empty(), "{out:?}");
+            assert!(!self.0.path().join("docker").exists(), "{why}");
+        }
+    }
+
+    #[test]
+    fn one_process_hashes_a_directory_of_image_inputs() {
+        for sum in ["sha256sum", "shasum"] {
+            let worker = ImageWorker::new(sum);
+            worker.write("Dockerfile");
+            for i in 0..30 {
+                worker.write(&format!("src/file {i}"));
+            }
+            for name in [
+                "-",
+                "--check",
+                " a ",
+                "back\\slash",
+                "\\n",
+                "tab\t",
+                "cr\r",
+                "bytes\u{1}\u{7f}",
+                "\"'$HOME`%s",
+                "данные",
+            ] {
+                worker.write(&format!("src/deep/{name}"));
+            }
+            std::os::unix::fs::symlink("file 1", worker.work().join("src/link")).unwrap();
+            // The tag of this loop must never change: another tag means another build.
+            let options = if sum == "shasum" { "-a 256" } else { "" };
+            let reference = worker.run(&format!(
+                "h() {{ {sum} {options}; }}
+                {{ uname -m; find Dockerfile src src/deep -type f -print | LC_ALL=C sort -u |
+                  while IFS= read -r p; do printf '%s\\n' \"$p\"; h < \"$p\"; done
+                }} | h | cut -c1-16"
+            ));
+            let hash = String::from_utf8(reference.stdout).unwrap();
+            std::fs::remove_file(worker.0.path().join("calls")).unwrap();
+            let out = worker.image("Dockerfile src src/deep");
+            assert!(out.status.success(), "{out:?}");
+            let tag = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(tag, format!("app:fleet-{hash}"), "{sum}");
+            // One process for the names and one for the tag.
+            let calls = std::fs::read_to_string(worker.0.path().join("calls")).unwrap();
+            let mut calls: Vec<_> = calls.lines().map(str::trim).collect();
+            calls.sort_unstable();
+            assert_eq!(calls, ["0", "42"], "{sum}");
+        }
+    }
+
+    /// The list does not fit into the environment of a process, and the profile exports its name.
+    #[test]
+    fn a_long_list_of_image_inputs_gives_the_right_tag() {
+        let worker = ImageWorker::new("sha256sum");
+        worker.write("Dockerfile");
+        let dir = format!("src{}", format!("/{}", "d".repeat(200)).repeat(4));
+        std::fs::create_dir_all(worker.work().join(&dir)).unwrap();
+        for i in 0..1400 {
+            worker.write(&format!("{dir}/{i}"));
+        }
+        let image = Image {
+            name: "app".into(),
+            dockerfile: "Dockerfile".into(),
+            inputs: vec!["src".into()],
+        };
+        let arch = Shell::new("uname").arg("-m").output().unwrap().stdout;
+        let arch = String::from_utf8(arch).unwrap();
+        let mut tags = HashSet::new();
+        for text in ["FROM one", "FROM two"] {
+            std::fs::write(worker.work().join("Dockerfile"), text).unwrap();
+            let out = worker.image("Dockerfile src");
+            assert!(out.status.success(), "{out:?}");
+            let tag = String::from_utf8(out.stdout).unwrap();
+            let stamps = image.stamps(&worker.work(), None, &[arch.trim()]).unwrap();
+            assert_eq!(tag.trim().replace(':', "_"), stamps[0]);
+            tags.insert(tag);
+        }
+        assert_eq!(tags.len(), 2);
+    }
+
+    /// The tag of a part of the inputs can name another image.
+    #[test]
+    fn an_image_without_all_its_inputs_is_never_looked_up() {
+        let inputs = "Dockerfile must.lock src";
+        let worker = || {
+            let worker = ImageWorker::new("sha256sum");
+            for file in ["Dockerfile", "must.lock", "src/a", "src/deep/b"] {
+                worker.write(file);
+            }
+            worker
+        };
+        let good = worker();
+        assert!(good.image(inputs).status.success());
+        for name in ["src/a\n-", "src/note\n-c", "src/end\n", "src/a\nDockerfile"] {
+            good.write(name);
+            good.refuses(inputs, name);
+            std::fs::remove_file(good.work().join(name)).unwrap();
+        }
+        let mode = |name: &str, bits| {
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(bits);
+            std::fs::set_permissions(good.work().join(name), mode).unwrap();
+        };
+        for (name, bits) in [("src/a", 0o644), ("src/deep", 0o755)] {
+            mode(name, 0);
+            good.refuses(inputs, name);
+            mode(name, bits);
+        }
+        assert!(good.image(inputs).status.success());
+        // A file goes before or after the search for files.
+        for (before, after) in [
+            ("rm must.lock", ":"),
+            (":", "rm must.lock"),
+            (":", "rm src/a"),
+        ] {
+            let worker = worker();
+            worker.program(
+                "find",
+                &format!(
+                    "case \"$*\" in *-path*) exec /usr/bin/find \"$@\" ;; esac\n\
+                     {before}\n/usr/bin/find \"$@\"\ncode=$?\n{after}\nexit $code"
+                ),
+            );
+            worker.refuses(inputs, &format!("{before} {after}"));
+        }
+        // Each program fails at once or after a part of its output.
+        for tool in ["find", "sort", "tr", "xargs", "awk", "uname", "sha256sum"] {
+            let worker = worker();
+            let real = worker.0.path().join("real");
+            std::fs::create_dir(&real).unwrap();
+            std::fs::rename(worker.0.path().join("bin").join(tool), real.join(tool)).unwrap();
+            let part = format!("\"$HOME/real/{tool}\" \"$@\" | /usr/bin/head -n 2");
+            for script in ["", &part] {
+                worker.program(tool, &format!("{script}\nexit 2"));
+                worker.refuses(inputs, &format!("{tool} {script}"));
+            }
+        }
+    }
 }
