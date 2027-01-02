@@ -85,10 +85,17 @@ fl_claim() {
   fl_ready || return 1
   own="$fl_bases/$BKEY"
   [ ! -L "$own" ] && mkdir -p "$own" || return 1
-  find "$own" -maxdepth 1 -type d -name .ref.tmp.lock -mmin +10 -exec rmdir {} \; 2>/dev/null
-  mkdir "$own/.ref.tmp.lock" 2>/dev/null || return 1
+  find "$own" -maxdepth 1 -type d -name .ref.tmp.lock -mmin +10 -exec rm -rf {} + 2>/dev/null
+  # The hard link chooses the owner: with some versions of mkdir two callers can both create one
+  # directory.
+  lock="$own/.ref.tmp.lock"
+  mkdir "$lock" 2>/dev/null && { echo > "$lock/$$"; } 2>/dev/null &&
+    ln "$lock/$$" "$lock/owner" 2>/dev/null && [ "$lock/$$" -ef "$lock/owner" ] || return 1
   [ "$(fl_current "$BKEY")" != "$BSEEN" ] || return 0
   fl_release
   return 1
 }
-fl_release() { rmdir "$fl_bases/$BKEY/.ref.tmp.lock" 2>/dev/null || true; }
+# A launch that lost can add its file while the first rm works.
+fl_release() {
+  rm -rf "$fl_bases/$BKEY/.ref.tmp.lock" 2>/dev/null || rm -rf "$fl_bases/$BKEY/.ref.tmp.lock" || true
+}

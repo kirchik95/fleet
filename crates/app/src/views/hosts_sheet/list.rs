@@ -171,8 +171,8 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
         let open = editable && ctrl.icon_picker.as_deref() == Some(cfg.name.as_str());
         let step = |id: &'static str, path: &'static str, target: Option<usize>| {
             let target = target.filter(|_| editable).and_then(|i| configs.get(i));
-            div()
-                .id((id, idx))
+            design::full_click(div().id((id, idx)), target.is_some())
+                .debug_selector(move || format!("{id}-{idx}"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -236,6 +236,7 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                     )
                     .child(
                         design::button(("diagnose", idx), Action::Secondary, theme)
+                            .debug_selector(move || format!("diagnose-{idx}"))
                             .h(px(32.))
                             .px(px(11.))
                             .child(L10n::pick(lang, "Диагностика", "Diagnose"))
@@ -263,6 +264,7 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                 el.child(
                     div()
                         .id(("host-del-btn", idx))
+                        .debug_selector(move || format!("host-del-btn-{idx}"))
                         .size(px(32.))
                         .flex_shrink_0()
                         .flex()
@@ -285,7 +287,8 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                 )
             });
         design::panel(theme)
-            .id(("host-row", idx))
+            // The list can load again with another order during a click. The buttons inherit this ID.
+            .id(format!("host-row-{}", cfg.name))
             .when(is_confirming, |el| el.border_color(theme.orange.border))
             .when(editable && !open && !renaming, |el| {
                 movable(el, controller, &cfg.name, cfg.title(), theme)
@@ -383,7 +386,7 @@ fn removal_prompt(
                 .debug_selector(|| "host-confirm-del".into())
                 .child(L10n::pick(lang, "Удалить", "Remove"))
                 .on_click(move |_, _, cx| {
-                    remove.update(cx, |c, cx| c.request_remove_host(name.clone(), cx))
+                    remove.update(cx, |c, cx| c.confirm_remove_host(name.clone(), cx))
                 }),
         )
 }

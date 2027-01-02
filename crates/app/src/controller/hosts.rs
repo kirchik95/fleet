@@ -12,7 +12,7 @@ pub(crate) struct HostEditor {
     pub(crate) configs: Vec<HostConfig>,
     pub(crate) saving: bool,
     /// A new order is being written. The list already shows it.
-    pub(super) ordering: bool,
+    pub(crate) ordering: bool,
     pub(crate) renaming: Option<String>,
     pub(crate) setup_agent: bool,
     pub(crate) first_worker: bool,
@@ -339,17 +339,24 @@ impl FleetController {
         }
     }
 
+    fn can_remove_host(&self) -> bool {
+        self.editor.configs.len() > 1 && !self.editor.saving && self.editor.tab == HostsTab::List
+    }
+
+    /// Only asks. A fast double click on the trash must not remove the worker.
     pub fn request_remove_host(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.editor.configs.len() <= 1 || self.editor.saving || self.editor.tab != HostsTab::List
-        {
+        if !self.can_remove_host() {
             return;
         }
         self.icon_picker = None;
         self.editor.renaming = None;
-        if self.editor.confirm_delete.as_deref() != Some(name.as_str()) {
-            self.editor.confirm_delete = Some(name);
-            self.editor.error = None;
-            cx.notify();
+        self.editor.confirm_delete = Some(name);
+        self.editor.error = None;
+        cx.notify();
+    }
+
+    pub fn confirm_remove_host(&mut self, name: String, cx: &mut Context<Self>) {
+        if !self.can_remove_host() || self.editor.confirm_delete.as_ref() != Some(&name) {
             return;
         }
         self.editor.confirm_delete = None;

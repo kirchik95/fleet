@@ -504,7 +504,24 @@ fn a_ref_copy_with_many_deletions_only_saves_the_next_base() {
 /// Simultaneous launches after a new commit: one of them saves the next base.
 #[test]
 fn parallel_ref_copies_are_exact_and_save_one_base() {
+    parallel_ref_copies(None);
+}
+
+/// With `mkdir` of uutils 0.10.0 several callers can create one directory.
+#[test]
+fn parallel_ref_copies_save_one_base_when_mkdir_lets_everybody_in() {
+    parallel_ref_copies(Some(
+        r#"for a; do last=$a; done
+case "$last" in */.ref.tmp.lock) /bin/mkdir "$@" 2>/dev/null; exit 0 ;; esac
+exec /bin/mkdir "$@""#,
+    ));
+}
+
+fn parallel_ref_copies(mkdir: Option<&str>) {
     let mut r = Repo::new();
+    if let Some(mkdir) = mkdir {
+        r.fault("", &[("mkdir", mkdir)]);
+    }
     let mut files = plain(300);
     let first = r.commit(&files);
     let run = |commit: &str| -> Vec<Value> {
@@ -550,6 +567,31 @@ fn parallel_ref_copies_are_exact_and_save_one_base() {
         .collect();
     assert_eq!(names.len(), 2, "{names:?}");
     assert_eq!(r.seeded(), [second]);
+}
+
+/// A launch that died while it saved a base leaves its lock. For ten minutes later
+/// launches save no base.
+#[test]
+fn a_launch_removes_the_old_lock_of_a_dead_one() {
+    let mut r = Repo::new();
+    let mut files = plain(270);
+    let first = r.commit(&files);
+    for i in 0..50 {
+        files.insert(format!("d{}/f{i:03}", i % 9), file("changed\n"));
+    }
+    let second = r.commit(&files);
+    r.copy(&first);
+    let lock = r.base().parent().unwrap().join(".ref.tmp.lock");
+    fs::create_dir(&lock).unwrap();
+    fs::write(lock.join("owner"), "").unwrap();
+    r.copy(&second);
+    assert_eq!(r.seeded(), [first.as_str()]);
+    let old = std::time::SystemTime::now() - Duration::from_secs(660);
+    let dir = fs::File::open(&lock).unwrap();
+    dir.set_modified(old).unwrap();
+    r.copy(&second);
+    assert_eq!(r.seeded(), [second.as_str()]);
+    assert!(!lock.exists());
 }
 
 #[test]

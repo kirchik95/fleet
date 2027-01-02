@@ -35,8 +35,10 @@ pub(super) fn membership(
         ))
         .children(["home", "office"].into_iter().map(|group| {
             let checked = worker_groups(&cfg.capabilities).any(|g| g == group);
-            div()
-                .id((group, idx))
+            // If the group changes during a click, the click must not change it back.
+            let id = format!("{group}-{idx}-{checked}");
+            design::full_click(div().id(id), editable)
+                .debug_selector(move || format!("{group}-{idx}"))
                 .flex()
                 .items_center()
                 .gap(px(5.))

@@ -266,9 +266,10 @@ pub(super) fn render_toggle_row(
     checked: bool,
     theme: &FleetTheme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    div()
-        .id(id)
+) -> design::FullClick {
+    // If the state changes during a click, the click must not change it back.
+    design::full_click(div().id((id, usize::from(checked))), true)
+        .debug_selector(move || id.into())
         .px(px(12.0))
         .py(px(9.0))
         .rounded(px(8.0))

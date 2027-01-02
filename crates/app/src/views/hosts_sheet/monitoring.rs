@@ -121,7 +121,7 @@ pub(super) fn render(
             )
             .child(summary),
     );
-    for (idx, cfg) in ctrl.editor.configs.iter().enumerate() {
+    for cfg in &ctrl.editor.configs {
         let w = streams.iter().find(|w| w.name == cfg.name);
         let row = WorkerRow {
             art,
@@ -129,7 +129,6 @@ pub(super) fn render(
             ctrl,
             theme,
             name: &cfg.name,
-            idx,
         };
         panel = panel.child(row.render(w, cfg.os.eq_ignore_ascii_case("linux")));
     }
@@ -183,7 +182,6 @@ struct WorkerRow<'a> {
     ctrl: &'a FleetController,
     theme: &'a FleetTheme,
     name: &'a str,
-    idx: usize,
 }
 
 impl WorkerRow<'_> {
@@ -202,7 +200,7 @@ impl WorkerRow<'_> {
         } else {
             Action::Secondary
         };
-        design::button((id, self.idx), kind, theme)
+        design::button(format!("{id}-{}", self.name), kind, theme)
             .h(px(30.))
             .px(px(11.))
             .text_size(px(12.))
@@ -312,7 +310,7 @@ impl WorkerRow<'_> {
         }
         if open {
             row = row.child(design::enter(
-                ("worker-details", self.idx),
+                format!("worker-details-{}", self.name),
                 self.details().relative(),
             ));
         }
