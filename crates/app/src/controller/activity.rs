@@ -120,7 +120,7 @@ impl MapActivity {
     }
 
     /// A fast job may complete between submission and the next poll.
-    pub(super) fn accepted(&mut self, host: &HostStatus, id: &str, now: Instant) {
+    pub(crate) fn accepted(&mut self, host: &HostStatus, id: &str, now: Instant) {
         if host.reachable && !id.is_empty() && !host.history.iter().any(|j| j.id == id) {
             let worker = self
                 .workers
@@ -201,7 +201,7 @@ impl MapActivity {
 impl FleetController {
     /// A closed or superseded launch cannot publish another stage. The worker
     /// thread never waits for the UI, even if the window closes during a copy.
-    pub(super) fn watch_launch(&mut self, cx: &mut Context<Self>) -> watch::Sender<LaunchStep> {
+    pub(crate) fn watch_launch(&mut self, cx: &mut Context<Self>) -> watch::Sender<LaunchStep> {
         let (tx, mut rx) = watch::channel(LaunchStep::Submitting);
         self.map.launch = Some(rx.clone());
         cx.spawn(async move |this, cx| {
