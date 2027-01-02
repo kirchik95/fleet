@@ -569,7 +569,8 @@ fn parallel_ref_copies(mkdir: Option<&str>) {
     assert_eq!(r.seeded(), [second]);
 }
 
-/// A launch that died while it saved a base leaves its lock. Later launches wait ten minutes.
+/// A launch that died while it saved a base leaves its lock. For ten minutes later
+/// launches save no base.
 #[test]
 fn a_launch_removes_the_old_lock_of_a_dead_one() {
     let mut r = Repo::new();

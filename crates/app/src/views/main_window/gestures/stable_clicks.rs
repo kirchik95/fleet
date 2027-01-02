@@ -866,30 +866,80 @@ fn a_release_with_control_does_not_turn_monitoring_off(cx: &mut TestAppContext) 
 
 /// The list of workers can load again with another order while the button is down.
 #[gpui_kit::test]
-fn a_click_on_a_group_never_changes_another_worker(cx: &mut TestAppContext) {
-    let (b, cx) = Bench::new("groups", cx);
+fn a_click_in_the_list_of_workers_never_moves_to_another_worker(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("workers", cx);
     cx.update(|_, cx| cx.set_reduce_motion(true));
     b.ctrl
         .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
     queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
-    let at = press("home-1", cx);
-    let mut workers = b.saved();
-    workers.as_array_mut().unwrap().swap(1, 2);
     let catalog = b.dir.join("hosts.json");
-    std::fs::write(&catalog, workers.to_string()).unwrap();
-    b.ctrl.update(cx, |c, cx| {
-        c.editor.configs = fleet_core::load_host_configs_from(&catalog).unwrap();
-        assert_eq!(c.editor.configs[1].name, "c");
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("home-1").unwrap().contains(&at));
-    release(at, cx);
-    queue::settle(&b, cx, |c| !c.editor.saving);
-    assert_eq!(b.saved(), workers);
+    for button in ["home-1", "host-down-1", "host-del-btn-1"] {
+        let at = press(button, cx);
+        let mut workers = b.saved();
+        workers.as_array_mut().unwrap().swap(1, 2);
+        std::fs::write(&catalog, workers.to_string()).unwrap();
+        b.ctrl.update(cx, |c, cx| {
+            c.editor.configs = fleet_core::load_host_configs_from(&catalog).unwrap();
+            assert_eq!(c.editor.configs[1].name, workers[1]["name"]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds(button).unwrap().contains(&at));
+        release(at, cx);
+        queue::settle(&b, cx, |c| !c.editor.saving);
+        assert_eq!(b.saved(), workers, "{button}");
+        b.ctrl
+            .read_with(cx, |c, _| assert_eq!(c.editor.confirm_delete, None));
+    }
 
-    let at = press("home-1", cx);
-    release(at, cx);
-    queue::settle(&b, cx, |c| !c.editor.saving);
+    let click = |button, cx: &mut VisualTestContext| {
+        let at = press(button, cx);
+        release(at, cx);
+        queue::settle(&b, cx, |c| !c.editor.saving);
+    };
+    assert_eq!(b.order(), "acbdef");
+    click("home-1", cx);
     assert_eq!(b.saved()[1]["capabilities"], json!(["group:home"]));
+    click("host-down-1", cx);
+    assert_eq!(b.order(), "abcdef");
+    click("host-del-btn-1", cx);
+    b.ctrl.read_with(cx, |c, _| {
+        assert_eq!(c.editor.confirm_delete.as_deref(), Some("b"))
+    });
+}
+
+/// On macOS a release with Control is a release of the right button.
+#[gpui_kit::test]
+fn a_release_with_control_changes_no_switch(cx: &mut TestAppContext) {
+    let (b, cx) = Bench::new("switches", cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
+    let state = |cx: &mut VisualTestContext| {
+        let home = b.saved()[1]["capabilities"] == json!(["group:home"]);
+        b.ctrl.read_with(cx, |c, _| [home, c.rex, c.mcp])
+    };
+    for (n, tab, switch) in [
+        (0, HostsTab::List, "home-1"),
+        (1, HostsTab::Integrations, "settings-rex"),
+        (2, HostsTab::Integrations, "settings-mcp"),
+    ] {
+        b.ctrl.update(cx, |c, cx| {
+            c.editor.tab = tab;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let mut expected = state(cx);
+        let at = press(switch, cx);
+        release_with_control(at, cx);
+        queue::settle(&b, cx, |c| !c.editor.saving);
+        assert_eq!(state(cx), expected, "{switch}");
+
+        expected[n] = !expected[n];
+        let at = press(switch, cx);
+        release(at, cx);
+        queue::settle(&b, cx, |c| !c.editor.saving);
+        assert_eq!(state(cx), expected, "{switch}");
+    }
 }

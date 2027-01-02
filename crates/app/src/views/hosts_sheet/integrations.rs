@@ -33,6 +33,7 @@ pub(super) fn render(
         .gap(px(12.))
         .child(
             design::full_click(design::panel(theme).id("settings-rex"), true)
+                .debug_selector(|| "settings-rex".into())
                 .flex_row()
                 .items_center()
                 .cursor_pointer()
@@ -53,6 +54,7 @@ pub(super) fn render(
         .child(design::hint(detail, theme).px(px(4.)))
         .child(
             design::full_click(design::panel(theme).id("settings-mcp"), true)
+                .debug_selector(|| "settings-mcp".into())
                 .flex_row()
                 .items_center()
                 .cursor_pointer()

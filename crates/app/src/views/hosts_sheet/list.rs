@@ -172,7 +172,8 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
         let step = |id: &'static str, path: &'static str, target: Option<usize>| {
             let target = target.filter(|_| editable).and_then(|i| configs.get(i));
             div()
-                .id((id, idx))
+                .id(format!("{id}-{}", cfg.name))
+                .debug_selector(move || format!("{id}-{idx}"))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -262,7 +263,7 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                 };
                 el.child(
                     div()
-                        .id(("host-del-btn", idx))
+                        .id(format!("host-del-btn-{}", cfg.name))
                         .debug_selector(move || format!("host-del-btn-{idx}"))
                         .size(px(32.))
                         .flex_shrink_0()
