@@ -561,6 +561,8 @@ impl MainWindowView {
                         .tooltip(move |window, cx| {
                             Tooltip::new(hint.clone()).max_w(px(310.)).build(window, cx)
                         })
+                        // Without this, a click whose button changed opens the log of the row.
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |event, _, cx| {
                             cx.stop_propagation();
                             if action.enabled && event.click_count() == 1 {
@@ -582,6 +584,7 @@ impl MainWindowView {
                         .h(px(24.))
                         .text_size(px(12.))
                         .child(L10n::pick(lang, "Отмена", "Cancel"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             controller.update(cx, |c, cx| c.rerun(&host, &id, &action, true, cx));

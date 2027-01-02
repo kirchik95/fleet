@@ -12,7 +12,7 @@ pub(crate) struct HostEditor {
     pub(crate) configs: Vec<HostConfig>,
     pub(crate) saving: bool,
     /// A new order is being written. The list already shows it.
-    pub(super) ordering: bool,
+    pub(crate) ordering: bool,
     pub(crate) renaming: Option<String>,
     pub(crate) setup_agent: bool,
     pub(crate) first_worker: bool,

@@ -711,13 +711,13 @@ fn a_click_on_stop_on_the_map_never_moves_to_the_next_job(cx: &mut TestAppContex
 }
 
 /// The button that checks a repeated job becomes "Run again" when the poll brings its result.
-#[gpui_kit::test]
-fn a_click_on_check_status_never_runs_the_job_again(cx: &mut TestAppContext) {
-    let (b, cx) = containers("check", cx);
+fn release_on_changed_rerun(tag: &str, control: bool, cx: &mut TestAppContext) {
+    let (b, cx) = containers(tag, cx);
     let job = |id: &str| json!({"host": "a", "id": id, "label": "build", "cmd": "cargo build", "started_at": 1000, "stopped_at": 1010});
     poll(&b, json!([job("j-1")]), cx);
     b.ctrl.update(cx, |c, cx| {
         c.language = fleet_core::Language::En;
+        c.selected_host = "b".into();
         c.dock_tab = DockTab::History;
         c.show_rerun_example(true);
         let confirming = c.rerun_button("a", "j-1").unwrap();
@@ -738,20 +738,33 @@ fn a_click_on_check_status_never_runs_the_job_again(cx: &mut TestAppContext) {
     poll(&b, json!([job("j-1"), older]), cx);
     assert_eq!(label(cx), "Run again");
     assert!(cx.debug_bounds("history-rerun-0").unwrap().contains(&at));
-    release(at, cx);
+    if control {
+        release_with_control(at, cx);
+    } else {
+        release(at, cx);
+    }
     wait(&b, cx);
     assert_eq!(commands(&b), None);
-
-    // The press and the release are both on the row, so it shows the log of this job.
-    b.ctrl.update(cx, |c, cx| {
-        c.dock_tab = DockTab::History;
-        cx.notify();
+    // The row under the button does not open its log.
+    b.ctrl.read_with(cx, |c, _| {
+        assert!(c.dock_tab == DockTab::History);
+        assert_eq!(c.selected_host, "b");
     });
-    cx.run_until_parked();
+
     let at = press("history-rerun-0", cx);
     release(at, cx);
     b.eventually(cx, |b| commands(b).is_some());
     assert!(commands(&b).unwrap().starts_with("run "));
+}
+
+#[gpui_kit::test]
+fn a_click_on_check_status_never_runs_the_job_again(cx: &mut TestAppContext) {
+    release_on_changed_rerun("check", false, cx);
+}
+
+#[gpui_kit::test]
+fn a_release_with_control_on_a_changed_button_does_nothing(cx: &mut TestAppContext) {
+    release_on_changed_rerun("check-control", true, cx);
 }
 
 /// The menu bar opens the dialog for another job while the button of this one is down.
@@ -824,23 +837,28 @@ fn a_double_click_on_the_trash_only_asks(cx: &mut TestAppContext) {
     wait(&b, cx);
 }
 
+/// A client that can start and stop monitoring with the fake CLI.
+fn with_daemon(b: &Bench) -> FleetClient {
+    let (catalog, ssh) = (b.dir.join("hosts.json"), b.dir.join("missing-ssh"));
+    FleetClient::configured(
+        Monitor::read_only(catalog.clone(), ssh, None).with_daemon(&b.dir),
+        b.dir.join("fleet"),
+        "/usr/bin:/bin".into(),
+        vec![
+            ("HOME".into(), b.dir.display().to_string()),
+            ("FLEET_CONFIG".into(), catalog.display().to_string()),
+            ("FLEET_STATE_DIR".into(), b.dir.display().to_string()),
+        ],
+    )
+}
+
 /// On macOS a release with Control is a release of the right button.
 #[gpui_kit::test]
 fn a_release_with_control_does_not_turn_monitoring_off(cx: &mut TestAppContext) {
     use fleet_core::monitor::daemon::Status;
     let (b, cx) = containers("monitoring", cx);
     b.ctrl.update(cx, |c, cx| {
-        let (catalog, ssh) = (b.dir.join("hosts.json"), b.dir.join("missing-ssh"));
-        c.client = FleetClient::configured(
-            Monitor::read_only(catalog.clone(), ssh, None).with_daemon(&b.dir),
-            b.dir.join("fleet"),
-            "/usr/bin:/bin".into(),
-            vec![
-                ("HOME".into(), b.dir.display().to_string()),
-                ("FLEET_CONFIG".into(), catalog.display().to_string()),
-                ("FLEET_STATE_DIR".into(), b.dir.display().to_string()),
-            ],
-        );
+        c.client = with_daemon(&b);
         c.active_modal = ActiveModal::ManageHosts;
         c.editor.tab = HostsTab::Monitoring;
         c.daemon.known = true;
@@ -864,48 +882,134 @@ fn a_release_with_control_does_not_turn_monitoring_off(cx: &mut TestAppContext) 
     assert!(commands(&b).unwrap().starts_with("daemon stop"));
 }
 
+/// Load the saved list of workers again, as after a change by another program.
+fn reload(b: &Bench, workers: &serde_json::Value, cx: &mut VisualTestContext) {
+    let catalog = b.dir.join("hosts.json");
+    std::fs::write(&catalog, workers.to_string()).unwrap();
+    b.ctrl.update(cx, |c, cx| {
+        c.editor.configs = fleet_core::load_host_configs_from(&catalog).unwrap();
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+/// Wait until the controller writes the list.
+fn saved(b: &Bench, cx: &mut VisualTestContext) {
+    queue::settle(b, cx, |c| {
+        !c.editor.saving && !c.editor.ordering && !c.health.busy
+    });
+}
+
 /// The list of workers can load again with another order while the button is down.
 #[gpui_kit::test]
 fn a_click_in_the_list_of_workers_never_moves_to_another_worker(cx: &mut TestAppContext) {
-    let (b, cx) = Bench::new("workers", cx);
-    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let (b, cx) = containers("workers", cx);
+    queue::configure(&b, cx, b.dir.join("fleet"));
     b.ctrl
         .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
     queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
-    let catalog = b.dir.join("hosts.json");
-    for button in ["home-1", "host-down-1", "host-del-btn-1"] {
-        let at = press(button, cx);
+    let swapped = |b: &Bench| {
         let mut workers = b.saved();
         workers.as_array_mut().unwrap().swap(1, 2);
-        std::fs::write(&catalog, workers.to_string()).unwrap();
-        b.ctrl.update(cx, |c, cx| {
-            c.editor.configs = fleet_core::load_host_configs_from(&catalog).unwrap();
-            assert_eq!(c.editor.configs[1].name, workers[1]["name"]);
-            cx.notify();
-        });
-        cx.run_until_parked();
+        workers
+    };
+    for button in ["home-1", "host-down-1", "host-del-btn-1", "diagnose-1"] {
+        let at = press(button, cx);
+        let workers = swapped(&b);
+        reload(&b, &workers, cx);
         assert!(cx.debug_bounds(button).unwrap().contains(&at));
         release(at, cx);
-        queue::settle(&b, cx, |c| !c.editor.saving);
+        saved(&b, cx);
         assert_eq!(b.saved(), workers, "{button}");
+        assert_eq!(commands(&b), None, "{button}");
         b.ctrl
             .read_with(cx, |c, _| assert_eq!(c.editor.confirm_delete, None));
     }
 
+    // A drag moves the row that was pressed, not the one that came under the pointer.
+    let sorted = b.saved();
+    assert_eq!(b.order(), "abcdef");
+    let at = press("home-1", cx);
+    let workers = swapped(&b);
+    reload(&b, &workers, cx);
+    let end = cx.debug_bounds("home-0").unwrap().center();
+    for step in 1..=4 {
+        let point = at + (end - at) * (step as f32 / 4.);
+        cx.simulate_mouse_move(point, MouseButton::Left, Modifiers::default());
+    }
+    release(end, cx);
+    saved(&b, cx);
+    assert_eq!(b.order(), "bacdef");
+    reload(&b, &sorted, cx);
+
     let click = |button, cx: &mut VisualTestContext| {
         let at = press(button, cx);
         release(at, cx);
-        queue::settle(&b, cx, |c| !c.editor.saving);
+        saved(&b, cx);
     };
-    assert_eq!(b.order(), "acbdef");
     click("home-1", cx);
     assert_eq!(b.saved()[1]["capabilities"], json!(["group:home"]));
     click("host-down-1", cx);
-    assert_eq!(b.order(), "abcdef");
+    assert_eq!(b.order(), "acbdef");
+    let at = press("host-down-1", cx);
+    release_with_control(at, cx);
+    saved(&b, cx);
+    assert_eq!(b.order(), "acbdef");
+    click("diagnose-1", cx);
+    assert!(commands(&b).unwrap().starts_with("diagnose c "));
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    cx.run_until_parked();
     click("host-del-btn-1", cx);
     b.ctrl.read_with(cx, |c, _| {
-        assert_eq!(c.editor.confirm_delete.as_deref(), Some("b"))
+        assert_eq!(c.editor.confirm_delete.as_deref(), Some("c"))
     });
+}
+
+/// Another program can add a worker to a group, or monitoring can stop, during a click.
+#[gpui_kit::test]
+fn a_click_never_reverses_a_change_that_came_during_it(cx: &mut TestAppContext) {
+    use fleet_core::monitor::daemon::Status;
+    let (b, cx) = containers("reversed", cx);
+    queue::configure(&b, cx, b.dir.join("fleet"));
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
+    let at = press("home-1", cx);
+    let mut workers = b.saved();
+    workers[1]["capabilities"] = json!(["group:home"]);
+    reload(&b, &workers, cx);
+    release(at, cx);
+    saved(&b, cx);
+    assert_eq!(b.saved(), workers);
+
+    b.ctrl.update(cx, |c, cx| {
+        c.client = with_daemon(&b);
+        c.editor.tab = HostsTab::Monitoring;
+        c.daemon.known = true;
+        c.daemon.status = Some(Status {
+            pid: 1,
+            version: "test".into(),
+            workers: vec![],
+            catalog_error: None,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let at = press("settings-daemon", cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.daemon.status = None;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    release(at, cx);
+    queue::settle(&b, cx, |c| !c.daemon.changing);
+    assert_eq!(commands(&b), None);
+
+    let at = press("settings-daemon", cx);
+    release(at, cx);
+    b.eventually(cx, |b| commands(b).is_some());
+    assert!(commands(&b).unwrap().starts_with("daemon start"));
 }
 
 /// On macOS a release with Control is a release of the right button.
