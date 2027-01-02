@@ -13,7 +13,7 @@ fn change(
     label: impl Into<String>,
     selected: bool,
     edit: impl Fn(&mut Settings, &mut Option<u32>) + 'static,
-) -> Stateful<Div> {
+) -> crate::views::design::FullClick {
     action(owner, t, id, label, selected, move |c, cx| {
         let p = &mut c.infra;
         if !p.busy

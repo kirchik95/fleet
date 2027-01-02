@@ -26,7 +26,7 @@ pub(super) enum Action {
     Disabled,
 }
 
-pub(super) fn button(id: impl Into<ElementId>, action: Action, t: &FleetTheme) -> Stateful<Div> {
+pub(super) fn button(id: impl Into<ElementId>, action: Action, t: &FleetTheme) -> FullClick {
     let (bg, ink, border, hover) = match action {
         Action::Primary => (
             t.accent(),
@@ -73,16 +73,10 @@ pub(super) fn button(id: impl Into<ElementId>, action: Action, t: &FleetTheme) -
 }
 
 /// Only a full click of the left mouse button acts, and only if the button was on at the press.
-pub(super) fn full_click(button: Stateful<Div>, on: bool) -> Stateful<Div> {
-    button
+pub(super) fn full_click(button: Stateful<Div>, on: bool) -> FullClick {
+    FullClick(button)
         // Without a click handler, GPUI keeps a press after the release and acts on a later one.
         .on_click(|_, _, _| {})
-        // For GPUI, a release of any mouse button ends a press of the left one.
-        .capture_any_mouse_up(|event, _, cx| {
-            if event.button != MouseButton::Left {
-                cx.stop_propagation()
-            }
-        })
         // This cover gets a press before the button does, but after an open menu closes.
         .child(
             div()
@@ -94,6 +88,45 @@ pub(super) fn full_click(button: Stateful<Div>, on: bool) -> Stateful<Div> {
                     }
                 }),
         )
+}
+
+pub(super) struct FullClick(Stateful<Div>);
+
+impl StatefulInteractiveElement for FullClick {
+    /// For GPUI, a release of any mouse button ends a press of the left one.
+    fn on_click(self, act: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        Self(self.0.on_click(move |event, window, cx| {
+            if !event.standard_click() {
+                return cx.stop_propagation();
+            }
+            act(event, window, cx)
+        }))
+    }
+}
+
+impl InteractiveElement for FullClick {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.0.interactivity()
+    }
+}
+
+impl Styled for FullClick {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.0.style()
+    }
+}
+
+impl ParentElement for FullClick {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.0.extend(elements)
+    }
+}
+
+impl IntoElement for FullClick {
+    type Element = Stateful<Div>;
+    fn into_element(self) -> Self::Element {
+        self.0
+    }
 }
 
 pub(super) fn choice(id: impl Into<ElementId>, selected: bool, t: &FleetTheme) -> Stateful<Div> {

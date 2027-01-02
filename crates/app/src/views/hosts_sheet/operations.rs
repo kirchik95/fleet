@@ -72,7 +72,7 @@ fn action(
     label: impl Into<String>,
     primary: bool,
     callback: impl Fn(&mut FleetController, &mut Context<FleetController>) + 'static,
-) -> Stateful<Div> {
+) -> crate::views::design::FullClick {
     let owner = owner.clone();
     crate::views::design::full_click(div().id(id), true)
         .px(px(11.))

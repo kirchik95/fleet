@@ -315,16 +315,150 @@ fn a_press_before_the_connection_returns_does_not_confirm_a_stop(cx: &mut TestAp
     assert_eq!(commands(&b).unwrap(), "kill a j-1 --json\n");
 }
 
-/// Click the right button while the left one is down, then release the left one outside.
+/// Click the right button while the left one is down, then release the left one outside or here.
+/// Then release the left button with Control and end a drag on the button.
 fn right_button_runs_nothing(b: &Bench, button: &'static str, cx: &mut VisualTestContext) {
-    let modal = b.ctrl.read_with(cx, |c, _| c.active_modal.clone());
+    let shown = |cx: &mut VisualTestContext| {
+        b.ctrl
+            .read_with(cx, |c, _| (c.active_modal.clone(), c.log.key.clone()))
+    };
+    let before = shown(cx);
+    for outside in [true, false] {
+        let at = press(button, cx);
+        right_click(at, cx);
+        release(if outside { OUTSIDE } else { at }, cx);
+    }
     let at = press(button, cx);
-    right_click(at, cx);
-    release(OUTSIDE, cx);
+    release_with_control(at, cx);
+    // A drag from the area around a dialog closes the dialog.
+    let start = match before.0 {
+        ActiveModal::None => OUTSIDE,
+        _ => at - point(px(270.), px(0.)),
+    };
+    b.drag(start, at, cx);
     wait(b, cx);
     assert_eq!(commands(b), None, "{button}");
+    assert_eq!(shown(cx), before, "{button}");
+}
+
+/// GPUI on macOS turns a release of the left button with Control into one of the right button.
+fn release_with_control(at: Point<Pixels>, cx: &mut VisualTestContext) {
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// "Cancel" is on the left of the button that confirms.
+fn cancel_of(button: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+    let shown = cx.debug_bounds(button).unwrap();
+    point(shown.left() - px(30.), shown.center().y)
+}
+
+/// Press the button that confirms, end the press in different ways, then end a drag on the button.
+/// Nothing may run before the plain click at the end.
+fn cancel_a_press_then_drag(b: &Bench, button: &'static str, cx: &mut VisualTestContext) -> String {
+    let cancel = cancel_of(button, cx);
+    let beyond = point(px(-20.), px(-20.));
+    for control in [true, false] {
+        for end in [cancel, beyond] {
+            let at = press(button, cx);
+            cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
+            if control {
+                release_with_control(end, cx);
+            } else {
+                release(end, cx);
+            }
+            b.drag(at - point(px(270.), px(0.)), at, cx);
+            wait(b, cx);
+            assert_eq!(commands(b), None, "{end:?}, Control: {control}");
+        }
+    }
+    // The left button goes down with Control and up without it.
+    let at = cx.debug_bounds(button).unwrap().center();
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    release(at, cx);
+    right_button_runs_nothing(b, button, cx);
+
+    cx.simulate_click(at, Modifiers::default());
+    wait(b, cx);
+    commands(b).unwrap()
+}
+
+#[gpui_kit::test]
+fn a_cancelled_press_with_control_does_not_stop_a_job_later(cx: &mut TestAppContext) {
+    let (b, cx) = containers("control-stop", cx);
+    let now = timestamp();
+    poll(
+        &b,
+        json!([{"host": "a", "id": "j-1", "label": "tests", "cmd": "make test", "started_at": now - 60, "stopped_at": now + 3600}]),
+        cx,
+    );
+    let ask = |cx: &mut VisualTestContext| {
+        b.ctrl.update(cx, |c, cx| {
+            c.active_modal = ActiveModal::StopJob {
+                host: "a".into(),
+                job_id: "j-1".into(),
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    ask(cx);
+    let cancel = cancel_of("confirm-stop", cx);
+    cx.simulate_click(cancel, Modifiers::default());
     b.ctrl
-        .read_with(cx, |c, _| assert_eq!(c.active_modal, modal, "{button}"));
+        .read_with(cx, |c, _| assert_eq!(c.active_modal, ActiveModal::None));
+    ask(cx);
+    let command = cancel_a_press_then_drag(&b, "confirm-stop", cx);
+    assert_eq!(command, "kill a j-1 --json\n");
+}
+
+#[gpui_kit::test]
+fn a_cancelled_press_with_control_does_not_remove_a_container_later(cx: &mut TestAppContext) {
+    let (b, cx) = containers("control-remove", cx);
+    let id = ask_to_remove(&b, cx);
+    let cancel = cancel_of("clean-apply-btn", cx);
+    cx.simulate_click(cancel, Modifiers::default());
+    b.ctrl.update(cx, |c, cx| {
+        assert!(!c.cleanup.confirm_delete);
+        c.request_delete_selected_stale_containers(cx);
+        assert!(c.cleanup.confirm_delete);
+    });
+    cx.run_until_parked();
+    let command = cancel_a_press_then_drag(&b, "clean-apply-btn", cx);
+    assert_eq!(
+        command,
+        format!("container remove demo-a {id} --json --confirm\n")
+    );
+}
+
+#[gpui_kit::test]
+fn enter_and_space_click_a_focused_button(cx: &mut TestAppContext) {
+    use crate::{theme::FleetTheme, views::design};
+    use gpui_kit::*;
+    struct Form(FocusHandle, usize);
+    impl Render for Form {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            design::button("form", design::Action::Danger, &FleetTheme::light())
+                .track_focus(&self.0)
+                .on_click(cx.listener(|form, _, _, _| form.1 += 1))
+        }
+    }
+    cx.update(gpui_kit::init);
+    let (form, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Form(focus, 0)
+    });
+    for key in ["enter", "space"] {
+        let keystroke = Keystroke::parse(key).unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+    }
+    form.read_with(cx, |form, _| assert_eq!(form.1, 2));
 }
 
 #[gpui_kit::test]

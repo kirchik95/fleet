@@ -3,7 +3,7 @@ use crate::theme::{FleetTheme, MONO_FONT};
 use crate::views::controls::render_toggle_row;
 use crate::views::{
     Artwork, decimal,
-    design::{self, Action},
+    design::{self, Action, FullClick},
     gib, mib,
 };
 use fleet_core::L10n;
@@ -187,7 +187,7 @@ struct WorkerRow<'a> {
 }
 
 impl WorkerRow<'_> {
-    fn button(&self, id: &'static str, text: &'static str, intent: AgentIntent) -> Stateful<Div> {
+    fn button(&self, id: &'static str, text: &'static str, intent: AgentIntent) -> FullClick {
         let owner = self.controller.clone();
         let name = self.name.to_owned();
         let theme = self.theme;
