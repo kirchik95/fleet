@@ -31,6 +31,7 @@ use crate::views::hosts_sheet::{
     subscribe_add_host_inputs,
 };
 use crate::views::parallel_sheet::{self, ParallelForm};
+use crate::views::row_list::RowList;
 use crate::views::run_task_sheet::{RunTaskFormState, render_run_task_sheet};
 use fleet_core::{L10n, Language};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -54,7 +55,7 @@ pub struct MainWindowView {
     service_port: Entity<InputState>,
     machine_filter: filters::MachineFilter,
     history_filters: history::Filters,
-    history_scroll: ScrollHandle,
+    history_rows: RowList,
     dock_height: Option<Pixels>,
     pub(super) run_form: RunTaskFormState,
     project_check: Option<Task<()>>,
@@ -214,6 +215,8 @@ impl MainWindowView {
         subscriptions.push(events);
         subscriptions.push(cx.observe_in(&controller, window, |this, _, window, cx| {
             this.sync_palette_focus(window, cx);
+            // New data can change the height of a row that is not in view.
+            this.history_rows.remeasure();
             cx.notify();
         }));
         subscriptions.push(cx.subscribe_in(
@@ -362,7 +365,8 @@ impl MainWindowView {
             service_port,
             machine_filter: filters::MachineFilter::All,
             history_filters: history::Filters::default(),
-            history_scroll: ScrollHandle::new(),
+            // A failed job has a second line.
+            history_rows: RowList::new([px(33.), px(51.)]),
             dock_height: None,
             add_host_form,
             rename_form,

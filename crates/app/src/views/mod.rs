@@ -7,6 +7,7 @@ mod groups;
 mod job_progress;
 mod parallel_sheet;
 mod reservation;
+mod row_list;
 use main_window::art::Artwork;
 pub mod hosts_sheet;
 pub mod main_window;

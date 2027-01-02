@@ -142,7 +142,7 @@ impl Toolbar<'_> {
                             .on_click(move |_, _, cx| {
                                 let _ = owner.update(cx, |view, cx| {
                                     apply(&mut view.history_filters, value.clone());
-                                    view.history_scroll.set_offset(Point::default());
+                                    view.history_rows.restart();
                                     cx.notify();
                                 });
                             }),
@@ -244,7 +244,7 @@ impl MainWindowView {
                         .child(L10n::pick(lang, "Сбросить", "Reset"))
                         .on_click(cx.listener(|view, _, _, cx| {
                             view.history_filters = Filters::default();
-                            view.history_scroll.set_offset(Point::default());
+                            view.history_rows.restart();
                             cx.notify();
                         })),
                 )
