@@ -34,6 +34,8 @@ mod large_pool;
 mod mcp;
 #[path = "compatibility/predict.rs"]
 mod predict;
+#[path = "compatibility/pull.rs"]
+mod pull;
 #[path = "compatibility/queue.rs"]
 mod queue;
 #[path = "compatibility/restored.rs"]

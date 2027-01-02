@@ -7,14 +7,14 @@ The CLI reuses an existing SSH connection for fresh reads. A worker can still ru
 ```text
 status / top / app -> daemon -> latest valid snapshot
 jobs / logs / wait -> daemon <==== SSH ====> stream 1 -> job files
-pull               -> daemon <==== same ===> stream 1 -> manifest
-                   -> rsync --------------------------> files + SHA-256 check
+pull               -> daemon <==== same ===> stream 1 -> manifest + small files
+                   -> rsync --------------------------> other files
 run                -> separate SSH --------> stage 1 or sh -s -> runner.sh
 ```
 
 ## Connection and compatibility
 
-The daemon starts `fleet-agent stream 1` with `FLEET_READ_RPC=1`. An upgraded relay answers with `{"rpc":1,"stage":1}`. An older relay sends only snapshots. A 0.4.0 daemon never requests the extension. Blank lines acknowledge snapshots in either mode. A worker must supply a valid snapshot before the daemon accepts read requests. The [wire types](../crates/core/src/monitor/daemon/protocol.rs) use newline-delimited JSON.
+The daemon starts `fleet-agent stream 1` with `FLEET_READ_RPC=1`. An upgraded relay answers with `{"rpc":1,"stage":1}`, after 0.36.1 with `{"rpc":1,"stage":1,"files":1}`. An older relay sends only snapshots. A 0.4.0 daemon never requests the extension. Blank lines acknowledge snapshots in either mode. A worker must supply a valid snapshot before the daemon accepts read requests. The [wire types](../crates/core/src/monitor/daemon/protocol.rs) use newline-delimited JSON.
 
 Remote procedure calls (RPC) let several clients ask for data at the same time. Requests carry a sequence number scoped to the current connection. Replies can arrive out of order. When that connection closes the daemon drops its queue and pending requests. Each client can resume its own read over direct SSH.
 
@@ -23,7 +23,7 @@ Remote procedure calls (RPC) let several clients ask for data at the same time. 
 | `jobs` | Running processes and the requested tail of the history file, independent of the last snapshot |
 | `logs` | Last lines of a log, including non-UTF-8 data |
 | `logs -f`, `wait`, foreground `run` | Log bytes after the last delivered offset and the result after slot release |
-| `pull` | The stored result manifest. The client still checks paths, sizes and hashes. |
+| `pull` | The stored result manifest, together with [small files](#small-files-in-the-pull-reply-after-0361). The client still checks paths, sizes and hashes. |
 | Lookup by ID | Presence of job, result, log or start marker on each worker |
 
 The relay accepts job IDs and fixed operations. It cannot run commands or read arbitrary paths through this protocol. The local daemon checks the catalog entry and SSH target. A request may be up to 4 KiB, a frame up to 2 MiB and a log chunk up to 256 KiB. Each connection supports 16 in-flight requests. A watch waits at most one second per request. A larger tail, a full queue, a missing result that requires history recovery or an expired connection triggers the existing direct SSH path. Filtered streams switch to the line reader at an unfinished line.
@@ -51,6 +51,21 @@ The 0.7.0 daemon also sets `FLEET_WIRE_TAIL=1` on the SSH command. This requires
 For a one-off `logs` reply of 2,048–262,144 raw bytes, the relay writes `t1:<seq>:<N>\n` followed by N bytes. The sequence number identifies the request. The block starts with a four-byte little-endian decoded length and contains LZ4-compressed log bytes. The daemon checks the frame limit and the 256 KiB output limit. It restores the local Base64 reply and counts savings against that complete JSON line, including the newline.
 
 Each stream keeps the last eligible raw block and its compressed bytes. The relay rereads the file on every request and compares the bytes before reuse. A same-size edit invalidates reuse. Short replies, `logs -f` updates, `wait` and monitoring snapshots keep their previous formats. [SSH measurements](performance.md#ssh-log-reads-after-060)
+
+## Small files in the `pull` reply after 0.36.1
+
+If the greeting of the agent contains `"files":1`, the daemon can send it `{"op":"files","id":"JOB_ID"}`. The reply has the usual format and compression. It holds the manifest in `job` and one entry per file in `files`, in the order of the manifest: the permissions, the modification time and the contents. In `contents`, each character from U+0000 to U+00FF stands for one byte.
+
+Snapshots and logs wait behind such a reply, so it stays short. The compressed reply takes at most 8 KiB. At 12 KB/s this is 0.7 seconds. A log read waits up to two, so a snapshot can also pass before and after the files. The result may have up to 256 files and 64 KiB before compression. The daemon asks each worker for the files of one job at a time.
+
+In all other cases the agent or the daemon replies with the manifest alone, and the CLI downloads the files with rsync:
+
+- The result is larger or has subdirectories, or the files of another job are on the way.
+- A file changed after the end of the job, or a link took the place of a file or of the result directory. The agent opens both without following links and compares SHA-256.
+- A file has a set-user-ID, set-group-ID or sticky bit, or belongs to another group than the result directory.
+- The agent is older. The daemon then never sends it the new request. An older daemon closes the local connection after this request, and the CLI asks it for the manifest.
+
+The CLI also uses rsync if it runs as root, because rsync then copies the owner of the files. The permissions of the result do not depend on the way of the download. Until the download is complete, only the user can enter the temporary directory.
 
 ## Launch and recovery
 

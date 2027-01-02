@@ -71,7 +71,7 @@ pub async fn run(socket: UnixStream, state: PathBuf) -> Result<()> {
     let mut stream = BufReader::new(socket);
     let mut out = std::io::stdout().lock();
     if enabled {
-        out.write_all(b"{\"rpc\":1,\"stage\":1}\n")?;
+        out.write_all(b"{\"rpc\":1,\"stage\":1,\"files\":1}\n")?;
         out.flush()?;
     }
     let mut pending = JoinSet::new();

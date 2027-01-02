@@ -398,7 +398,7 @@ local tree -> sync -> worker slot -> process group -> result manifest
    fleet wait HOST JOB_ID --timeout 600 --json
    ```
 
-3. Once it finishes, run `fleet pull HOST JOB_ID`. Check `fleet-out/HOST/JOB_ID/tests.log` even on failure. Fleet checks SHA-256, skips symlinks and preserves conflicting local files unless you specify `--overwrite`.
+3. Once it finishes, run `fleet pull HOST JOB_ID`. Check `fleet-out/HOST/JOB_ID/tests.log` even on failure. Fleet checks SHA-256 and skips symlinks. If a symlink took the place of a directory with files of the job, the download stops. Fleet preserves conflicting local files unless you specify `--overwrite`.
 
 Use `fleet logs HOST JOB_ID -f` for a job that writes to standard output. Use `fleet logs HOST JOB_ID --until REGEX --timeout N` to stop at the first matching line. The example redirects both streams to an artifact. `$FLEET_JOB_ID` identifies the job. `$FLEET_WORK_DIR` identifies the synced copy. The worker keeps artifacts separately from that copy.
 

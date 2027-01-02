@@ -382,6 +382,8 @@ enum Incoming {
         rpc: u8,
         #[serde(default)]
         stage: u8,
+        #[serde(default)]
+        files: u8,
     },
 }
 
@@ -390,6 +392,10 @@ enum Incoming {
 struct Pending {
     sequence: u64,
     replies: HashMap<u64, oneshot::Sender<ReadReply>>,
+    /// The agent can send small files. An older one ends the stream on such a request.
+    files: bool,
+    /// The request for files without a reply so far, even if its client has left.
+    transfer: Option<u64>,
 }
 
 impl Pending {
@@ -404,9 +410,19 @@ impl Pending {
             return Ok(());
         }
         self.sequence += 1;
+        let query = match call.query {
+            // Snapshots and logs wait behind the files, so only one set is on the way at a time.
+            ReadQuery::Files { id } if !self.files || self.transfer.is_some() => {
+                ReadQuery::Manifest { id }
+            }
+            query => query,
+        };
+        if matches!(query, ReadQuery::Files { .. }) {
+            self.transfer = Some(self.sequence);
+        }
         let mut bytes = serde_json::to_vec(&RequestFrame {
             seq: self.sequence,
-            query: call.query,
+            query,
         })?;
         bytes.push(b'\n');
         if bytes.len() as u64 > MAX_REQUEST {
@@ -419,6 +435,13 @@ impl Pending {
             s.tx_bytes += bytes.len() as u64;
         });
         Ok(())
+    }
+
+    fn answer(&mut self, frame: ResponseFrame) {
+        self.transfer.take_if(|seq| *seq == frame.seq);
+        if let Some(reply) = self.replies.remove(&frame.seq) {
+            let _ = reply.send(frame.reply);
+        }
     }
 }
 
@@ -622,17 +645,15 @@ async fn stream(
                 Incoming::Hello {
                     rpc: 1,
                     stage: version,
+                    files,
                 } if !enabled && previous.is_none() => {
                     enabled = true;
+                    pending.files = files == 1;
                     stage = version == 1;
                     announce(&machine.config.name, tx, events);
                 }
                 Incoming::Snapshot(data) => break data,
-                Incoming::Response(frame) if enabled => {
-                    if let Some(reply) = pending.replies.remove(&frame.seq) {
-                        let _ = reply.send(frame.reply);
-                    }
-                }
+                Incoming::Response(frame) if enabled => pending.answer(frame),
                 _ => anyhow::bail!("Unexpected agent frame"),
             }
         };
@@ -730,6 +751,43 @@ mod tests {
         assert!(!sample.supports_stage(current));
         sample.frame = None;
         assert!(!sample.supports_stage(current));
+    }
+
+    #[tokio::test]
+    async fn files_need_an_agent_that_offers_them_and_come_one_set_at_a_time() {
+        let mut cat = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut input = cat.stdin.take().unwrap();
+        let mut sent = BufReader::new(cat.stdout.take().unwrap());
+        let tx = watch::Sender::default();
+        let mut pending = Pending::default();
+        // `done` is the request that gets its reply before the next one.
+        for (files, done, expected) in [
+            (false, None, "manifest"),
+            (true, None, "files"),
+            (true, None, "manifest"),
+            (true, Some(3), "manifest"),
+            (true, Some(2), "files"),
+        ] {
+            pending.files = files;
+            if let Some(seq) = done {
+                let reply = ReadReply::Unavailable;
+                pending.answer(ResponseFrame { seq, reply });
+            }
+            // The client leaves at once. Its files are still on the way.
+            let (reply, _client) = oneshot::channel();
+            let query = ReadQuery::Files { id: "job".into() };
+            let call = Call { query, reply };
+            pending.dispatch(call, &mut input, &tx).await.unwrap();
+            let line = super::super::read_line(&mut sent, MAX_REQUEST).await;
+            let request: serde_json::Value = serde_json::from_slice(&line.unwrap()).unwrap();
+            let expected = serde_json::json!({"op":expected,"id":"job"});
+            assert_eq!(request["query"], expected, "{request}");
+        }
     }
 
     #[test]
