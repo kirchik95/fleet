@@ -224,10 +224,16 @@ impl MainWindowView {
                 } else {
                     let view = cx.entity();
                     let theme = *theme;
-                    let rows: Vec<_> = history.map(|(index, _)| index).collect();
+                    let (mut rows, mut tall) = (vec![], vec![]);
+                    for (index, job) in history {
+                        if job.issue().is_some() {
+                            tall.push(rows.len());
+                        }
+                        rows.push(index);
+                    }
                     let last = rows.len() - 1;
                     self.history_rows
-                        .render(rows.len(), move |row, _, cx| {
+                        .render(rows.len(), &tall, move |row, _, cx| {
                             let job = view.read(cx).history_row(rows[row], &theme, cx);
                             div()
                                 .px(px(16.))
@@ -471,7 +477,9 @@ impl MainWindowView {
         let host_c = j.host.clone();
         let id_c = j.id.clone();
         div()
-            .id(("history-row", idx))
+            // A poll can move the rows between a press and a release of the mouse. With an ID of
+            // the job, the click cannot pass to another job. The buttons inherit this ID.
+            .id(format!("history-{}/{}", j.host, j.id))
             .debug_selector(move || format!("history-row-{idx}"))
             .py(px(5.0))
             .px(px(6.0))
@@ -541,7 +549,7 @@ impl MainWindowView {
                     crate::views::design::Action::Disabled
                 };
                 el.child(
-                    crate::views::design::button(("history-rerun", idx), style, theme)
+                    crate::views::design::button("history-rerun", style, theme)
                         .debug_selector(move || format!("history-rerun-{idx}"))
                         .h(px(24.))
                         .px(px(8.))
@@ -564,7 +572,7 @@ impl MainWindowView {
                     let id = j.id.clone();
                     row.child(
                         crate::views::design::button(
-                            ("cancel-rerun-check", idx),
+                            "cancel-rerun-check",
                             crate::views::design::Action::Secondary,
                             theme,
                         )
@@ -586,7 +594,7 @@ impl MainWindowView {
                     let id = j.id.clone();
                     el.child(
                         div()
-                            .id(("history-changes", idx))
+                            .id("history-changes")
                             .flex_shrink_0()
                             .cursor_pointer()
                             .rounded(px(5.))

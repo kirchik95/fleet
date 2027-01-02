@@ -358,8 +358,8 @@ impl MainWindowView {
             service_port,
             machine_filter: filters::MachineFilter::All,
             history_filters: history::Filters::default(),
-            // The height of a successful job.
-            history_rows: RowList::new(px(33.)),
+            // A failed job has a second line.
+            history_rows: RowList::new([px(33.), px(51.)]),
             dock_height: None,
             add_host_form,
             rename_form,

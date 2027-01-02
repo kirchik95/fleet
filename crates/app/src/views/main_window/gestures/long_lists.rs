@@ -282,6 +282,20 @@ fn a_mouse_wheel_moves_a_long_history_by_whole_text_lines(cx: &mut TestAppContex
     }
 }
 
+fn wheel_in_one_frame(cx: &mut VisualTestContext, position: Point<Pixels>, steps: &[ScrollDelta]) {
+    cx.update(|window, cx| {
+        for &delta in steps {
+            let event = ScrollEvent {
+                position,
+                delta,
+                ..Default::default()
+            };
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    });
+    cx.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn wheel_events_of_one_frame_add_up(cx: &mut TestAppContext) {
     let (_b, cx) = history("history-frame", (0..JOBS).map(job).collect(), cx);
@@ -290,17 +304,11 @@ fn wheel_events_of_one_frame_add_up(cx: &mut TestAppContext) {
     // The last series turns back within the frame.
     for lines in [&[-1., -1., -1.][..], &[-3., 1., -1.]] {
         let (n, before) = rows_in_view(cx)[3];
-        cx.update(|window, cx| {
-            for &y in lines {
-                let event = ScrollEvent {
-                    position: dock.center(),
-                    delta: ScrollDelta::Lines(point(0., y)),
-                    ..Default::default()
-                };
-                window.dispatch_event(event.to_platform_input(), cx);
-            }
-        });
-        cx.run_until_parked();
+        let steps: Vec<_> = lines
+            .iter()
+            .map(|&y| ScrollDelta::Lines(point(0., y)))
+            .collect();
+        wheel_in_one_frame(cx, dock.center(), &steps);
         let after = find(cx, format!("history-row-{n}")).unwrap();
         assert!(near(before.top() - line * 3., after.top()), "{lines:?}");
     }
@@ -325,7 +333,7 @@ fn the_first_steps_after_a_resize_keep_their_length(cx: &mut TestAppContext) {
         // The heights of the passed rows give the real length of the step.
         let passed = before.0.min(after.0)..before.0.max(after.0);
         let length: Pixels = passed.map(height).sum();
-        assert!((length - px(600.)).abs() < px(80.), "{length:?}");
+        assert!((length - px(600.)).abs() < height(3), "{length:?}");
     }
 }
 
@@ -344,4 +352,47 @@ fn a_history_starts_at_the_top_after_it_was_empty(cx: &mut TestAppContext) {
         cx.run_until_parked();
     }
     assert_eq!(rows_in_view(cx)[0], first);
+}
+
+#[gpui_kit::test]
+fn opposite_steps_of_one_frame_cancel_out_at_both_ends(cx: &mut TestAppContext) {
+    let (_b, cx) = history("history-ends", (0..JOBS).map(job).collect(), cx);
+    let at = area(cx, "dock-body").center();
+    let steps = [20., -20.].map(|y| ScrollDelta::Pixels(point(px(0.), px(y))));
+    for end in [1e6, -1e6] {
+        wheel(cx, at, end);
+        let place = rows_in_view(cx);
+        wheel_in_one_frame(cx, at, &steps);
+        assert_eq!(rows_in_view(cx), place);
+        wheel_in_one_frame(cx, at, &[steps[1], steps[0]]);
+        assert_eq!(rows_in_view(cx), place);
+    }
+}
+
+#[gpui_kit::test]
+fn a_long_step_back_over_failed_jobs_returns_to_the_start(cx: &mut TestAppContext) {
+    for share in [1, 2] {
+        // Every job failed, then every second one.
+        let jobs = (0..72).map(|n| HistoryJob {
+            exit_code: i32::from(n % share == 0),
+            ..job(n)
+        });
+        let (_b, cx) = history(&format!("history-back-{share}"), jobs.collect(), cx);
+        for width in [1160., 1250.] {
+            cx.simulate_resize(size(px(width), px(800.)));
+            cx.run_until_parked();
+            let at = area(cx, "dock-body").center();
+            let place = rows_in_view(cx);
+            // The first row also has the space above the list.
+            wheel(cx, at, -90.);
+            let after = find(cx, "history-row-2".into()).unwrap();
+            assert!(near(place[2].1.top() - px(90.), after.top()));
+            wheel(cx, at, 90.);
+            assert_eq!(rows_in_view(cx), place);
+            wheel(cx, at, -600.);
+            assert!(rows_in_view(cx)[0].0 > 9);
+            wheel(cx, at, 600.);
+            assert_eq!(rows_in_view(cx), place);
+        }
+    }
 }
