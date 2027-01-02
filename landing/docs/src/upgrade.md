@@ -4,6 +4,12 @@ On Fleet 0.8.0 and later, open **Settings → Updates** in the app, or follow [t
 
 The [changelog](../../../CHANGELOG.md) lists what changed in each release.
 
+## From 0.36.1 to 0.37.0
+
+Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers.
+
+If your project uses [images](../../../docs/operations.md#project-images), check their input files. Fleet stops the job with exit code `2` if it cannot read an input file or directory, or if a name has a line break. Before, Fleet skipped such files and could use an old image.
+
 ## From 0.36.0 to 0.36.1
 
 Update the app and CLI together. You can keep your worker agents and settings. Running jobs continue on the workers.

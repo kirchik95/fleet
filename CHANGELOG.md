@@ -2,6 +2,20 @@
 
 [Русский](CHANGELOG.ru.md) · [Compare versions on the website](https://kirchik95.github.io/fleet/changelog/?lang=en) · [Update Fleet](docs/fleet-settings.md)
 
+## [v0.37.0](https://github.com/kirchik95/fleet/releases/tag/v0.37.0) · 2027-01-02
+
+### Safe clicks in a changing list, faster project images
+
+- If the list changed while you pressed **Stop** next to a temporary container, the app could stop another container without a confirmation. Now a click acts only on the container or job you pressed. The same fix covers the cleanup of old containers, the buttons for jobs and logs, the map and the menu bar.
+- **Run again** in the history always starts the job you pressed, even if a new job appears above it at that moment. The History tab also builds only the visible rows. With 600 jobs a redraw took 0.8 ms instead of 10.
+- While a job runs, the map redraws only its moving markers. With seven workers this takes about a quarter of the CPU time. The map also shows the answer of each worker at once and does not wait for the slowest one.
+- A job with a project image starts faster if the image has many input files. With 500 files the check took 35 ms instead of 627 on a Mac. If Fleet cannot read an input file, or its name has a line break, the job stops. Before, Fleet could skip the file and use an old image.
+- `fleet clean` measures the directories of a worker in parallel, about twice as fast. If a part of the answer is lost or the scan takes longer than 40 seconds, the worker appears in `unchecked`.
+- A worker without the agent needs less time for the checksums of small results. With 500 files it took 37 ms instead of 1.6 seconds.
+- `fleet stats` shows an empty report while the first statistics are written. Before, it could stop with "no such table".
+
+[Compare with v0.36.1](https://github.com/kirchik95/fleet/compare/v0.36.1...v0.37.0) · [#170](https://github.com/kirchik95/fleet/pull/170) · [#173](https://github.com/kirchik95/fleet/pull/173) · [#174](https://github.com/kirchik95/fleet/pull/174) · [#176](https://github.com/kirchik95/fleet/pull/176) · [#178](https://github.com/kirchik95/fleet/pull/178) · [#184](https://github.com/kirchik95/fleet/pull/184) · [#191](https://github.com/kirchik95/fleet/pull/191)
+
 ## [v0.36.1](https://github.com/kirchik95/fleet/releases/tag/v0.36.1) · 2027-01-02
 
 ### Faster job lookup and cleanup, no long wait after a lost connection
