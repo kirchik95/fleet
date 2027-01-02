@@ -375,7 +375,7 @@ fn recent(
                     }
                 };
                 row()
-                    .id(("comparison-recent", index))
+                    .id(format!("comparison-recent-{}/{}", job.host, job.id))
                     .debug_selector(move || format!("comparison-recent-{index}"))
                     .px(px(8.))
                     .py(px(5.))
@@ -397,7 +397,7 @@ fn recent(
                                 (Side::B, "B", "comparison-b"),
                             ]
                             .map(|(side, label, key)| {
-                                design::button((key, index), design::Action::Secondary, t)
+                                design::button(key, design::Action::Secondary, t)
                                     .h(px(24.))
                                     .px(px(10.))
                                     .debug_selector(move || format!("{key}-{index}"))

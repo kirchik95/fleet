@@ -280,7 +280,8 @@ impl MainWindowView {
                 .child(age(&c.status))
                 .child(
                     div()
-                        .id(("stop-temp-container", idx))
+                        .id(format!("stop-temp-container-{}/{}", host.name, c.id))
+                        .debug_selector(move || format!("stop-temp-container-{idx}"))
                         .w(px(88.0))
                         .flex_shrink_0()
                         .text_right()

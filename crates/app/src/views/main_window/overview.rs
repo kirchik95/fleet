@@ -713,6 +713,7 @@ impl MainWindowView {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(theme.border)
+                    .id(format!("map-job-{name}/{id}"))
                     .when(active, |el| {
                         el.border_color(theme.amber.border)
                             .bg(theme.amber.bg.opacity(0.55))
@@ -773,7 +774,7 @@ impl MainWindowView {
                             .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(
-                                design::button(("map-log", i), Action::Console, theme)
+                                design::button("map-log", Action::Console, theme)
                                     .h(px(32.))
                                     .px(px(if compact { 9. } else { 13. }))
                                     .child(
@@ -791,7 +792,7 @@ impl MainWindowView {
                             )
                             .child(
                                 design::button(
-                                    ("map-stop", i),
+                                    "map-stop",
                                     if can_stop {
                                         Action::Danger
                                     } else {
@@ -799,6 +800,7 @@ impl MainWindowView {
                                     },
                                     theme,
                                 )
+                                .debug_selector(move || format!("map-stop-{i}"))
                                 .h(px(32.))
                                 .px(px(if compact { 9. } else { 13. }))
                                 .child(div().size(px(9.)).bg(if can_stop {
@@ -852,13 +854,13 @@ impl MainWindowView {
             ));
         }
         let now = fleet_core::monitor::timestamp();
-        for (i, job) in ctrl.history.iter().take(3).enumerate() {
+        for job in ctrl.history.iter().take(3) {
             let open = self.controller.clone();
             let host = job.host.clone();
             let id = job.id.clone();
             body = body.child(
                 div()
-                    .id(("map-history", i))
+                    .id(format!("map-history-{host}/{id}"))
                     .flex()
                     .flex_shrink_0()
                     .items_center()

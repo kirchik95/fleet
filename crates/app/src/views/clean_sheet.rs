@@ -221,14 +221,14 @@ fn containers(
                 .flex()
                 .flex_col()
                 .gap(px(7.))
-                .children(stale.iter().enumerate().map(|(idx, item)| {
+                .children(stale.iter().map(|item| {
                     let key = item.key();
                     let checked = ctrl.cleanup.selected.contains(&key);
                     let ctrl_item = controller.clone();
-                    let key_click = key;
+                    let key_click = key.clone();
 
                     div()
-                        .id(("clean-stale-row", idx))
+                        .id(format!("clean-stale-row-{key}"))
                         .px(px(15.))
                         .rounded(px(7.))
                         .bg(if checked {
@@ -417,7 +417,7 @@ fn mutagen_sessions(
                             )
                             .child(
                                 div()
-                                    .id(("mutagen-inspect", idx))
+                                    .id(format!("mutagen-inspect-{idx}-{}", m.name))
                                     .cursor_pointer()
                                     .font_family(MONO_FONT)
                                     .text_size(px(12.))

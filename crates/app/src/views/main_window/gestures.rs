@@ -9,6 +9,7 @@ mod performance;
 mod popover;
 mod queue;
 mod savings;
+mod stable_clicks;
 mod templates;
 mod worker_choice;
 

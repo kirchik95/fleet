@@ -662,7 +662,7 @@ impl MenuBarPopoverView {
             .child(label(t, L10n::duration(l, job.elapsed_s)).font_family(MONO_FONT))
             .child(
                 div()
-                    .id(("pop-log-btn", idx))
+                    .id(format!("pop-log-btn-{}/{}", host.name, job.id))
                     .role(Role::Button)
                     .aria_label(format!(
                         "{} · {title} · {} · {}",
@@ -682,7 +682,7 @@ impl MenuBarPopoverView {
             )
             .child(
                 div()
-                    .id(("pop-kill-btn", idx))
+                    .id(format!("pop-kill-btn-{}/{}", host.name, job.id))
                     .text_size(px(12.))
                     .text_color(if can_stop { t.orange.fg } else { t.text_muted })
                     .child(L10n::pick(l, "Стоп", "Stop"))

@@ -144,7 +144,7 @@ impl MainWindowView {
             )
             .child(
                 design::button(
-                    "open-preview",
+                    format!("open-preview-{host}/{job}"),
                     if valid.is_some() {
                         Action::Secondary
                     } else {
