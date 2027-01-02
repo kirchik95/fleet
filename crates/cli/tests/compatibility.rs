@@ -1375,6 +1375,53 @@ fn verified_pull_ignores_links_preserves_conflicts_and_can_recover_manifest() {
 }
 
 #[test]
+fn a_worker_without_the_agent_reads_many_files_in_one_process() {
+    let p = Pool::new();
+    // The runner searches this directory first.
+    let bin = p.worker().join(".local/share/mise/shims");
+    fs::create_dir_all(&bin).unwrap();
+    executable(
+        &bin.join("sha256sum"),
+        r#"#!/bin/sh
+echo call >> "$HOME/calls"
+for tool in /usr/bin/sha256sum /bin/sha256sum; do [ ! -x "$tool" ] || exec "$tool" "$@"; done
+exec /usr/bin/shasum -a 256 "$@"
+"#,
+    );
+    let calls = || {
+        let text = fs::read_to_string(p.worker().join("calls")).unwrap_or_default();
+        text.lines().count()
+    };
+    let job = p.ok(&[
+        "run",
+        "--host",
+        "w1",
+        "--",
+        r#"cd "$FLEET_OUT"; mkdir sub; i=0
+        while [ $i -lt 600 ]; do echo "$i" > "sub/файл \"$i\""; i=$((i + 1)); done
+        : > empty; echo tab > "$(printf 'a\tb')"; ln -s empty link"#,
+    ]);
+    assert_eq!(job["artifacts_count"], 602);
+    let perl = p.cmd("perl").args(["-MDigest::SHA", "-e", "1"]).status();
+    let perl = perl.is_ok_and(|status| status.success());
+    assert_eq!(calls(), if perl { 0 } else { 602 });
+    let id = job["job_id"].as_str().unwrap();
+    let result = p.state().join("results").join(format!("{id}.json"));
+    // The second pull builds the list again.
+    for _ in 0..2 {
+        let data = p.ok(&["pull", id, "--overwrite"]);
+        assert_eq!(data["files"], 602);
+        let dir = Path::new(data["dest"].as_str().unwrap());
+        for i in 0..600 {
+            let text = fs::read_to_string(dir.join(format!("sub/файл \"{i}\""))).unwrap();
+            assert_eq!(text, format!("{i}\n"));
+        }
+        assert_eq!(fs::read(dir.join("a\tb")).unwrap(), b"tab\n");
+        let _ = fs::remove_file(&result);
+    }
+}
+
+#[test]
 fn pull_after_a_stop_does_not_hide_the_files_of_the_job() {
     let p = Pool::new();
     for (cmd, code) in [

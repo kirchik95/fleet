@@ -343,6 +343,95 @@ mod tests {
         );
     }
 
+    // A process that outlives the job can still replace its results.
+    #[test]
+    fn the_fallback_list_of_files_never_waits_for_a_replaced_file() {
+        use sha2::{Digest, Sha256};
+        let home = tempfile::tempdir().unwrap();
+        let program = |name: &str, script: &str| {
+            let file = home.path().join(name);
+            std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+            std::fs::set_permissions(&file, mode).unwrap();
+        };
+        let bytes = b"\xc3\xa9\r\n\xff";
+        let list = |change: &str, (key, value): (&str, &str)| {
+            let out = home.path().join("out");
+            let _ = std::fs::remove_dir_all(&out);
+            std::fs::create_dir(&out).unwrap();
+            for i in 0..9 {
+                std::fs::write(out.join(format!("f{i}")), "old").unwrap();
+            }
+            std::fs::write(out.join("\u{e9}"), bytes).unwrap();
+            std::fs::write(out.join("edge"), vec![1; 1 << 20]).unwrap();
+            std::fs::write(out.join("large \\ \"\t\n"), vec![1; (1 << 20) + 1]).unwrap();
+            // The change comes between the list and the first file.
+            program(
+                "find",
+                &format!("/usr/bin/find \"$@\" > ../list\n{change}\ncat ../list"),
+            );
+            let mut child = Command::new("/bin/bash")
+                .args(["-c", include_str!("worker/artifacts.sh"), "fleet"])
+                .arg(&out)
+                .env("PATH", format!("{}:/usr/bin:/bin", home.path().display()))
+                .env(key, value)
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            for _ in 0..600 {
+                if child.try_wait().unwrap().is_some() {
+                    let output = child.wait_with_output().unwrap();
+                    return output.status.success().then(|| {
+                        let mut files: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+                        files.sort_by_key(|file| file["path"].as_str().unwrap().to_owned());
+                        files
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            // A writer that leaves ends every process that waits for the pipe.
+            let mut pipe = std::fs::File::options();
+            drop(pipe.read(true).write(true).open(out.join("f5")));
+            panic!("The list waits after: {change}");
+        };
+        // Without perl the script reads one file after another.
+        for perl in [true, false] {
+            if !perl {
+                program("perl", "exit 1");
+            }
+            for (change, text, env) in [
+                (":", "old", ("PERL_UNICODE", "D")),
+                (":", "old", ("PERL_UNICODE", "SDA")),
+                (":", "old", ("PERL5OPT", "-CSD")),
+                (":", "old", ("PERLIO", ":crlf")),
+                ("echo newer > f5", "newer\n", ("LANG", "en_US.UTF-8")),
+            ] {
+                let files = list(change, env).unwrap();
+                assert_eq!(files.len(), 12);
+                for (path, data) in [
+                    ("edge", vec![1; 1 << 20]),
+                    ("f5", text.into()),
+                    ("f8", "old".into()),
+                    ("\u{e9}", bytes.to_vec()),
+                    ("large \\ \"\t\n", vec![1; (1 << 20) + 1]),
+                ] {
+                    let sum = hex(Sha256::digest(&data));
+                    let file = json!({"path":path,"size":data.len(),"sha256":sum});
+                    assert!(files.contains(&file), "{perl} {change} {env:?} {file}");
+                }
+            }
+            for change in [
+                "rm f5",
+                "rm f5; mkfifo f5",
+                "rm f5; mkfifo pipe; ln -s pipe f5",
+                "rm f5; ln -s f1 f5",
+                "rm f5; ln -s /dev/zero f5",
+            ] {
+                assert!(list(change, ("LANG", "C")).is_none(), "{perl} {change}");
+            }
+        }
+    }
+
     // The client names every one-off copy. The runner still refuses another name,
     // so a wrong launch description cannot remove a lasting copy.
     #[test]
