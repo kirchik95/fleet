@@ -552,7 +552,7 @@ impl MainWindowView {
                     crate::views::design::Action::Disabled
                 };
                 el.child(
-                    crate::views::design::button("history-rerun", style, theme)
+                    crate::views::design::button(action.id(), style, theme)
                         .debug_selector(move || format!("history-rerun-{idx}"))
                         .h(px(24.))
                         .px(px(8.))

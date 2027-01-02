@@ -709,3 +709,157 @@ fn a_click_on_stop_of_the_current_job_never_moves_to_the_next_job(cx: &mut TestA
 fn a_click_on_stop_on_the_map_never_moves_to_the_next_job(cx: &mut TestAppContext) {
     check_stop("map", (Dashboard::Map, "b", "map-stop-0"), cx);
 }
+
+/// The button that checks a repeated job becomes "Run again" when the poll brings its result.
+#[gpui_kit::test]
+fn a_click_on_check_status_never_runs_the_job_again(cx: &mut TestAppContext) {
+    let (b, cx) = containers("check", cx);
+    let job = |id: &str| json!({"host": "a", "id": id, "label": "build", "cmd": "cargo build", "started_at": 1000, "stopped_at": 1010});
+    poll(&b, json!([job("j-1")]), cx);
+    b.ctrl.update(cx, |c, cx| {
+        c.language = fleet_core::Language::En;
+        c.dock_tab = DockTab::History;
+        c.show_rerun_example(true);
+        let confirming = c.rerun_button("a", "j-1").unwrap();
+        c.rerun("a", "j-1", &confirming, true, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let label = |cx: &mut VisualTestContext| {
+        b.ctrl
+            .read_with(cx, |c, _| c.rerun_button("a", "j-1").unwrap().label)
+    };
+    assert_eq!(label(cx), "Check status…");
+    let at = press("history-rerun-0", cx);
+    // The result of the repeated job arrives. It is older, so the row keeps its place.
+    let mut older = job("104458-build-287dcf04");
+    older["started_at"] = 900.into();
+    older["stopped_at"] = 910.into();
+    poll(&b, json!([job("j-1"), older]), cx);
+    assert_eq!(label(cx), "Run again");
+    assert!(cx.debug_bounds("history-rerun-0").unwrap().contains(&at));
+    release(at, cx);
+    wait(&b, cx);
+    assert_eq!(commands(&b), None);
+
+    // The press and the release are both on the row, so it shows the log of this job.
+    b.ctrl.update(cx, |c, cx| {
+        c.dock_tab = DockTab::History;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let at = press("history-rerun-0", cx);
+    release(at, cx);
+    b.eventually(cx, |b| commands(b).is_some());
+    assert!(commands(&b).unwrap().starts_with("run "));
+}
+
+/// The menu bar opens the dialog for another job while the button of this one is down.
+#[gpui_kit::test]
+fn a_confirmation_never_moves_to_the_job_of_a_new_dialog(cx: &mut TestAppContext) {
+    let (b, cx) = containers("replaced-dialog", cx);
+    let now = timestamp();
+    let job = |id: &str| json!({"host": "a", "id": id, "label": "tests", "cmd": "make test", "started_at": now - 60, "stopped_at": now + 3600});
+    poll(&b, json!([job("j-1"), job("j-2")]), cx);
+    let ask = |id: &str, cx: &mut VisualTestContext| {
+        b.ctrl.update(cx, |c, cx| {
+            crate::views::controls::stop_job_if_current(c, "a", id, cx);
+            assert!(matches!(&c.active_modal, ActiveModal::StopJob { job_id, .. } if job_id == id));
+        });
+        cx.run_until_parked();
+    };
+    ask("j-1", cx);
+    let at = press("confirm-stop", cx);
+    ask("j-2", cx);
+    assert!(cx.debug_bounds("confirm-stop").unwrap().contains(&at));
+    release(at, cx);
+    wait(&b, cx);
+    assert_eq!(commands(&b), None);
+
+    let at = press("confirm-stop", cx);
+    release(at, cx);
+    wait(&b, cx);
+    assert_eq!(commands(&b).as_deref(), Some("kill a j-2 --json\n"));
+}
+
+/// Both clicks can arrive before the window draws the question.
+#[gpui_kit::test]
+fn a_double_click_on_the_trash_only_asks(cx: &mut TestAppContext) {
+    use gpui_kit::{InputEvent, MouseDownEvent, MouseUpEvent};
+    let (b, cx) = Bench::new("trash", cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    b.ctrl
+        .update(cx, |c, cx| c.open_hosts_modal(HostsTab::List, cx));
+    queue::settle(&b, cx, |c| c.editor.configs.len() == 6);
+    let position = cx.debug_bounds("host-del-btn-1").unwrap().center();
+    let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(position, None, modifiers);
+    cx.update(|window, cx| {
+        for click_count in [1, 2] {
+            let down = MouseDownEvent {
+                position,
+                button,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            };
+            let up = MouseUpEvent {
+                position,
+                button,
+                modifiers,
+                click_count,
+            };
+            window.dispatch_event(down.to_platform_input(), cx);
+            window.dispatch_event(up.to_platform_input(), cx);
+        }
+    });
+    queue::settle(&b, cx, |c| !c.editor.saving);
+    assert_eq!(b.order(), "abcdef");
+    b.ctrl.read_with(cx, |c, _| {
+        assert_eq!(c.editor.confirm_delete.as_deref(), Some("b"))
+    });
+    let at = press("host-confirm-del", cx);
+    release(at, cx);
+    b.eventually(cx, |b| b.order() == "acdef");
+    wait(&b, cx);
+}
+
+/// On macOS a release with Control is a release of the right button.
+#[gpui_kit::test]
+fn a_release_with_control_does_not_turn_monitoring_off(cx: &mut TestAppContext) {
+    use fleet_core::monitor::daemon::Status;
+    let (b, cx) = containers("monitoring", cx);
+    b.ctrl.update(cx, |c, cx| {
+        let (catalog, ssh) = (b.dir.join("hosts.json"), b.dir.join("missing-ssh"));
+        c.client = FleetClient::configured(
+            Monitor::read_only(catalog.clone(), ssh, None).with_daemon(&b.dir),
+            b.dir.join("fleet"),
+            "/usr/bin:/bin".into(),
+            vec![
+                ("HOME".into(), b.dir.display().to_string()),
+                ("FLEET_CONFIG".into(), catalog.display().to_string()),
+                ("FLEET_STATE_DIR".into(), b.dir.display().to_string()),
+            ],
+        );
+        c.active_modal = ActiveModal::ManageHosts;
+        c.editor.tab = HostsTab::Monitoring;
+        c.daemon.known = true;
+        c.daemon.status = Some(Status {
+            pid: 1,
+            version: "test".into(),
+            workers: vec![],
+            catalog_error: None,
+        });
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let at = press("settings-daemon", cx);
+    release_with_control(at, cx);
+    queue::settle(&b, cx, |c| !c.daemon.changing);
+    assert_eq!(commands(&b), None);
+
+    let at = press("settings-daemon", cx);
+    release(at, cx);
+    b.eventually(cx, |b| commands(b).is_some());
+    assert!(commands(&b).unwrap().starts_with("daemon stop"));
+}

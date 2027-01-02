@@ -263,6 +263,7 @@ pub(super) fn render_hosts_list_tab<V: 'static>(
                 el.child(
                     div()
                         .id(("host-del-btn", idx))
+                        .debug_selector(move || format!("host-del-btn-{idx}"))
                         .size(px(32.))
                         .flex_shrink_0()
                         .flex()
@@ -379,12 +380,16 @@ fn removal_prompt(
                 .on_click(move |_, _, cx| cancel.update(cx, |c, cx| c.cancel_remove_host(cx))),
         )
         .child(
-            design::button("host-confirm-del", Action::ConfirmDanger, theme)
-                .debug_selector(|| "host-confirm-del".into())
-                .child(L10n::pick(lang, "Удалить", "Remove"))
-                .on_click(move |_, _, cx| {
-                    remove.update(cx, |c, cx| c.request_remove_host(name.clone(), cx))
-                }),
+            design::button(
+                format!("host-confirm-del-{name}"),
+                Action::ConfirmDanger,
+                theme,
+            )
+            .debug_selector(|| "host-confirm-del".into())
+            .child(L10n::pick(lang, "Удалить", "Remove"))
+            .on_click(move |_, _, cx| {
+                remove.update(cx, |c, cx| c.confirm_remove_host(name.clone(), cx))
+            }),
         )
 }
 

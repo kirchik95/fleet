@@ -243,6 +243,15 @@ impl RerunButton {
     pub fn confirming(&self) -> bool {
         self.manual.as_ref().is_some_and(|job| job.confirming)
     }
+
+    /// A poll can replace one action with another under the pointer. A press must not go over.
+    pub fn id(&self) -> &'static str {
+        match &self.manual {
+            None => "history-rerun",
+            Some(job) if job.confirming => "history-confirm-stopped",
+            Some(_) => "history-check",
+        }
+    }
 }
 
 impl FleetController {

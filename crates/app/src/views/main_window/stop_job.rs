@@ -48,6 +48,8 @@ pub(super) fn render(
     };
     let cancel = controller.clone();
     let confirm = controller.clone();
+    // The menu bar can replace this dialog with the one for another job.
+    let confirm_id = format!("confirm-stop-{host}/{job_id}");
     let (host, job_id) = (host.to_owned(), job_id.to_owned());
     modal_backdrop("stop-backdrop", controller, theme)
         .child(
@@ -78,7 +80,7 @@ pub(super) fn render(
                                 )
                                 .child(
                                     design::button(
-                                        "confirm-stop",
+                                        confirm_id,
                                         if enabled {
                                             Action::ConfirmDanger
                                         } else {
