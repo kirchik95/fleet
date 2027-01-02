@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 pub(super) const PROBE: &str = include_str!("probe.sh");
@@ -127,7 +128,7 @@ impl Ssh {
         }
         let mut cmd = Command::new(bin);
         cmd.args(["-S", alias, "--timeout", "4s", "block", "list"]);
-        match run(cmd, Duration::from_secs(6)).await {
+        match run_group(cmd, Duration::from_secs(6)).await {
             Ok(out) if out.status.success() => parse_blocks(&String::from_utf8_lossy(&out.stdout)),
             _ => vec![],
         }
@@ -153,6 +154,57 @@ async fn run(mut command: Command, limit: Duration) -> Result<std::process::Outp
     Ok(tokio::time::timeout(limit, command.output())
         .await
         .context("timeout")??)
+}
+
+/// Ensures cancelling `rex` also terminates any child `ssh` process it spawned.
+struct RexGuard(Option<tokio::process::Child>);
+
+impl Drop for RexGuard {
+    fn drop(&mut self) {
+        if let Some(child) = &self.0
+            && let Some(pid) = child
+                .id()
+                .and_then(|id| i32::try_from(id).ok())
+                .filter(|&id| id > 1)
+        {
+            // SAFETY: process_group(0) made this child the leader of its own group.
+            unsafe {
+                libc::killpg(pid, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+async fn run_group(mut command: Command, limit: Duration) -> Result<std::process::Output> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut guard = RexGuard(Some(command.spawn()?));
+    let child = guard.0.as_mut().expect("child present");
+    let mut stdout = child.stdout.take().expect("stdout piped");
+    let mut stderr = child.stderr.take().expect("stderr piped");
+    let read = async {
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let (r_out, r_err) =
+            tokio::join!(stdout.read_to_end(&mut out), stderr.read_to_end(&mut err));
+        r_out?;
+        r_err?;
+        let status = child.wait().await?;
+        Ok::<_, std::io::Error>(std::process::Output {
+            status,
+            stdout: out,
+            stderr: err,
+        })
+    };
+    let result = tokio::time::timeout(limit, read).await.context("timeout")?;
+    if result.is_ok() {
+        guard.0 = None;
+    }
+    Ok(result?)
 }
 
 fn parse_blocks(text: &str) -> Vec<RexBlock> {

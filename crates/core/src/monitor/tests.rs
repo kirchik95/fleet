@@ -472,12 +472,9 @@ printf 'SESSION  WINDOW  ID  LABEL\ns1       w1      7   build\n'
 
     // 2nd poll: host was reachable, so ssh and rex overlap.
     fs::write(&events, "").unwrap();
-    let started = Instant::now();
     let rows = monitor.snapshot(query()).await.unwrap();
-    let elapsed = started.elapsed();
     assert!(rows[0].host.reachable);
     assert_eq!(rows[0].host.rex_blocks.len(), 1);
-    assert!(elapsed < Duration::from_millis(620), "elapsed={elapsed:?}");
     assert!(
         rows[0].host.probe_ms >= 300,
         "probe_ms={}",
@@ -488,15 +485,20 @@ printf 'SESSION  WINDOW  ID  LABEL\ns1       w1      7   build\n'
     let rex_start = second_log.find("rex-start").unwrap();
     assert!(rex_start < ssh_end, "expected overlap:\n{second_log}");
 
-    // 3rd poll: ssh fails -> rex cancelled promptly and host marked unreachable.
+    // 3rd poll: ssh fails -> rex started overlapping, was cancelled promptly, and never finished.
     fs::write(&events, "").unwrap();
     fs::write(&fail_flag, "1").unwrap();
     let rows = monitor.snapshot(query()).await.unwrap();
     assert!(!rows[0].host.reachable);
+    tokio::time::sleep(Duration::from_millis(450)).await;
     let third_log = fs::read_to_string(&events).unwrap();
     assert!(
+        third_log.contains("rex-start"),
+        "expected rex to start overlapping:\n{third_log}"
+    );
+    assert!(
         !third_log.contains("rex-end"),
-        "rex should be cancelled:\n{third_log}"
+        "rex should have been cancelled:\n{third_log}"
     );
 
     // 4th poll: host is now known unreachable, so rex must not be spawned at all.

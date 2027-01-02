@@ -182,19 +182,37 @@ impl RunTaskRequest {
     }
 }
 
+const EPHEMERAL_ENV_KEYS: &[&str] = &[
+    "FLEET_APP_QUEUE_ID",
+    "FLEET_APP_QUEUE_RESTORE",
+    "FLEET_APP_QUEUE_DRAFT",
+    "FLEET_APP_QUEUE_PARENT",
+    "FLEET_APP_PREVIEW_WORKER",
+];
+
+fn cacheable_extra_env(extra_env: &[(String, String)]) -> Vec<(String, String)> {
+    extra_env
+        .iter()
+        .filter(|(k, _)| !EPHEMERAL_ENV_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect()
+}
+
 impl FleetClient {
     async fn executable_stamp(&self) -> Option<super::ExecutableStamp> {
         use std::os::unix::fs::MetadataExt;
         let fleet_bin = self.fleet_bin.clone();
         let enriched_path = self.enriched_path.clone();
-        let extra_env = self.extra_env.clone();
+        let extra_env = cacheable_extra_env(&self.extra_env);
         tokio::task::spawn_blocking(move || {
-            let resolved = if fleet_bin.is_absolute() {
-                fleet_bin
-            } else {
+            let resolved = if fleet_bin.components().count() == 1 {
                 let name = fleet_bin.to_str()?;
-                crate::workers::executable(std::ffi::OsStr::new(&enriched_path), name)
-                    .unwrap_or_else(|| fleet_bin.clone())
+                if std::env::split_paths(&enriched_path).any(|dir| !dir.is_absolute()) {
+                    return None;
+                }
+                crate::workers::executable(std::ffi::OsStr::new(&enriched_path), name)?
+            } else {
+                std::path::absolute(&fleet_bin).unwrap_or(fleet_bin)
             };
             let meta = std::fs::metadata(&resolved).ok()?;
             Some(super::ExecutableStamp {
@@ -227,12 +245,13 @@ impl FleetClient {
             anyhow::ensure!(supported, MeasuredUnavailable);
             return Ok(());
         }
+        let mut cmd = self.fleet_cmd();
+        for key in EPHEMERAL_ENV_KEYS {
+            cmd.env_remove(key);
+        }
         let help = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            self.fleet_cmd()
-                .args(["run", "--help"])
-                .kill_on_drop(true)
-                .output(),
+            cmd.args(["run", "--help"]).kill_on_drop(true).output(),
         )
         .await
         .context("Checking fleet run options timed out")?
@@ -440,38 +459,52 @@ impl FleetClient {
             let catalog = tokio::task::spawn_blocking(move || direct.hosts()).await??;
             let mut eligible = Vec::new();
             let mut static_rejected = Vec::new();
+            let mut in_scope_rejected = Vec::new();
+            let mut ambiguous = Vec::new();
             for machine in &catalog {
+                let name = &machine.config.name;
+                let in_scope = needs.allows_project(&machine.config)
+                    && needs.allows_group(&machine.config.capabilities);
                 match needs.catalog_rejection(&machine.config) {
+                    Some(why) => {
+                        if in_scope {
+                            in_scope_rejected.push(format!("{name}: {why}"));
+                        }
+                        static_rejected.push((name.clone(), why));
+                    }
+                    None if catalog
+                        .iter()
+                        .any(|other| other.config.name != *name && other.matches(name)) =>
+                    {
+                        ambiguous.push(format!("Ambiguous host: {name}"));
+                    }
                     None => eligible.push(&machine.config),
-                    Some(why) => static_rejected.push((machine.config.name.clone(), why)),
                 }
             }
             if eligible.is_empty() {
                 if project_dir.is_some()
                     && !catalog.is_empty()
-                    && catalog.iter().all(|m| !needs.allows_project(&m.config))
+                    && !catalog.iter().any(|m| needs.allows_project(&m.config))
                 {
                     bail!("{}", crate::hosts_config::PROJECT_DENIED);
                 }
                 if !req.groups.is_empty()
-                    && catalog
+                    && !catalog
                         .iter()
-                        .all(|m| !needs.allows_group(&m.config.capabilities))
+                        .filter(|m| needs.allows_project(&m.config))
+                        .any(|m| needs.allows_group(&m.config.capabilities))
                 {
                     bail!(
                         "fleet pick: no available hosts in groups {}",
                         req.groups.join(", ")
                     );
                 }
-                if static_rejected.is_empty() {
+                let mut reasons = in_scope_rejected;
+                reasons.extend(ambiguous);
+                if reasons.is_empty() {
                     bail!("fleet pick: no available hosts");
                 }
-                let summary = static_rejected
-                    .iter()
-                    .map(|(name, why)| format!("{name}: {why}"))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                bail!("fleet pick: {summary}");
+                bail!("fleet pick: {}", reasons.join("; "));
             }
             let candidates = self
                 .monitor
@@ -485,21 +518,18 @@ impl FleetClient {
                     },
                     &eligible,
                 )
-                .await?;
+                .await
+                .map_err(|err| {
+                    let mut reasons = in_scope_rejected.clone();
+                    reasons.extend(ambiguous.clone());
+                    reasons.push(err.to_string());
+                    anyhow::anyhow!("fleet pick: {}", reasons.join("; "))
+                })?;
             let host = needs
                 .pick(candidates.iter().map(|r| &r.host))
                 .map_err(|why| {
-                    let mut extra = static_rejected
-                        .iter()
-                        .filter(|(_, r)| {
-                            !matches!(
-                                r,
-                                crate::monitor::PickRejection::Project
-                                    | crate::monitor::PickRejection::OutsideGroup
-                            )
-                        })
-                        .map(|(name, r)| format!("{name}: {r}"))
-                        .collect::<Vec<_>>();
+                    let mut extra = in_scope_rejected;
+                    extra.extend(ambiguous);
                     if !extra.is_empty() && !why.contains("local sandbox blocks ssh") {
                         extra.push(why);
                         anyhow::anyhow!("fleet pick: {}", extra.join("; "))
@@ -648,6 +678,53 @@ mod tests {
         fs::rename(&upgraded, &bin).unwrap();
         assert!(client.check_measured_support().await.is_ok());
         assert_eq!(count(), 5);
+
+        // Ephemeral queue env vars reuse the parent's cache slot without thrashing.
+        let shared_calls = count();
+        let queued = client.queued_launch("q1", None).unwrap();
+        assert!(queued.check_measured_support().await.is_ok());
+        assert_eq!(count(), shared_calls);
+        assert!(client.check_measured_support().await.is_ok());
+        assert_eq!(count(), shared_calls);
+
+        // Symlink target swap invalidates the cache.
+        let link = dir.path().join("fleet-link");
+        let target_a = dir.path().join("target-a");
+        let target_b = dir.path().join("target-b");
+        write_exec(&target_a, &script(0, "  --prefer-measured  a\n"));
+        write_exec(&target_b, &script(0, "  --sync  b\n"));
+        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+        let link_client = FleetClient::configured(
+            Monitor::read_only(dir.path().join("hosts.json"), dir.path().join("ssh"), None),
+            link.clone(),
+            "/usr/bin:/bin".into(),
+            Vec::new(),
+        );
+        let before_link = count();
+        assert!(link_client.check_measured_support().await.is_ok());
+        assert!(link_client.check_measured_support().await.is_ok());
+        assert_eq!(count(), before_link + 1);
+        fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&target_b, &link).unwrap();
+        assert!(link_client.check_measured_support().await.is_err());
+        assert_eq!(count(), before_link + 2);
+
+        // Relative path with '/' must resolve against cwd, never enriched_path.
+        let path_dir = dir.path().join("bin");
+        fs::create_dir(&path_dir).unwrap();
+        let path_bin = path_dir.join("fleet");
+        write_exec(&path_bin, &script(0, "  --prefer-measured  path\n"));
+        let rel_client = FleetClient::configured(
+            Monitor::read_only(dir.path().join("hosts.json"), dir.path().join("ssh"), None),
+            std::path::PathBuf::from("./fleet"),
+            path_dir.to_string_lossy().into_owned(),
+            Vec::new(),
+        );
+        let stamp = rel_client.executable_stamp().await;
+        assert!(
+            stamp.as_ref().is_none_or(|s| s.path != path_bin),
+            "relative ./fleet must not resolve through PATH: {stamp:?}"
+        );
     }
 
     #[tokio::test]
@@ -703,9 +780,9 @@ esac
         fs::write(
             &catalog,
             serde_json::to_string(&serde_json::json!([
-                {"name":"drained","ssh":"drained","fleet_policy":{"mode":"drain"}},
+                {"name":"drained","ssh":"drained","fleet_policy":{"mode":"drain"},"capabilities":["group:fast"]},
                 {"name":"wrong-group","ssh":"wrong-group","capabilities":["group:other"]},
-                {"name":"wrong-project","ssh":"wrong-project","allowed_projects":[other_project]},
+                {"name":"wrong-project","ssh":"wrong-project","allowed_projects":[other_project],"capabilities":["group:fast"]},
                 {"name":"good","ssh":"good","capabilities":["group:fast"]}
             ]))
             .unwrap(),
@@ -759,6 +836,51 @@ esac
         .unwrap();
         let err = client.run_task(&req).await.unwrap_err();
         assert!(err.to_string().contains("drained: policy: drain"), "{err}");
+        assert!(!probes.exists());
+
+        // Mixed out-of-scope rejections must not pollute errors.
+        fs::write(
+            &catalog,
+            serde_json::to_string(&serde_json::json!([
+                {"name":"other-drained","ssh":"other-drained","fleet_policy":{"mode":"drain"},"capabilities":["group:other"]},
+                {"name":"fast-drained","ssh":"fast-drained","fleet_policy":{"mode":"drain"},"capabilities":["group:fast"]},
+                {"name":"fast-proj","ssh":"fast-proj","allowed_projects":[other_project],"capabilities":["group:fast"]}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = client.run_task(&req).await.unwrap_err();
+        assert_eq!(err.to_string(), "fleet pick: fast-drained: policy: drain");
+        assert!(!probes.exists());
+
+        // Group error must be evaluated against machines that allow the project.
+        fs::write(
+            &catalog,
+            serde_json::to_string(&serde_json::json!([
+                {"name":"w1","ssh":"w1","allowed_projects":[other_project],"capabilities":["group:fast"]},
+                {"name":"w2","ssh":"w2","capabilities":["group:other"]}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = client.run_task(&req).await.unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "fleet pick: no available hosts in groups fast"
+        );
+        assert!(!probes.exists());
+
+        // All hosts denying project returns PROJECT_DENIED.
+        fs::write(
+            &catalog,
+            serde_json::to_string(&serde_json::json!([
+                {"name":"w1","ssh":"w1","allowed_projects":[other_project],"capabilities":["group:fast"]}
+            ]))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = client.run_task(&req).await.unwrap_err();
+        assert_eq!(err.to_string(), crate::hosts_config::PROJECT_DENIED);
         assert!(!probes.exists());
     }
 }
